@@ -1,0 +1,40 @@
+"""
+Contract types for semantic_autocapture.
+
+Frozen dataclasses that define what this product exposes.
+No Django imports. Used by facade as inputs/outputs.
+"""
+
+from datetime import datetime
+
+from pydantic.dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SignatureExtractionInput:
+    team_id: int
+    date_from: datetime
+    date_to: datetime
+    # Signatures with fewer clicks are long-tail noise (dynamic text, one-off pages) and are not returned.
+    min_clicks: int = 10
+    limit: int = 5000
+    # How many elements of the chain, innermost first, may carry the data attribute that identifies the click.
+    context_depth: int = 3
+
+
+@dataclass(frozen=True)
+class InteractionSignature:
+    """One distinct element on one page, with everything about it that survives a re-render."""
+
+    path: str
+    event_type: str
+    target_tag: str
+    label: str
+    data_attr: str
+    href: str
+    clicks: int
+    people: int
+    first_seen: datetime
+    last_seen: datetime
+    sample_chain: str
+    sample_url: str

@@ -819,6 +819,9 @@ importers:
       '@posthog/products-security':
         specifier: workspace:*
         version: link:../products/security
+      '@posthog/products-semantic-autocapture':
+        specifier: workspace:*
+        version: link:../products/semantic_autocapture
       '@posthog/products-session-replay':
         specifier: workspace:*
         version: link:../products/session_replay
@@ -5022,6 +5025,8 @@ importers:
         version: 0.2.4(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
 
   products/security: {}
+
+  products/semantic_autocapture: {}
 
   products/session_replay:
     dependencies:

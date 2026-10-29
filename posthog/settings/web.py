@@ -134,6 +134,7 @@ PRODUCTS_APPS = [
     "products.subscriptions.backend.apps.SubscriptionsConfig",
     "products.uptime_monitoring.backend.apps.UptimeMonitoringConfig",
     "products.authorization.backend.apps.AuthorizationConfig",
+    "products.semantic_autocapture.backend.apps.SemanticAutocaptureConfig",
 ]
 
 INSTALLED_APPS = [

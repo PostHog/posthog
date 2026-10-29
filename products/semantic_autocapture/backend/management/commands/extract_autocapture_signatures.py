@@ -1,0 +1,39 @@
+import json
+from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+from django.core.management.base import BaseCommand, CommandParser
+
+from products.semantic_autocapture.backend.facade import api
+from products.semantic_autocapture.backend.facade.contracts import SignatureExtractionInput
+
+
+class Command(BaseCommand):
+    help = "Dump the most clicked autocapture element signatures of a team as JSON, for review by hand"
+
+    def add_arguments(self, parser: CommandParser) -> None:
+        parser.add_argument("--team-id", type=int, required=True)
+        parser.add_argument("--days", type=int, default=7)
+        parser.add_argument("--min-clicks", type=int, default=10)
+        parser.add_argument("--limit", type=int, default=500)
+        parser.add_argument("--output", type=Path, default=None, help="File to write. Prints to stdout when omitted.")
+
+    def handle(self, *args: Any, **options: Any) -> None:
+        now = datetime.now(UTC)
+        signatures = api.extract_signatures(
+            SignatureExtractionInput(
+                team_id=options["team_id"],
+                date_from=now - timedelta(days=options["days"]),
+                date_to=now,
+                min_clicks=options["min_clicks"],
+                limit=options["limit"],
+            )
+        )
+        payload = json.dumps([asdict(signature) for signature in signatures], default=str, indent=2)
+        if options["output"] is None:
+            self.stdout.write(payload)
+            return
+        options["output"].write_text(payload)
+        self.stdout.write(f"Wrote {len(signatures)} signatures to {options['output']}")

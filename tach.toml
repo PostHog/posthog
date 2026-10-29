@@ -1880,3 +1880,17 @@ expose = [
 from = [
     "products.authorization",
 ]
+
+[[modules]]
+path = "products.semantic_autocapture"
+depends_on = ["posthog"]
+layer = "modules"
+
+[[interfaces]]
+expose = [
+    "backend\\.facade.*",
+    "backend\\.presentation\\.views.*",
+]
+from = [
+    "products.semantic_autocapture",
+]
