@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from posthog.models.team import Team
 
-from ..logic import rendering, signatures
+from ..logic import interpretation, rendering, signatures
 from . import contracts
 
 
@@ -21,3 +21,9 @@ def extract_signatures(input: contracts.SignatureExtractionInput) -> list[contra
 
 def render_signature(signature: contracts.InteractionSignature) -> str:
     return rendering.render_signature(signature)
+
+
+def interpret_signatures(
+    team_id: int, signatures_to_interpret: list[contracts.InteractionSignature]
+) -> list[contracts.SignatureInterpretation]:
+    return interpretation.interpret_signatures(team_id=team_id, signatures=signatures_to_interpret)

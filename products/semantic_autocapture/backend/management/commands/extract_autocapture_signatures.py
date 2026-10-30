@@ -19,6 +19,11 @@ class Command(BaseCommand):
         parser.add_argument("--min-clicks", type=int, default=10)
         parser.add_argument("--limit", type=int, default=500)
         parser.add_argument("--output", type=Path, default=None, help="File to write. Prints to stdout when omitted.")
+        parser.add_argument(
+            "--interpret",
+            action="store_true",
+            help="Also ask the model for each signature's intent and candidate event name (one gateway call per 25).",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         now = datetime.now(UTC)
@@ -31,11 +36,14 @@ class Command(BaseCommand):
                 limit=options["limit"],
             )
         )
-        payload = json.dumps(
-            [{**asdict(signature), "sentence": api.render_signature(signature)} for signature in signatures],
-            default=str,
-            indent=2,
-        )
+        rows = [{**asdict(signature), "sentence": api.render_signature(signature)} for signature in signatures]
+        if options["interpret"]:
+            interpretations = api.interpret_signatures(options["team_id"], signatures)
+            for row, interpretation in zip(rows, interpretations):
+                row.update(
+                    intent=interpretation.intent, event_name=interpretation.event_name, nameable=interpretation.nameable
+                )
+        payload = json.dumps(rows, default=str, indent=2)
         if options["output"] is None:
             self.stdout.write(payload)
             return

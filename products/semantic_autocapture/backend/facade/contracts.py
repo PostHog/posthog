@@ -38,3 +38,13 @@ class InteractionSignature:
     last_seen: datetime
     sample_chain: str
     sample_url: str
+
+
+@dataclass(frozen=True)
+class SignatureInterpretation:
+    """What a person does with one signature, read by a model from the rendered sentence."""
+
+    sentence: str
+    intent: str
+    event_name: str
+    nameable: bool
