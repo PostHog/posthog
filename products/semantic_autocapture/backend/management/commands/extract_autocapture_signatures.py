@@ -31,7 +31,11 @@ class Command(BaseCommand):
                 limit=options["limit"],
             )
         )
-        payload = json.dumps([asdict(signature) for signature in signatures], default=str, indent=2)
+        payload = json.dumps(
+            [{**asdict(signature), "sentence": api.render_signature(signature)} for signature in signatures],
+            default=str,
+            indent=2,
+        )
         if options["output"] is None:
             self.stdout.write(payload)
             return

@@ -20,11 +20,15 @@ from posthog.models.team import Team
 
 from ..facade.contracts import InteractionSignature, SignatureExtractionInput
 
-# Text that is data rather than a label: only digits and punctuation, an email, a UUID or a long hex id.
-# Such text splits one element into many signatures and can identify a person.
+# Text that is data rather than a label: only digits and punctuation, an email, a UUID, a long hex id, or an
+# element id a UI library generated per render. Such text splits one element into many signatures and can
+# identify a person.
 DATA_LIKE_TEXT_PATTERN = (
-    r"(?i)(^[\d\s.,:;%$€£+\-/()]+$|[^@\s]+@[^@\s]+\.[a-z]{2,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}|[0-9a-f]{16,})"
+    r"(?i)(^[\d\s.,:;%$€£+\-/()]+$|[^@\s]+@[^@\s]+\.[a-z]{2,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}|[0-9a-f]{16,}"
+    r"|^:r[0-9a-z]+:$|^(base-ui|radix|headlessui|mui|react-select|react-aria)-)"
 )
+# A numeric or UUID path segment is an object id, whatever the team's own path cleaning rules say.
+ID_SEGMENT_PATTERN = r"/(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)"
 # Tags whose click is the action itself. `form` is left out because a click inside a form is rarely "the form".
 CLICK_TARGET_TAGS_PATTERN = r"(?:^|;)(a|button|input|select|textarea|label)(?:\.|:|;|$)"
 INNERMOST_TAG_PATTERN = r"^([a-zA-Z0-9\-]+)"
@@ -60,7 +64,14 @@ LIMIT {limit}
 
 def path_expr(team: Team) -> ast.Expr:
     cleaned = apply_path_cleaning(parse_expr("properties.$pathname"), team)
-    return parse_expr("ifNull({cleaned}, '')", {"cleaned": cleaned})
+    return parse_expr(
+        "replaceRegexpAll(ifNull({cleaned}, ''), {id_segment}, {replacement})",
+        {
+            "cleaned": cleaned,
+            "id_segment": ast.Constant(value=ID_SEGMENT_PATTERN),
+            "replacement": ast.Constant(value=r"/:id\2"),
+        },
+    )
 
 
 def target_tag_expr() -> ast.Expr:
@@ -74,38 +85,49 @@ def target_tag_expr() -> ast.Expr:
     )
 
 
-def _raw_label_expr() -> ast.Expr:
-    return parse_expr(
-        "substring(trim(elements_chain_texts[1]), 1, {max_length})",
-        {"max_length": ast.Constant(value=LABEL_MAX_LENGTH)},
-    )
-
-
-def label_expr() -> ast.Expr:
-    return parse_expr(
-        "if(match({label}, {data_like}), '', {label_again})",
-        {
-            "label": _raw_label_expr(),
-            "label_again": _raw_label_expr(),
-            "data_like": ast.Constant(value=DATA_LIKE_TEXT_PATTERN),
-        },
-    )
-
-
 def _scoped_attribute_pattern(entry: str, depth: int) -> str:
     name = re.escape(entry).replace(r"\*", f"{_ATTRIBUTE_NAME_CHARS}*")
     # The lazy `{0,n}?` tries the clicked element first, then each ancestor in turn, so the nearest wins.
     return rf'^(?:[^;]*;){{0,{max(depth - 1, 0)}}}?[^;]*attr__{name}="([^"]*)"'
 
 
+def _scoped_attribute_expr(entry: str, depth: int) -> ast.Expr:
+    return parse_expr(
+        "nullIf(extract(elements_chain, {pattern}), '')",
+        {"pattern": ast.Constant(value=_scoped_attribute_pattern(entry, depth))},
+    )
+
+
+# Icon buttons carry no text, so the accessible name is the next best label, then the tooltip. Inputs and
+# forms carry none of those either; their placeholder, name or id is what tells two of them on one page apart.
+LABEL_FALLBACK_ATTRIBUTES = ("aria-label", "title", "placeholder", "name", "id")
+
+
+def _raw_label_expr(depth: int) -> ast.Expr:
+    fallbacks = [_scoped_attribute_expr(attribute, depth) for attribute in LABEL_FALLBACK_ATTRIBUTES]
+    candidate = ast.Call(
+        name="coalesce",
+        args=[parse_expr("nullIf(elements_chain_texts[1], '')"), *fallbacks, ast.Constant(value="")],
+    )
+    return parse_expr(
+        "substring(trim({candidate}), 1, {max_length})",
+        {"candidate": candidate, "max_length": ast.Constant(value=LABEL_MAX_LENGTH)},
+    )
+
+
+def label_expr(depth: int) -> ast.Expr:
+    return parse_expr(
+        "if(match({label}, {data_like}), '', {label_again})",
+        {
+            "label": _raw_label_expr(depth),
+            "label_again": _raw_label_expr(depth),
+            "data_like": ast.Constant(value=DATA_LIKE_TEXT_PATTERN),
+        },
+    )
+
+
 def data_attribute_expr(data_attributes: list[str], depth: int) -> ast.Expr:
-    extracts = [
-        parse_expr(
-            "nullIf(extract(elements_chain, {pattern}), '')",
-            {"pattern": ast.Constant(value=_scoped_attribute_pattern(entry, depth))},
-        )
-        for entry in wanted_attribute_entries(data_attributes)
-    ]
+    extracts = [_scoped_attribute_expr(entry, depth) for entry in wanted_attribute_entries(data_attributes)]
     if not extracts:
         return ast.Constant(value="")
     return ast.Call(name="coalesce", args=[*extracts, ast.Constant(value="")])
@@ -125,7 +147,7 @@ def build_signature_query(team: Team, params: SignatureExtractionInput) -> ast.S
         placeholders={
             "path": path_expr(team),
             "target_tag": target_tag_expr(),
-            "label": label_expr(),
+            "label": label_expr(depth=params.context_depth),
             "data_attr": data_attribute_expr(team.data_attributes or [], depth=params.context_depth),
             "href": href_expr(team),
             "date_from": ast.Constant(value=params.date_from),

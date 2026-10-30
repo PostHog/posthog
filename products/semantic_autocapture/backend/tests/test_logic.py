@@ -1,10 +1,15 @@
 from datetime import UTC, datetime
+from typing import Any
 from uuid import UUID
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
 from products.semantic_autocapture.backend.facade import api
-from products.semantic_autocapture.backend.facade.contracts import SignatureExtractionInput
+from products.semantic_autocapture.backend.facade.contracts import InteractionSignature, SignatureExtractionInput
 
 INVITE_BUTTON = (
     'span.LemonButton__content:attr__class="LemonButton__content"nth-child="1"nth-of-type="1"text="Invite member";'
@@ -30,6 +35,37 @@ MEMBER_ROW_CELL = (
     'table.LemonTable:attr__class="LemonTable"attr__data-attr="members-table"nth-child="1"nth-of-type="1";'
     'body:nth-child="2"nth-of-type="1"'
 )
+REFRESH_ICON_BUTTON = (
+    'svg.LemonIcon:attr__class="LemonIcon"nth-child="1"nth-of-type="1";'
+    'button.CardMeta__refresh.LemonButton.LemonButton--has-icon.gap-1.5:attr__aria-label="Refresh"'
+    'attr__class="CardMeta__refresh LemonButton LemonButton--has-icon gap-1.5"attr__data-attr="insight-card-refresh"'
+    'attr__title="Refresh the insight"nth-child="1"nth-of-type="1";'
+    'div.CardMeta:attr__class="CardMeta"nth-child="1"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+)
+SHOW_MORE_ICON_BUTTON = (
+    'button.LemonButton.LemonButton--no-content:attr__class="LemonButton LemonButton--no-content"'
+    'attr__title="Show more"attr__type="button"nth-child="1"nth-of-type="1";'
+    'td.LemonTable__toggle:attr__class="LemonTable__toggle"nth-child="1"nth-of-type="1";'
+    'tr:nth-child="2"nth-of-type="2";body:nth-child="2"nth-of-type="1"'
+)
+EMAIL_INPUT = (
+    'input.LemonInput__input:attr__class="LemonInput__input"attr__id="auth-email"attr__type="email"'
+    'attr_id="auth-email"nth-child="1"nth-of-type="1";'
+    'span.LemonInput:attr__class="LemonInput"nth-child="1"nth-of-type="1";'
+    'form.flex:attr__class="flex"nth-child="2"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+)
+PASSWORD_INPUT = (
+    'input.LemonInput__input:attr__class="LemonInput__input"attr__id=":r5:"attr__placeholder="Password"'
+    'attr__type="password"attr_id=":r5:"nth-child="1"nth-of-type="1";'
+    'span.LemonInput:attr__class="LemonInput"nth-child="2"nth-of-type="2";'
+    'form.flex:attr__class="flex"nth-child="2"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+)
+# Nothing to name it by except an id React generated for this render.
+UNNAMED_INPUT = (
+    'input.LemonInput__input:attr__class="LemonInput__input"attr__id=":r148:"attr__type="search"'
+    'attr_id=":r148:"nth-child="1"nth-of-type="1";'
+    'span.LemonInput:attr__class="LemonInput"nth-child="1"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+)
 ALICE = UUID("00000000-0000-0000-0000-00000000000a")
 BOB = UUID("00000000-0000-0000-0000-00000000000b")
 CLICKED_AT = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -46,6 +82,11 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             (INVITE_BUTTON, "/project/2/settings/members", ALICE),
             (SAVE_BUTTON, "/project/1/insights/abc", ALICE),
             (MEMBER_ROW_CELL, "/project/1/settings/members", BOB),
+            (REFRESH_ICON_BUTTON, "/project/1/dashboard/7", ALICE),
+            (SHOW_MORE_ICON_BUTTON, "/project/1/settings/members", BOB),
+            (EMAIL_INPUT, "/login", ALICE),
+            (PASSWORD_INPUT, "/login", ALICE),
+            (UNNAMED_INPUT, "/login", BOB),
         ]
         for chain, pathname, person_id in clicks:
             _create_event(
@@ -63,7 +104,7 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             )
         flush_persons_and_events()
 
-    def _extract(self, min_clicks: int):
+    def _extract(self, min_clicks: int) -> list[InteractionSignature]:
         return api.extract_signatures(
             SignatureExtractionInput(
                 team_id=self.team.id,
@@ -89,15 +130,100 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
         assert (invite.clicks, invite.people) == (3, 2)
         assert invite.sample_url.startswith("https://app.example.com/project/")
 
-    def test_nearest_data_attribute_wins_and_data_like_text_is_blanked(self) -> None:
+    def test_nearest_data_attribute_wins_and_label_falls_back_through_the_element_attributes(self) -> None:
         signatures = self._extract(min_clicks=1)
 
-        assert {(s.target_tag, s.data_attr) for s in signatures} == {
-            ("button", "invite-member"),
-            ("button", "save"),
-            ("td", ""),
+        assert {(s.target_tag, s.data_attr, s.label) for s in signatures} == {
+            ("button", "invite-member", "Invite member"),
+            ("button", "save", "Save"),
+            ("button", "insight-card-refresh", "Refresh"),
+            ("button", "", "Show more"),
+            ("td", "", ""),
+            ("input", "", "auth-email"),
+            ("input", "", "Password"),
+            ("input", "", ""),
         }
         save = next(s for s in signatures if s.data_attr == "save")
-        assert (save.label, save.path) == ("Save", "/project/:id/insights/abc")
-        row = next(s for s in signatures if s.target_tag == "td")
-        assert row.label == ""
+        assert save.path == "/project/:id/insights/abc"
+        refresh = next(s for s in signatures if s.data_attr == "insight-card-refresh")
+        assert refresh.path == "/project/:id/dashboard/:id"
+
+
+def _signature(**overrides: Any) -> InteractionSignature:
+    fields: dict[str, Any] = {
+        "path": "/project/:id/settings/members",
+        "event_type": "click",
+        "target_tag": "button",
+        "label": "",
+        "data_attr": "",
+        "href": "",
+        "clicks": 1,
+        "people": 1,
+        "first_seen": CLICKED_AT,
+        "last_seen": CLICKED_AT,
+        "sample_chain": "",
+        "sample_url": "",
+    }
+    return InteractionSignature(**{**fields, **overrides})
+
+
+class TestRenderSignature(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (
+                "text_label_and_data_attr",
+                {"label": "Invite member", "data_attr": "invite-member", "sample_chain": INVITE_BUTTON},
+                'Click button labeled "Invite member" identified as invite-member on page /project/:id/settings/members',
+            ),
+            (
+                "link_with_href",
+                {"target_tag": "a", "label": "Continue with Google", "href": "/login/google-oauth2/", "path": "/login"},
+                'Click link labeled "Continue with Google" linking to /login/google-oauth2/ on page /login',
+            ),
+            (
+                "class_fallback_skips_the_icon_and_generic_classes",
+                {
+                    "data_attr": "insight-card-refresh",
+                    "sample_chain": REFRESH_ICON_BUTTON,
+                    "path": "/project/:id/dashboard/:id",
+                },
+                "Click button styled as Card Meta refresh identified as insight-card-refresh on page /project/:id/dashboard/:id",
+            ),
+            (
+                "modifier_class_does_not_repeat_its_base_words",
+                {
+                    "target_tag": "div",
+                    "path": "/project/:id/replay/home",
+                    "sample_chain": 'div.PlayerSeekbar__sources__item.PlayerSeekbar__sources__item--loaded.ph-no-rageclick:attr__class="x"nth-child="28"nth-of-type="28";div.PlayerSeekbar__sources:attr__class="y"',
+                },
+                "Click div styled as Player Seekbar sources item loaded on page /project/:id/replay/home",
+            ),
+            (
+                "component_library_class_keeps_its_element_part",
+                {
+                    "target_tag": "div",
+                    "path": "/project/:id/persons/:id",
+                    "sample_chain": 'div.LemonTabs__tab-content:attr__class="LemonTabs__tab-content"nth-child="1"nth-of-type="1";li.LemonTabs__tab:attr__role="tab"',
+                },
+                "Click div styled as tab content on page /project/:id/persons/:id",
+            ),
+            (
+                "input_named_by_its_type",
+                {
+                    "event_type": "change",
+                    "target_tag": "input",
+                    "label": "auth-email",
+                    "sample_chain": EMAIL_INPUT,
+                    "path": "/login",
+                },
+                'Change email input labeled "auth-email" on page /login',
+            ),
+            (
+                "nothing_but_tag_and_event_type",
+                {"event_type": "change", "target_tag": "div", "path": ""},
+                "Change div on an unknown page",
+            ),
+        ]
+    )
+    def test_render_signature(self, _name: str, overrides: dict[str, Any], expected: str) -> None:
+        assert api.render_signature(_signature(**overrides)) == expected
