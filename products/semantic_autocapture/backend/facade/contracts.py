@@ -48,3 +48,13 @@ class SignatureInterpretation:
     intent: str
     event_name: str
     nameable: bool
+
+
+@dataclass(frozen=True)
+class SignatureCluster:
+    """Signatures whose interpretations embed close together: one candidate event."""
+
+    members: list[int]
+    representative: int
+    clicks: int
+    event_names: list[str]

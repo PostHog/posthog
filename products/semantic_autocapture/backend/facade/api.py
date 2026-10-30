@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from posthog.models.team import Team
 
-from ..logic import interpretation, rendering, signatures
+from ..logic import clustering, interpretation, rendering, signatures
 from . import contracts
 
 
@@ -27,3 +27,20 @@ def interpret_signatures(
     team_id: int, signatures_to_interpret: list[contracts.InteractionSignature]
 ) -> list[contracts.SignatureInterpretation]:
     return interpretation.interpret_signatures(team_id=team_id, signatures=signatures_to_interpret)
+
+
+def cluster_signatures(
+    team_id: int,
+    signatures_to_cluster: list[contracts.InteractionSignature],
+    interpretations: list[contracts.SignatureInterpretation],
+    variant: clustering.TextVariant = "intent",
+    distance_threshold: float = clustering.DEFAULT_DISTANCE_THRESHOLD,
+) -> list[contracts.SignatureCluster]:
+    team = Team.objects.get(id=team_id)
+    return clustering.cluster_signatures(
+        signatures_to_cluster,
+        interpretations,
+        embedder=clustering.worker_embedder(team),
+        variant=variant,
+        distance_threshold=distance_threshold,
+    )

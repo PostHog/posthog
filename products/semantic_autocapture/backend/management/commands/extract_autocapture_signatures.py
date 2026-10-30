@@ -24,6 +24,11 @@ class Command(BaseCommand):
             action="store_true",
             help="Also ask the model for each signature's intent and candidate event name (one gateway call per 25).",
         )
+        parser.add_argument(
+            "--cluster",
+            action="store_true",
+            help="Also embed the interpretations and group them; implies --interpret and adds a cluster id per row.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         now = datetime.now(UTC)
@@ -37,12 +42,18 @@ class Command(BaseCommand):
             )
         )
         rows = [{**asdict(signature), "sentence": api.render_signature(signature)} for signature in signatures]
-        if options["interpret"]:
+        if options["interpret"] or options["cluster"]:
             interpretations = api.interpret_signatures(options["team_id"], signatures)
             for row, interpretation in zip(rows, interpretations):
                 row.update(
                     intent=interpretation.intent, event_name=interpretation.event_name, nameable=interpretation.nameable
                 )
+            if options["cluster"]:
+                for cluster_id, cluster in enumerate(
+                    api.cluster_signatures(options["team_id"], signatures, interpretations)
+                ):
+                    for index in cluster.members:
+                        rows[index]["cluster"] = cluster_id
         payload = json.dumps(rows, default=str, indent=2)
         if options["output"] is None:
             self.stdout.write(payload)
