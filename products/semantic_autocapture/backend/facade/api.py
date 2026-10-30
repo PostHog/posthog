@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from posthog.models.team import Team
 
-from ..logic import clustering, interpretation, rendering, signatures
+from ..logic import clustering, interpretation, labeling, rendering, signatures
 from . import contracts
 
 
@@ -43,4 +43,15 @@ def cluster_signatures(
         embedder=clustering.worker_embedder(team),
         variant=variant,
         distance_threshold=distance_threshold,
+    )
+
+
+def label_clusters(
+    team_id: int,
+    clusters: list[contracts.SignatureCluster],
+    signatures_in_clusters: list[contracts.InteractionSignature],
+    interpretations: list[contracts.SignatureInterpretation],
+) -> list[contracts.ClusterLabel]:
+    return labeling.label_clusters(
+        team_id=team_id, clusters=clusters, signatures=signatures_in_clusters, interpretations=interpretations
     )

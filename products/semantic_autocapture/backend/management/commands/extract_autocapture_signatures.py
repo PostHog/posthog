@@ -29,6 +29,11 @@ class Command(BaseCommand):
             action="store_true",
             help="Also embed the interpretations and group them; implies --interpret and adds a cluster id per row.",
         )
+        parser.add_argument(
+            "--label",
+            action="store_true",
+            help="Also name each cluster as one event with a justified member list; implies --cluster.",
+        )
 
     def handle(self, *args: Any, **options: Any) -> None:
         now = datetime.now(UTC)
@@ -42,19 +47,22 @@ class Command(BaseCommand):
             )
         )
         rows = [{**asdict(signature), "sentence": api.render_signature(signature)} for signature in signatures]
-        if options["interpret"] or options["cluster"]:
+        events: list[dict[str, Any]] = []
+        if options["interpret"] or options["cluster"] or options["label"]:
             interpretations = api.interpret_signatures(options["team_id"], signatures)
             for row, interpretation in zip(rows, interpretations):
                 row.update(
                     intent=interpretation.intent, event_name=interpretation.event_name, nameable=interpretation.nameable
                 )
-            if options["cluster"]:
-                for cluster_id, cluster in enumerate(
-                    api.cluster_signatures(options["team_id"], signatures, interpretations)
-                ):
+            if options["cluster"] or options["label"]:
+                clusters = api.cluster_signatures(options["team_id"], signatures, interpretations)
+                for cluster_id, cluster in enumerate(clusters):
                     for index in cluster.members:
                         rows[index]["cluster"] = cluster_id
-        payload = json.dumps(rows, default=str, indent=2)
+                if options["label"]:
+                    labels = api.label_clusters(options["team_id"], clusters, signatures, interpretations)
+                    events = [asdict(label) for label in labels]
+        payload = json.dumps({"signatures": rows, "events": events}, default=str, indent=2)
         if options["output"] is None:
             self.stdout.write(payload)
             return

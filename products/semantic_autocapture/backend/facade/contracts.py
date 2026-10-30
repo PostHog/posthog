@@ -58,3 +58,24 @@ class SignatureCluster:
     representative: int
     clicks: int
     event_names: list[str]
+
+
+@dataclass(frozen=True)
+class MemberVerdict:
+    """Whether one cluster member is the same action as the rest, and why."""
+
+    index: int
+    belongs: bool
+    reason: str
+
+
+@dataclass(frozen=True)
+class ClusterLabel:
+    """A cluster named as one event, with the merge justified member by member."""
+
+    name: str
+    description: str
+    justification: str
+    confidence: float
+    members: list[int]
+    rejected: list[MemberVerdict]
