@@ -9,6 +9,7 @@ first and the pipeline embeds that. The sentence stays as the evidence a reviewe
 from __future__ import annotations
 
 import re
+from collections import Counter
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -24,6 +25,8 @@ from .rendering import render_signature
 MODEL = "gpt-4.1-mini"
 AI_PRODUCT = "semantic_autocapture"
 BATCH_SIZE = 25
+# Names already given, handed to every later batch so one control is not renamed per batch.
+MAX_VOCABULARY = 300
 TIMEOUT_SECONDS = 90
 MAX_OUTPUT_TOKENS = 4000
 
@@ -41,7 +44,8 @@ Rules:
 - The same control reached through different child elements, or the same control on two pages, gets the same event_name.
 - A navigation link is named by where it leads, such as dashboards_opened, not by the page it sits on.
 - Choices within one control, such as a date range, a tab or a filter preset, share one event_name. The choice is a property of the event, not part of its name.
-- A form field is named by what it collects, such as login_email_entered, not by its technical id."""
+- A form field is named by what it collects, such as login_email_entered, not by its technical id.
+- The message may list event names already in use, each with the element that earned it. Reuse a name only when the element matches that example: the same label, identifier or link target, possibly on another page. A different label, identifier or link target is a different action and gets its own name, even inside the same product area: links to Dashboards and to Web analytics are two events, and a password field and a verification code field are two events. When no listed example matches, invent a new name; the list is never a reason to leave an element unnamed."""
 
 
 class _Interpretation(BaseModel):
@@ -88,16 +92,37 @@ def interpret_signatures(
     )
     sentences = [render_signature(signature) for signature in signatures]
     interpretations: list[SignatureInterpretation] = []
+    vocabulary: Counter[str] = Counter()
+    examples: dict[str, str] = {}
     for start in range(0, len(sentences), BATCH_SIZE):
-        interpretations.extend(_interpret_batch(llm, team_id, sentences[start : start + BATCH_SIZE]))
+        batch = _interpret_batch(
+            llm, team_id, sentences[start : start + BATCH_SIZE], _vocabulary_hint(vocabulary, examples)
+        )
+        interpretations.extend(batch)
+        for item in batch:
+            if item.nameable:
+                vocabulary[item.event_name] += 1
+                examples.setdefault(item.event_name, item.sentence.split(" on page ")[0])
     return interpretations
 
 
-def _interpret_batch(llm: OpenAI, team_id: int, sentences: list[str]) -> list[SignatureInterpretation]:
+def _vocabulary_hint(vocabulary: Counter[str], examples: dict[str, str]) -> str:
+    if not vocabulary:
+        return ""
+    lines = "\n".join(f"- {name}: {examples[name]}" for name, _ in vocabulary.most_common(MAX_VOCABULARY))
+    return (
+        "Event names already in use, each with the element that earned it. Reuse a name only for an element that "
+        f"matches its example, otherwise invent a new name:\n{lines}\n\n"
+    )
+
+
+def _interpret_batch(
+    llm: OpenAI, team_id: int, sentences: list[str], vocabulary_hint: str
+) -> list[SignatureInterpretation]:
     numbered = "\n".join(f"{index}. {sentence}" for index, sentence in enumerate(sentences))
     messages: list[ChatCompletionMessageParam] = [
         {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": f"Elements:\n{numbered}"},
+        {"role": "user", "content": f"{vocabulary_hint}Elements:\n{numbered}"},
     ]
     response = llm.with_options(max_retries=1).chat.completions.create(
         model=MODEL,
@@ -116,11 +141,8 @@ def _interpret_batch(llm: OpenAI, team_id: int, sentences: list[str]) -> list[Si
 
 
 def _to_contract(sentence: str, item: _Interpretation) -> SignatureInterpretation:
-    if not item.nameable:
+    event_name = normalize_event_name(item.event_name)
+    # A model that says nameable and then leaves the name blank has not named anything.
+    if not item.nameable or not event_name:
         return SignatureInterpretation(sentence=sentence, intent="", event_name="", nameable=False)
-    return SignatureInterpretation(
-        sentence=sentence,
-        intent=item.intent.strip(),
-        event_name=normalize_event_name(item.event_name),
-        nameable=True,
-    )
+    return SignatureInterpretation(sentence=sentence, intent=item.intent.strip(), event_name=event_name, nameable=True)
