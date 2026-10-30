@@ -73,11 +73,16 @@ def target_attribute(sample_chain: str, target_tag: str, name: str) -> str:
     return match.group(1) if match else ""
 
 
-def class_label(classes: list[str]) -> str:
+def _is_generic(cls: str) -> bool:
+    # A variant, arbitrary value or group marker (`hover:`, `data-[state=open]:`, `group/person`) is a utility class.
+    return bool(GENERIC_CLASS_PATTERN.match(cls)) or any(char in cls for char in ":[]/")
+
+
+def class_label(classes: list[str], tag: str) -> str:
     """Words from the first few classes that name the element rather than style it, each word once."""
     named = [_COMPONENT_ELEMENT.sub(r"\1", cls) for cls in classes]
-    meaningful = [cls for cls in named if not GENERIC_CLASS_PATTERN.match(cls)][:MAX_LABEL_CLASSES]
-    words = [word for cls in meaningful for word in _WORD_BOUNDARY.split(cls) if word]
+    meaningful = [cls for cls in named if not _is_generic(cls)][:MAX_LABEL_CLASSES]
+    words = [word for cls in meaningful for word in _WORD_BOUNDARY.split(cls) if word and word.lower() != tag]
     return " ".join(dict.fromkeys(words))
 
 
@@ -91,7 +96,7 @@ def render_signature(signature: InteractionSignature) -> str:
     if signature.label:
         parts.append(f'labeled "{signature.label}"')
     else:
-        styled = class_label(target_classes(signature.sample_chain, signature.target_tag))
+        styled = class_label(target_classes(signature.sample_chain, signature.target_tag), signature.target_tag)
         if styled:
             parts.append(f"styled as {styled}")
     if signature.data_attr:

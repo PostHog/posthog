@@ -66,6 +66,12 @@ UNNAMED_INPUT = (
     'attr_id=":r148:"nth-child="1"nth-of-type="1";'
     'span.LemonInput:attr__class="LemonInput"nth-child="1"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
 )
+# A textarea's text is what the visitor typed; only its attributes may name it.
+COVER_LETTER_TEXTAREA = (
+    'textarea.LemonTextArea:attr__class="LemonTextArea"attr__name="cover_letter"nth-child="1"nth-of-type="1"'
+    'text="Dear hiring team, I have used PostHog since 2021";'
+    'div.Field:attr__class="Field"nth-child="3"nth-of-type="3";body:nth-child="2"nth-of-type="1"'
+)
 ALICE = UUID("00000000-0000-0000-0000-00000000000a")
 BOB = UUID("00000000-0000-0000-0000-00000000000b")
 CLICKED_AT = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -87,6 +93,7 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             (EMAIL_INPUT, "/login", ALICE),
             (PASSWORD_INPUT, "/login", ALICE),
             (UNNAMED_INPUT, "/login", BOB),
+            (COVER_LETTER_TEXTAREA, "/careers/product-engineer", ALICE),
         ]
         for chain, pathname, person_id in clicks:
             _create_event(
@@ -142,6 +149,7 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             ("input", "", "auth-email"),
             ("input", "", "Password"),
             ("input", "", ""),
+            ("textarea", "", "cover_letter"),
         }
         save = next(s for s in signatures if s.data_attr == "save")
         assert save.path == "/project/:id/insights/abc"
@@ -206,6 +214,16 @@ class TestRenderSignature(SimpleTestCase):
                     "sample_chain": 'div.LemonTabs__tab-content:attr__class="LemonTabs__tab-content"nth-child="1"nth-of-type="1";li.LemonTabs__tab:attr__role="tab"',
                 },
                 "Click div styled as tab content on page /project/:id/persons/:id",
+            ),
+            (
+                "class_that_only_repeats_the_tag_is_not_a_label",
+                {
+                    "event_type": "change",
+                    "target_tag": "input",
+                    "path": "/project/:id/persons",
+                    "sample_chain": 'input.LemonInput__input:attr__class="LemonInput__input"nth-child="2"nth-of-type="1";span.LemonInput.LemonInput--type-search:attr__class="x"',
+                },
+                "Change input on page /project/:id/persons",
             ),
             (
                 "input_named_by_its_type",

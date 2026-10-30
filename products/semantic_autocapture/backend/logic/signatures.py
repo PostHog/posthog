@@ -101,14 +101,23 @@ def _scoped_attribute_expr(entry: str, depth: int) -> ast.Expr:
 # Icon buttons carry no text, so the accessible name is the next best label, then the tooltip. Inputs and
 # forms carry none of those either; their placeholder, name or id is what tells two of them on one page apart.
 LABEL_FALLBACK_ATTRIBUTES = ("aria-label", "title", "placeholder", "name", "id")
+# The text of a form control is what the person typed into it, never a label for the control.
+FORM_CONTROL_TAGS = ("input", "textarea", "select")
+
+
+def _text_label_expr() -> ast.Expr:
+    return parse_expr(
+        "if({target_tag} IN {form_controls}, NULL, nullIf(elements_chain_texts[1], ''))",
+        {
+            "target_tag": target_tag_expr(),
+            "form_controls": ast.Tuple(exprs=[ast.Constant(value=tag) for tag in FORM_CONTROL_TAGS]),
+        },
+    )
 
 
 def _raw_label_expr(depth: int) -> ast.Expr:
     fallbacks = [_scoped_attribute_expr(attribute, depth) for attribute in LABEL_FALLBACK_ATTRIBUTES]
-    candidate = ast.Call(
-        name="coalesce",
-        args=[parse_expr("nullIf(elements_chain_texts[1], '')"), *fallbacks, ast.Constant(value="")],
-    )
+    candidate = ast.Call(name="coalesce", args=[_text_label_expr(), *fallbacks, ast.Constant(value="")])
     return parse_expr(
         "substring(trim({candidate}), 1, {max_length})",
         {"candidate": candidate, "max_length": ast.Constant(value=LABEL_MAX_LENGTH)},
