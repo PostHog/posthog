@@ -8,6 +8,7 @@ on one button collapse into one row, so the later embedding, clustering and labe
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 
 from posthog.hogql import ast
 from posthog.hogql.parser import parse_expr, parse_select
@@ -31,31 +32,59 @@ DATA_LIKE_TEXT_PATTERN = (
 ID_SEGMENT_PATTERN = r"/(\d+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(/|$)"
 # Tags whose click is the action itself. `form` is left out because a click inside a form is rarely "the form".
 CLICK_TARGET_TAGS_PATTERN = r"(?:^|;)(a|button|input|select|textarea|label)(?:\.|:|;|$)"
+CLICK_TARGET_ELEMENT_PATTERN = r"^(?:a|button|input|select|textarea|label)(?:\.|:|$)"
 INNERMOST_TAG_PATTERN = r"^([a-zA-Z0-9\-]+)"
+# Landmark roles that say what kind of container an element sits in when nothing names the container.
+ANCESTOR_ROLES = {
+    "dialog": "a dialog",
+    "alertdialog": "a dialog",
+    "menu": "a menu",
+    "navigation": "the navigation",
+    "tablist": "a tab list",
+    "toolbar": "a toolbar",
+}
 LABEL_MAX_LENGTH = 120
 HREF_MAX_LENGTH = 200
 _ATTRIBUTE_NAME_CHARS = r"[a-zA-Z0-9_:.\-]"
 
+# The inner query splits each chain once into the control (`scope`) and what it sits in (`ancestors`), so the
+# outer query's extracts read one string each instead of re-scanning the chain with depth-limited patterns.
+# The sample chain is the most common one, so the classes the renderer falls back on describe the element most
+# people clicked rather than whichever row ClickHouse read first.
 SIGNATURE_QUERY = """
 SELECT
     {path} AS path,
-    ifNull(properties.$event_type, '') AS event_type,
+    event_type,
     {target_tag} AS target_tag,
     {label} AS label,
     {data_attr} AS data_attr,
+    {ancestor} AS ancestor,
     {href} AS href,
     count() AS clicks,
     uniq(person_id) AS people,
     min(timestamp) AS first_seen,
     max(timestamp) AS last_seen,
-    any(elements_chain) AS sample_chain,
-    any(ifNull(properties.$current_url, '')) AS sample_url
-FROM events
-WHERE event = '$autocapture'
-    AND timestamp >= {date_from}
-    AND timestamp < {date_to}
-    AND elements_chain != ''
-GROUP BY path, event_type, target_tag, label, data_attr, href
+    topK(1)(elements_chain)[1] AS sample_chain,
+    any(current_url) AS sample_url
+FROM (
+    SELECT
+        elements_chain,
+        elements_chain_texts,
+        elements_chain_href,
+        person_id,
+        timestamp,
+        ifNull(properties.$pathname, '') AS pathname,
+        ifNull(properties.$event_type, '') AS event_type,
+        ifNull(properties.$current_url, '') AS current_url,
+        {scope} AS scope,
+        {ancestors} AS ancestors
+    FROM events
+    WHERE event = '$autocapture'
+        AND timestamp >= {date_from}
+        AND timestamp < {date_to}
+        AND elements_chain != ''
+)
+GROUP BY path, event_type, target_tag, label, data_attr, ancestor, href
 HAVING clicks >= {min_clicks}
 ORDER BY clicks DESC
 LIMIT {limit}
@@ -63,9 +92,9 @@ LIMIT {limit}
 
 
 def path_expr(team: Team) -> ast.Expr:
-    cleaned = apply_path_cleaning(parse_expr("properties.$pathname"), team)
+    cleaned = apply_path_cleaning(ast.Field(chain=["pathname"]), team)
     return parse_expr(
-        "replaceRegexpAll(ifNull({cleaned}, ''), {id_segment}, {replacement})",
+        "replaceRegexpAll({cleaned}, {id_segment}, {replacement})",
         {
             "cleaned": cleaned,
             "id_segment": ast.Constant(value=ID_SEGMENT_PATTERN),
@@ -85,16 +114,40 @@ def target_tag_expr() -> ast.Expr:
     )
 
 
-def _scoped_attribute_pattern(entry: str, depth: int) -> str:
-    name = re.escape(entry).replace(r"\*", f"{_ATTRIBUTE_NAME_CHARS}*")
-    # The lazy `{0,n}?` tries the clicked element first, then each ancestor in turn, so the nearest wins.
-    return rf'^(?:[^;]*;){{0,{max(depth - 1, 0)}}}?[^;]*attr__{name}="([^"]*)"'
-
-
-def _scoped_attribute_expr(entry: str, depth: int) -> ast.Expr:
+def _scope_end_expr(depth: int) -> ast.Expr:
+    # An icon's button can sit five elements up, so the control reaches at least to the nearest click target.
     return parse_expr(
-        "nullIf(extract(elements_chain, {pattern}), '')",
-        {"pattern": ast.Constant(value=_scoped_attribute_pattern(entry, depth))},
+        "greatest(arrayFirstIndex(x -> match(x, {click_target}), splitByChar(';', elements_chain)), {depth})",
+        {"click_target": ast.Constant(value=CLICK_TARGET_ELEMENT_PATTERN), "depth": ast.Constant(value=depth)},
+    )
+
+
+def scope_expr(depth: int) -> ast.Expr:
+    """The clicked element and its ancestors up to the click target, or up to `depth` when that is further."""
+    return parse_expr(
+        "arrayStringConcat(arraySlice(splitByChar(';', elements_chain), 1, {end}), ';')",
+        {"end": _scope_end_expr(depth)},
+    )
+
+
+def ancestors_expr(depth: int) -> ast.Expr:
+    """Everything above the control, innermost first."""
+    return parse_expr(
+        "arrayStringConcat(arraySlice(splitByChar(';', elements_chain), {end} + 1), ';')",
+        {"end": _scope_end_expr(depth)},
+    )
+
+
+def _attribute_pattern(entry: str) -> str:
+    name = re.escape(entry).replace(r"\*", f"{_ATTRIBUTE_NAME_CHARS}*")
+    return rf'attr__{name}="([^"]*)"'
+
+
+def _attribute_expr(source: str, entry: str) -> ast.Expr:
+    # `extract` returns the first match, and both strings are innermost first, so the nearest element wins.
+    return parse_expr(
+        "nullIf(extract({source}, {pattern}), '')",
+        {"source": ast.Field(chain=[source]), "pattern": ast.Constant(value=_attribute_pattern(entry))},
     )
 
 
@@ -115,31 +168,58 @@ def _text_label_expr() -> ast.Expr:
     )
 
 
-def _raw_label_expr(depth: int) -> ast.Expr:
-    fallbacks = [_scoped_attribute_expr(attribute, depth) for attribute in LABEL_FALLBACK_ATTRIBUTES]
-    candidate = ast.Call(name="coalesce", args=[_text_label_expr(), *fallbacks, ast.Constant(value="")])
+def _trimmed_expr(candidates: list[ast.Expr]) -> ast.Expr:
+    candidate = ast.Call(name="coalesce", args=[*candidates, ast.Constant(value="")])
     return parse_expr(
         "substring(trim({candidate}), 1, {max_length})",
         {"candidate": candidate, "max_length": ast.Constant(value=LABEL_MAX_LENGTH)},
     )
 
 
-def label_expr(depth: int) -> ast.Expr:
+def _blank_if_data_like(build: Callable[[], ast.Expr]) -> ast.Expr:
+    # The same expression is built twice because one AST node cannot sit in two places of the tree.
     return parse_expr(
-        "if(match({label}, {data_like}), '', {label_again})",
-        {
-            "label": _raw_label_expr(depth),
-            "label_again": _raw_label_expr(depth),
-            "data_like": ast.Constant(value=DATA_LIKE_TEXT_PATTERN),
-        },
+        "if(match({value}, {data_like}), '', {value_again})",
+        {"value": build(), "value_again": build(), "data_like": ast.Constant(value=DATA_LIKE_TEXT_PATTERN)},
     )
 
 
-def data_attribute_expr(data_attributes: list[str], depth: int) -> ast.Expr:
-    extracts = [_scoped_attribute_expr(entry, depth) for entry in wanted_attribute_entries(data_attributes)]
+def label_expr() -> ast.Expr:
+    return _blank_if_data_like(
+        lambda: _trimmed_expr(
+            [_text_label_expr(), *(_attribute_expr("scope", attribute) for attribute in LABEL_FALLBACK_ATTRIBUTES)]
+        )
+    )
+
+
+def data_attribute_expr(data_attributes: list[str]) -> ast.Expr:
+    extracts = [_attribute_expr("scope", entry) for entry in wanted_attribute_entries(data_attributes)]
     if not extracts:
         return ast.Constant(value="")
     return ast.Call(name="coalesce", args=[*extracts, ast.Constant(value="")])
+
+
+def _ancestor_role_expr() -> ast.Expr:
+    branches: list[ast.Expr] = []
+    for role, words in ANCESTOR_ROLES.items():
+        branches.append(parse_expr("match(ancestors, {role})", {"role": ast.Constant(value=rf'attr__role="{role}"')}))
+        branches.append(ast.Constant(value=words))
+    return parse_expr(
+        "nullIf({roles}, '')", {"roles": ast.Call(name="multiIf", args=[*branches, ast.Constant(value="")])}
+    )
+
+
+def ancestor_expr(data_attributes: list[str]) -> ast.Expr:
+    """The nearest named thing the control sits in: a data attribute, else an accessible name, else a landmark role."""
+    return _blank_if_data_like(
+        lambda: _trimmed_expr(
+            [
+                *(_attribute_expr("ancestors", entry) for entry in wanted_attribute_entries(data_attributes)),
+                _attribute_expr("ancestors", "aria-label"),
+                _ancestor_role_expr(),
+            ]
+        )
+    )
 
 
 def href_expr(team: Team) -> ast.Expr:
@@ -151,14 +231,18 @@ def href_expr(team: Team) -> ast.Expr:
 
 
 def build_signature_query(team: Team, params: SignatureExtractionInput) -> ast.SelectQuery:
+    data_attributes = team.data_attributes or []
     query = parse_select(
         SIGNATURE_QUERY,
         placeholders={
             "path": path_expr(team),
             "target_tag": target_tag_expr(),
-            "label": label_expr(depth=params.context_depth),
-            "data_attr": data_attribute_expr(team.data_attributes or [], depth=params.context_depth),
+            "label": label_expr(),
+            "data_attr": data_attribute_expr(data_attributes),
+            "ancestor": ancestor_expr(data_attributes),
             "href": href_expr(team),
+            "scope": scope_expr(params.context_depth),
+            "ancestors": ancestors_expr(params.context_depth),
             "date_from": ast.Constant(value=params.date_from),
             "date_to": ast.Constant(value=params.date_to),
             "min_clicks": ast.Constant(value=params.min_clicks),

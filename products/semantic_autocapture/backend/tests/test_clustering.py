@@ -25,6 +25,7 @@ def _signature(clicks: int) -> InteractionSignature:
         target_tag="button",
         label="",
         data_attr="",
+        ancestor="",
         href="",
         clicks=clicks,
         people=1,

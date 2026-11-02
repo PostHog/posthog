@@ -72,6 +72,33 @@ COVER_LETTER_TEXTAREA = (
     'text="Dear hiring team, I have used PostHog since 2021";'
     'div.Field:attr__class="Field"nth-child="3"nth-of-type="3";body:nth-child="2"nth-of-type="1"'
 )
+# The icon of a replay control: the button that carries the identifier is five elements up.
+SKIP_FORWARD_ICON_BUTTON = (
+    'svg.LemonIcon.SeekIcon__icon.SeekIcon__icon--forward:attr__aria-hidden="true"attr__class="LemonIcon SeekIcon__icon SeekIcon__icon--forward"'
+    'nth-child="1"nth-of-type="1";'
+    'div.SeekIcon:attr__class="SeekIcon"nth-child="1"nth-of-type="1";'
+    'span.LemonButton__content:attr__class="LemonButton__content"nth-child="1"nth-of-type="1";'
+    'span.LemonButton__chrome:attr__class="LemonButton__chrome"nth-child="1"nth-of-type="1";'
+    'button.LemonButton:attr__class="LemonButton"attr__data-attr="seek-skip-forward"attr__type="button"nth-child="4"nth-of-type="4";'
+    'div.PlayerControls:attr__class="PlayerControls"nth-child="2"nth-of-type="2";body:nth-child="2"nth-of-type="1"'
+)
+# A close button that only its modal tells apart from every other close button.
+MODAL_CLOSE_BUTTON = (
+    'button.LemonButton:attr__aria-label="Close"attr__class="LemonButton"attr__type="button"nth-child="1"nth-of-type="1";'
+    'div.LemonModal__header:attr__class="LemonModal__header"nth-child="1"nth-of-type="1";'
+    'div.LemonModal__container:attr__class="LemonModal__container"nth-child="1"nth-of-type="1";'
+    'div.LemonModal:attr__aria-modal="true"attr__class="LemonModal"attr__data-attr="session-player-modal"'
+    'attr__role="dialog"nth-child="1"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+)
+# The confirm step of a create dialog: nothing names the dialog but its role.
+CREATE_KEY_CONFIRM_BUTTON = (
+    'span.LemonButton__content:attr__class="LemonButton__content"nth-child="1"nth-of-type="1"text="Create key";'
+    'span.LemonButton__chrome:attr__class="LemonButton__chrome"nth-child="1"nth-of-type="1";'
+    'button.LemonButton:attr__class="LemonButton"attr__type="submit"nth-child="2"nth-of-type="2"text="Create key";'
+    'footer.LemonModal__footer:attr__class="LemonModal__footer"nth-child="3"nth-of-type="1";'
+    'div.LemonModal:attr__aria-modal="true"attr__class="LemonModal"attr__role="dialog"nth-child="1"nth-of-type="1";'
+    'body:nth-child="2"nth-of-type="1"'
+)
 ALICE = UUID("00000000-0000-0000-0000-00000000000a")
 BOB = UUID("00000000-0000-0000-0000-00000000000b")
 CLICKED_AT = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -94,6 +121,9 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             (PASSWORD_INPUT, "/login", ALICE),
             (UNNAMED_INPUT, "/login", BOB),
             (COVER_LETTER_TEXTAREA, "/careers/product-engineer", ALICE),
+            (SKIP_FORWARD_ICON_BUTTON, "/project/1/replay/home", BOB),
+            (MODAL_CLOSE_BUTTON, "/project/1/replay/home", ALICE),
+            (CREATE_KEY_CONFIRM_BUTTON, "/project/1/settings/user-api-keys", BOB),
         ]
         for chain, pathname, person_id in clicks:
             _create_event(
@@ -118,7 +148,7 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
                 date_from=datetime(2026, 10, 19, tzinfo=UTC),
                 date_to=datetime(2026, 10, 21, tzinfo=UTC),
                 min_clicks=min_clicks,
-                limit=10,
+                limit=20,
             )
         )
 
@@ -137,19 +167,22 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
         assert (invite.clicks, invite.people) == (3, 2)
         assert invite.sample_url.startswith("https://app.example.com/project/")
 
-    def test_nearest_data_attribute_wins_and_label_falls_back_through_the_element_attributes(self) -> None:
+    def test_control_scope_reaches_the_click_target_and_the_nearest_named_ancestor_is_kept(self) -> None:
         signatures = self._extract(min_clicks=1)
 
-        assert {(s.target_tag, s.data_attr, s.label) for s in signatures} == {
-            ("button", "invite-member", "Invite member"),
-            ("button", "save", "Save"),
-            ("button", "insight-card-refresh", "Refresh"),
-            ("button", "", "Show more"),
-            ("td", "", ""),
-            ("input", "", "auth-email"),
-            ("input", "", "Password"),
-            ("input", "", ""),
-            ("textarea", "", "cover_letter"),
+        assert {(s.target_tag, s.data_attr, s.label, s.ancestor) for s in signatures} == {
+            ("button", "invite-member", "Invite member", ""),
+            ("button", "save", "Save", ""),
+            ("button", "insight-card-refresh", "Refresh", ""),
+            ("button", "", "Show more", ""),
+            ("td", "", "", "members-table"),
+            ("input", "", "auth-email", ""),
+            ("input", "", "Password", ""),
+            ("input", "", "", ""),
+            ("textarea", "", "cover_letter", ""),
+            ("button", "seek-skip-forward", "", ""),
+            ("button", "", "Close", "session-player-modal"),
+            ("button", "", "Create key", "a dialog"),
         }
         save = next(s for s in signatures if s.data_attr == "save")
         assert save.path == "/project/:id/insights/abc"
@@ -164,6 +197,7 @@ def _signature(**overrides: Any) -> InteractionSignature:
         "target_tag": "button",
         "label": "",
         "data_attr": "",
+        "ancestor": "",
         "href": "",
         "clicks": 1,
         "people": 1,
@@ -235,6 +269,25 @@ class TestRenderSignature(SimpleTestCase):
                     "path": "/login",
                 },
                 'Change email input labeled "auth-email" on page /login',
+            ),
+            (
+                "class_fallback_walks_down_to_the_clicked_icon_when_the_control_is_generic",
+                {
+                    "data_attr": "seek-skip-forward",
+                    "sample_chain": SKIP_FORWARD_ICON_BUTTON,
+                    "path": "/project/:id/replay/home",
+                },
+                "Click button styled as Seek Icon forward identified as seek-skip-forward on page /project/:id/replay/home",
+            ),
+            (
+                "ancestor_names_the_container_after_the_identifier",
+                {
+                    "label": "Close",
+                    "data_attr": "player-modal-close",
+                    "ancestor": "a dialog",
+                    "path": "/project/:id/replay/home",
+                },
+                'Click button labeled "Close" identified as player-modal-close inside a dialog on page /project/:id/replay/home',
             ),
             (
                 "nothing_but_tag_and_event_type",

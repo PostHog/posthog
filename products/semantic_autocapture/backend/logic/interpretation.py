@@ -4,12 +4,17 @@ One model reading per signature: the intent behind the interaction and a candida
 The rendered sentence describes the DOM. Embedding it would group signatures by page and markup
 vocabulary rather than by what the person meant to do, so the model restates each one as an intent
 first and the pipeline embeds that. The sentence stays as the evidence a reviewer checks.
+
+One control on several pages reads the same once the page is set aside, so it gets one reading that
+every page shares. Asked page by page, the model named the second occurrence differently or, given its
+own earlier name as an example, left it empty.
 """
 
 from __future__ import annotations
 
 import re
 from collections import Counter
+from dataclasses import replace
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -27,12 +32,25 @@ AI_PRODUCT = "semantic_autocapture"
 BATCH_SIZE = 25
 # Names already given, handed to every later batch so one control is not renamed per batch.
 MAX_VOCABULARY = 300
+# The model sometimes returns an empty reading for a control that carries a label or identifier, in one run for a
+# fifth of them. Those are asked once more, together, with the contradiction pointed out.
+RETRY_NOTE = (
+    "Every element below carries a label, an identifier, class words, a link target or a named container, so each "
+    "one is nameable. Name every one.\n\n"
+)
 TIMEOUT_SECONDS = 90
 MAX_OUTPUT_TOKENS = 4000
+_PAGE_SUFFIX = re.compile(r" on (?:page \S+|an unknown page)$")
+# A sentence identifies its control when it carries a label, class words, an identifier, a link target or a named
+# container; a landmark role alone ("inside a dialog") does not. Without identity, "Submit form" on two pages is
+# two forms, so each page keeps its own reading.
+_IDENTITY_MARKERS = re.compile(
+    r'labeled "|styled as |identified as |linking to |inside (?!a dialog\b|a menu\b|the navigation\b|a tab list\b|a toolbar\b)'
+)
 
 SYSTEM_PROMPT = """You read descriptions of elements that people interact with in a web app, and you name what the person is doing.
 
-Each numbered line is one element: the interaction (Click, Change, Submit), the kind of element, its label, an identifier from a data attribute, a link target, and the page path with ids replaced by placeholders.
+Each numbered line is one element: the interaction (Click, Change, Submit), the kind of element, its label, an identifier from a data attribute, what it sits inside (a named container, or a dialog, menu or navigation), a link target, and the page path with ids replaced by placeholders.
 
 For every numbered line return one item with the same index:
 - intent: one short sentence in the imperative that says what the person does, using the app's own words from the label, identifier and path. Example: "Skip forward in a session recording".
@@ -78,6 +96,13 @@ def normalize_event_name(name: str) -> str:
     return re.sub(r"_+", "_", re.sub(r"[^a-z0-9]+", "_", name.strip().lower())).strip("_")
 
 
+def control_key(sentence: str) -> str:
+    """The sentence without its page, which is the same for one control wherever it appears; the whole sentence
+    when nothing but the page tells the control apart."""
+    without_page = _PAGE_SUFFIX.sub("", sentence)
+    return without_page if _IDENTITY_MARKERS.search(without_page) else sentence
+
+
 def interpret_signatures(
     team_id: int, signatures: list[InteractionSignature], client: OpenAI | None = None
 ) -> list[SignatureInterpretation]:
@@ -90,20 +115,36 @@ def interpret_signatures(
         properties={"team_id": str(team_id)},
         distinct_id=team_distinct_id(team_id),
     )
-    sentences = [render_signature(signature) for signature in signatures]
-    interpretations: list[SignatureInterpretation] = []
+    return interpret_sentences(llm, team_id, [render_signature(signature) for signature in signatures])
+
+
+def interpret_sentences(llm: OpenAI, team_id: int, sentences: list[str]) -> list[SignatureInterpretation]:
+    """One model reading per distinct control, handed to every sentence of that control, in the order given."""
+    first_sentence: dict[str, str] = {}
+    for sentence in sentences:
+        first_sentence.setdefault(control_key(sentence), sentence)
+    distinct = list(first_sentence.values())
+    readings: dict[str, SignatureInterpretation] = {}
     vocabulary: Counter[str] = Counter()
     examples: dict[str, str] = {}
-    for start in range(0, len(sentences), BATCH_SIZE):
-        batch = _interpret_batch(
-            llm, team_id, sentences[start : start + BATCH_SIZE], _vocabulary_hint(vocabulary, examples)
-        )
-        interpretations.extend(batch)
-        for item in batch:
+
+    def read(batch_sentences: list[str], note: str) -> None:
+        for item in _interpret_batch(llm, team_id, batch_sentences, note + _vocabulary_hint(vocabulary, examples)):
+            readings[control_key(item.sentence)] = item
             if item.nameable:
                 vocabulary[item.event_name] += 1
-                examples.setdefault(item.event_name, item.sentence.split(" on page ")[0])
-    return interpretations
+                examples.setdefault(item.event_name, control_key(item.sentence))
+
+    for start in range(0, len(distinct), BATCH_SIZE):
+        read(distinct[start : start + BATCH_SIZE], "")
+    refused = [
+        first_sentence[key]
+        for key, reading in readings.items()
+        if not reading.nameable and _IDENTITY_MARKERS.search(key)
+    ]
+    for start in range(0, len(refused), BATCH_SIZE):
+        read(refused[start : start + BATCH_SIZE], RETRY_NOTE)
+    return [replace(readings[control_key(sentence)], sentence=sentence) for sentence in sentences]
 
 
 def _vocabulary_hint(vocabulary: Counter[str], examples: dict[str, str]) -> str:

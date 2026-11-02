@@ -18,7 +18,8 @@ class SignatureExtractionInput:
     # Signatures with fewer clicks are long-tail noise (dynamic text, one-off pages) and are not returned.
     min_clicks: int = 10
     limit: int = 5000
-    # How many elements of the chain, innermost first, may carry the data attribute that identifies the click.
+    # How many elements of the chain, innermost first, count as the clicked control when no click target
+    # (a button, link or form control) sits further up; anything above them is the control's surroundings.
     context_depth: int = 3
 
 
@@ -31,6 +32,8 @@ class InteractionSignature:
     target_tag: str
     label: str
     data_attr: str
+    # The nearest named thing above the control: a data attribute, an accessible name or a landmark role.
+    ancestor: str
     href: str
     clicks: int
     people: int
