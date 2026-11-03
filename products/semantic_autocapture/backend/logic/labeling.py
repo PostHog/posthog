@@ -4,9 +4,16 @@ Name each cluster as one event, and justify the merge member by member.
 A cluster is the pipeline's claim that several signatures are one action. The model checks that claim
 against every member, so a wrong merge is split before anyone sees it, and writes the name and the
 description a reviewer approves or edits.
+
+Each cluster is named on its own, so two clusters can come back with the same name. A reviewer would
+then approve one event that nobody checked as one action, so every name that several clusters share is
+checked once more across those clusters.
 """
 
 from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
 
 from openai import OpenAI
 from openai.types.chat import ChatCompletionMessageParam
@@ -26,6 +33,8 @@ from .interpretation import AI_PRODUCT, MODEL, normalize_event_name
 
 TIMEOUT_SECONDS = 60
 MAX_OUTPUT_TOKENS = 2000
+# Enough members to show what a group is without letting one large group crowd out the others.
+MEMBERS_SHOWN_PER_GROUP = 8
 # A single signature is not a merge: its interpretation already is the event, so no call is spent on it.
 SINGLETON_CONFIDENCE = 0.5
 
@@ -44,6 +53,20 @@ Rules:
 - Choices within one control, such as a date range or a tab, are one event; the choice is a property, not part of the name.
 - A navigation link is named by where it leads.
 - Return one verdict per member, with the member's index."""
+
+
+NAME_CHECK_PROMPT = """You check product analytics events for a web app before a reviewer sees them.
+
+Several groups of UI interactions came back with the same event name. Each group on its own is one action. Group 0 is the most used. For every other group, decide whether it is the same action as group 0.
+
+A group is the same action as group 0 when it is:
+- the same control in another place: the same label, identifier or link target on another page or in another container;
+- another choice within the same control, such as another preset of the same date filter or another tab of the same tab bar;
+- a different control that does the same thing to the same object, such as another link to the same page, or the submit of the form a Save button saves.
+
+A group is a different action when it acts on a different thing or is a different step, such as a Filters button on a report against a Filters button on a list, or the button that opens a dialog against the button inside it that confirms.
+
+Return one entry per group, with the group's index: same_as_first (true for group 0), and for a group that is a different action a distinct name that says how it differs, otherwise an empty name. Names: snake_case, object first and verb in the past tense. No ids, numbers or page placeholders."""
 
 
 class _Verdict(BaseModel):
@@ -70,6 +93,26 @@ RESPONSE_FORMAT: ResponseFormatJSONSchema = {
 }
 
 
+class _GroupDecision(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    index: int
+    same_as_first: bool
+    name: str
+
+
+class _NameCheck(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    groups: list[_GroupDecision]
+
+
+NAME_CHECK_FORMAT: ResponseFormatJSONSchema = {
+    "type": "json_schema",
+    "json_schema": {"name": "name_check", "strict": True, "schema": _NameCheck.model_json_schema()},
+}
+
+
 def label_clusters(
     team_id: int,
     clusters: list[SignatureCluster],
@@ -77,13 +120,11 @@ def label_clusters(
     interpretations: list[SignatureInterpretation],
     client: OpenAI | None = None,
 ) -> list[ClusterLabel]:
-    """One label per cluster, in the order given."""
+    """One label per cluster, in the order given, with no name shared by two clusters unchecked."""
     llm: OpenAI | None = client
-    labels: list[ClusterLabel] = []
-    for cluster in clusters:
-        if len(cluster.members) == 1:
-            labels.append(_singleton_label(cluster, interpretations))
-            continue
+
+    def gateway() -> OpenAI:
+        nonlocal llm
         if llm is None:
             llm = build_openai_client(
                 "product_analytics",
@@ -91,8 +132,37 @@ def label_clusters(
                 properties={"team_id": str(team_id)},
                 distinct_id=team_distinct_id(team_id),
             )
-        labels.append(_label_cluster(llm, team_id, cluster, signatures, interpretations))
-    return labels
+        return llm
+
+    labels = [
+        _singleton_label(cluster, interpretations)
+        if len(cluster.members) == 1
+        else _label_cluster(gateway(), team_id, cluster, signatures, interpretations)
+        for cluster in clusters
+    ]
+    return check_shared_names(gateway, team_id, labels, signatures, interpretations)
+
+
+def check_shared_names(
+    gateway: Callable[[], OpenAI],
+    team_id: int,
+    labels: list[ClusterLabel],
+    signatures: list[InteractionSignature],
+    interpretations: list[SignatureInterpretation],
+) -> list[ClusterLabel]:
+    """Labels whose name another label also carries, renamed apart unless the model finds them one action."""
+    positions_by_name: dict[str, list[int]] = {}
+    for position, label in enumerate(labels):
+        if label.name and label.members:
+            positions_by_name.setdefault(label.name, []).append(position)
+    checked = list(labels)
+    for positions in positions_by_name.values():
+        if len(positions) < 2:
+            continue
+        names = _check_one_name(gateway(), team_id, [labels[p] for p in positions], signatures, interpretations)
+        for position, name in zip(positions, names):
+            checked[position] = replace(labels[position], name=name)
+    return checked
 
 
 def _singleton_label(cluster: SignatureCluster, interpretations: list[SignatureInterpretation]) -> ClusterLabel:
@@ -150,3 +220,49 @@ def _label_cluster(
         members=accepted,
         rejected=rejected,
     )
+
+
+def _check_one_name(
+    llm: OpenAI,
+    team_id: int,
+    groups: list[ClusterLabel],
+    signatures: list[InteractionSignature],
+    interpretations: list[SignatureInterpretation],
+) -> list[str]:
+    # A same-or-different flag per group rather than a fresh name per group: fresh names tend to carry the
+    # choice ("..._last_7_days") and split the presets of one control into separate events.
+    shared = groups[0].name
+    clicks = [sum(signatures[index].clicks for index in group.members) for group in groups]
+    order = sorted(range(len(groups)), key=lambda position: -clicks[position])
+    blocks = []
+    for shown, position in enumerate(order):
+        group = groups[position]
+        lines = [
+            f"  - [{signatures[index].clicks:,} clicks] {interpretations[index].sentence}"
+            for index in sorted(group.members, key=lambda index: -signatures[index].clicks)[:MEMBERS_SHOWN_PER_GROUP]
+        ]
+        blocks.append(f"{shown}. {group.description}\n" + "\n".join(lines))
+    messages: list[ChatCompletionMessageParam] = [
+        {"role": "system", "content": NAME_CHECK_PROMPT},
+        {"role": "user", "content": f"Shared name: {shared}\nGroups:\n" + "\n".join(blocks)},
+    ]
+    response = llm.with_options(max_retries=1).chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        user=team_distinct_id(team_id),
+        timeout=TIMEOUT_SECONDS,
+        max_completion_tokens=MAX_OUTPUT_TOKENS,
+        response_format=NAME_CHECK_FORMAT,
+    )
+    parsed = _NameCheck.model_validate_json(response.choices[0].message.content or "")
+    decisions = {decision.index: decision for decision in parsed.groups}
+    missing = [shown for shown in range(len(groups)) if shown not in decisions]
+    if missing:
+        raise ValueError(f"The model returned no decision for groups {missing}")
+    names = [shared] * len(groups)
+    for shown, position in enumerate(order[1:], start=1):
+        decision = decisions[shown]
+        if not decision.same_as_first:
+            # A split without a name keeps the shared one, which is no worse than before the check.
+            names[position] = normalize_event_name(decision.name) or shared
+    return names

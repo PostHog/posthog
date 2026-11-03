@@ -31,6 +31,13 @@ class _FakeGateway:
     def _create(self, **kwargs: Any) -> Any:
         self.calls += 1
         lines = [line for line in kwargs["messages"][-1]["content"].splitlines() if line[:1].isdigit()]
+        if kwargs["messages"][0]["content"] == labeling.NAME_CHECK_PROMPT:
+            decisions = [
+                {"index": shown, "same_as_first": shown == 0, "name": "" if shown == 0 else f"Other {shown}"}
+                for shown in range(len(lines))
+            ]
+            content = json.dumps({"groups": decisions})
+            return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
         verdicts = []
         for line in lines:
             position = int(line.split(".", 1)[0])
@@ -74,12 +81,14 @@ def _interpretation(sentence: str, event_name: str) -> SignatureInterpretation:
     return SignatureInterpretation(sentence=sentence, intent=f"Do {event_name}", event_name=event_name, nameable=True)
 
 
-SIGNATURES = [_signature(300), _signature(200), _signature(100), _signature(50)]
+SIGNATURES = [_signature(300), _signature(200), _signature(100), _signature(50), _signature(40), _signature(30)]
 INTERPRETATIONS = [
     _interpretation("Click div styled as replay seekbar", "replay_seeked"),
     _interpretation("Click div styled as replay slider", "replay_seekbar_slid"),
     _interpretation("Click button labeled Save", "flag_saved"),
     _interpretation("Click button labeled Reload", "events_reloaded"),
+    _interpretation("Click button identified as replay-speed", "replay_speed_changed"),
+    _interpretation("Click menu item styled as replay speed option", "replay_speed_picked"),
 ]
 
 
@@ -108,6 +117,30 @@ class TestLabelClusters(SimpleTestCase):
             [3],
             [],
         )
+
+    def test_clusters_named_alike_are_checked_and_the_less_used_one_is_renamed(self) -> None:
+        gateway = _FakeGateway()
+        # The less used cluster comes first, so the shared name must follow clicks, not list order.
+        clusters = [
+            SignatureCluster(members=[4, 5], representative=4, clicks=70, event_names=["replay_speed_changed"]),
+            SignatureCluster(members=[0, 1], representative=0, clicks=500, event_names=["replay_seeked"]),
+            SignatureCluster(members=[3], representative=3, clicks=50, event_names=["events_reloaded"]),
+        ]
+
+        speed, seek, reload = labeling.label_clusters(
+            team_id=1,
+            clusters=clusters,
+            signatures=SIGNATURES,
+            interpretations=INTERPRETATIONS,
+            client=cast(OpenAI, gateway),
+        )
+
+        assert gateway.calls == 3
+        assert [(label.name, label.members) for label in (speed, seek, reload)] == [
+            ("other_1", [4, 5]),
+            ("replay_seeked", [0, 1]),
+            ("events_reloaded", [3]),
+        ]
 
     def test_a_member_without_a_verdict_is_an_error(self) -> None:
         cluster = SignatureCluster(members=[0, 1], representative=0, clicks=500, event_names=["replay_seeked"])
