@@ -58,6 +58,39 @@ def _refresh_due(
     return not refresh_backoff_active(integration) and adapter.access_token_expired()
 
 
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.INTEGRATIONS.value,
+    acks_late=True,
+    reject_on_worker_lost=True,
+    autoretry_for=(Exception,),
+    retry_backoff=True,
+    max_retries=5,
+)
+@skip_team_scope_audit
+def recover_github_access(installation_id: str, team_id: int | None = None, after_team_id: int = 0) -> None:
+    from products.signals.backend.facade.tasks import (  # noqa: PLC0415 - keep product tasks off the integration model import path
+        resume_github_blocked_reports,
+    )
+
+    connected_projects = IntegrationManager.github.oauth.list_by_external_id(
+        installation_id, team_ids=[team_id] if team_id is not None else None
+    )
+    connected_team_ids = {integration.team_id for integration in connected_projects}
+    team_ids = sorted(connected_id for connected_id in connected_team_ids if connected_id > after_team_id)[:100]
+    if team_id is None:
+        # Access-change webhooks can outlive a token minted with the installation's previous permissions.
+        for integration in connected_projects:
+            if integration.team_id in team_ids:
+                GitHubIntegration(
+                    integration, source="github_access_recovery", priority=Priority.BATCH
+                ).refresh_access_token()
+    for affected_team_id in team_ids:
+        resume_github_blocked_reports.delay(affected_team_id)
+    if len(team_ids) == 100:
+        recover_github_access.delay(installation_id, team_id, team_ids[-1])
+
+
 @shared_task(ignore_result=True, queue=CeleryQueue.INTEGRATIONS.value)
 @skip_team_scope_audit
 def refresh_integrations() -> int:
