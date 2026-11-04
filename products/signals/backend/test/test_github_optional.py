@@ -3,6 +3,8 @@ from types import SimpleNamespace
 from posthog.test.base import BaseTest
 from unittest.mock import patch
 
+from django.utils import timezone
+
 from parameterized import parameterized
 from requests import Timeout
 
@@ -85,8 +87,12 @@ class TestResearchAccessPolicy(BaseTest):
     def test_repository_access_preserves_transient_failures_after_trying_other_installations(
         self, error: Exception, other_available: bool, retryable: bool
     ) -> None:
-        Integration.objects.create(team=self.team, kind="github", integration_id="first")
-        second = Integration.objects.create(team=self.team, kind="github", integration_id="second")
+        cache = {
+            "repository_cache": [{"id": 1, "name": "product", "full_name": "example/product"}],
+            "repository_cache_updated_at": timezone.now(),
+        }
+        Integration.objects.create(team=self.team, kind="github", integration_id="first", **cache)
+        second = Integration.objects.create(team=self.team, kind="github", integration_id="second", **cache)
         with patch.object(
             GitHubIntegration, "installation_can_access_repository", side_effect=[error, other_available]
         ):

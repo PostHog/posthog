@@ -220,6 +220,10 @@ async def _run_summary_workflow(
     async def fake_research_access(team_id: int) -> bool:
         return False
 
+    @activity.defn(name="check_report_github_readiness_activity")
+    async def fake_github_ready(input: dict) -> bool:
+        return True
+
     @activity.defn(name="run_agentic_report_activity")
     async def fake_research(input: RunAgenticReportInput) -> RunAgenticReportOutput:
         recorder.work_owners.append(input.signal_id)
@@ -284,6 +288,7 @@ async def _run_summary_workflow(
                 fake_safety,
                 fake_select_repo,
                 fake_research_access,
+                fake_github_ready,
                 fake_research,
                 fake_mark_ready,
                 fake_publish,

@@ -98,6 +98,12 @@ SCOUT_SKILL = "signals-scout-error-tracking"
 
 
 @pytest.fixture
+def reachable_implementation_repository():
+    with patch("products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True):
+        yield
+
+
+@pytest.fixture
 def organization():
     org = Organization.objects.create(name="test-auto-start-org")
     return org
@@ -362,6 +368,7 @@ def test_persisted_research_reviewers_require_confirmation(organization, team, c
         return SimpleNamespace(task_id=task.id, latest_run=SimpleNamespace(id=run.id))
 
     with (
+        patch("products.signals.backend.github_optional.ResearchAccessPolicy.repository_available", return_value=True),
         patch(
             "products.signals.backend.auto_start.database_sync_to_async",
             side_effect=lambda f, **kw: sync_to_async(f, thread_sensitive=True),
@@ -1025,6 +1032,7 @@ def test_create_implementation_task_threads_resolved_runtime(organization, team)
         (None, False, False, True, Priority.P2),
         (True, True, False, True, Priority.P2),
         (True, False, True, False, Priority.P2),
+        (True, False, False, False, Priority.P2),
         (True, False, True, True, Priority.P2),
         (None, False, False, True, Priority.P3),
     ],
@@ -1113,7 +1121,7 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
     # The row keeps the P4 column default, so a team with a null switch runs on P2 and holds back a P3 report.
     held_back_as_unchosen = autostart_enabled is None and report_priority == Priority.P3
     assert (mock_create.call_count == 1) is (
-        autostart_enabled is not False and (not pilot or repository_available) and not held_back_as_unchosen
+        autostart_enabled is not False and repository_available and not held_back_as_unchosen
     )
 
     if concurrent_edit:
@@ -1125,6 +1133,7 @@ async def test_team_autostart_switch_gates_reviewerless_fallback(
 @pytest.mark.asyncio
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("already_addressed", [True, False])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_already_addressed_report_does_not_autostart(already_addressed):
     # `already_addressed` covers work in flight (an open PR, an active branch, an assigned ticket) as
     # well as a landed fix, and this gate is the only thing standing between such a report and a PR
@@ -1386,6 +1395,7 @@ def _link(team_id: int, source: SignalReport, target: SignalReport, kind: Report
     ],
 )
 @pytest.mark.parametrize("link_before_lock", [False, True])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_typed_links_hold_back_autostart(link, expect_skip_reason, link_before_lock):
     # A duplicate opening its own pull request, or a child stacking on a branch that does not
     # exist yet, is billable work the team throws away. The `plan_parent` case is the inverse: the
@@ -1623,6 +1633,7 @@ async def test_a_non_link_skip_is_counted_under_its_own_reason_without_a_log_ent
         (SignalReport.Status.CANDIDATE, 0, False, False),
     ],
 )
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_autostart_requires_admission_or_available_quota(
     status: str, run_count: int, enforced: bool, should_block: bool
 ) -> None:
@@ -1699,6 +1710,7 @@ async def test_autostart_requires_admission_or_available_quota(
         (True, False, False, False, None, True),
     ],
 )
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_free_trial_gate_preserves_admitted_implementation_eligibility(
     on_trial: bool,
     repository_autostart_eligible: bool,
@@ -1928,6 +1940,7 @@ async def test_background_scout_reports_never_reach_autostart(run_origin, config
     ],
 )
 @pytest.mark.parametrize("monitoring,private_destination", [(False, False), (True, False), (True, True)])
+@pytest.mark.usefixtures("reachable_implementation_repository")
 async def test_inferred_repository_starts_only_for_a_triggering_user(
     repository_autostart_eligible,
     user_triggered,
