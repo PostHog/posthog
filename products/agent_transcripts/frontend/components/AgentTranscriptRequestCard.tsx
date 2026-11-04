@@ -2,7 +2,7 @@ import { IconX } from '@posthog/icons'
 import { LemonButton } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
-import { AnimatedWizardHog } from 'scenes/onboarding/shared/AnimatedWizardHog'
+import { AnimatedWizardHog } from 'lib/onboarding/AnimatedWizardHog'
 import { urls } from 'scenes/urls'
 
 import type { AgentTranscriptRequestStage } from '../logics/agentTranscriptRequestLogic'

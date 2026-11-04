@@ -10,7 +10,7 @@ import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { retryImport } from 'lib/utils/retryImport'
-import { getProductIcon, hasProductIcon } from 'scenes/onboarding/shared/utils'
+import { getProductIcon, hasProductIcon } from 'lib/onboarding/utils'
 import { userLogic } from 'scenes/userLogic'
 
 import { AvailableFeature, BillingFeatureType, BillingProductV2AddonType, BillingProductV2Type } from '~/types'

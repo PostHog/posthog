@@ -7,7 +7,7 @@ import type { SceneProductEmptyState } from 'lib/components/ProductEmptyState/ty
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { preflightLogic } from 'lib/logic/preflightLogic'
 import { copyToClipboard } from 'lib/utils/copyToClipboard'
-import { availableOnboardingProducts } from 'scenes/onboarding/shared/utils'
+import { availableOnboardingProducts } from 'lib/onboarding/utils'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
