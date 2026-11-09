@@ -108,6 +108,63 @@ export const HogFunctionsCreateBody = /* @__PURE__ */ zod.object({
                 integration_field: zod.string().optional(),
                 requiredScopes: zod.string().optional(),
                 templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                auth: zod
+                    .object({
+                        scheme: zod
+                            .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                            .describe(
+                                '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            )
+                            .describe(
+                                'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            ),
+                        name: zod
+                            .string()
+                            .optional()
+                            .describe('The header or query parameter that holds the credential.'),
+                        prefix: zod
+                            .string()
+                            .optional()
+                            .describe("Text the header value starts with, such as 'Token '."),
+                        path: zod.string().optional().describe('The dotted path of the JSON body key for scheme body.'),
+                        opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                        username_input: zod
+                            .string()
+                            .optional()
+                            .describe('For scheme basic on a secret: the non-secret input that holds the username.'),
+                        username_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the username.'
+                            ),
+                        password_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the password.'
+                            ),
+                        field: zod
+                            .string()
+                            .optional()
+                            .describe('For an integration: the connection field that holds the credential.'),
+                        origins: zod
+                            .array(zod.string())
+                            .optional()
+                            .describe(
+                                'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                            ),
+                        origin_input: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                            ),
+                    })
+                    .optional()
+                    .describe(
+                        'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                    ),
             })
         )
         .optional()
@@ -229,6 +286,70 @@ export const HogFunctionsCreateBody = /* @__PURE__ */ zod.object({
                             integration_field: zod.string().optional(),
                             requiredScopes: zod.string().optional(),
                             templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                            auth: zod
+                                .object({
+                                    scheme: zod
+                                        .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                                        .describe(
+                                            '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        )
+                                        .describe(
+                                            'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        ),
+                                    name: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The header or query parameter that holds the credential.'),
+                                    prefix: zod
+                                        .string()
+                                        .optional()
+                                        .describe("Text the header value starts with, such as 'Token '."),
+                                    path: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The dotted path of the JSON body key for scheme body.'),
+                                    opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                                    username_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on a secret: the non-secret input that holds the username.'
+                                        ),
+                                    username_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the username.'
+                                        ),
+                                    password_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the password.'
+                                        ),
+                                    field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For an integration: the connection field that holds the credential.'
+                                        ),
+                                    origins: zod
+                                        .array(zod.string())
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                                        ),
+                                    origin_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                                        ),
+                                })
+                                .optional()
+                                .describe(
+                                    'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                                ),
                         })
                     )
                     .optional(),
@@ -404,6 +525,63 @@ export const HogFunctionsUpdateBody = /* @__PURE__ */ zod.object({
                 integration_field: zod.string().optional(),
                 requiredScopes: zod.string().optional(),
                 templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                auth: zod
+                    .object({
+                        scheme: zod
+                            .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                            .describe(
+                                '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            )
+                            .describe(
+                                'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            ),
+                        name: zod
+                            .string()
+                            .optional()
+                            .describe('The header or query parameter that holds the credential.'),
+                        prefix: zod
+                            .string()
+                            .optional()
+                            .describe("Text the header value starts with, such as 'Token '."),
+                        path: zod.string().optional().describe('The dotted path of the JSON body key for scheme body.'),
+                        opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                        username_input: zod
+                            .string()
+                            .optional()
+                            .describe('For scheme basic on a secret: the non-secret input that holds the username.'),
+                        username_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the username.'
+                            ),
+                        password_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the password.'
+                            ),
+                        field: zod
+                            .string()
+                            .optional()
+                            .describe('For an integration: the connection field that holds the credential.'),
+                        origins: zod
+                            .array(zod.string())
+                            .optional()
+                            .describe(
+                                'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                            ),
+                        origin_input: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                            ),
+                    })
+                    .optional()
+                    .describe(
+                        'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                    ),
             })
         )
         .optional()
@@ -525,6 +703,70 @@ export const HogFunctionsUpdateBody = /* @__PURE__ */ zod.object({
                             integration_field: zod.string().optional(),
                             requiredScopes: zod.string().optional(),
                             templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                            auth: zod
+                                .object({
+                                    scheme: zod
+                                        .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                                        .describe(
+                                            '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        )
+                                        .describe(
+                                            'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        ),
+                                    name: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The header or query parameter that holds the credential.'),
+                                    prefix: zod
+                                        .string()
+                                        .optional()
+                                        .describe("Text the header value starts with, such as 'Token '."),
+                                    path: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The dotted path of the JSON body key for scheme body.'),
+                                    opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                                    username_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on a secret: the non-secret input that holds the username.'
+                                        ),
+                                    username_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the username.'
+                                        ),
+                                    password_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the password.'
+                                        ),
+                                    field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For an integration: the connection field that holds the credential.'
+                                        ),
+                                    origins: zod
+                                        .array(zod.string())
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                                        ),
+                                    origin_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                                        ),
+                                })
+                                .optional()
+                                .describe(
+                                    'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                                ),
                         })
                     )
                     .optional(),
@@ -700,6 +942,63 @@ export const HogFunctionsPartialUpdateBody = /* @__PURE__ */ zod.object({
                 integration_field: zod.string().optional(),
                 requiredScopes: zod.string().optional(),
                 templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                auth: zod
+                    .object({
+                        scheme: zod
+                            .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                            .describe(
+                                '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            )
+                            .describe(
+                                'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            ),
+                        name: zod
+                            .string()
+                            .optional()
+                            .describe('The header or query parameter that holds the credential.'),
+                        prefix: zod
+                            .string()
+                            .optional()
+                            .describe("Text the header value starts with, such as 'Token '."),
+                        path: zod.string().optional().describe('The dotted path of the JSON body key for scheme body.'),
+                        opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                        username_input: zod
+                            .string()
+                            .optional()
+                            .describe('For scheme basic on a secret: the non-secret input that holds the username.'),
+                        username_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the username.'
+                            ),
+                        password_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the password.'
+                            ),
+                        field: zod
+                            .string()
+                            .optional()
+                            .describe('For an integration: the connection field that holds the credential.'),
+                        origins: zod
+                            .array(zod.string())
+                            .optional()
+                            .describe(
+                                'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                            ),
+                        origin_input: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                            ),
+                    })
+                    .optional()
+                    .describe(
+                        'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                    ),
             })
         )
         .optional()
@@ -821,6 +1120,70 @@ export const HogFunctionsPartialUpdateBody = /* @__PURE__ */ zod.object({
                             integration_field: zod.string().optional(),
                             requiredScopes: zod.string().optional(),
                             templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                            auth: zod
+                                .object({
+                                    scheme: zod
+                                        .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                                        .describe(
+                                            '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        )
+                                        .describe(
+                                            'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        ),
+                                    name: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The header or query parameter that holds the credential.'),
+                                    prefix: zod
+                                        .string()
+                                        .optional()
+                                        .describe("Text the header value starts with, such as 'Token '."),
+                                    path: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The dotted path of the JSON body key for scheme body.'),
+                                    opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                                    username_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on a secret: the non-secret input that holds the username.'
+                                        ),
+                                    username_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the username.'
+                                        ),
+                                    password_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the password.'
+                                        ),
+                                    field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For an integration: the connection field that holds the credential.'
+                                        ),
+                                    origins: zod
+                                        .array(zod.string())
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                                        ),
+                                    origin_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                                        ),
+                                })
+                                .optional()
+                                .describe(
+                                    'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                                ),
                         })
                     )
                     .optional(),
@@ -1000,6 +1363,63 @@ export const HogFunctionsEnableBackfillsCreateBody = /* @__PURE__ */ zod.object(
                 integration_field: zod.string().optional(),
                 requiredScopes: zod.string().optional(),
                 templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                auth: zod
+                    .object({
+                        scheme: zod
+                            .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                            .describe(
+                                '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            )
+                            .describe(
+                                'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                            ),
+                        name: zod
+                            .string()
+                            .optional()
+                            .describe('The header or query parameter that holds the credential.'),
+                        prefix: zod
+                            .string()
+                            .optional()
+                            .describe("Text the header value starts with, such as 'Token '."),
+                        path: zod.string().optional().describe('The dotted path of the JSON body key for scheme body.'),
+                        opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                        username_input: zod
+                            .string()
+                            .optional()
+                            .describe('For scheme basic on a secret: the non-secret input that holds the username.'),
+                        username_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the username.'
+                            ),
+                        password_field: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For scheme basic on an integration: the connection field that holds the password.'
+                            ),
+                        field: zod
+                            .string()
+                            .optional()
+                            .describe('For an integration: the connection field that holds the credential.'),
+                        origins: zod
+                            .array(zod.string())
+                            .optional()
+                            .describe(
+                                'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                            ),
+                        origin_input: zod
+                            .string()
+                            .optional()
+                            .describe(
+                                'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                            ),
+                    })
+                    .optional()
+                    .describe(
+                        'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                    ),
             })
         )
         .optional()
@@ -1127,6 +1547,70 @@ export const HogFunctionsEnableBackfillsCreateBody = /* @__PURE__ */ zod.object(
                             integration_field: zod.string().optional(),
                             requiredScopes: zod.string().optional(),
                             templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                            auth: zod
+                                .object({
+                                    scheme: zod
+                                        .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                                        .describe(
+                                            '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        )
+                                        .describe(
+                                            'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                        ),
+                                    name: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The header or query parameter that holds the credential.'),
+                                    prefix: zod
+                                        .string()
+                                        .optional()
+                                        .describe("Text the header value starts with, such as 'Token '."),
+                                    path: zod
+                                        .string()
+                                        .optional()
+                                        .describe('The dotted path of the JSON body key for scheme body.'),
+                                    opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                                    username_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on a secret: the non-secret input that holds the username.'
+                                        ),
+                                    username_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the username.'
+                                        ),
+                                    password_field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For scheme basic on an integration: the connection field that holds the password.'
+                                        ),
+                                    field: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For an integration: the connection field that holds the credential.'
+                                        ),
+                                    origins: zod
+                                        .array(zod.string())
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                                        ),
+                                    origin_input: zod
+                                        .string()
+                                        .optional()
+                                        .describe(
+                                            'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                                        ),
+                                })
+                                .optional()
+                                .describe(
+                                    'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                                ),
                         })
                     )
                     .optional(),
@@ -1384,6 +1868,68 @@ export const HogFunctionsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                         integration_field: zod.string().optional(),
                         requiredScopes: zod.string().optional(),
                         templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                        auth: zod
+                            .object({
+                                scheme: zod
+                                    .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                                    .describe(
+                                        '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                    )
+                                    .describe(
+                                        'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                    ),
+                                name: zod
+                                    .string()
+                                    .optional()
+                                    .describe('The header or query parameter that holds the credential.'),
+                                prefix: zod
+                                    .string()
+                                    .optional()
+                                    .describe("Text the header value starts with, such as 'Token '."),
+                                path: zod
+                                    .string()
+                                    .optional()
+                                    .describe('The dotted path of the JSON body key for scheme body.'),
+                                opt_in: zod.boolean().optional().describe('Must be true for scheme query or body.'),
+                                username_input: zod
+                                    .string()
+                                    .optional()
+                                    .describe(
+                                        'For scheme basic on a secret: the non-secret input that holds the username.'
+                                    ),
+                                username_field: zod
+                                    .string()
+                                    .optional()
+                                    .describe(
+                                        'For scheme basic on an integration: the connection field that holds the username.'
+                                    ),
+                                password_field: zod
+                                    .string()
+                                    .optional()
+                                    .describe(
+                                        'For scheme basic on an integration: the connection field that holds the password.'
+                                    ),
+                                field: zod
+                                    .string()
+                                    .optional()
+                                    .describe('For an integration: the connection field that holds the credential.'),
+                                origins: zod
+                                    .array(zod.string())
+                                    .optional()
+                                    .describe(
+                                        'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                                    ),
+                                origin_input: zod
+                                    .string()
+                                    .optional()
+                                    .describe(
+                                        'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                                    ),
+                            })
+                            .optional()
+                            .describe(
+                                'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                            ),
                     })
                 )
                 .optional()
@@ -1520,6 +2066,73 @@ export const HogFunctionsInvocationsCreateBody = /* @__PURE__ */ zod.object({
                                     integration_field: zod.string().optional(),
                                     requiredScopes: zod.string().optional(),
                                     templating: zod.union([zod.boolean(), zod.enum(['hog', 'liquid'])]).optional(),
+                                    auth: zod
+                                        .object({
+                                            scheme: zod
+                                                .enum(['bearer', 'header', 'basic', 'query', 'body'])
+                                                .describe(
+                                                    '\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                                )
+                                                .describe(
+                                                    'Where the worker puts the credential. query and body need opt_in.\n\n\* `bearer` - bearer\n\* `header` - header\n\* `basic` - basic\n\* `query` - query\n\* `body` - body'
+                                                ),
+                                            name: zod
+                                                .string()
+                                                .optional()
+                                                .describe('The header or query parameter that holds the credential.'),
+                                            prefix: zod
+                                                .string()
+                                                .optional()
+                                                .describe("Text the header value starts with, such as 'Token '."),
+                                            path: zod
+                                                .string()
+                                                .optional()
+                                                .describe('The dotted path of the JSON body key for scheme body.'),
+                                            opt_in: zod
+                                                .boolean()
+                                                .optional()
+                                                .describe('Must be true for scheme query or body.'),
+                                            username_input: zod
+                                                .string()
+                                                .optional()
+                                                .describe(
+                                                    'For scheme basic on a secret: the non-secret input that holds the username.'
+                                                ),
+                                            username_field: zod
+                                                .string()
+                                                .optional()
+                                                .describe(
+                                                    'For scheme basic on an integration: the connection field that holds the username.'
+                                                ),
+                                            password_field: zod
+                                                .string()
+                                                .optional()
+                                                .describe(
+                                                    'For scheme basic on an integration: the connection field that holds the password.'
+                                                ),
+                                            field: zod
+                                                .string()
+                                                .optional()
+                                                .describe(
+                                                    'For an integration: the connection field that holds the credential.'
+                                                ),
+                                            origins: zod
+                                                .array(zod.string())
+                                                .optional()
+                                                .describe(
+                                                    'For a secret: the origins, such as https:\/\/api.example.com, the secret may be sent to.'
+                                                ),
+                                            origin_input: zod
+                                                .string()
+                                                .optional()
+                                                .describe(
+                                                    'For a secret: the URL input whose origin, when the secret is typed, becomes the only allowed origin.'
+                                                ),
+                                        })
+                                        .optional()
+                                        .describe(
+                                            'How the worker applies this credential to a fetch that passes the input as `auth`. Code never reads the value.'
+                                        ),
                                 })
                             )
                             .optional(),
