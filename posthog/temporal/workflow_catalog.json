@@ -1415,6 +1415,11 @@
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "sync-ended-billing-periods",
+    "product": "temporal/quota_limiting",
+    "task_queues": "BILLING_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "sync-events-retention",
     "product": "temporal/sync_events_retention",
     "task_queues": "ANALYTICS_PLATFORM_TASK_QUEUE,GENERAL_PURPOSE_TASK_QUEUE"

@@ -170,6 +170,34 @@ class TestQuotaLimiting(BaseTest):
 
     @parameterized.expand(
         [
+            ("ended_before_the_run", "2026-11-01T00:00:00Z", True),
+            ("ended_without_a_time_zone", "2026-11-01T00:00:00", True),
+            ("ends_after_the_run", "2026-12-01T00:00:00Z", False),
+            ("deactivated_without_a_period", None, False),
+        ]
+    )
+    @time_machine.travel("2026-11-01T00:05:00Z", tick=False)
+    def test_run_returns_organizations_whose_stored_period_ended(
+        self, _name: str, period_end: str | None, ended: bool
+    ) -> None:
+        if period_end is None:
+            self.organization.usage = None
+            self.organization.is_active = False
+        else:
+            self.organization.usage = {
+                "period": ["2026-10-01T00:00:00Z", period_end],
+                "events": {"usage": 0, "todays_usage": 0, "limit": 100},
+            }
+        self.organization.save()
+
+        result = self._run_quota_limiting()
+
+        org_id = str(self.organization.id)
+        assert (org_id in result.ended_period_org_ids) is ended
+        assert org_id not in result.discarded_orgs
+
+    @parameterized.expand(
+        [
             ("billing_total_lacks_yesterday", 0, "2026-10-30", "2026-10-01T00:00:00Z", True, False),
             ("no_report_yet_this_period", 0, None, "2026-10-01T00:00:00Z", True, False),
             ("billing_total_has_yesterday", 0, "2026-10-31", "2026-10-01T00:00:00Z", False, False),
