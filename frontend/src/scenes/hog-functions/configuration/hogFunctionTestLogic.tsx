@@ -24,7 +24,14 @@ import {
     hogFunctionConfigurationLogic,
     sanitizeConfiguration,
 } from './hogFunctionConfigurationLogic'
+import {
+    EnteredSecretInputs,
+    SecretReentryConfiguration,
+    SecretReentrySource,
+    hogFunctionSecretReentryLogic,
+} from './hogFunctionSecretReentryLogic'
 import { SAMPLE_GLOBALS_CONTEXTS } from './sampleGlobalsContexts'
+import { SecretReentryRefusal, parseSecretReentryRefusal } from './secretReentryRefusal'
 
 export type HogFunctionTestInvocationForm = {
     globals: string // CyclotronJobInvocationGlobals
@@ -139,6 +146,17 @@ export interface hogFunctionTestLogicActions {
     touchConfigurationField: (key: string) => {
         key: string
     } // hogFunctionConfigurationLogic
+    requireSecretReentry: (
+        refusal: SecretReentryRefusal,
+        source: SecretReentrySource,
+        onContinue: (entered: EnteredSecretInputs) => void,
+        configuration?: SecretReentryConfiguration | null | undefined
+    ) => {
+        configuration: SecretReentryConfiguration | null | undefined
+        onContinue: (entered: EnteredSecretInputs) => void
+        refusal: SecretReentryRefusal
+        source: SecretReentrySource
+    } // hogFunctionSecretReentryLogic
     cancelSampleGlobalsLoading: () => {
         value: true
     }
@@ -232,6 +250,13 @@ export type hogFunctionTestLogicType = MakeLogicType<
     hogFunctionTestLogicMeta
 >
 
+function testInvocationFailureMessage(error: any): string {
+    const filterErrors = error?.data?.configuration?.filters?.non_field_errors
+    return filterErrors
+        ? `Testing failed: ${filterErrors}`
+        : `An unexpected server error occurred while testing the function: ${error}`
+}
+
 export const hogFunctionTestLogic = kea<hogFunctionTestLogicType>([
     props({} as HogFunctionConfigurationLogicProps),
     key(({ id, templateId }: HogFunctionConfigurationLogicProps) => {
@@ -260,6 +285,8 @@ export const hogFunctionTestLogic = kea<hogFunctionTestLogicType>([
         actions: [
             hogFunctionConfigurationLogic(props),
             ['touchConfigurationField', 'loadSampleGlobalsSuccess', 'loadSampleGlobals', 'setSampleGlobals'],
+            hogFunctionSecretReentryLogic(props),
+            ['requireSecretReentry'],
         ],
     })),
     actions({
@@ -523,13 +550,18 @@ export const hogFunctionTestLogic = kea<hogFunctionTestLogicType>([
 
                     actions.setTestResult(res)
                 } catch (e: any) {
+                    const refusal = parseSecretReentryRefusal(e)
+                    if (refusal) {
+                        actions.requireSecretReentry(refusal, 'test', () => actions.submitTestInvocation())
+                        return
+                    }
                     if (e?.data?.type === 'validation_error') {
                         lemonToast.error(`Testing failed: ${e.detail}`, {
                             capturedMessage: 'Hog function test failed: validation error',
                         })
                         return
                     }
-                    lemonToast.error(`An unexpected server error occurred while testing the function: ${e}`)
+                    lemonToast.error(testInvocationFailureMessage(e))
                 }
             },
         },
