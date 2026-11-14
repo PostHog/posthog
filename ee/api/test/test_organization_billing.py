@@ -152,20 +152,24 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         mock_get.assert_not_called()
 
-    @parameterized.expand([("session", status.HTTP_200_OK), ("oauth_token", status.HTTP_429_TOO_MANY_REQUESTS)])
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_token_callers_are_throttled_and_the_app_is_not(self, credential, second_status, mock_get):
+    def test_the_app_and_token_callers_each_spend_their_own_budget(self, mock_get):
         mock_get.return_value = _response(SUBSCRIPTION)
-        headers = {}
-        if credential == "oauth_token":
-            headers = {"authorization": f"Bearer {self._oauth_token('billing:read')}"}
         with (
             patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True),
             patch.object(BillingReadBurstRateThrottle, "rate", "1/minute"),
+            patch.object(BillingReadBurstRateThrottle, "session_rate", "2/minute"),
         ):
-            first = self.client.get(self._url("subscription/"), headers=headers)
-            second = self.client.get(self._url("subscription/"), headers=headers)
-        self.assertEqual((first.status_code, second.status_code), (status.HTTP_200_OK, second_status))
+            from_the_app = [self.client.get(self._url("subscription/")).status_code for _ in range(3)]
+            bearer = {"authorization": f"Bearer {self._oauth_token('billing:read')}"}
+            from_a_token = [self.client.get(self._url("subscription/"), headers=bearer).status_code for _ in range(2)]
+        self.assertEqual(
+            (from_the_app, from_a_token),
+            (
+                [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS],
+                [status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS],
+            ),
+        )
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_subscription_is_reshaped_to_the_organization_contract(self, mock_get):
