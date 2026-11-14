@@ -95,9 +95,20 @@ def _with_unreported_usage(
             return item
         current = int(item.get("current_usage") or 0) + int(unreported)
         limit = item.get("usage_limit")
-        return {**item, "current_usage": current, "usage_ratio": current / limit if limit else 0}
+        usage_ratio = current / limit if limit else 0
+        # Billing's own test for the flag, applied to the count with the unreported days.
+        return {**item, "current_usage": current, "usage_ratio": usage_ratio, "has_exceeded_limit": usage_ratio >= 1}
 
-    return [{**add(product), "addons": [add(addon) for addon in product.get("addons", [])]} for product in products]
+    def add_to_addon(addon: dict[str, Any], product: dict[str, Any]) -> dict[str, Any]:
+        # An add-on without a usage key of its own shows its parent's count, at 0 when unsubscribed.
+        if not addon.get("usage_key") or addon["usage_key"] == product.get("usage_key"):
+            return addon
+        return add(addon)
+
+    return [
+        {**add(product), "addons": [add_to_addon(addon, product) for addon in product.get("addons", [])]}
+        for product in products
+    ]
 
 
 def fetch_invoice_document(url: str) -> requests.Response:

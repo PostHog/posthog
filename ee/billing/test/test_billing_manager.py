@@ -297,6 +297,60 @@ class TestBillingManager(BaseTest):
         assert response["products"][0]["current_usage"] == expected_usage
         assert response["products"][0]["percentage_usage"] == expected_usage / 2000
 
+    def test_get_billing_add_on_usage_is_the_quota_sum(self) -> None:
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+        self.organization.usage = {
+            "rows_exported": {"usage": 900, "todays_usage": 0, "limit": 1000, "daily_usage": {"2022-10-20": 300}},
+            "events": {"usage": 500, "todays_usage": 0, "limit": 2000},
+            "period": ["2022-10-07T11:12:48", "2022-11-07T11:12:48"],
+            "billing_latest_usage_report_date": "2022-10-19",
+        }
+        manager = BillingManager(license)
+        billing_response = {
+            "customer": {
+                "products": [
+                    {
+                        "type": "realtime_destinations",
+                        "usage_key": "cdp_trigger_events",
+                        "addons": [
+                            {
+                                "type": "batch_exports",
+                                "usage_key": "rows_exported",
+                                "current_usage": 900,
+                                "has_exceeded_limit": False,
+                            }
+                        ],
+                    },
+                    {
+                        "type": "product_analytics",
+                        "usage_key": "events",
+                        "addons": [{"type": "data_pipelines", "usage_key": "events", "current_usage": 0}],
+                    },
+                ],
+                "usage_summary": {
+                    "rows_exported": {"usage": 900, "limit": 1000},
+                    "cdp_trigger_events": {"usage": 0, "limit": None},
+                    "events": {"usage": 500, "limit": 2000},
+                    "period": ["2022-10-07T11:12:48", "2022-11-07T11:12:48"],
+                },
+            }
+        }
+
+        with (
+            patch.object(manager, "_get_billing", return_value=billing_response),
+            patch.object(manager, "update_org_details"),
+        ):
+            response = manager.get_billing(self.organization)
+
+        batch_exports = response["products"][0]["addons"][0]
+        assert (batch_exports["current_usage"], batch_exports["percentage_usage"]) == (1200, 1.2)
+        assert batch_exports["has_exceeded_limit"] is True
+        assert response["products"][1]["addons"][0]["current_usage"] == 0
+
     @parameterized.expand(
         [
             ("with_ip", "203.0.113.7", True),

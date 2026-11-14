@@ -286,6 +286,60 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertEqual(body["products"][0]["usage_ratio"], expected_usage / 5000000)
 
     @patch("ee.billing.billing_manager.http_session.get")
+    def test_usage_counts_unreported_days_on_add_ons_with_their_own_usage_key(self, mock_get: MagicMock) -> None:
+        addon_row = {"kind": "addon", "has_exceeded_limit": False, "tier_usage": None}
+        mock_get.return_value = _response(
+            {
+                **USAGE,
+                "products": [
+                    {
+                        **USAGE["products"][0],
+                        "key": "realtime_destinations",
+                        "usage_key": "cdp_trigger_events",
+                        "addons": [
+                            {
+                                **addon_row,
+                                "key": "batch_exports",
+                                "usage_key": "rows_exported",
+                                "current_usage": 900,
+                                "usage_limit": 1000,
+                                "usage_ratio": 0.9,
+                            }
+                        ],
+                    },
+                    {
+                        **USAGE["products"][0],
+                        "addons": [
+                            {
+                                **addon_row,
+                                "key": "data_pipelines",
+                                "usage_key": "events",
+                                "current_usage": 0,
+                                "usage_limit": None,
+                                "usage_ratio": 0,
+                            }
+                        ],
+                    },
+                ],
+            }
+        )
+        self.organization.usage = {
+            "rows_exported": {"usage": 900, "limit": 1000, "todays_usage": 0, "daily_usage": {"2026-09-15": 300}},
+            "events": {"usage": 3120400, "limit": 5000000, "todays_usage": 120},
+        }
+        self.organization.save()
+
+        body = self.client.get(self._url("usage/")).json()
+
+        batch_exports = body["products"][0]["addons"][0]
+        assert (batch_exports["current_usage"], batch_exports["usage_ratio"], batch_exports["has_exceeded_limit"]) == (
+            1200,
+            1.2,
+            True,
+        )
+        assert body["products"][1]["addons"][0]["current_usage"] == 0
+
+    @patch("ee.billing.billing_manager.http_session.get")
     def test_member_reads_the_usage_status_and_never_the_organization_counts(self, mock_get):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()

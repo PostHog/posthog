@@ -579,24 +579,32 @@ class BillingManager:
                 if todays_usage is not None:
                     usage["todays_usage"] = todays_usage
 
-        # Extend the products with accurate usage_limit info
-        for product in response["products"]:
-            usage_key = product.get("usage_key")
-            if not usage_key:
-                continue
-            usage = response.get("usage_summary", {}).get(usage_key, {})
+        def with_quota_usage(item: dict[str, Any]) -> None:
+            usage = usage_summary.get(item["usage_key"])
+            if not isinstance(usage, dict):
+                return
             usage_limit = usage.get("limit")
             current_usage = (usage.get("usage") or 0) + (usage.get("todays_usage") or 0)
             if organization.usage:
-                org_usage = organization.usage.get(usage_key)
+                org_usage = organization.usage.get(item["usage_key"])
                 if isinstance(org_usage, dict):
                     # Quota limiting compares this sum with the limit. From midnight until yesterday's
                     # report arrives, billing's total lacks yesterday. The total plus today can then
                     # read under the limit for a product that quota limiting blocks.
                     current_usage = quota_usage(organization.usage, org_usage)
 
-            product["current_usage"] = current_usage
-            product["percentage_usage"] = current_usage / usage_limit if usage_limit else 0
+            item["current_usage"] = current_usage
+            item["percentage_usage"] = current_usage / usage_limit if usage_limit else 0
+            item["has_exceeded_limit"] = item["percentage_usage"] >= 1
+
+        for product in response["products"]:
+            if not product.get("usage_key"):
+                continue
+            with_quota_usage(product)
+            for addon in product.get("addons") or []:
+                # An add-on without a usage key of its own shows its parent's count, at 0 when unsubscribed.
+                if addon.get("usage_key") and addon["usage_key"] != product["usage_key"]:
+                    with_quota_usage(addon)
 
         return response
 
