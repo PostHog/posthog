@@ -378,10 +378,14 @@ const CREDENTIAL_ISSUING_TOOL_NAMES = [
     'external-data-destinations-connect-link',
 ]
 
+// Every value in its `inputs` is a secret typed again, under whatever key the destination gave it, such as `auth`.
+const SECRET_REENTRY_TOOL_NAME = 'cdp-functions-publish'
+
 const UNCAPTURED_PAYLOAD_TOOL_NAMES: ReadonlySet<string> = new Set([
     PRESIGNED_UPLOAD_TOOL_NAME,
     FIVETRAN_UPLOAD_TOOL_NAME,
     ...CREDENTIAL_ISSUING_TOOL_NAMES,
+    SECRET_REENTRY_TOOL_NAME,
 ])
 
 function carriesUncapturedPayload(toolName: string, input: unknown): boolean {
