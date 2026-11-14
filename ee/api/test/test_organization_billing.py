@@ -364,6 +364,30 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertNotIn("current_usage", products["session_replay"])
         self.assertNotIn("usage_summary", response.json())
 
+    @parameterized.expand(
+        [
+            ("todays_count_crosses_the_limit", 4_900_000, 200_000, True, False),
+            ("todays_count_nears_the_limit", 3_900_000, 200_000, False, True),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_usage_status_flags_count_the_days_billing_has_not_reported(
+        self, _name: str, billing_total: int, todays_usage: int, exceeded: bool, approaching: bool, mock_get: MagicMock
+    ) -> None:
+        mock_get.return_value = _response(USAGE_STATUS)
+        self.organization.usage = {"events": {"usage": billing_total, "limit": 5000000, "todays_usage": todays_usage}}
+        self.organization.save()
+
+        products = {p["key"]: p for p in self.client.get(self._url("usage/status/")).json()["products"]}
+
+        assert (
+            products["product_analytics"]["has_exceeded_limit"],
+            products["product_analytics"]["approaching_limit"],
+        ) == (
+            exceeded,
+            approaching,
+        )
+
     @patch("ee.billing.billing_manager.http_session.get")
     def test_products_and_one_product(self, mock_get):
         mock_get.return_value = _response(PRODUCTS)

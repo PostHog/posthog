@@ -57,7 +57,7 @@ from ee.billing.exports import (
     exportable_team_ids,
 )
 from ee.billing.grants import BillingEntitlement, EffectiveBillingGrants, effective_billing_grants, visible_team_ids
-from ee.billing.quota_limiting import DAILY_USAGE_FIELD, counts_after_latest_report
+from ee.billing.quota_limiting import DAILY_USAGE_FIELD, counts_after_latest_report, quota_usage
 
 BILLING_ACCESS_DENIED = "You do not have access to Billing for this organization."
 
@@ -70,6 +70,9 @@ class CatalogKind(models.TextChoices):
 
 
 ORGANIZATION_BILLING_PROVIDER = {"posthog": "stripe", "vercel": "vercel"}
+
+# The same share as billing's usage status read, which warns from here.
+APPROACHING_LIMIT_RATIO = 0.8
 
 
 def _with_unreported_usage(
@@ -1208,21 +1211,33 @@ class OrganizationBillingViewSet(BillingReadViewSet):
         data = self._manager().get_organization_usage_status(organization, grants)
         organization_usage = organization.usage or {}
 
-        def with_quota_state(item: dict[str, Any]) -> dict[str, Any]:
+        def with_quota_state(item: dict[str, Any], parent: Optional[dict[str, Any]] = None) -> dict[str, Any]:
             own = organization_usage.get(item.get("usage_key") or "")
             own = own if isinstance(own, dict) else {}
-            return {
+            row = {
                 **item,
                 "quota_limited_until": _iso(own.get("quota_limited_until")),
                 "quota_limiting_suspended_until": _iso(own.get("quota_limiting_suspended_until")),
             }
+            limit = item.get("usage_limit")
+            # An add-on without a usage key of its own shows its parent's count, at 0 when unsubscribed.
+            shares_parent_count = parent is not None and item.get("usage_key") == parent.get("usage_key")
+            if own and limit and not shares_parent_count:
+                # Billing's flags stop at its last report. Quota limiting decides on this count.
+                count = quota_usage(organization_usage, own)
+                row["has_exceeded_limit"] = count >= limit
+                row["approaching_limit"] = count < limit and count / limit >= APPROACHING_LIMIT_RATIO
+            return row
 
         return Response(
             {
                 "billing_period": _billing_period(data.get("billing_period")),
                 "usage_reported_through": data.get("usage_reported_through"),
                 "products": [
-                    {**with_quota_state(product), "addons": [with_quota_state(a) for a in product.get("addons", [])]}
+                    {
+                        **with_quota_state(product),
+                        "addons": [with_quota_state(addon, product) for addon in product.get("addons", [])],
+                    }
                     for product in data.get("products", [])
                 ],
             }
