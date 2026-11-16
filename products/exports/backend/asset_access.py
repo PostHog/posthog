@@ -11,6 +11,15 @@ if TYPE_CHECKING:
     from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 
+def is_logs_query(source: object) -> bool:
+    # Container nodes such as DataTableNode wrap the query they run under "source".
+    while isinstance(source, dict):
+        if source.get("kind") == "LogsQuery":
+            return True
+        source = source.get("source")
+    return False
+
+
 def can_user_view_exported_asset(
     asset: ExportedAsset,
     *,
@@ -40,6 +49,11 @@ def can_user_view_exported_asset(
             related, required_level="viewer"
         ):
             return False
+
+    if is_logs_query(export_context.get("source")) and not user_access_control.check_access_level_for_resource(
+        "logs", required_level="viewer"
+    ):
+        return False
 
     session_recording_id = export_context.get("session_recording_id")
     if not session_recording_id:

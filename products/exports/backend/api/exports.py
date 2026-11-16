@@ -27,6 +27,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.organization import Organization
+from posthog.permissions import APIScopePermission
 from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
 from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.slo.types import SloArea, SloConfig, SloOperation
@@ -42,7 +43,7 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.exports.backend.asset_access import can_user_view_exported_asset
+from products.exports.backend.asset_access import can_user_view_exported_asset, is_logs_query
 from products.exports.backend.facade.exporters import get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
@@ -63,15 +64,6 @@ FULL_VIDEO_EXPORTS_LIMIT_BY_TIER: dict[Literal["free", "paid", "enterprise"], in
     "paid": 50,
     "enterprise": 100,
 }
-
-
-def _is_logs_query(source: object) -> bool:
-    # Container nodes such as DataTableNode wrap the query they run under "source".
-    while isinstance(source, dict):
-        if source.get("kind") == "LogsQuery":
-            return True
-        source = source.get("source")
-    return False
 
 
 def get_full_video_exports_limit_for_organization(organization: Organization | None) -> int:
@@ -299,9 +291,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
     def _assert_may_export_logs(self, validated_data: dict) -> None:
         """Exporting a logs query must need the access that viewing logs needs."""
         user_access_control = self.user_access_control
-        if user_access_control is None or not _is_logs_query(
-            (validated_data.get("export_context") or {}).get("source")
-        ):
+        if user_access_control is None or not is_logs_query((validated_data.get("export_context") or {}).get("source")):
             return
         if not user_access_control.check_access_level_for_resource("logs", required_level="viewer"):
             raise PermissionDenied("You do not have access to logs.")
@@ -590,6 +580,20 @@ class ExportedAssetCreateSerializer(ExportedAssetSerializer):
     )
 
 
+class ExportSourceScopePermission(APIScopePermission):
+    # The source is known at object authorization; the standard request scope check still runs.
+    def has_permission(self, request: Request, view: object) -> bool:
+        return True
+
+    def _get_required_scopes(self, request: Request, view: object) -> list[str]:
+        return ["export:read", "logs:read"]
+
+    def has_object_permission(self, request: Request, view: object, obj: object) -> bool:
+        if not isinstance(obj, ExportedAsset) or not is_logs_query((obj.export_context or {}).get("source")):
+            return True
+        return super().has_permission(request, view)
+
+
 @extend_schema(extensions={"x-product": "core"})
 class ExportedAssetViewSet(
     TeamAndOrgViewSetMixin,
@@ -603,11 +607,15 @@ class ExportedAssetViewSet(
     # Both FKs are read on every retrieve to authorize the asset, so fetch them with it.
     queryset = ExportedAsset.objects.select_related("dashboard", "insight").order_by("-created_at")
     serializer_class = ExportedAssetSerializer
+    permission_classes = [ExportSourceScopePermission]
 
     def dangerously_get_required_scopes(self, request: Request, view) -> list[str] | None:
         if self.action != "create":
             return None
-        export_context = request.data.get("export_context") if isinstance(request.data, dict) else None
+        context_field = ExportedAssetCreateSerializer(context=self.get_serializer_context()).fields["export_context"]
+        export_context = context_field.get_value(request.data) if isinstance(request.data, dict) else serializers.empty
+        if export_context is not serializers.empty:
+            export_context = context_field.run_validation(export_context)
         return required_scopes_for_export_target(
             insight_id=request.data.get("insight") if isinstance(request.data, dict) else None,
             dashboard_id=request.data.get("dashboard") if isinstance(request.data, dict) else None,

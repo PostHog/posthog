@@ -1,7 +1,9 @@
+import json
 import asyncio
 from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import Literal, Optional
+from urllib.parse import urlencode
 
 import pytest
 import time_machine
@@ -175,20 +177,56 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("missing_query_scope", HOGQL_EXPORT_SOURCE, ["export:write"], status.HTTP_403_FORBIDDEN),
-            ("query_scope", HOGQL_EXPORT_SOURCE, ["export:write", "query:read"], status.HTTP_201_CREATED),
-            ("logs_missing_logs_scope", LOGS_EXPORT_SOURCE, ["export:write", "query:read"], status.HTTP_403_FORBIDDEN),
+            ("form_missing_query_scope", HOGQL_EXPORT_SOURCE, ["export:write"], status.HTTP_403_FORBIDDEN, "multipart"),
+            (
+                "form_logs_missing_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read"],
+                status.HTTP_403_FORBIDDEN,
+                "multipart",
+            ),
+            (
+                "form_logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read", "logs:read"],
+                status.HTTP_201_CREATED,
+                "multipart",
+            ),
+            (
+                "urlencoded_missing_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read"],
+                status.HTTP_403_FORBIDDEN,
+                "urlencoded",
+            ),
+            (
+                "urlencoded_logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read", "logs:read"],
+                status.HTTP_201_CREATED,
+                "urlencoded",
+            ),
+            ("missing_query_scope", HOGQL_EXPORT_SOURCE, ["export:write"], status.HTTP_403_FORBIDDEN, "json"),
+            ("query_scope", HOGQL_EXPORT_SOURCE, ["export:write", "query:read"], status.HTTP_201_CREATED, "json"),
+            (
+                "logs_missing_logs_scope",
+                LOGS_EXPORT_SOURCE,
+                ["export:write", "query:read"],
+                status.HTTP_403_FORBIDDEN,
+                "json",
+            ),
             (
                 "logs_scope",
                 LOGS_EXPORT_SOURCE,
                 ["export:write", "query:read", "logs:read"],
                 status.HTTP_201_CREATED,
+                "json",
             ),
         ]
     )
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
     def test_query_export_requires_query_scope(
-        self, _name: str, source: dict, scopes: list[str], expected_status: int, mock_exporter_task
+        self, _name: str, source: dict, scopes: list[str], expected_status: int, request_format: str, mock_exporter_task
     ) -> None:
         token = generate_random_token_personal()
         personal_api_key = PersonalAPIKey.objects.create(
@@ -199,15 +237,24 @@ class TestExports(APIBaseTest):
             scoped_teams=[self.team.id],
         )
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/exports/",
-            {
-                "export_format": "text/csv",
-                "export_context": {"source": source},
-            },
-            format="json",
-            HTTP_AUTHORIZATION=f"Bearer {token}",
-        )
+        payload = {
+            "export_format": "text/csv",
+            "export_context": {"source": source} if request_format == "json" else json.dumps({"source": source}),
+        }
+        if request_format == "urlencoded":
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/exports/",
+                urlencode(payload),
+                content_type="application/x-www-form-urlencoded",
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
+        else:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/exports/",
+                payload,
+                format=request_format,
+                HTTP_AUTHORIZATION=f"Bearer {token}",
+            )
 
         assert response.status_code == expected_status
         if expected_status == status.HTTP_201_CREATED:
@@ -217,6 +264,45 @@ class TestExports(APIBaseTest):
             mock_exporter_task.assert_called_once()
         else:
             mock_exporter_task.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("allowed", ["export:read", "logs:read"], "viewer", 200),
+            ("missing_scope", ["export:read"], "viewer", 403),
+            ("revoked_access", None, "none", 404),
+        ]
+    )
+    def test_logs_export_content_requires_current_access(
+        self, _name: str, scopes: list[str] | None, access_level: str, expected_status: int
+    ) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        AccessControl.objects.create(resource="logs", team=self.team, access_level=access_level)
+        member = User.objects.create_and_join(self.organization, "export-member@example.com", "password")
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            created_by=member,
+            export_format="text/csv",
+            export_context={"source": {"kind": "DataTableNode", "source": LOGS_EXPORT_SOURCE}},
+            content=b"message\nexample\n",
+        )
+        headers = {}
+        if scopes is None:
+            self.client.force_login(member)
+        else:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=member,
+                label="export read",
+                secure_value=hash_key_value(token),
+                scopes=scopes,
+                scoped_teams=[self.team.id],
+            )
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        response = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content/", **headers)
+        assert response.status_code == expected_status
+        if expected_status == 200:
+            assert response.content == b"message\nexample\n"
 
     @parameterized.expand(
         [
