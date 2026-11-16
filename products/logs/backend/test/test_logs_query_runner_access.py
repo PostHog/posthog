@@ -7,10 +7,10 @@ from posthog.schema import DateRange, FilterLogicalOperator, LogsQuery, Property
 
 from posthog.hogql.constants import LimitContext
 
-from posthog.models.user import User
+from posthog.constants import AvailableFeature
 
+from products.access_control.backend.facade.testing import create_access_control
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
-from products.access_control.backend.models.access_control import AccessControl
 from products.logs.backend.logs_query_runner import LogsQueryRunner
 
 
@@ -50,15 +50,17 @@ class TestLogsQueryRunnerAccess(APIBaseTest):
 
         assert runner.validate_query_runner_access(self.user) is True
 
-    def test_validate_query_runner_access_in_export_context_requires_logs_access(self):
-        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+    def test_validate_query_runner_access_blocks_export_without_logs_access(self):
+        """An export must not hand logs to a creator whose role has no access to logs."""
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
         self.organization.save()
-        AccessControl.objects.create(resource="logs", team=self.team, access_level="none")
-        member = User.objects.create_and_join(self.organization, "logs-none@posthog.com", "password")
+        create_access_control(team_id=self.team.id, resource="logs", access_level="none")
         runner = _build_runner(self.team, limit_context=LimitContext.EXPORT)
 
         with self.assertRaises(UserAccessControlError):
-            runner.validate_query_runner_access(member)
+            runner.validate_query_runner_access(self.user)
 
     def test_run_with_user_in_export_context_skips_block(self):
         runner = _build_runner(self.team, limit_context=LimitContext.EXPORT)
