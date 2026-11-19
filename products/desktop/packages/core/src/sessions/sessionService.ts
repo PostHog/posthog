@@ -1951,14 +1951,12 @@ export class SessionService {
         return {
           taskId: session.taskId,
           processedLineCount: session.processedLineCount ?? 0,
-          logUrl: session.logUrl,
         };
       },
-      commit: (taskRunId, rawEntries, logUrl, processedLineCount) =>
+      commit: (taskRunId, rawEntries, processedLineCount) =>
         this.commitReconciledCloudEvents(
           taskRunId,
           rawEntries,
-          logUrl,
           processedLineCount,
         ),
       logger: d.log,
@@ -2069,7 +2067,6 @@ export class SessionService {
       const route = routeLocalConnect({
         hasAuth: auth !== null,
         latestRunId: latestRun?.id,
-        latestRunLogUrl: latestRun?.log_url,
       });
 
       if (route.kind === "no-auth" || !auth) {
@@ -2085,7 +2082,7 @@ export class SessionService {
       }
 
       if (route.kind === "resume-existing") {
-        const { taskRunId: existingRunId, logUrl } = route;
+        const { taskRunId: existingRunId } = route;
         if (!this.d.getIsOnline()) {
           this.d.log.info("Skipping connection attempt - offline", { taskId });
           const { rawEntries } = await this.fetchSessionLogs(
@@ -2095,7 +2092,6 @@ export class SessionService {
           const events = convertStoredEntriesToEvents(rawEntries);
           const session = createBaseSession(existingRunId, taskId, taskTitle);
           session.events = events;
-          session.logUrl = logUrl;
           session.status = "disconnected";
           session.errorMessage = OFFLINE_SESSION_MESSAGE;
           this.d.store.setSession(session);
@@ -2108,7 +2104,7 @@ export class SessionService {
         const [workspaceResult, logResult] = await Promise.all([
           this.d.trpc.workspace.verify.query({ taskId }),
           this.fetchSessionLogs(taskId, existingRunId),
-          this.paintTailFirst(existingRunId, taskId, taskTitle, logUrl),
+          this.paintTailFirst(existingRunId, taskId, taskTitle),
         ]);
 
         if (!workspaceResult.exists) {
@@ -2119,7 +2115,6 @@ export class SessionService {
           const events = convertStoredEntriesToEvents(logResult.rawEntries);
           const session = createBaseSession(existingRunId, taskId, taskTitle);
           session.events = events;
-          session.logUrl = logUrl;
           session.status = "error";
           session.errorMessage = workspaceResult.missingPath
             ? `Working directory no longer exists: ${workspaceResult.missingPath}`
@@ -2132,7 +2127,6 @@ export class SessionService {
           taskId,
           existingRunId,
           taskTitle,
-          logUrl,
           repoPath,
           auth,
           logResult,
@@ -2184,7 +2178,6 @@ export class SessionService {
             latestRun.id,
           );
           session.events = convertStoredEntriesToEvents(rawEntries);
-          session.logUrl = latestRun.log_url || undefined;
         } catch {
           // Ignore log fetch errors
         }
@@ -2267,7 +2260,6 @@ export class SessionService {
     taskId: string,
     taskRunId: string,
     taskTitle: string,
-    logUrl: string | undefined,
     repoPath: string,
     auth: AuthCredentials,
     prefetchedLogs?: {
@@ -2294,9 +2286,6 @@ export class SessionService {
       events.length === 0 && previous?.events.length ? previous.events : events;
     if (hasSessionPromptEvent(session.events)) {
       session.firstPromptForRunId = taskRunId;
-    }
-    if (logUrl) {
-      session.logUrl = logUrl;
     }
     if (persistedConfigOptions) {
       session.configOptions = persistedConfigOptions;
@@ -2410,7 +2399,6 @@ export class SessionService {
         bedrockGatewayVariant,
         apiHost: auth.apiHost,
         projectId: auth.projectId,
-        logUrl,
         sessionId,
         adapter: resolvedAdapter,
         permissionMode: persistedMode,
@@ -2572,7 +2560,7 @@ export class SessionService {
    * Handle an idle-kill from the main process without destroying session state.
    * The main process already cleaned up the agent, so we only need to
    * unsubscribe from the channel and mark the session as errored.
-   * Preserves events, logUrl, configOptions and adapter so that Retry
+   * Preserves events, configOptions and adapter so that Retry
    * can reconnect with full context via resumeSession.
    */
   private handleIdleKill(taskRunId: string): void {
@@ -2595,7 +2583,7 @@ export class SessionService {
     errorTitle?: string,
   ): void {
     this.stopLocalRunHeartbeat(taskRunId);
-    // Preserve events and logUrl from the existing session so the
+    // Preserve events from the existing session so the
     // retry / reset flows can re-hydrate without a fresh log fetch.
     // Note: the error overlay is opaque, so these events aren't visible
     // to the user — they're carried forward for the next reconnect attempt.
@@ -2606,9 +2594,6 @@ export class SessionService {
     session.errorMessage = errorMessage;
     if (existing?.events?.length) {
       session.events = existing.events;
-    }
-    if (existing?.logUrl) {
-      session.logUrl = existing.logUrl;
     }
     if (existing?.initialPrompt?.length) {
       session.initialPrompt = existing.initialPrompt;
@@ -2898,9 +2883,8 @@ export class SessionService {
     taskId: string;
     taskRunId: string;
     taskTitle: string;
-    logUrl?: string;
   }): Promise<void> {
-    const { taskId, taskRunId, taskTitle, logUrl } = params;
+    const { taskId, taskRunId, taskTitle } = params;
     const existing = this.d.store.getSessionByTaskId(taskId);
     if (existing && existing.events.length > 0) return;
 
@@ -2908,7 +2892,6 @@ export class SessionService {
     const events = convertStoredEntriesToEvents(rawEntries);
     const session = createBaseSession(taskRunId, taskId, taskTitle);
     session.events = events;
-    session.logUrl = logUrl;
     session.status = "disconnected";
     this.d.store.setSession(session);
   }
@@ -3128,7 +3111,6 @@ export class SessionService {
           await this.hydrateCloudTaskSessionFromLogs(
             taskId,
             taskRunId,
-            session.logUrl,
             undefined,
             session.cloudStatus,
           );
@@ -5229,7 +5211,6 @@ export class SessionService {
       cloudCommandAuth.apiHost,
       cloudCommandAuth.teamId,
       undefined,
-      session.logUrl,
       undefined,
       session.adapter ?? "claude",
     );
@@ -5487,7 +5468,6 @@ export class SessionService {
       await this.hydrateCloudTaskSessionFromLogs(
         session.taskId,
         session.taskRunId,
-        session.logUrl,
         undefined,
         session.cloudStatus,
       );
@@ -5738,7 +5718,6 @@ export class SessionService {
       auth.apiHost,
       auth.teamId,
       undefined,
-      newRun.log_url,
       initialMode,
       newRun.runtime_adapter ?? session.adapter ?? "claude",
       initialModel,
@@ -5963,7 +5942,6 @@ export class SessionService {
         cloudOutput: run.output ?? null,
         cloudArtifacts: run.artifacts ?? [],
         cloudErrorMessage: run.error_message,
-        logUrl: run.log_url ?? session.logUrl,
       });
       return run.status;
     } catch (error) {
@@ -6616,7 +6594,7 @@ export class SessionService {
     const session = this.d.store.getSessionByTaskId(taskId);
     if (!session) return false;
 
-    const { taskRunId, taskTitle, logUrl } = session;
+    const { taskRunId, taskTitle } = session;
 
     // Cancel lingering backend agent (ignore errors — it may not exist
     // after a failed reconnect)
@@ -6648,7 +6626,6 @@ export class SessionService {
       taskId,
       taskRunId,
       taskTitle,
-      logUrl,
       repoPath,
       auth,
       { ...prefetchedLogs, sessionId },
@@ -6947,7 +6924,6 @@ export class SessionService {
     apiHost: string,
     teamId: number,
     onStatusChange?: () => void,
-    logUrl?: string,
     initialMode?: string,
     adapter: Adapter = "claude",
     initialModel?: string,
@@ -7029,7 +7005,6 @@ export class SessionService {
           void this.hydrateCloudTaskSessionFromLogs(
             taskId,
             taskRunId,
-            logUrl,
             taskDescription,
             runStatus,
             runState,
@@ -7087,7 +7062,6 @@ export class SessionService {
         void this.hydrateResumeCloudTaskSessionFromLogs(
           taskId,
           taskRunId,
-          logUrl,
           taskDescription,
           runStatus,
           runState,
@@ -7118,7 +7092,6 @@ export class SessionService {
           this.hydrateCloudTaskSessionFromLogs(
             taskId,
             taskRunId,
-            logUrl,
             taskDescription,
             runStatus,
             runState,
@@ -7254,7 +7227,6 @@ export class SessionService {
       void this.hydrateCloudTaskSessionFromLogs(
         taskId,
         taskRunId,
-        logUrl,
         taskDescription,
         runStatus,
         runState,
@@ -7361,7 +7333,6 @@ export class SessionService {
         void this.hydrateResumeCloudTaskSessionFromLogs(
           taskId,
           taskRunId,
-          logUrl,
           taskDescription,
           runStatus,
           runState,
@@ -7370,7 +7341,6 @@ export class SessionService {
         void this.hydrateCloudTaskSessionFromLogs(
           taskId,
           taskRunId,
-          logUrl,
           taskDescription,
           runStatus,
           runState,
@@ -7426,7 +7396,6 @@ export class SessionService {
   private hydrateCloudTaskSessionFromLogs(
     taskId: string,
     taskRunId: string,
-    logUrl?: string,
     taskDescription?: string,
     runStatus?: TaskRunStatus,
     runState?: Record<string, unknown>,
@@ -7450,7 +7419,6 @@ export class SessionService {
     const hydration = this.performCloudTaskSessionHydration(
       taskId,
       taskRunId,
-      logUrl,
       taskDescription,
       runStatus,
       runState,
@@ -7482,7 +7450,6 @@ export class SessionService {
   private async hydrateResumeCloudTaskSessionFromLogs(
     taskId: string,
     taskRunId: string,
-    logUrl?: string,
     taskDescription?: string,
     runStatus?: TaskRunStatus,
     runState?: Record<string, unknown>,
@@ -7495,7 +7462,6 @@ export class SessionService {
     const result = await this.hydrateCloudTaskSessionFromLogs(
       taskId,
       taskRunId,
-      logUrl,
       taskDescription,
       runStatus,
       runState,
@@ -7734,7 +7700,6 @@ export class SessionService {
   private async performCloudTaskSessionHydration(
     taskId: string,
     taskRunId: string,
-    logUrl?: string,
     taskDescription?: string,
     runStatus?: TaskRunStatus,
     runState?: Record<string, unknown>,
@@ -8070,7 +8035,6 @@ export class SessionService {
     this.d.store.updateSession(taskRunId, {
       events,
       isCloud: true,
-      logUrl: logUrl ?? session.logUrl,
       cloudTranscriptEntryCount: chainTotal,
       transcriptWindowStart: windowStart,
       // Terminal hydration records the whole chain as processed so nothing
@@ -8583,7 +8547,6 @@ export class SessionService {
       authStatus.auth.apiHost,
       authStatus.auth.projectId,
       undefined,
-      run.log_url,
       typeof run.state?.initial_permission_mode === "string"
         ? run.state.initial_permission_mode
         : undefined,
@@ -8671,7 +8634,6 @@ export class SessionService {
       getCloudUrlFromRegion(cloudAuth.cloudRegion),
       cloudAuth.projectId,
       onCloudStatusChange,
-      task.latest_run?.log_url,
       initialMode,
       adapter,
       initialModel,
@@ -8771,7 +8733,6 @@ export class SessionService {
       taskId: task.id,
       taskRunId: task.latest_run.id,
       taskTitle: task.title || task.description || "Task",
-      logUrl: task.latest_run.log_url || undefined,
     });
   }
 
@@ -9084,7 +9045,6 @@ export class SessionService {
           entryBatches: [
             { endCount: expectedCount, entries: update.newEntries },
           ],
-          logUrl: session?.logUrl,
         });
       }
     }
@@ -9456,7 +9416,6 @@ export class SessionService {
     taskRunId: string,
     taskId: string,
     taskTitle: string,
-    logUrl: string | undefined,
   ): Promise<void> {
     const tailQuery = this.d.trpc.logs.readLocalLogsTail;
     if (!tailQuery) return;
@@ -9473,7 +9432,6 @@ export class SessionService {
       if (rawEntries.length === 0) return;
       const session = createBaseSession(taskRunId, taskId, taskTitle);
       session.events = convertStoredEntriesToEvents(rawEntries);
-      session.logUrl = logUrl;
       session.status = "connecting";
       this.d.store.setSession(session);
     } catch (error) {
@@ -9655,7 +9613,6 @@ export class SessionService {
   private commitReconciledCloudEvents(
     taskRunId: string,
     rawEntries: StoredLogEntry[],
-    logUrl: string | undefined,
     processedLineCount: number,
   ): void {
     let events = convertStoredEntriesToEvents(rawEntries, undefined, {
@@ -9687,7 +9644,6 @@ export class SessionService {
     this.d.store.updateSession(taskRunId, {
       events,
       isCloud: true,
-      logUrl,
       processedLineCount,
       transcriptWindowStart: 0,
     });
