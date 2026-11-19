@@ -17,14 +17,20 @@ export interface WizardSpendAuditStep {
 export const WIZARD_SPEND_AUDIT_STEPS: readonly WizardSpendAuditStep[] = [
     { key: 'audit', label: 'Audit the PostHog setup', taskWords: ['audit'] },
     { key: 'audit_notebook', label: 'Write the audit notebook', taskWords: ['notebook', 'report'] },
-    // The backend opens one pull request per run, from the whole diff, after the agent exits.
-    { key: 'pull_requests', label: 'Open a pull request', taskWords: ['pull request'] },
-    { key: 'unused_events', label: 'Create dashboards and insights for unused events', taskWords: ['unused event'] },
+    // The agent's code-fix task is the work the pull request carries; the backend opens one pull
+    // request per run, from the whole diff, after the agent exits.
+    { key: 'pull_requests', label: 'Open a pull request', taskWords: ['pull request', 'code fix'] },
+    {
+        key: 'unused_events',
+        label: 'Create dashboards and insights for unused events',
+        taskWords: ['unused event', 'insight'],
+    },
 ]
 
 // Most specific first, so "unused events dashboard" lands on the unused events step and
 // "audit notebook" on the notebook step rather than the audit step. A pull request that
-// mentions unused flags still lands on the pull requests step, because only "unused event" matches.
+// mentions unused flags still lands on the pull requests step, because only "unused event" matches,
+// and "Report audit results" lands on the notebook step rather than the audit step.
 const MATCH_ORDER: readonly WizardSpendAuditStepKey[] = ['unused_events', 'pull_requests', 'audit_notebook', 'audit']
 
 const TASK_STATES: Record<WizardRunTaskApi['status'], WizardRunProgressState> = {

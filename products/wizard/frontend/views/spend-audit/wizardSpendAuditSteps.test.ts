@@ -33,6 +33,18 @@ describe('wizardSpendAuditStepStates', () => {
             ['complete', 'complete', 'active', 'pending'],
         ],
         [
+            'the code-fix, insight and report tasks on the pull request, unused events and notebook steps',
+            run('running'),
+            [
+                task('Measure 30-day volume', 'completed'),
+                task('Audit event volume', 'completed'),
+                task('Apply code fixes', 'running'),
+                task('Create value insights', 'completed'),
+                task('Report audit results', 'created'),
+            ],
+            ['complete', 'pending', 'active', 'complete'],
+        ],
+        [
             'everything complete when the run completes',
             run('completed', null),
             [task('Audit', 'failed')],
