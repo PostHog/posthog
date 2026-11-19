@@ -99,6 +99,25 @@ CREATE_KEY_CONFIRM_BUTTON = (
     'div.LemonModal:attr__aria-modal="true"attr__class="LemonModal"attr__role="dialog"nth-child="1"nth-of-type="1";'
     'body:nth-child="2"nth-of-type="1"'
 )
+
+
+def _date_filter_button(label: str) -> str:
+    # The picker's trigger shows the current range, so one control carries a different label per state.
+    return (
+        f'span.LemonButton__content:attr__class="LemonButton__content"nth-child="1"nth-of-type="1"text="{label}";'
+        'button.LemonButton:attr__class="LemonButton"attr__data-attr="date-filter"attr__id="daterange_selector"'
+        f'attr__type="button"nth-child="1"nth-of-type="1"text="{label}";'
+        'div.flex:attr__class="flex"nth-child="1"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+    )
+
+
+def _nav_link(label: str, href: str) -> str:
+    return (
+        f'a.Link:attr__class="Link"attr__data-attr="nav-item"attr__href="{href}"href="{href}"'
+        f'nth-child="1"nth-of-type="1"text="{label}";nav:nth-child="1"nth-of-type="1";body:nth-child="2"nth-of-type="1"'
+    )
+
+
 ALICE = UUID("00000000-0000-0000-0000-00000000000a")
 BOB = UUID("00000000-0000-0000-0000-00000000000b")
 CLICKED_AT = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
@@ -124,6 +143,12 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             (SKIP_FORWARD_ICON_BUTTON, "/project/1/replay/home", BOB),
             (MODAL_CLOSE_BUTTON, "/project/1/replay/home", ALICE),
             (CREATE_KEY_CONFIRM_BUTTON, "/project/1/settings/user-api-keys", BOB),
+            (_date_filter_button("Last hour"), "/project/1/activity/events", ALICE),
+            (_date_filter_button("Last 7 days"), "/project/1/activity/events", BOB),
+            (_date_filter_button("Today"), "/project/1/activity/events", ALICE),
+            (_nav_link("Home", "/project/1"), "/project/1/activity/events", BOB),
+            (_nav_link("Dashboards", "/project/1/dashboard"), "/project/1/activity/events", BOB),
+            (_nav_link("Activity", "/project/1/activity/events"), "/project/1/activity/events", BOB),
         ]
         for chain, pathname, person_id in clicks:
             _create_event(
@@ -170,7 +195,9 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
     def test_control_scope_reaches_the_click_target_and_the_nearest_named_ancestor_is_kept(self) -> None:
         signatures = self._extract(min_clicks=1)
 
-        assert {(s.target_tag, s.data_attr, s.label, s.ancestor) for s in signatures} == {
+        assert {
+            (s.target_tag, s.data_attr, s.label, s.ancestor) for s in signatures if s.data_attr != "date-filter"
+        } == {
             ("button", "invite-member", "Invite member", ""),
             ("button", "save", "Save", ""),
             ("button", "insight-card-refresh", "Refresh", ""),
@@ -183,7 +210,13 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             ("button", "seek-skip-forward", "", ""),
             ("button", "", "Close", "session-player-modal"),
             ("button", "", "Create key", "a dialog"),
+            ("a", "nav-item", "Home", ""),
+            ("a", "nav-item", "Dashboards", ""),
+            ("a", "nav-item", "Activity", ""),
         }
+        date_filters = [s for s in signatures if s.data_attr == "date-filter"]
+        assert [(s.clicks, s.label_is_value) for s in date_filters] == [(3, True)]
+        assert date_filters[0].label in {"Last hour", "Last 7 days", "Today"}
         save = next(s for s in signatures if s.data_attr == "save")
         assert save.path == "/project/:id/insights/abc"
         refresh = next(s for s in signatures if s.data_attr == "insight-card-refresh")
@@ -269,6 +302,16 @@ class TestRenderSignature(SimpleTestCase):
                     "path": "/login",
                 },
                 'Change email input labeled "auth-email" on page /login',
+            ),
+            (
+                "a_label_that_is_a_value_reads_as_changing",
+                {
+                    "label": "Last hour",
+                    "label_is_value": True,
+                    "data_attr": "date-filter",
+                    "path": "/project/:id/activity/events",
+                },
+                'Click button with a changing label such as "Last hour" identified as date-filter on page /project/:id/activity/events',
             ),
             (
                 "class_fallback_walks_down_to_the_clicked_icon_when_the_control_is_generic",

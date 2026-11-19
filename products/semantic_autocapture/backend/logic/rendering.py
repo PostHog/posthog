@@ -119,7 +119,10 @@ def render_signature(signature: InteractionSignature) -> str:
         noun = f"{input_type} input" if input_type else noun
     parts = [verb, noun]
     if signature.label:
-        parts.append(f'labeled "{signature.label}"')
+        if signature.label_is_value:
+            parts.append(f'with a changing label such as "{signature.label}"')
+        else:
+            parts.append(f'labeled "{signature.label}"')
     else:
         styled = styled_label(signature.sample_chain, signature.target_tag)
         if styled:

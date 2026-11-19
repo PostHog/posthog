@@ -8,7 +8,9 @@ on one button collapse into one row, so the later embedding, clustering and labe
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import replace
 
 from posthog.hogql import ast
 from posthog.hogql.parser import parse_expr, parse_select
@@ -44,6 +46,9 @@ ANCESTOR_ROLES = {
     "toolbar": "a toolbar",
 }
 LABEL_MAX_LENGTH = 120
+# One identifier and link target that carry this many labels show data or state, such as the current date range
+# or a dashboard's name, so the label says nothing about which control it is.
+VALUE_LABEL_MIN_DISTINCT = 3
 HREF_MAX_LENGTH = 200
 _ATTRIBUTE_NAME_CHARS = r"[a-zA-Z0-9_:.\-]"
 
@@ -261,4 +266,60 @@ def extract_signatures(team: Team, params: SignatureExtractionInput) -> list[Int
         workload=Workload.OFFLINE,
     )
     columns = response.columns or []
-    return [InteractionSignature(**dict(zip(columns, row))) for row in response.results or []]
+    return merge_value_labels([InteractionSignature(**dict(zip(columns, row))) for row in response.results or []])
+
+
+def value_label_controls(signatures: list[InteractionSignature]) -> set[tuple[str, str]]:
+    """Identifier and link target pairs whose labels vary, so the label is a value rather than a name."""
+    labels: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    for signature in signatures:
+        if signature.data_attr and signature.label:
+            labels[(signature.data_attr, signature.href)].add(signature.label)
+    return {control for control, seen in labels.items() if len(seen) >= VALUE_LABEL_MIN_DISTINCT}
+
+
+def merge_value_labels(signatures: list[InteractionSignature]) -> list[InteractionSignature]:
+    """Signatures that differ only by a value label merged into one, keeping the most clicked label as an example."""
+    controls = value_label_controls(signatures)
+    if not controls:
+        return signatures
+    # One example per control on every page, so the same control reads the same wherever it appears.
+    example: dict[tuple[str, str], InteractionSignature] = {}
+    for signature in signatures:
+        control = (signature.data_attr, signature.href)
+        if control not in controls:
+            continue
+        best = example.get(control)
+        if best is None or signature.clicks > best.clicks:
+            example[control] = signature
+    merged: dict[tuple[str, ...], InteractionSignature] = {}
+    kept: list[InteractionSignature] = []
+    for signature in signatures:
+        if (signature.data_attr, signature.href) not in controls:
+            kept.append(signature)
+            continue
+        key = (
+            signature.path,
+            signature.event_type,
+            signature.target_tag,
+            signature.data_attr,
+            signature.ancestor,
+            signature.href,
+        )
+        label = example[(signature.data_attr, signature.href)].label
+        current = merged.get(key)
+        if current is None:
+            merged[key] = replace(signature, label=label, label_is_value=True)
+            continue
+        top = current if current.clicks >= signature.clicks else signature
+        merged[key] = replace(
+            top,
+            label=label,
+            label_is_value=True,
+            clicks=current.clicks + signature.clicks,
+            # People can overlap between the merged rows, so the larger count is a lower bound.
+            people=max(current.people, signature.people),
+            first_seen=min(current.first_seen, signature.first_seen),
+            last_seen=max(current.last_seen, signature.last_seen),
+        )
+    return sorted([*kept, *merged.values()], key=lambda signature: -signature.clicks)

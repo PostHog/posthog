@@ -41,6 +41,8 @@ class InteractionSignature:
     last_seen: datetime
     sample_chain: str
     sample_url: str
+    # True when the label is data or state, such as the current date range, so it varies for one control.
+    label_is_value: bool = False
 
 
 @dataclass(frozen=True)
