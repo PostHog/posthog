@@ -11,8 +11,6 @@ class Migration(migrations.Migration):
     operations = [
         SafeAddIndexConcurrently(
             model_name="errortrackingissuechange",
-            index=models.Index(
-                fields=["team", "created_at"], name="idx_et_issue_change_team_time"
-            ),
+            index=models.Index(fields=["team", "created_at"], name="idx_et_issue_change_team_time"),
         ),
     ]
