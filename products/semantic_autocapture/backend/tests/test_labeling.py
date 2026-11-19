@@ -59,13 +59,15 @@ class _FakeGateway:
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
 
 
-def _signature(clicks: int) -> InteractionSignature:
+def _signature(
+    clicks: int, event_type: str = "click", target_tag: str = "div", data_attr: str = "", label_is_value: bool = False
+) -> InteractionSignature:
     return InteractionSignature(
         path="/",
-        event_type="click",
-        target_tag="div",
+        event_type=event_type,
+        target_tag=target_tag,
         label="",
-        data_attr="",
+        data_attr=data_attr,
         ancestor="",
         href="",
         clicks=clicks,
@@ -74,6 +76,7 @@ def _signature(clicks: int) -> InteractionSignature:
         last_seen=CLICKED_AT,
         sample_chain="",
         sample_url="",
+        label_is_value=label_is_value,
     )
 
 
@@ -81,7 +84,18 @@ def _interpretation(sentence: str, event_name: str) -> SignatureInterpretation:
     return SignatureInterpretation(sentence=sentence, intent=f"Do {event_name}", event_name=event_name, nameable=True)
 
 
-SIGNATURES = [_signature(300), _signature(200), _signature(100), _signature(50), _signature(40), _signature(30)]
+SIGNATURES = [
+    _signature(300),
+    _signature(200),
+    _signature(100),
+    _signature(50),
+    _signature(40),
+    _signature(30),
+    _signature(20, target_tag="input"),
+    _signature(10, event_type="change", target_tag="input"),
+    _signature(9, target_tag="button", data_attr="replay-speed", label_is_value=True),
+    _signature(8, target_tag="button", data_attr="replay-speed-2x"),
+]
 INTERPRETATIONS = [
     _interpretation("Click div styled as replay seekbar", "replay_seeked"),
     _interpretation("Click div styled as replay slider", "replay_seekbar_slid"),
@@ -89,6 +103,10 @@ INTERPRETATIONS = [
     _interpretation("Click button labeled Reload", "events_reloaded"),
     _interpretation("Click button identified as replay-speed", "replay_speed_changed"),
     _interpretation("Click menu item styled as replay speed option", "replay_speed_picked"),
+    _interpretation("Click input labeled replay search", "replay_search_entered"),
+    _interpretation("Change input labeled replay search", "replay_search_entered"),
+    _interpretation('Click button with a changing label such as "1x" identified as replay-speed', "replay_speed_set"),
+    _interpretation('Click button labeled "2x" identified as replay-speed-2x', "replay_speed_set"),
 ]
 
 
@@ -140,6 +158,39 @@ class TestLabelClusters(SimpleTestCase):
             ("other_1", [4, 5]),
             ("replay_seeked", [0, 1]),
             ("events_reloaded", [3]),
+        ]
+
+    def test_a_click_and_a_change_on_one_field_become_two_events(self) -> None:
+        gateway = _FakeGateway()
+        cluster = SignatureCluster(members=[6, 7], representative=6, clicks=30, event_names=["replay_search_entered"])
+
+        labels = labeling.label_clusters(
+            team_id=1,
+            clusters=[cluster],
+            signatures=SIGNATURES,
+            interpretations=INTERPRETATIONS,
+            client=cast(OpenAI, gateway),
+        )
+
+        assert sorted((label.name, label.members) for label in labels) == [
+            ("replay_changed", [7]),
+            ("replay_seeked", [6]),
+        ]
+
+    def test_a_control_whose_label_is_a_value_gets_an_event_of_its_own(self) -> None:
+        cluster = SignatureCluster(members=[8, 9], representative=8, clicks=17, event_names=["replay_speed_set"])
+
+        labels = labeling.label_clusters(
+            team_id=1,
+            clusters=[cluster],
+            signatures=SIGNATURES,
+            interpretations=INTERPRETATIONS,
+            client=cast(OpenAI, _FakeGateway()),
+        )
+
+        assert sorted((label.name, label.members) for label in labels) == [
+            ("replay_seeked", [9]),
+            ("replay_speed_clicked", [8]),
         ]
 
     def test_a_member_without_a_verdict_is_an_error(self) -> None:

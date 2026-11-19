@@ -8,6 +8,12 @@ description a reviewer approves or edits.
 Each cluster is named on its own, so two clusters can come back with the same name. A reviewer would
 then approve one event that nobody checked as one action, so every name that several clusters share is
 checked once more across those clusters.
+
+A click into a field and a change to it fire two autocapture events for one use. An event that held both
+would count every use twice, so changes never share an event with clicks or submits.
+
+A control whose label is a value, such as a date picker showing the current range, reads like one of its
+own options. Only its identifier says which control it is, so it never shares an event with another.
 """
 
 from __future__ import annotations
@@ -35,6 +41,10 @@ TIMEOUT_SECONDS = 60
 MAX_OUTPUT_TOKENS = 2000
 # Enough members to show what a group is without letting one large group crowd out the others.
 MEMBERS_SHOWN_PER_GROUP = 8
+CHANGE_EVENT_TYPES = ("change", "value_changed")
+FORM_CONTROL_TAGS = ("input", "textarea", "select")
+# A name ending in one of these already describes a change, so the change side keeps it.
+CHANGE_VERBS = ("entered", "changed", "edited", "typed", "updated", "filled", "selected", "toggled", "set")
 # A single signature is not a merge: its interpretation already is the event, so no call is spent on it.
 SINGLETON_CONFIDENCE = 0.5
 
@@ -140,7 +150,84 @@ def label_clusters(
         else _label_cluster(gateway(), team_id, cluster, signatures, interpretations)
         for cluster in clusters
     ]
-    return check_shared_names(gateway, team_id, labels, signatures, interpretations)
+    checked = check_shared_names(gateway, team_id, labels, signatures, interpretations)
+    return keep_changes_apart(keep_value_controls_apart(checked, signatures), signatures)
+
+
+def keep_value_controls_apart(labels: list[ClusterLabel], signatures: list[InteractionSignature]) -> list[ClusterLabel]:
+    """Labels split so that a control whose label is a value has an event of its own, named after its identifier."""
+    split: list[ClusterLabel] = []
+    for label in labels:
+        groups: dict[str, list[int]] = {}
+        for index in label.members:
+            groups.setdefault(_value_control(signatures[index]), []).append(index)
+        if len(groups) < 2:
+            split.append(label)
+            continue
+        for control, members in groups.items():
+            split.append(replace(label, members=members, rejected=[] if control else label.rejected))
+
+    controls_by_name: dict[str, set[str]] = {}
+    for label in split:
+        if label.name and label.members:
+            controls_by_name.setdefault(label.name, set()).add(_value_control(signatures[label.members[0]]))
+    apart: list[ClusterLabel] = []
+    for label in split:
+        control = _value_control(signatures[label.members[0]]) if label.members else ""
+        if not control or len(controls_by_name.get(label.name, set())) < 2:
+            apart.append(label)
+            continue
+        verb = "changed" if _is_change(signatures[label.members[0]]) else "clicked"
+        apart.append(replace(label, name=f"{normalize_event_name(control)}_{verb}"))
+    return apart
+
+
+def _value_control(signature: InteractionSignature) -> str:
+    """The identifier of a control whose label is a value, empty for every other signature."""
+    return signature.data_attr if signature.label_is_value and signature.data_attr else ""
+
+
+def keep_changes_apart(labels: list[ClusterLabel], signatures: list[InteractionSignature]) -> list[ClusterLabel]:
+    """Labels split so that no event name covers both changes and other interactions."""
+    split: list[ClusterLabel] = []
+    for label in labels:
+        changes = [index for index in label.members if _is_change(signatures[index])]
+        others = [index for index in label.members if not _is_change(signatures[index])]
+        if changes and others:
+            split.append(replace(label, members=others))
+            split.append(replace(label, members=changes, rejected=[]))
+        else:
+            split.append(label)
+
+    families_by_name: dict[str, set[bool]] = {}
+    for label in split:
+        if label.name and label.members:
+            families_by_name.setdefault(label.name, set()).add(_is_change(signatures[label.members[0]]))
+    apart: list[ClusterLabel] = []
+    for label in split:
+        if not label.members or len(families_by_name.get(label.name, set())) < 2:
+            apart.append(label)
+            continue
+        is_change = _is_change(signatures[label.members[0]])
+        change_side_keeps = label.name.rsplit("_", 1)[-1] in CHANGE_VERBS
+        if is_change == change_side_keeps:
+            apart.append(label)
+            continue
+        form_control = signatures[label.members[0]].target_tag in FORM_CONTROL_TAGS
+        apart.append(replace(label, name=_apart_name(label.name, is_change, form_control)))
+    return apart
+
+
+def _is_change(signature: InteractionSignature) -> bool:
+    return signature.event_type in CHANGE_EVENT_TYPES
+
+
+def _apart_name(name: str, is_change: bool, form_control: bool) -> str:
+    head, _, verb = name.rpartition("_")
+    base = head if head and verb.endswith("ed") else name
+    if is_change:
+        return f"{base}_changed"
+    return f"{base}_focused" if form_control else f"{base}_clicked"
 
 
 def check_shared_names(
