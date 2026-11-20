@@ -100,6 +100,35 @@ class ProposedAction:
 
 
 @dataclass(frozen=True)
+class ApprovedExample:
+    """A control an approved event was built from, with the model's reading of it."""
+
+    signature: InteractionSignature
+    reading: SignatureInterpretation
+
+
+@dataclass(frozen=True)
+class ApprovedEvent:
+    """An event a reviewer approved: its Action steps, and the controls it was built from."""
+
+    name: str
+    description: str
+    steps: list[ProposedActionStep]
+    examples: list[ApprovedExample]
+
+
+@dataclass(frozen=True)
+class MaintenanceMatch:
+    """A signature no approved step matches, matched to an approved event: a step to append, or one for review."""
+
+    event: int
+    signature: int
+    distance: float
+    step: ProposedActionStep | None
+    reason: str
+
+
+@dataclass(frozen=True)
 class ClusterLabel:
     """A cluster named as one event, with the merge justified member by member."""
 

@@ -41,6 +41,10 @@ def embedding_text(
     """The text that stands for a signature in embedding space: the model's reading, or the raw sentence."""
     if variant == "sentence" or not interpretation.nameable:
         return interpretation.sentence
+    return reading_text(interpretation)
+
+
+def reading_text(interpretation: SignatureInterpretation) -> str:
     return f"{interpretation.intent} ({interpretation.event_name.replace('_', ' ')})"
 
 

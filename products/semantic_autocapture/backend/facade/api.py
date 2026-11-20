@@ -8,9 +8,10 @@ dataclasses. Never return ORM instances or import DRF.
 
 from __future__ import annotations
 
+from posthog.llm.gateway_client import build_openai_client, team_distinct_id
 from posthog.models.team import Team
 
-from ..logic import actions, clustering, interpretation, labeling, rendering, signatures
+from ..logic import actions, clustering, interpretation, labeling, maintenance, rendering, signatures
 from . import contracts
 
 
@@ -64,3 +65,27 @@ def propose_actions(
 ) -> list[contracts.ProposedAction]:
     team = Team.objects.get(id=team_id)
     return actions.propose_actions(labels, signatures_in_labels, team.data_attributes or [])
+
+
+def maintain_events(
+    team_id: int,
+    approved: list[contracts.ApprovedEvent],
+    signatures_seen: list[contracts.InteractionSignature],
+    interpretations: list[contracts.SignatureInterpretation],
+) -> list[contracts.MaintenanceMatch]:
+    team = Team.objects.get(id=team_id)
+    llm = build_openai_client(
+        "product_analytics",
+        ai_product=interpretation.AI_PRODUCT,
+        properties={"team_id": str(team_id)},
+        distinct_id=team_distinct_id(team_id),
+    )
+    return maintenance.maintain_events(
+        llm,
+        team_id,
+        approved,
+        signatures_seen,
+        interpretations,
+        embedder=clustering.worker_embedder(team),
+        data_attributes=team.data_attributes or [],
+    )
