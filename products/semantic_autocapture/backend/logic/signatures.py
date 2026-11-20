@@ -49,6 +49,8 @@ LABEL_MAX_LENGTH = 120
 # One identifier and link target that carry this many labels show data or state, such as the current date range
 # or a dashboard's name, so the label says nothing about which control it is.
 VALUE_LABEL_MIN_DISTINCT = 3
+# A value changes while the page stays the same, so at least one page shows this many of the control's labels.
+VALUE_LABEL_MIN_ON_ONE_PAGE = 2
 HREF_MAX_LENGTH = 200
 _ATTRIBUTE_NAME_CHARS = r"[a-zA-Z0-9_:.\-]"
 
@@ -271,11 +273,19 @@ def extract_signatures(team: Team, params: SignatureExtractionInput) -> list[Int
 
 def value_label_controls(signatures: list[InteractionSignature]) -> set[tuple[str, str]]:
     """Identifier and link target pairs whose labels vary, so the label is a value rather than a name."""
-    labels: defaultdict[tuple[str, str], set[str]] = defaultdict(set)
+    # A shared identifier, such as a row's "more" button, can carry a fixed accessible name that differs from page
+    # to page, and the same name can come in different letter case. Neither makes the label a value, so labels are
+    # compared without case and one page must show more than one of them.
+    labels: defaultdict[tuple[str, str], defaultdict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
     for signature in signatures:
         if signature.data_attr and signature.label:
-            labels[(signature.data_attr, signature.href)].add(signature.label)
-    return {control for control, seen in labels.items() if len(seen) >= VALUE_LABEL_MIN_DISTINCT}
+            labels[(signature.data_attr, signature.href)][signature.path].add(signature.label.casefold())
+    return {
+        control
+        for control, pages in labels.items()
+        if len(set().union(*pages.values())) >= VALUE_LABEL_MIN_DISTINCT
+        and any(len(seen) >= VALUE_LABEL_MIN_ON_ONE_PAGE for seen in pages.values())
+    }
 
 
 def merge_value_labels(signatures: list[InteractionSignature]) -> list[InteractionSignature]:

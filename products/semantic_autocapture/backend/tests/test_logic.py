@@ -111,6 +111,15 @@ def _date_filter_button(label: str) -> str:
     )
 
 
+def _menu_button(data_attr: str, label: str) -> str:
+    # A shared identifier whose accessible name is fixed for each row type, so its labels are names, not values.
+    return (
+        f'button.LemonButton:attr__aria-label="{label}"attr__class="LemonButton"attr__data-attr="{data_attr}"'
+        'attr__type="button"nth-child="2"nth-of-type="2";div.flex:attr__class="flex"nth-child="1"nth-of-type="1";'
+        'body:nth-child="2"nth-of-type="1"'
+    )
+
+
 def _nav_link(label: str, href: str) -> str:
     return (
         f'a.Link:attr__class="Link"attr__data-attr="nav-item"attr__href="{href}"href="{href}"'
@@ -149,6 +158,12 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             (_nav_link("Home", "/project/1"), "/project/1/activity/events", BOB),
             (_nav_link("Dashboards", "/project/1/dashboard"), "/project/1/activity/events", BOB),
             (_nav_link("Activity", "/project/1/activity/events"), "/project/1/activity/events", BOB),
+            (_menu_button("more-button", "More"), "/project/1/dashboard/7", ALICE),
+            (_menu_button("more-button", "Insight options"), "/project/1/dashboard/7", BOB),
+            (_menu_button("more-button", "more"), "/project/1/feature_flags", ALICE),
+            (_menu_button("row-actions", "Insight options"), "/project/1/dashboard/7", ALICE),
+            (_menu_button("row-actions", "Flag options"), "/project/1/feature_flags", BOB),
+            (_menu_button("row-actions", "Member options"), "/project/1/settings/members", ALICE),
         ]
         for chain, pathname, person_id in clicks:
             _create_event(
@@ -173,7 +188,7 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
                 date_from=datetime(2026, 10, 19, tzinfo=UTC),
                 date_to=datetime(2026, 10, 21, tzinfo=UTC),
                 min_clicks=min_clicks,
-                limit=20,
+                limit=50,
             )
         )
 
@@ -213,6 +228,12 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             ("a", "nav-item", "Home", ""),
             ("a", "nav-item", "Dashboards", ""),
             ("a", "nav-item", "Activity", ""),
+            ("button", "more-button", "More", ""),
+            ("button", "more-button", "Insight options", ""),
+            ("button", "more-button", "more", ""),
+            ("button", "row-actions", "Insight options", ""),
+            ("button", "row-actions", "Flag options", ""),
+            ("button", "row-actions", "Member options", ""),
         }
         date_filters = [s for s in signatures if s.data_attr == "date-filter"]
         assert [(s.clicks, s.label_is_value) for s in date_filters] == [(3, True)]
