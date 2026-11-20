@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from posthog.models.team import Team
 
-from ..logic import clustering, interpretation, labeling, rendering, signatures
+from ..logic import actions, clustering, interpretation, labeling, rendering, signatures
 from . import contracts
 
 
@@ -55,3 +55,12 @@ def label_clusters(
     return labeling.label_clusters(
         team_id=team_id, clusters=clusters, signatures=signatures_in_clusters, interpretations=interpretations
     )
+
+
+def propose_actions(
+    team_id: int,
+    labels: list[contracts.ClusterLabel],
+    signatures_in_labels: list[contracts.InteractionSignature],
+) -> list[contracts.ProposedAction]:
+    team = Team.objects.get(id=team_id)
+    return actions.propose_actions(labels, signatures_in_labels, team.data_attributes or [])

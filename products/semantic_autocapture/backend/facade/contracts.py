@@ -6,6 +6,7 @@ No Django imports. Used by facade as inputs/outputs.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic.dataclasses import dataclass
 
@@ -72,6 +73,30 @@ class MemberVerdict:
     index: int
     belongs: bool
     reason: str
+
+
+@dataclass(frozen=True)
+class ProposedActionStep:
+    """One Action step of a proposed event, in the fields an Action step stores, and the signatures it covers."""
+
+    event_type: str
+    tag_name: str | None
+    selector: str | None
+    text: str | None
+    href: str | None
+    href_matching: Literal["exact", "regex"] | None
+    url: str | None
+    url_matching: Literal["regex"] | None
+    members: list[int]
+
+
+@dataclass(frozen=True)
+class ProposedAction:
+    """A named event as Action steps. Members that no step can match without matching another control are left for review."""
+
+    name: str
+    steps: list[ProposedActionStep]
+    for_review: list[int]
 
 
 @dataclass(frozen=True)

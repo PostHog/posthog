@@ -55,7 +55,7 @@ _COMPONENT_ELEMENT = re.compile(r"^Lemon[A-Z][A-Za-z]*__(.+)$")
 _WORD_BOUNDARY = re.compile(r"__|--|[-_]|(?<=[a-z0-9])(?=[A-Z])")
 
 
-def _target_index(segments: list[str], target_tag: str) -> int:
+def target_index(segments: list[str], target_tag: str) -> int:
     return next(
         (
             index
@@ -68,7 +68,7 @@ def _target_index(segments: list[str], target_tag: str) -> int:
 
 def _target_segment(sample_chain: str, target_tag: str) -> str:
     segments = sample_chain.split(";")
-    return segments[_target_index(segments, target_tag)] if segments else ""
+    return segments[target_index(segments, target_tag)] if segments else ""
 
 
 def _segment_classes(segment: str) -> list[str]:
@@ -78,7 +78,7 @@ def _segment_classes(segment: str) -> list[str]:
 def control_classes(sample_chain: str, target_tag: str) -> list[list[str]]:
     """The classes of the clicked element first, then of each element above it up to the click target."""
     segments = sample_chain.split(";")
-    return [_segment_classes(segment) for segment in segments[: _target_index(segments, target_tag) + 1]]
+    return [_segment_classes(segment) for segment in segments[: target_index(segments, target_tag) + 1]]
 
 
 def target_attribute(sample_chain: str, target_tag: str, name: str) -> str:

@@ -1,5 +1,6 @@
 from datetime import UTC, datetime
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, cast
 from uuid import UUID
 
 from posthog.test.base import BaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
@@ -8,8 +9,17 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
+from posthog.hogql.parser import parse_select
+from posthog.hogql.property import steps_to_expr
+from posthog.hogql.query import execute_hogql_query
+
 from products.semantic_autocapture.backend.facade import api
-from products.semantic_autocapture.backend.facade.contracts import InteractionSignature, SignatureExtractionInput
+from products.semantic_autocapture.backend.facade.contracts import (
+    ClusterLabel,
+    InteractionSignature,
+    SignatureExtractionInput,
+)
+from products.semantic_autocapture.backend.logic.actions import action_step_fields, propose_action
 
 INVITE_BUTTON = (
     'span.LemonButton__content:attr__class="LemonButton__content"nth-child="1"nth-of-type="1"text="Invite member";'
@@ -242,6 +252,28 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
         assert save.path == "/project/:id/insights/abc"
         refresh = next(s for s in signatures if s.data_attr == "insight-card-refresh")
         assert refresh.path == "/project/:id/dashboard/:id"
+
+    def test_proposed_steps_compiled_as_action_steps_count_their_own_clicks(self) -> None:
+        signatures = self._extract(min_clicks=1)
+        events = {
+            "member_invited": [i for i, s in enumerate(signatures) if s.data_attr == "invite-member"],
+            "date_range_changed": [i for i, s in enumerate(signatures) if s.data_attr == "date-filter"],
+            "dashboards_opened": [i for i, s in enumerate(signatures) if s.label == "Dashboards"],
+            "replay_closed": [i for i, s in enumerate(signatures) if s.ancestor == "session-player-modal"],
+        }
+        counted = {}
+        for name, members in events.items():
+            label = ClusterLabel(
+                name=name, description="", justification="", confidence=1.0, members=members, rejected=[]
+            )
+            action = propose_action(label, signatures, ["data-attr"])
+            # Action steps are read by attribute, so plain objects stand in for the actions product's step type.
+            steps = [SimpleNamespace(**action_step_fields(step)) for step in action.steps]
+            condition = steps_to_expr(cast(Any, steps), self.team)
+            query = parse_select("SELECT count() FROM events WHERE {condition}", {"condition": condition})
+            counted[name] = execute_hogql_query(query, team=self.team).results[0][0]
+
+        assert counted == {name: sum(signatures[i].clicks for i in members) for name, members in events.items()}
 
 
 def _signature(**overrides: Any) -> InteractionSignature:
