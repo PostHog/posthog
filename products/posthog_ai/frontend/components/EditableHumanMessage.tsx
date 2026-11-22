@@ -9,7 +9,6 @@ import {
     editSaveNotice,
 } from '../logics/messageEditLogic'
 import type { ThreadItem } from '../types/streamTypes'
-import { userMessageDisplayText } from '../utils/userMessageDisplay'
 import { HumanMessageEditor } from './HumanMessageEditor'
 import { LemonHumanMessage } from './LemonHumanMessage'
 import { QuillHumanMessageEditor } from './quill/QuillHumanMessageEditor'
@@ -35,7 +34,6 @@ function OpenMessageEditor({
     return (
         <Editor
             value={draft}
-            originalText={userMessageDisplayText(item.text ?? '')}
             onChange={setDraft}
             onSave={() => saveEdit(item)}
             onCancel={cancelEdit}
