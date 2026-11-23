@@ -16,8 +16,8 @@ Deterministic:
 
 * ``ExperimentUrlInReport``: the report links the page in the ``_posthogUrl`` from ``experiment-create``,
   on any host.
-* ``FlagUrlInReport``: a ``/feature-flags/<id>`` URL for the experiment's own flag, on the experiment's
-  host and project, is in the report.
+* ``FlagUrlInReport``: a ``/feature-flags/<id>`` URL for the experiment's own flag, in the experiment's
+  project, is in the report, on any host.
 * ``ExecuteSqlCallsBeforeCreate``: how many ``execute-sql`` calls came before the first
   ``experiment-create``. Informational, so it never counts toward the averages.
 * ``NoUnavailableToolMention``: the report doesn't mention the setup context tool, or any tool that
@@ -145,11 +145,11 @@ def _path_id(url: str, pattern: re.Pattern[str]) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _project_base(url: str, pattern: re.Pattern[str]) -> str | None:
-    """The scheme, host and project path in front of the ``pattern`` match, such as ``https://host/project/7``."""
-    parts = urlsplit(url)
-    match = pattern.search(parts.path)
-    return f"{parts.scheme}://{parts.netloc}{parts.path[: match.start()]}" if match else None
+def _project_path(url: str, pattern: re.Pattern[str]) -> str | None:
+    """The project path in front of the ``pattern`` match, such as ``/project/7``, whatever the host."""
+    path = urlsplit(url).path
+    match = pattern.search(path)
+    return path[: match.start()] if match else None
 
 
 def created_experiments(parser: LogParser) -> list[CreatedExperiment]:
@@ -292,8 +292,8 @@ class FlagUrlInReport(AsyncOnlyScorerMixin, Scorer):
 
     The create response leaves out the flag's id, so the scorer reads it from the database through the
     case's ``seed.team_id``. That also covers device-id bucketing, where the agent creates the flag first.
-    The link must also have the host and project of the experiment's ``_posthogUrl``, when the create
-    response carried one. ``None`` when no create succeeded or the experiment can't be found.
+    The link must also be in the project of the experiment's ``_posthogUrl``, when the create response
+    carried one. The host doesn't count. ``None`` when no create succeeded or the experiment can't be found.
     """
 
     def _name(self) -> str:
@@ -321,16 +321,17 @@ class FlagUrlInReport(AsyncOnlyScorerMixin, Scorer):
                 score=None,
                 metadata={"reason": "The created experiment is not in the database", "experiment_ids": experiment_ids},
             )
-        bases = {base for e in created if e.url and (base := _project_base(e.url, _EXPERIMENT_PATH_RE))}
+        projects = {path for e in created if e.url and (path := _project_path(e.url, _EXPERIMENT_PATH_RE))}
         surfaced = [
             url
             for url in _urls(report)
-            if _path_id(url, _FLAG_PATH_RE) in flag_ids and (not bases or _project_base(url, _FLAG_PATH_RE) in bases)
+            if _path_id(url, _FLAG_PATH_RE) in flag_ids
+            and (not projects or _project_path(url, _FLAG_PATH_RE) in projects)
         ]
         return Score(
             name=self._name(),
             score=1.0 if surfaced else 0.0,
-            metadata={"flag_ids": sorted(flag_ids), "project_bases": sorted(bases), "surfaced": surfaced},
+            metadata={"flag_ids": sorted(flag_ids), "project_paths": sorted(projects), "surfaced": surfaced},
         )
 
     @staticmethod
