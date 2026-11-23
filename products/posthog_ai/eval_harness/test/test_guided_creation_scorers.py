@@ -113,10 +113,12 @@ def _two_turn_output(turn1: list[list[str]], turn2: list[list[str]], *, last_mes
     [
         (f"Your draft is ready: [open it]({EXPERIMENT_URL}).", 1.0),
         (f"Watch the recordings at {EXPERIMENT_URL}?tab=recordings", 1.0),
+        ("Your draft is ready: http://host.docker.internal:18000/project/7/experiments/42", 1.0),
         ("Your draft is ready. Open the experiment page to review it.", 0.0),
         ("See https://us.posthog.com/project/7/experiments/421", 0.0),
+        ("See https://us.posthog.com/project/8/experiments/42", 0.0),
     ],
-    ids=["markdown-link", "tab-link", "no-link", "other-experiment"],
+    ids=["markdown-link", "tab-link", "sandbox-host", "no-link", "other-experiment", "other-project"],
 )
 def test_experiment_url_in_report(message: str, expected_score: float) -> None:
     score = ExperimentUrlInReport()._run_eval_sync(_output(_create(), _text(message), last_message=message))

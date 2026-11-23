@@ -14,7 +14,8 @@ averages (``engines/braintrust_patches.py``), so the ``score=1.0`` plus ``skippe
 
 Deterministic:
 
-* ``ExperimentUrlInReport``: the ``_posthogUrl`` from ``experiment-create`` is in the report.
+* ``ExperimentUrlInReport``: the report links the page in the ``_posthogUrl`` from ``experiment-create``,
+  on any host.
 * ``FlagUrlInReport``: a ``/feature-flags/<id>`` URL for the experiment's own flag, on the experiment's
   host and project, is in the report.
 * ``ExecuteSqlCallsBeforeCreate``: how many ``execute-sql`` calls came before the first
@@ -133,10 +134,10 @@ def _urls(text: str) -> list[str]:
 
 
 def _links_to(url: str, target: str) -> bool:
-    """True when ``url`` is ``target`` itself or a tab, anchor or subpath of it."""
-    target = target.rstrip(_URL_TRAILING_PUNCTUATION).rstrip("/")
-    url = url.rstrip("/")
-    return url == target or (url.startswith(target) and url[len(target)] in "?#/")
+    """True when ``url`` opens ``target``'s page, or a tab, anchor or subpath of it, on any host."""
+    target_path = urlsplit(target.rstrip(_URL_TRAILING_PUNCTUATION)).path.rstrip("/")
+    url_path = urlsplit(url).path.rstrip("/")
+    return bool(target_path) and (url_path == target_path or url_path.startswith(f"{target_path}/"))
 
 
 def _path_id(url: str, pattern: re.Pattern[str]) -> int | None:
