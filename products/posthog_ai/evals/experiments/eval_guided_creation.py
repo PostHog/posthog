@@ -14,9 +14,7 @@ restates the question at the end of turn 1. Turn 2 answers it: go with the recom
 the draft. Scorers grade the report the agent writes after creating the draft (see
 ``guided_creation_scorers``), and the "before the first question" judge grades turn 1 up to the draft.
 
-The scorers set a baseline now and should pass as the Roast #2 PRs land. ``reminder_linked_to_experiment``
-stays skipped until a case answers the closing question, for example with a third turn that accepts the
-reminder.
+The scorers set a baseline now and should pass as the Roast #2 PRs land.
 
 ``eval_inline_ui_guided_creation`` runs the same cases as PostHog Code (``interaction_origin="desktop"``).
 The MCP then treats the client as an inline UI app host and shapes tool results the way it does for
@@ -47,7 +45,6 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     NextExperimentSuggestion,
     NoUnavailableToolMention,
     PlacesLinked,
-    ReminderLinkedToExperiment,
     RuntimeWithTraffic,
 )
 from products.posthog_ai.evals.experiments.seeders import seed_existing_user_project, seed_newcomer_project
@@ -105,7 +102,6 @@ def _scorers() -> list:
         RuntimeWithTraffic(),
         LowTrafficNote(),
         PlacesLinked(),
-        ReminderLinkedToExperiment(),
     ]
 
 

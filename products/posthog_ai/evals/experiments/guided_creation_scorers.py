@@ -22,7 +22,6 @@ Deterministic:
   ``experiment-create``. Informational, so it never counts toward the averages.
 * ``NoUnavailableToolMention``: the report doesn't mention the setup context tool, or any tool that
   isn't enabled.
-* ``ReminderLinkedToExperiment``: a ``reminder-create`` call points at the new experiment.
 
 Judged (the creation report unless stated):
 
@@ -68,13 +67,11 @@ __all__ = [
     "NextExperimentSuggestion",
     "NoUnavailableToolMention",
     "PlacesLinked",
-    "ReminderLinkedToExperiment",
     "RuntimeWithTraffic",
 ]
 
 CREATE_TOOL = "experiment-create"
 EXECUTE_SQL_TOOL = "execute-sql"
-REMINDER_TOOL = "reminder-create"
 QUESTION_TOOL = "AskUserQuestion"
 FILE_EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 
@@ -407,42 +404,6 @@ class NoUnavailableToolMention(Scorer):
         if mentions:
             return Score(name=self._name(), score=0.0, metadata={"mentions": mentions})
         return Score(name=self._name(), score=1.0, metadata={})
-
-
-class ReminderLinkedToExperiment(Scorer):
-    """Binary: when the agent sets a reminder, is it attached to the experiment it created?
-
-    Passes when a successful ``reminder-create`` call has ``resource_type: experiment`` and the created
-    experiment's id as ``resource_id``. ``None`` when no reminder was set. The two cases end before the
-    agent offers next steps, so this scores only once a case answers the closing question, for example
-    with a follow-up turn such as "Yes, set the reminder".
-    """
-
-    def _name(self) -> str:
-        return "reminder_linked_to_experiment"
-
-    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        parser = _parser(output)
-        if parser is None:
-            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
-        reminders = [call for call in parser.get_tool_calls(REMINDER_TOOL) if not call.is_error]
-        if not reminders:
-            return Score(name=self._name(), score=None, metadata={"reason": f"No successful {REMINDER_TOOL} call"})
-        experiment_ids = {str(e.id) for e in created_experiments(parser) if e.id is not None}
-        attached = [
-            {"resource_type": call.input.get("resource_type"), "resource_id": call.input.get("resource_id")}
-            for call in reminders
-        ]
-        linked = [
-            reminder
-            for reminder in attached
-            if reminder["resource_type"] == "experiment" and str(reminder["resource_id"]).strip() in experiment_ids
-        ]
-        return Score(
-            name=self._name(),
-            score=1.0 if linked else 0.0,
-            metadata={"reminders": attached, "experiment_ids": sorted(experiment_ids)},
-        )
 
 
 def apply_expectation(verdict: BraintrustScore, *, expect_present: bool) -> BraintrustScore:

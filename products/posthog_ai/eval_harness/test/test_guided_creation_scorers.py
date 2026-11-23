@@ -18,7 +18,6 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     FlagUrlInReport,
     NewcomerPrimerUpFront,
     NoUnavailableToolMention,
-    ReminderLinkedToExperiment,
     apply_expectation,
     opening,
     report_message,
@@ -218,26 +217,6 @@ def test_execute_sql_count_covers_the_whole_run_without_a_create() -> None:
 def test_no_unavailable_tool_mention(message: str, expected_score: float) -> None:
     score = NoUnavailableToolMention()._run_eval_sync(_output(_create(), _text(message), last_message=message))
     assert score.score == expected_score
-
-
-@pytest.mark.parametrize(
-    "reminder_input,expected_score",
-    [
-        ({"resource_type": "experiment", "resource_id": "42", "scheduled_at": "2026-11-04T09:00:00Z"}, 1.0),
-        ({"resource_type": "experiment", "resource_id": 42}, 1.0),
-        ({"resource_type": "feature_flag", "resource_id": "42"}, 0.0),
-        ({"resource_type": "experiment", "resource_id": "7"}, 0.0),
-        ({"name": "Check the experiment"}, 0.0),
-    ],
-    ids=["linked", "numeric-id", "wrong-type", "wrong-id", "unattached"],
-)
-def test_reminder_linked_to_experiment(reminder_input: dict[str, Any], expected_score: float) -> None:
-    output = _output(_create(), _tool("mcp__posthog__reminder-create", reminder_input), last_message="Reminder set.")
-    assert ReminderLinkedToExperiment()._run_eval_sync(output).score == expected_score
-
-
-def test_reminder_skips_without_a_reminder() -> None:
-    assert ReminderLinkedToExperiment()._run_eval_sync(_output(_create(), last_message="done")).score is None
 
 
 def test_opening_keeps_the_first_turn_up_to_the_draft() -> None:
