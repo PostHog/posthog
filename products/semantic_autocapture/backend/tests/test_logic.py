@@ -260,6 +260,9 @@ class TestExtractSignatures(ClickhouseTestMixin, BaseTest):
             "date_range_changed": [i for i, s in enumerate(signatures) if s.data_attr == "date-filter"],
             "dashboards_opened": [i for i, s in enumerate(signatures) if s.label == "Dashboards"],
             "replay_closed": [i for i, s in enumerate(signatures) if s.ancestor == "session-player-modal"],
+            "row_actions_opened": [
+                i for i, s in enumerate(signatures) if s.data_attr == "row-actions" and "settings" not in s.path
+            ],
         }
         counted = {}
         for name, members in events.items():

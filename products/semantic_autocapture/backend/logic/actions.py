@@ -1,6 +1,7 @@
 """Turn named events into Action steps that match the event's signatures and no other known control."""
 
 import re
+from dataclasses import replace
 from fnmatch import fnmatchcase
 from itertools import combinations
 from typing import Any
@@ -17,6 +18,14 @@ NAME_ATTRIBUTES = ("aria-label", "title", "placeholder", "name")
 # Path cleaning writes an id as ":id" and an alias as "<name>"; an alias can stand for more than one raw segment.
 _ID_SEGMENT = ":id"
 _ALIAS_SEGMENT = re.compile(r"^<[^/<>]+>$")
+# Path cleaning leaves a record's id in place when no rule matches it. A number, a UUID or other hex string, or 8 or
+# more letters and digits with a digit among them, such as an insight's short id, is an id. A word with a digit, such
+# as "google-oauth2", has a hyphen and letters that are not hex, so it stays literal.
+_NUMBERED_ID_SEGMENT = re.compile(r"\d+|(?=.*\d)(?:[0-9a-fA-F-]{8,}|[A-Za-z0-9]{8,})")
+# A short id without a digit, such as a playlist's "PWCjZxer", mixes upper and lower case at random. A camelCase word,
+# such as the tab name "sessionRecordings", also mixes case, but each of its capitals starts a lowercase run.
+_LETTER_ID_SEGMENT = re.compile(r"(?=.*[a-z])(?=.*[A-Z])[A-Za-z]{8,}")
+_CAMEL_CASE_WORD = re.compile(r"[A-Za-z][a-z]+(?:[A-Z][a-z]+)*")
 _QUERY_OR_FRAGMENT = r"/?(?:[?#].*)?$"
 # Two roles share the phrase "a dialog"; the first listed, the plain dialog, is the one a step selects on.
 _ROLE_OF_PHRASE: dict[str, str] = {}
@@ -30,14 +39,17 @@ def _quoted(value: str) -> str:
     return value.replace("\\", "\\\\").replace('"', '\\"')
 
 
-def _pattern(cleaned: str) -> str | None:
-    """A regex for the raw values that path cleaning turned into `cleaned`, or None when it replaced a whole URL."""
-    prefix, slash, _rest = cleaned.partition("/")
-    if not slash or (prefix and not re.fullmatch(r"https?:", prefix)):
-        return None
+def _is_record_id(segment: str) -> bool:
+    if _NUMBERED_ID_SEGMENT.fullmatch(segment):
+        return True
+    return bool(_LETTER_ID_SEGMENT.fullmatch(segment)) and not _CAMEL_CASE_WORD.fullmatch(segment)
+
+
+def _segments_pattern(segments: list[str]) -> str | None:
     pieces = []
-    for segment in cleaned.split("/"):
-        if segment == _ID_SEGMENT:
+    for segment in segments:
+        # A step pinned to one record's page or link stops counting the same control on every other record.
+        if segment == _ID_SEGMENT or _is_record_id(segment):
             pieces.append(r"[^/?#]+")
         elif _ALIAS_SEGMENT.match(segment):
             pieces.append(r"[^?#]+")
@@ -48,9 +60,33 @@ def _pattern(cleaned: str) -> str | None:
     return "/".join(pieces)
 
 
-def url_pattern(path: str) -> str | None:
-    body = _pattern(path) if path.startswith("/") else None
-    return rf"^https?://[^/?#]+{body}{_QUERY_OR_FRAGMENT}" if body is not None else None
+def _pattern(cleaned: str) -> str | None:
+    """A regex for the raw values that path cleaning turned into `cleaned`, or None when it replaced a whole URL."""
+    prefix, slash, _rest = cleaned.partition("/")
+    if not slash or (prefix and not re.fullmatch(r"https?:", prefix)):
+        return None
+    return _segments_pattern(cleaned.split("/"))
+
+
+def url_pattern(*paths: str) -> str | None:
+    """A regex for the raw URLs of any of the pages, or None when path cleaning replaced a whole URL."""
+    if not paths or not all(path.startswith("/") for path in paths):
+        return None
+    split = [path.split("/") for path in paths]
+    # The leading segments every page shares are written once, so each page adds only what sets it apart.
+    shared = 1
+    while all(len(segments) > shared + 1 for segments in split) and len({tuple(s[: shared + 1]) for s in split}) == 1:
+        shared += 1
+    head = _segments_pattern(split[0][:shared])
+    tails: set[str] = set()
+    for segments in split:
+        tail = _segments_pattern(segments[shared:])
+        if head is None or tail is None:
+            return None
+        tails.add(tail)
+    alternatives = "|".join(sorted(tails))
+    body = f"{head}/{alternatives if len(tails) == 1 else f'(?:{alternatives})'}"
+    return rf"^https?://[^/?#]+{body}{_QUERY_OR_FRAGMENT}"
 
 
 def href_pattern(href: str) -> str | None:
@@ -101,6 +137,21 @@ def _ancestor_selector(signature: InteractionSignature, data_attributes: list[st
     return _attribute_selector(signature.sample_chain, signature.ancestor, [*data_attributes, "aria-label"])
 
 
+def _anchored(constraints: dict[str, str], identifier_on_control: bool) -> bool:
+    """Whether the set pins one control across the whole app, not only among the known signatures.
+
+    The exactness check sees only the most clicked signatures, so a set that is exact there can still match many
+    controls in the long tail. An identifier on the control, a link target or a page pins the control. A label such as
+    "Cancel" names many controls and a container such as a side panel holds many, so neither pins one alone. A label
+    inside a named container pins one, but a role such as a dialog names no container in particular.
+    """
+    if identifier_on_control or "url" in constraints or "href" in constraints:
+        return True
+    container = constraints.get("ancestor")
+    named_container = container is not None and not container.startswith("[role=")
+    return named_container and ("text" in constraints or "control" in constraints)
+
+
 def _candidates(signature: InteractionSignature, data_attributes: list[str]) -> list[dict[str, str]]:
     """Constraint sets for one signature, least specific first. Empty when nothing stable identifies the control."""
     identifier = (
@@ -112,21 +163,29 @@ def _candidates(signature: InteractionSignature, data_attributes: list[str]) -> 
     url = url_pattern(signature.path)
     label = _label_constraint(signature)
     ancestor = _ancestor_selector(signature, data_attributes)
-    if identifier:
+    identifier_on_control = identifier is not None and _on_control(signature, identifier)
+    container = ancestor
+    if identifier and not identifier_on_control:
+        # The identifier names something the control sits in, such as a panel, which also holds other controls. It
+        # takes the place of the container, so the clicked element's tag stays part of the identity and a label
+        # attribute can still name the control inside it.
+        container = identifier
+    if identifier_on_control:
         identity: dict[str, str] = {"control": identifier}
-        if signature.target_tag and not _on_control(signature, identifier):
-            # The identifier names something the control sits in, such as a panel, which also holds other
-            # controls, so the clicked element's tag stays part of the identity.
-            identity["tag_name"] = signature.target_tag
     elif label:
         identity = label
     elif href:
         identity = {"href": href}
-    elif ancestor:
+    elif container:
         # Only the element the control sits in names it, and that element holds other controls too.
         identity = (
-            {"ancestor": ancestor, "tag_name": signature.target_tag} if signature.target_tag else {"ancestor": ancestor}
+            {"ancestor": container, "tag_name": signature.target_tag}
+            if signature.target_tag
+            else {"ancestor": container}
         )
+    elif signature.event_type == "submit":
+        # A form rarely has an identifier, a text or a link, but a page seldom has more than one form to submit.
+        identity = {"tag_name": signature.target_tag} if signature.target_tag else {}
     else:
         return []
     extras: dict[str, dict[str, str] | None] = {
@@ -135,7 +194,7 @@ def _candidates(signature: InteractionSignature, data_attributes: list[str]) -> 
         "tag": {"tag_name": signature.target_tag} if signature.target_tag else None,
         "href": {"href": href} if href else None,
         "label": label,
-        "ancestor": {"ancestor": ancestor} if ancestor else None,
+        "ancestor": {"ancestor": container} if container else None,
         "url": {"url": url} if url else None,
     }
     # Fewer constraints first, and a page constraint only after every set without one, because a step without a
@@ -154,7 +213,8 @@ def _candidates(signature: InteractionSignature, data_attributes: list[str]) -> 
                 break
             constraints.update(extra)
         else:
-            candidates.append(constraints)
+            if _anchored(constraints, identifier_on_control):
+                candidates.append(constraints)
     return candidates
 
 
@@ -237,7 +297,23 @@ def propose_action(
                 break
         else:
             for_review.append(index)
-    return ProposedAction(name=label.name, steps=list(chosen.values()), for_review=for_review)
+    # Steps that differ only in their page become one step on any of those pages. It matches exactly what the separate
+    # steps match, so it stays exact, and a reviewer reads one step instead of one per page.
+    by_page: dict[tuple[str | bool | None, ...], list[ProposedActionStep]] = {}
+    for step in chosen.values():
+        key = (step.event_type, step.tag_name, step.selector, step.text, step.href, step.url is not None)
+        by_page.setdefault(key, []).append(step)
+    steps = [
+        group[0]
+        if len(group) == 1
+        else replace(
+            group[0],
+            url=url_pattern(*(signatures[member].path for step in group for member in step.members)),
+            members=sorted(member for step in group for member in step.members),
+        )
+        for group in by_page.values()
+    ]
+    return ProposedAction(name=label.name, steps=steps, for_review=for_review)
 
 
 def propose_actions(

@@ -42,7 +42,8 @@ def _identified(data_attr: str, target_tag: str = "button", **overrides: Any) ->
     return _signature(**{"data_attr": data_attr, "target_tag": target_tag, "sample_chain": control, **overrides})
 
 
-DASHBOARD_URL = url_pattern("/project/:id/dashboard/:id")
+DASHBOARD = "/project/:id/dashboard/:id"
+DASHBOARD_URL = url_pattern(DASHBOARD)
 
 
 class TestProposeAction(SimpleTestCase):
@@ -87,7 +88,7 @@ class TestProposeAction(SimpleTestCase):
                 [1],
             ),
             (
-                "a_control_without_a_name_is_matched_by_its_container",
+                "a_control_named_only_by_its_container_is_kept_to_its_page",
                 [
                     _signature(
                         target_tag="div",
@@ -97,8 +98,81 @@ class TestProposeAction(SimpleTestCase):
                     _signature(target_tag="div", sample_chain=_chain("div.row:")),
                 ],
                 [0, 1],
-                [("div", '[data-attr="rrweb-controller"]', None, None, None, [0])],
+                [("div", '[data-attr="rrweb-controller"]', None, None, DASHBOARD_URL, [0])],
                 [1],
+            ),
+            (
+                "pages_of_one_container_step_become_one_step",
+                [
+                    _signature(
+                        target_tag="div",
+                        ancestor="rrweb-controller",
+                        sample_chain=_chain("div.seekbar:", 'attr__data-attr="rrweb-controller"'),
+                    ),
+                    _signature(
+                        path="/project/:id/replay/home",
+                        target_tag="div",
+                        ancestor="rrweb-controller",
+                        sample_chain=_chain("div.seekbar:", 'attr__data-attr="rrweb-controller"'),
+                    ),
+                    _signature(
+                        path="/project/:id/experiments/:id",
+                        target_tag="div",
+                        ancestor="rrweb-controller",
+                        sample_chain=_chain("div.seekbar:", 'attr__data-attr="rrweb-controller"'),
+                    ),
+                ],
+                [0, 1],
+                [
+                    (
+                        "div",
+                        '[data-attr="rrweb-controller"]',
+                        None,
+                        None,
+                        url_pattern("/project/:id/dashboard/:id", "/project/:id/replay/home"),
+                        [0, 1],
+                    )
+                ],
+                [],
+            ),
+            (
+                "a_label_in_an_unnamed_dialog_is_kept_to_its_page",
+                [_signature(label="Cancel", ancestor="a dialog", sample_chain=_chain('button:text="Cancel"'))],
+                [0],
+                [(None, None, "Cancel", None, DASHBOARD_URL, [0])],
+                [],
+            ),
+            (
+                "a_label_inside_an_identified_container_needs_no_page",
+                [
+                    _signature(
+                        label="Close",
+                        data_attr="persons-modal",
+                        sample_chain=_chain('button:attr__aria-label="Close"', 'attr__data-attr="persons-modal"'),
+                    )
+                ],
+                [0],
+                [(None, '[data-attr="persons-modal"] [aria-label="Close"]', None, None, None, [0])],
+                [],
+            ),
+            (
+                "a_form_without_a_name_is_submitted_on_its_page",
+                [
+                    _signature(
+                        event_type="submit",
+                        target_tag="form",
+                        sample_chain=_chain('form:attr__id="feature-flag"'),
+                    ),
+                    _signature(
+                        path="/project/:id/surveys/:id",
+                        event_type="submit",
+                        target_tag="form",
+                        sample_chain=_chain('form:attr__id="survey"'),
+                    ),
+                ],
+                [0],
+                [("form", None, None, None, DASHBOARD_URL, [0])],
+                [],
             ),
             (
                 "a_text_on_a_div_is_not_matched_when_a_link_inside_a_div_shows_it",
@@ -116,7 +190,7 @@ class TestProposeAction(SimpleTestCase):
                 [0],
             ),
             (
-                "an_identifier_on_a_container_keeps_the_clicked_tag",
+                "an_identifier_on_a_container_keeps_the_clicked_tag_and_its_page",
                 [
                     _signature(
                         target_tag="textarea",
@@ -125,7 +199,7 @@ class TestProposeAction(SimpleTestCase):
                     )
                 ],
                 [0],
-                [("textarea", '[data-attr="side-panel"]', None, None, None, [0])],
+                [("textarea", '[data-attr="side-panel"]', None, None, DASHBOARD_URL, [0])],
                 [],
             ),
             (
@@ -160,19 +234,51 @@ class TestProposeAction(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("id_segments_match_any_id", "https://us.posthog.com/project/2/dashboard/77?x=1#tile", True),
-            ("a_deeper_page_does_not_match", "https://us.posthog.com/project/2/dashboard/77/edit", False),
-            ("another_section_does_not_match", "https://us.posthog.com/project/2/dashboards", False),
+            ("id_segments_match_any_id", [DASHBOARD], "https://us.posthog.com/project/2/dashboard/77?x=1#tile", True),
+            ("a_deeper_page_does_not_match", [DASHBOARD], "https://us.posthog.com/project/2/dashboard/77/edit", False),
+            ("another_section_does_not_match", [DASHBOARD], "https://us.posthog.com/project/2/dashboards", False),
+            (
+                "a_short_id_without_a_digit_matches_any_id",
+                ["/project/:id/replay/playlists/PWCjZxer"],
+                "https://us.posthog.com/project/2/replay/playlists/aB3dE5fG",
+                True,
+            ),
+            (
+                "a_camel_case_tab_name_is_not_an_id",
+                ["/project/:id/groups/:id/:id/sessionRecordings"],
+                "https://us.posthog.com/project/2/groups/0/acme/events",
+                False,
+            ),
+            (
+                "any_of_several_pages_matches",
+                [DASHBOARD, "/project/:id/feature_flags"],
+                "https://us.posthog.com/project/2/feature_flags",
+                True,
+            ),
+            (
+                "a_page_outside_several_pages_does_not_match",
+                [DASHBOARD, "/project/:id/feature_flags"],
+                "https://us.posthog.com/project/2/feature_flags/12",
+                False,
+            ),
         ]
     )
-    def test_url_pattern(self, _name: str, url: str, matches: bool) -> None:
-        assert DASHBOARD_URL is not None
-        assert bool(re.search(DASHBOARD_URL, url)) is matches
+    def test_url_pattern(self, _name: str, paths: list[str], url: str, matches: bool) -> None:
+        pattern = url_pattern(*paths)
+        assert pattern is not None
+        assert bool(re.search(pattern, url)) is matches
 
     @parameterized.expand(
         [
             ("alias_segment_matches_the_raw_value", "/project/<team_id>/insights", "/project/2/insights?tab=1", True),
             ("whole_url_alias_has_no_pattern", "Any Session Recording Route", "/replay/abc", None),
+            (
+                "a_number_left_by_path_cleaning_matches_any_id",
+                "/project/2/dashboard/12",
+                "/project/7/dashboard/3",
+                True,
+            ),
+            ("a_word_with_a_digit_is_not_an_id", "/login/google-oauth2/", "/login/github/", False),
         ]
     )
     def test_href_pattern(self, _name: str, cleaned: str, raw: str, matches: bool | None) -> None:
