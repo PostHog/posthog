@@ -56,23 +56,28 @@ def worker_embedder(team: Team) -> Embedder:
 
 
 def embed_texts(texts: list[str], embedder: Embedder) -> tuple[np.ndarray, list[int]]:
-    """Vectors for the texts that embedded, and the indices of those texts, so callers can realign."""
+    """Vectors for the texts that embedded, and the indices of those texts, so callers can realign.
+
+    Each distinct text is requested once, because many signatures share one reading. A text that fails
+    to embed drops out at every index that holds it.
+    """
     if not texts:
         return np.zeros((0, 0), dtype=np.float32), []
 
-    def embed_or_none(text: str) -> list[float] | None:
+    def embed_or_none(text: str) -> np.ndarray | None:
         try:
-            return embedder(EMBEDDING_PREFIX + text)
+            return np.asarray(embedder(EMBEDDING_PREFIX + text), dtype=np.float32)
         except Exception:
             logger.exception("semantic_autocapture.embedding_failed")
             return None
 
+    distinct = list(dict.fromkeys(texts))
     with ThreadPoolExecutor(max_workers=EMBED_CONCURRENCY) as pool:
-        results = list(pool.map(embed_or_none, texts))
-    valid = [index for index, vector in enumerate(results) if vector is not None]
+        vectors = dict(zip(distinct, pool.map(embed_or_none, distinct)))
+    valid = [index for index, text in enumerate(texts) if vectors[text] is not None]
     if not valid:
         return np.zeros((0, 0), dtype=np.float32), []
-    matrix = np.stack([np.asarray(results[index], dtype=np.float32) for index in valid])
+    matrix = np.stack([vectors[texts[index]] for index in valid])
     return matrix, valid
 
 

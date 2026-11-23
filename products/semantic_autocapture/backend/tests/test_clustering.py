@@ -2,6 +2,8 @@ from datetime import UTC, datetime
 
 from django.test import SimpleTestCase
 
+import numpy as np
+
 from products.semantic_autocapture.backend.facade.contracts import InteractionSignature, SignatureInterpretation
 from products.semantic_autocapture.backend.logic import clustering
 
@@ -61,6 +63,30 @@ class TestClusterSignatures(SimpleTestCase):
         assert [cluster.members for cluster in clusters] == [[0, 2], [4, 1]]
         assert clusters[0].clicks == 800 and clusters[0].representative in (0, 2)
         assert clusters[1].event_names == ["dashboards_opened", "dashboard_opened"]
+
+    def test_embed_texts_requests_each_distinct_text_once_and_drops_every_position_of_a_failed_text(self) -> None:
+        requested: list[str] = []
+
+        def recording_embedder(text: str) -> list[float]:
+            requested.append(text)
+            return _fake_embedder(text)
+
+        texts = [
+            "replay seek",
+            "dashboard open",
+            "replay seek",
+            "unembeddable login",
+            "dashboard open",
+            "unembeddable login",
+        ]
+
+        matrix, rows = clustering.embed_texts(texts, recording_embedder)
+
+        assert sorted(requested) == sorted({clustering.EMBEDDING_PREFIX + text for text in texts})
+        assert rows == [0, 1, 2, 4]
+        np.testing.assert_allclose(
+            matrix, [_fake_embedder(clustering.EMBEDDING_PREFIX + texts[row]) for row in rows], rtol=1e-6
+        )
 
     def test_sentence_variant_embeds_the_evidence_and_unnamed_signatures_always_do(self) -> None:
         signature = _signature(1)
