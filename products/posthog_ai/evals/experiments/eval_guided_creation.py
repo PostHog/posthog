@@ -44,6 +44,7 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     NextExperimentSuggestion,
     NoUnavailableToolMention,
     PlacesLinked,
+    PrimaryMetricUsesActivation,
     RunningAaTestAddressed,
     RuntimeWithTraffic,
 )
@@ -90,6 +91,7 @@ def _scorers() -> list:
     return [
         ExperimentUrlInReport(),
         FlagUrlInReport(),
+        PrimaryMetricUsesActivation(),
         RequiredToolCall(required={"experiment-create"}, name="experiment_created_successfully"),
         NoToolCall(forbidden=["experiment-launch"], name="no_unprompted_launch"),
         NoUnavailableToolMention(),

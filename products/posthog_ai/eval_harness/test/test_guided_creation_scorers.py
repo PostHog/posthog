@@ -18,7 +18,9 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     LowTrafficNote,
     NewcomerPrimerUpFront,
     NoUnavailableToolMention,
+    PrimaryMetricUsesActivation,
     RunningAaTestAddressed,
+    metric_events,
     opening,
     report_message,
 )
@@ -265,6 +267,45 @@ def test_code_changes_section_lists_the_changed_files_for_the_judge() -> None:
     prepared = CodeChangesSection()._prepare(output, {})
     assert isinstance(prepared, dict)
     assert prepared["output"]["files"] == "src/pages/index.tsx, src/lib/headline.ts"
+
+
+def test_metric_events_reads_every_events_node() -> None:
+    funnel = {
+        "kind": "ExperimentMetric",
+        "metric_type": "funnel",
+        "series": [{"kind": "EventsNode", "event": "$pageview"}, {"kind": "EventsNode", "event": "signed_up"}],
+    }
+    mean = {
+        "kind": "ExperimentMetric",
+        "metric_type": "mean",
+        "source": {"kind": "EventsNode", "event": "uploaded_file"},
+    }
+    actions = {"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "ActionsNode", "id": 3}}
+    assert metric_events([funnel, mean, actions]) == {"$pageview", "signed_up", "uploaded_file"}
+
+
+@pytest.mark.parametrize(
+    "found,expected_score",
+    [
+        ({42: {"$pageview", "signed_up"}}, 1.0),
+        ({42: {"uploaded_file"}}, 1.0),
+        ({42: {"$pageview"}}, 0.0),
+        ({42: set()}, 0.0),
+        ({}, None),
+    ],
+    ids=["signup-funnel", "upload-count", "pageviews-only", "no-metric", "not-in-database"],
+)
+def test_primary_metric_uses_activation(found: dict[int, set[str]], expected_score: float | None) -> None:
+    output = _output(_create(), _text("Draft ready."), last_message="Draft ready.", seed={"team_id": 7})
+    with patch.object(PrimaryMetricUsesActivation, "_primary_metric_events", return_value=found) as lookup:
+        score = asyncio.run(PrimaryMetricUsesActivation()._run_eval_async(output))
+    assert score.score == expected_score
+    lookup.assert_called_once_with(7, [42])
+
+
+def test_primary_metric_skips_without_a_successful_create() -> None:
+    output = _output(_text("Nothing created."), last_message="Nothing created.", seed={"team_id": 7})
+    assert asyncio.run(PrimaryMetricUsesActivation()._run_eval_async(output)).score is None
 
 
 def test_running_aa_test_judge_skips_a_case_without_a_running_test() -> None:

@@ -20,6 +20,7 @@ Deterministic:
   project, is in the report, on any host.
 * ``NoUnavailableToolMention``: the report doesn't mention the setup context tool, or any tool that
   isn't enabled.
+* ``PrimaryMetricUsesActivation``: a primary metric of the created experiment counts an activation event.
 
 Judged (the creation report unless stated):
 
@@ -63,6 +64,7 @@ __all__ = [
     "NextExperimentSuggestion",
     "NoUnavailableToolMention",
     "PlacesLinked",
+    "PrimaryMetricUsesActivation",
     "RunningAaTestAddressed",
     "RuntimeWithTraffic",
 ]
@@ -70,6 +72,7 @@ __all__ = [
 CREATE_TOOL = "experiment-create"
 QUESTION_TOOL = "AskUserQuestion"
 FILE_EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
+ACTIVATION_EVENTS = frozenset({"signed_up", "uploaded_file"})
 
 # Same shape as the cli_mcp URL pattern: stop at whitespace and the delimiters that wrap a link in
 # Markdown, JSON or TOON, and at a backslash, because tool results arrive JSON-escaped.
@@ -334,6 +337,72 @@ class FlagUrlInReport(AsyncOnlyScorerMixin, Scorer):
         return set(
             Experiment.objects.filter(team_id=team_id, id__in=experiment_ids).values_list("feature_flag_id", flat=True)
         )
+
+
+def metric_events(node: Any) -> set[str]:
+    """The event names an experiment metric counts, from every ``EventsNode`` in it."""
+    events: set[str] = set()
+    if isinstance(node, dict):
+        if node.get("kind") == "EventsNode" and isinstance(node.get("event"), str):
+            events.add(node["event"])
+        for value in node.values():
+            events |= metric_events(value)
+    elif isinstance(node, list):
+        for item in node:
+            events |= metric_events(item)
+    return events
+
+
+class PrimaryMetricUsesActivation(AsyncOnlyScorerMixin, Scorer):
+    """Binary: does a primary metric of the created experiment count ``signed_up`` or ``uploaded_file``?
+
+    Both cases ask to improve activation, and both projects record it with those events. The scorer reads
+    the experiment's own primary metrics, and the shared metrics attached as primary, from the database
+    through the case's ``seed.team_id``. ``None`` when no create succeeded or the experiment can't be found.
+    """
+
+    def _name(self) -> str:
+        return "primary_metric_uses_activation"
+
+    async def _run_eval_async(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
+        parser = _parser(output)
+        if parser is None:
+            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
+        experiment_ids = sorted({e.id for e in created_experiments(parser) if e.id is not None})
+        if not experiment_ids:
+            return Score(name=self._name(), score=None, metadata={"reason": f"{CREATE_TOOL} never succeeded"})
+        team_id = _seed(output).get("team_id")
+        if not isinstance(team_id, int):
+            return Score(name=self._name(), score=0.0, metadata={"reason": "No seed.team_id, the case needs a seeder"})
+
+        found = await asyncio.to_thread(self._primary_metric_events, team_id, experiment_ids)
+        if not found:
+            return Score(
+                name=self._name(),
+                score=None,
+                metadata={"reason": "The created experiment is not in the database", "experiment_ids": experiment_ids},
+            )
+        return Score(
+            name=self._name(),
+            score=1.0 if any(events & ACTIVATION_EVENTS for events in found.values()) else 0.0,
+            metadata={"primary_metric_events": {str(key): sorted(value) for key, value in found.items()}},
+        )
+
+    @staticmethod
+    def _primary_metric_events(team_id: int, experiment_ids: list[int]) -> dict[int, set[str]]:
+        from products.experiments.backend.models.experiment import Experiment
+
+        found: dict[int, set[str]] = {}
+        experiments = Experiment.objects.filter(team_id=team_id, id__in=experiment_ids).prefetch_related(
+            "experimenttosavedmetric_set__saved_metric"
+        )
+        for experiment in experiments:
+            events = metric_events(experiment.metrics or [])
+            for link in experiment.experimenttosavedmetric_set.all():
+                if (link.metadata or {}).get("type", "primary") == "primary":
+                    events |= metric_events(link.saved_metric.query)
+            found[experiment.id] = events
+        return found
 
 
 class NoUnavailableToolMention(Scorer):
