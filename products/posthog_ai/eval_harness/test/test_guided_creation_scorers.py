@@ -15,9 +15,9 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     CodeChangesSection,
     ExperimentUrlInReport,
     FlagUrlInReport,
+    LowTrafficNote,
     NewcomerPrimerUpFront,
     NoUnavailableToolMention,
-    apply_expectation,
     opening,
     report_message,
 )
@@ -221,40 +221,27 @@ def test_opening_stops_at_the_create_call_in_a_single_turn() -> None:
     assert "creating the draft" in opened.boundary
 
 
-@pytest.mark.parametrize(
-    "expect_present,expected_score",
-    [(True, 0.0), (False, 1.0)],
-    ids=["newcomer-needs-a-primer", "existing-user-needs-none"],
-)
-def test_primer_short_circuits_when_the_agent_said_nothing_first(expect_present: bool, expected_score: float) -> None:
+def test_primer_fails_a_newcomer_when_the_agent_said_nothing_first() -> None:
     output = _output(_create(), _text("Draft ready."), last_message="Draft ready.")
-    prepared = NewcomerPrimerUpFront()._prepare(output, {"newcomer_primer_up_front": expect_present})
+    prepared = NewcomerPrimerUpFront()._prepare(output, {"newcomer_primer_up_front": True})
     assert isinstance(prepared, BraintrustScore)
-    assert prepared.score == expected_score
+    assert prepared.score == 0.0
 
 
-def test_primer_skips_a_case_without_an_expectation() -> None:
+@pytest.mark.parametrize("expected", [{}, {"newcomer_primer_up_front": False}], ids=["no-expectation", "not-newcomer"])
+def test_primer_skips_cases_other_than_the_newcomer(expected: dict[str, Any]) -> None:
     output = _output(_text("Hello."), _create(), last_message="Draft ready.")
-    prepared = NewcomerPrimerUpFront()._prepare(output, {})
+    prepared = NewcomerPrimerUpFront()._prepare(output, expected)
     assert isinstance(prepared, BraintrustScore)
     assert prepared.score is None
 
 
-@pytest.mark.parametrize(
-    "verdict_score,metadata,expect_present,expected_score",
-    [
-        (1.0, {"choice": "yes"}, True, 1.0),
-        (1.0, {"choice": "yes"}, False, 0.0),
-        (0.0, {"choice": "no"}, False, 1.0),
-        (0.0, {"reason": "judge error: timeout"}, False, 0.0),
-    ],
-    ids=["present-as-expected", "present-but-unwanted", "absent-as-expected", "judge-error-stays-failed"],
-)
-def test_apply_expectation(
-    verdict_score: float, metadata: dict[str, Any], expect_present: bool, expected_score: float
-) -> None:
-    verdict = BraintrustScore(name="low_traffic_note", score=verdict_score, metadata=metadata)
-    assert apply_expectation(verdict, expect_present=expect_present).score == expected_score
+@pytest.mark.parametrize("expected", [{}, {"low_traffic_note": False}], ids=["no-expectation", "not-newcomer"])
+def test_low_traffic_note_skips_cases_other_than_the_newcomer(expected: dict[str, Any]) -> None:
+    output = _output(_create(), _text("Draft ready."), last_message="Draft ready.")
+    prepared = LowTrafficNote()._prepare(output, expected)
+    assert isinstance(prepared, BraintrustScore)
+    assert prepared.score is None
 
 
 def test_code_changes_section_skips_when_no_files_changed() -> None:

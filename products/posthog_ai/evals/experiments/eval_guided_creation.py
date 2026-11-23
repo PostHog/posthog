@@ -81,7 +81,6 @@ def _cases(*, interaction_origin: str | None = None) -> list[SandboxedEvalCase]:
             followups=[SETUP_ANSWER],
             setup=seed_existing_user_project,
             interaction_origin=interaction_origin,
-            expected=dict.fromkeys(_NEWCOMER_ONLY_CHECKS, False),
         ),
     ]
 

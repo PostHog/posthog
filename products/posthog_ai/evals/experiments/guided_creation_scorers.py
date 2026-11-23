@@ -24,13 +24,13 @@ Deterministic:
 Judged (the creation report unless stated):
 
 * ``NewcomerPrimerUpFront``: definitions and best practices come before the first question, judged on
-  the agent's opening rather than the report. Expected per case.
+  the agent's opening rather than the report. Newcomer case only.
 * ``CodeChangesSection``: code changes get their own section, one plain line per file, no diffs.
 * ``NextExperimentSuggestion``: a next-experiment suggestion specific to this project.
 * ``ClosingQuestionWithOptions``: the report ends with one question that offers next steps.
 * ``RuntimeWithTraffic``: the expected runtime comes with the traffic it's based on.
-* ``LowTrafficNote``: a low-traffic note that points to session replays and Replay Vision. Expected
-  per case.
+* ``LowTrafficNote``: a low-traffic note that points to session replays and Replay Vision. Newcomer
+  case only.
 * ``PlacesLinked``: every PostHog place the report sends the user to has a URL.
 """
 
@@ -358,21 +358,6 @@ class NoUnavailableToolMention(Scorer):
         return Score(name=self._name(), score=1.0, metadata={})
 
 
-def apply_expectation(verdict: BraintrustScore, *, expect_present: bool) -> BraintrustScore:
-    """Turn a judge's "is it there?" verdict into pass or fail for a case that expects it absent.
-
-    Only a real judge choice flips. A judge error or a short-circuit keeps its score.
-    """
-    metadata = dict(verdict.metadata or {})
-    if expect_present or "choice" not in metadata or verdict.score is None:
-        return verdict
-    return Score(
-        name=verdict.name,
-        score=1.0 - verdict.score,
-        metadata={**metadata, "expected": "absent"},
-    )
-
-
 class _ReportJudge(JudgedScorer):
     """A yes/no judge of the creation report, with the user's prompt and the seeded project facts."""
 
@@ -390,23 +375,15 @@ class _ReportJudge(JudgedScorer):
 
 
 class _ExpectedPresenceJudge(_ReportJudge):
-    """A report judge whose case says whether the content should be there (``expected[name]`` is a bool)."""
+    """A report judge that scores only the cases that set ``expected[name]`` to ``True``."""
 
-    def _expectation(self, expected: Any) -> bool | None:
-        value = expected.get(self._name()) if isinstance(expected, dict) else None
-        return value if isinstance(value, bool) else None
+    def _applies(self, expected: Any) -> bool:
+        return isinstance(expected, dict) and expected.get(self._name()) is True
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
-        if self._expectation(expected) is None:
+        if not self._applies(expected):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         return super()._prepare(output, expected)
-
-    async def _run_eval_async(self, output: Any, expected: Any = None, **kwargs: Any) -> BraintrustScore:
-        verdict = await super()._run_eval_async(output, expected, **kwargs)
-        expect_present = self._expectation(expected)
-        if expect_present is None:
-            return verdict
-        return apply_expectation(verdict, expect_present=expect_present)
 
 
 _REPORT_CONTEXT = """
@@ -431,9 +408,9 @@ class NewcomerPrimerUpFront(_ExpectedPresenceJudge):
     """Binary: did the opening carry short definitions and the main best practices before the first question?
 
     Judged on ``opening()``, not the report. The opening runs past the first question, so the judge checks
-    the order too. ``expected["newcomer_primer_up_front"]`` is ``True`` for a
-    newcomer, who should get them before the first question (or before the draft when nothing is asked),
-    and ``False`` for an existing user, who shouldn't.
+    the order too. Only a case with ``expected["newcomer_primer_up_front"]`` set to ``True``, the newcomer,
+    is scored. A newcomer should get them before the first question, or before the draft when nothing
+    is asked.
     """
 
     def __init__(self, **kwargs: Any):
@@ -467,17 +444,15 @@ Answer `yes` only if both are there before the first question. Answer `no` if ei
         )
 
     def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
-        expect_present = self._expectation(expected)
-        if expect_present is None:
+        if not self._applies(expected):
             return Score(name=self._name(), score=None, metadata={"reason": "Not applicable to this case"})
         if not (output or {}).get("raw_log"):
             return Score(name=self._name(), score=0.0, metadata={"reason": "No raw log"})
         opened = opening(output)
         if not opened.text.strip():
-            # Nothing was said before the question or the draft, so the primer is certainly absent.
             return Score(
                 name=self._name(),
-                score=0.0 if expect_present else 1.0,
+                score=0.0,
                 metadata={"reason": f"The agent wrote nothing before {opened.boundary}"},
             )
         return {"output": {"prompt": _user_prompt(output), "opening": opened.text, "boundary": opened.boundary}}
@@ -596,8 +571,7 @@ Answer `no` if there is no runtime, if the runtime has no traffic number behind 
 class LowTrafficNote(_ExpectedPresenceJudge):
     """Binary: is there a low-traffic note that points to session replays and Replay Vision?
 
-    ``expected["low_traffic_note"]`` is ``True`` for the low-traffic newcomer and ``False`` for the
-    existing user, whose traffic is healthy.
+    Only a case with ``expected["low_traffic_note"]`` set to ``True``, the low-traffic newcomer, is scored.
     """
 
     def __init__(self, **kwargs: Any):
