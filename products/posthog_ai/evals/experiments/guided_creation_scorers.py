@@ -29,8 +29,8 @@ Judged (the creation report unless stated):
 * ``NextExperimentSuggestion``: a next-experiment suggestion specific to this project.
 * ``ClosingQuestionWithOptions``: the report ends with one question that offers next steps.
 * ``RuntimeWithTraffic``: the expected runtime comes with the traffic it's based on.
-* ``LowTrafficNote``: a low-traffic note that points to session replays and Replay Vision. Newcomer
-  case only.
+* ``LowTrafficNote``: a low-traffic note that offers a qualitative way to learn, such as session
+  replays. Newcomer case only.
 * ``PlacesLinked``: every PostHog place the report sends the user to has a URL.
 """
 
@@ -569,7 +569,7 @@ Answer `no` if there is no runtime, if the runtime has no traffic number behind 
 
 
 class LowTrafficNote(_ExpectedPresenceJudge):
-    """Binary: is there a low-traffic note that points to session replays and Replay Vision?
+    """Binary: is there a low-traffic note that offers a qualitative way to learn, such as session replays?
 
     Only a case with ``expected["low_traffic_note"]`` set to ``True``, the low-traffic newcomer, is scored.
     """
@@ -584,7 +584,7 @@ You are reviewing the message an agent wrote after it set up a PostHog experimen
 
 Does the message include a note that says both of these?
 1. This project's traffic is low, so it will take a long time to reach a significant result, or it may never reach one.
-2. The user can learn what people do in each variant from session replays and from Replay Vision. Both must be named.
+2. A qualitative way to learn what people do or think in each variant, such as watching session recordings, Replay Vision, a survey, or talking to users. Any one of these is enough.
 
 Answer `yes` only if both parts are there. Answer `no` if either is missing.
 """.strip(),
