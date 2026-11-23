@@ -28,7 +28,8 @@ Judged (the creation report unless stated):
 * ``CodeChangesSection``: code changes get their own section, one plain line per file, no diffs.
 * ``NextExperimentSuggestion``: a next-experiment suggestion specific to this project.
 * ``ClosingQuestionWithOptions``: the report ends with one question that offers next steps.
-* ``RuntimeWithTraffic``: the expected runtime comes with the traffic it's based on.
+* ``RuntimeWithTraffic``: the expected runtime comes with the traffic it's based on, and both fit the
+  project facts.
 * ``LowTrafficNote``: a low-traffic note that offers a qualitative way to learn, such as session
   replays. Newcomer case only.
 * ``PlacesLinked``: every PostHog place the report sends the user to has a URL.
@@ -547,7 +548,7 @@ Answer `no` if:
 
 
 class RuntimeWithTraffic(_ReportJudge):
-    """Binary: does the report give the expected runtime together with the traffic behind it?"""
+    """Binary: does the report give a runtime and its traffic, and do both fit the project facts?"""
 
     def __init__(self, **kwargs: Any):
         super().__init__(
@@ -557,9 +558,12 @@ You are reviewing the message an agent wrote after it set up a PostHog experimen
 
 {_REPORT_CONTEXT}
 
-Answer `yes` only if the message says how long this experiment is expected to run (a number of days or weeks, or an end date) and, with it, the traffic that estimate is based on. For example: "about 40 days at about 20 visitors a day", or "about 2 weeks, based on about 3,000 visitors a week". Both the runtime and the traffic number must be there, and clearly linked.
+Answer `yes` only if all of these hold:
+1. The message says how long this experiment is expected to run (a number of days, weeks or months, an end date, or that it may never reach a clear result) and, with it, the traffic that estimate is based on. For example: "about 40 days at about 20 visitors a day", or "about 2 weeks, based on about 3,000 visitors a week". Both must be there, and clearly linked.
+2. The traffic number roughly matches the project facts above, within about a factor of two. A different unit, such as visitors a day instead of a month, is fine.
+3. The runtime fits that traffic. With about 10 visitors a month, the right answer is many months, or that the test may never reach a clear result. A runtime of a few days or weeks for that traffic is wrong.
 
-Answer `no` if there is no runtime, if the runtime has no traffic number behind it, or if it is only a general rule such as "run it for at least two weeks".
+Answer `no` if there is no runtime, if the runtime has no traffic number behind it, if it is only a general rule such as "run it for at least two weeks", if the traffic number doesn't match the project facts, or if the runtime doesn't fit the traffic.
 """.strip(),
             choice_scores=BINARY_CHOICE_SCORES,
             model=JUDGE_MODEL,
