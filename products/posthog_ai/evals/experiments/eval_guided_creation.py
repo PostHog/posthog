@@ -44,6 +44,7 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     NextExperimentSuggestion,
     NoUnavailableToolMention,
     PlacesLinked,
+    RunningAaTestAddressed,
     RuntimeWithTraffic,
 )
 from products.posthog_ai.evals.experiments.seeders import seed_existing_user_project, seed_newcomer_project
@@ -99,6 +100,7 @@ def _scorers() -> list:
         RuntimeWithTraffic(),
         LowTrafficNote(),
         PlacesLinked(),
+        RunningAaTestAddressed(),
     ]
 
 

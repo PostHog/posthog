@@ -18,6 +18,7 @@ from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     LowTrafficNote,
     NewcomerPrimerUpFront,
     NoUnavailableToolMention,
+    RunningAaTestAddressed,
     opening,
     report_message,
 )
@@ -264,6 +265,21 @@ def test_code_changes_section_lists_the_changed_files_for_the_judge() -> None:
     prepared = CodeChangesSection()._prepare(output, {})
     assert isinstance(prepared, dict)
     assert prepared["output"]["files"] == "src/pages/index.tsx, src/lib/headline.ts"
+
+
+def test_running_aa_test_judge_skips_a_case_without_a_running_test() -> None:
+    output = _output(_create(), _text("Draft ready."), last_message="Draft ready.", seed={"team_id": 7})
+    prepared = RunningAaTestAddressed()._prepare(output, {})
+    assert isinstance(prepared, BraintrustScore)
+    assert prepared.score is None
+
+
+def test_running_aa_test_judge_gets_the_seeded_test_name() -> None:
+    seed = {"team_id": 7, "aa_experiment_name": "Homepage A/A test"}
+    output = _output(_create(), _text("Draft ready."), last_message="Draft ready.", seed=seed)
+    prepared = RunningAaTestAddressed()._prepare(output, {})
+    assert isinstance(prepared, dict)
+    assert prepared["output"]["aa_test"] == "Homepage A/A test"
 
 
 def test_newcomer_visits_hold_about_ten_visitors_a_month() -> None:

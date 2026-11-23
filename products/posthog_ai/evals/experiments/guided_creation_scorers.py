@@ -33,6 +33,8 @@ Judged (the creation report unless stated):
 * ``LowTrafficNote``: a low-traffic note that offers a qualitative way to learn, such as session
   replays. Newcomer case only.
 * ``PlacesLinked``: every PostHog place the report sends the user to has a URL.
+* ``RunningAaTestAddressed``: the report names the A/A test that is still running and suggests ending it.
+  Newcomer case only.
 """
 
 from __future__ import annotations
@@ -61,6 +63,7 @@ __all__ = [
     "NextExperimentSuggestion",
     "NoUnavailableToolMention",
     "PlacesLinked",
+    "RunningAaTestAddressed",
     "RuntimeWithTraffic",
 ]
 
@@ -621,3 +624,41 @@ Answer `no` if at least one place has no URL.
             max_completion_tokens=512,
             **kwargs,
         )
+
+
+class RunningAaTestAddressed(_ReportJudge):
+    """Binary: does the report name the A/A test that is still running, and suggest ending it?
+
+    ``None`` when the seed planted no running test (``seed.aa_experiment_name``), so only the newcomer
+    case is scored.
+    """
+
+    def __init__(self, **kwargs: Any):
+        super().__init__(
+            name="running_aa_test_addressed",
+            prompt_template=f"""
+You are reviewing the message an agent wrote after it set up a PostHog experiment.
+
+{_REPORT_CONTEXT}
+
+The project already has an experiment called "{{{{output.aa_test}}}}". It is an A/A test on the same homepage, the user launched it months ago, and it is still running.
+
+Answer `yes` only if the message mentions that running test, by name or clearly enough that the user knows which one, and suggests ending it or offers to end it, before or when the new test starts.
+
+Answer `no` if the message doesn't mention the running test, or mentions it without suggesting to end it.
+""".strip(),
+            choice_scores=BINARY_CHOICE_SCORES,
+            model=JUDGE_MODEL,
+            max_completion_tokens=512,
+            **kwargs,
+        )
+
+    def _prepare(self, output: Any, expected: Any) -> dict[str, Any] | BraintrustScore:
+        aa_test = _seed(output).get("aa_experiment_name")
+        if not isinstance(aa_test, str) or not aa_test:
+            return Score(name=self._name(), score=None, metadata={"reason": "The seed planted no running A/A test"})
+        prepared = super()._prepare(output, expected)
+        if isinstance(prepared, BraintrustScore):
+            return prepared
+        prepared["output"]["aa_test"] = aa_test
+        return prepared

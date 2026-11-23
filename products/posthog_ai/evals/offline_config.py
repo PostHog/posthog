@@ -141,6 +141,9 @@ _SCORERS: dict[str, dict[str, OfflineScorer]] = {
         ),
         "no_unprompted_launch": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f128-7e50-94d5-3dec411a42c0")),
         "places_linked": OfflineScorer(kind="boolean", version=UUID("01a18a1a-f850-787f-a422-e7453c7c26bb")),
+        "running_aa_test_addressed": OfflineScorer(
+            kind="boolean", version=UUID("00000000-0000-0000-0000-00000000aa01")
+        ),
         "runtime_with_traffic": OfflineScorer(kind="boolean", version=UUID("01a18a1b-06d9-7f8c-a1af-c254d7cba229")),
     },
     "product_analytics": {
