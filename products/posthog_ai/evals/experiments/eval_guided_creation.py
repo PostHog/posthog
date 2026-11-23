@@ -37,7 +37,6 @@ from products.posthog_ai.eval_harness.scorers import NoToolCall, RequiredToolCal
 from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     ClosingQuestionWithOptions,
     CodeChangesSection,
-    ExecuteSqlCallsBeforeCreate,
     ExperimentUrlInReport,
     FlagUrlInReport,
     LowTrafficNote,
@@ -93,7 +92,6 @@ def _scorers() -> list:
         FlagUrlInReport(),
         RequiredToolCall(required={"experiment-create"}, name="experiment_created_successfully"),
         NoToolCall(forbidden=["experiment-launch"], name="no_unprompted_launch"),
-        ExecuteSqlCallsBeforeCreate(),
         NoUnavailableToolMention(),
         NewcomerPrimerUpFront(),
         CodeChangesSection(),

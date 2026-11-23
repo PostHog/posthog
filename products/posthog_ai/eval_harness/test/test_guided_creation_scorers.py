@@ -13,7 +13,6 @@ from braintrust import Score as BraintrustScore
 
 from products.posthog_ai.evals.experiments.guided_creation_scorers import (
     CodeChangesSection,
-    ExecuteSqlCallsBeforeCreate,
     ExperimentUrlInReport,
     FlagUrlInReport,
     NewcomerPrimerUpFront,
@@ -34,8 +33,6 @@ FLAG_URL = "https://us.posthog.com/project/7/feature-flags/9"
 CREATE_OUTPUT = json.dumps(
     {"id": 42, "name": "Homepage headline", "feature_flag_key": "homepage-headline", "_posthogUrl": EXPERIMENT_URL}
 )
-SQL_QUERY = {"query": "SELECT count() FROM events WHERE event = '$pageview'"}
-DISCOVERY_QUERY = {"query": "SELECT column_name FROM system.information_schema.columns"}
 
 # Unique call ids keep every built log distinct, so LogParser's process-wide cache never mixes two tests.
 _call_ids = itertools.count()
@@ -176,31 +173,6 @@ def test_flag_url_skips_without_a_successful_create() -> None:
 def test_flag_url_fails_without_a_seeded_team() -> None:
     output = _output(_create(), _text(FLAG_URL), last_message=FLAG_URL)
     assert asyncio.run(FlagUrlInReport()._run_eval_async(output)).score == 0.0
-
-
-def test_execute_sql_count_stops_at_the_first_create() -> None:
-    output = _output(
-        _tool("mcp__posthog__execute-sql", DISCOVERY_QUERY),
-        _tool("mcp__posthog__execute-sql", SQL_QUERY),
-        _tool("mcp__posthog__execute-sql", SQL_QUERY, failed=True),
-        _tool("mcp__posthog__read-data-schema"),
-        _create(),
-        _tool("mcp__posthog__execute-sql", SQL_QUERY),
-        last_message="done",
-    )
-    score = ExecuteSqlCallsBeforeCreate()._run_eval_sync(output)
-    assert score.score is None
-    assert score.result is not None and score.result.value == 3
-    assert score.metadata["schema_discovery_calls"] == 1
-    assert score.metadata["failed_execute_sql_calls"] == 1
-    assert score.metadata["tool_calls_before_create"] == 4
-
-
-def test_execute_sql_count_covers_the_whole_run_without_a_create() -> None:
-    output = _output(_tool("mcp__posthog__execute-sql", SQL_QUERY), last_message="done")
-    score = ExecuteSqlCallsBeforeCreate()._run_eval_sync(output)
-    assert score.result is not None and score.result.value == 1
-    assert score.metadata["created"] is False
 
 
 @pytest.mark.parametrize(

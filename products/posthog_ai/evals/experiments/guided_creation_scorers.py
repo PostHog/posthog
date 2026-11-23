@@ -18,8 +18,6 @@ Deterministic:
   on any host.
 * ``FlagUrlInReport``: a ``/feature-flags/<id>`` URL for the experiment's own flag, in the experiment's
   project, is in the report, on any host.
-* ``ExecuteSqlCallsBeforeCreate``: how many ``execute-sql`` calls came before the first
-  ``experiment-create``. Informational, so it never counts toward the averages.
 * ``NoUnavailableToolMention``: the report doesn't mention the setup context tool, or any tool that
   isn't enabled.
 
@@ -40,7 +38,6 @@ from __future__ import annotations
 
 import re
 import asyncio
-import logging
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -49,17 +46,13 @@ from braintrust import Score as BraintrustScore
 from posthog.dataclasses import frozen
 
 from products.posthog_ai.eval_harness.acp_log import parse_log
-from products.posthog_ai.eval_harness.engines.types import ScorerResult
-from products.posthog_ai.eval_harness.log_parser import LogParser, describe_tool_use, is_schema_discovery_call
+from products.posthog_ai.eval_harness.log_parser import LogParser, describe_tool_use
 from products.posthog_ai.eval_harness.scorers import BINARY_CHOICE_SCORES, JUDGE_MODEL, JudgedScorer
 from products.posthog_ai.eval_harness.scorers.contract import AsyncOnlyScorerMixin, Score, Scorer
-
-logger = logging.getLogger(__name__)
 
 __all__ = [
     "ClosingQuestionWithOptions",
     "CodeChangesSection",
-    "ExecuteSqlCallsBeforeCreate",
     "ExperimentUrlInReport",
     "FlagUrlInReport",
     "LowTrafficNote",
@@ -71,7 +64,6 @@ __all__ = [
 ]
 
 CREATE_TOOL = "experiment-create"
-EXECUTE_SQL_TOOL = "execute-sql"
 QUESTION_TOOL = "AskUserQuestion"
 FILE_EDIT_TOOLS = frozenset({"Edit", "MultiEdit", "Write", "NotebookEdit"})
 
@@ -337,46 +329,6 @@ class FlagUrlInReport(AsyncOnlyScorerMixin, Scorer):
 
         return set(
             Experiment.objects.filter(team_id=team_id, id__in=experiment_ids).values_list("feature_flag_id", flat=True)
-        )
-
-
-class ExecuteSqlCallsBeforeCreate(Scorer):
-    """Informational: how many ``execute-sql`` calls came before the first ``experiment-create`` call.
-
-    A count isn't a 0 to 1 score, so ``score`` stays ``None`` and the average ignores it. The count goes
-    to the reported result as a numeric value, to the score metadata, and to the run transcript.
-    Attempts count, failed or not, and catalog lookups are counted separately in the metadata. Without
-    a create call, the count covers the whole run.
-    """
-
-    def _name(self) -> str:
-        return "execute_sql_calls_before_create"
-
-    def _run_eval_sync(self, output: dict | None, expected: dict | None = None, **kwargs) -> Score:
-        parser = _parser(output)
-        if parser is None:
-            return Score(name=self._name(), score=None, metadata={"reason": "No raw log"})
-        all_calls = parser.get_tool_calls()
-        creates = [call for call in all_calls if call.name == CREATE_TOOL]
-        cutoff = min(call.position for call in creates) if creates else None
-        before = [call for call in all_calls if cutoff is None or call.position < cutoff]
-        sql_calls = [call for call in before if call.name == EXECUTE_SQL_TOOL]
-        count = len(sql_calls)
-        metadata: dict[str, Any] = {
-            "execute_sql_calls_before_create": count,
-            "failed_execute_sql_calls": sum(1 for call in sql_calls if call.is_error),
-            "schema_discovery_calls": sum(1 for call in sql_calls if is_schema_discovery_call(call)),
-            "tool_calls_before_create": len(before),
-            "created": cutoff is not None,
-        }
-        case = kwargs.get("input")
-        case_name = case.get("name") if isinstance(case, dict) else None
-        logger.info("%s for case %s: %d (%s)", self._name(), case_name or "?", count, metadata)
-        return Score(
-            name=self._name(),
-            score=None,
-            metadata=metadata,
-            result=ScorerResult(status="ok", value=count, metadata=metadata),
         )
 
 
