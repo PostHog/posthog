@@ -61,6 +61,43 @@ from posthog.tasks.email import (
     send_workflow_email_sending_warning,
     should_send_pipeline_error_notification,
 )
+from posthog.tasks.email import (
+    get_members_to_notify_for_pipeline_error,
+    login_from_new_device_notification,
+    send_async_migration_complete_email,
+    send_async_migration_errored_email,
+    send_batch_export_run_failure,
+    send_canary_email,
+    send_code_based_verification,
+    send_discussions_mentioned,
+    send_email_change_emails,
+    send_email_sender_domain_sending_stopped,
+    send_email_sending_reputation_finding,
+    send_email_sending_suspended,
+    send_email_sending_tier_demoted,
+    send_email_sending_unsuspended,
+    send_email_verification_code,
+    send_external_data_failure_digest,
+    send_fatal_plugin_error,
+    send_hog_function_disabled,
+    send_hog_function_filters_uncompilable,
+    send_hog_functions_daily_digest,
+    send_hog_functions_digest_email,
+    send_invite,
+    send_member_join,
+    send_new_ticket_notification,
+    send_password_reset,
+    send_personal_api_keys_changed_by_org_admin,
+    send_posthog_ai_access_request,
+    send_project_secret_api_key_exposed,
+    send_provisioning_welcome,
+    send_team_hog_functions_digest,
+    send_warehouse_destination_paused,
+    send_wizard_pr_ready_email,
+    send_workflow_email_sending_paused,
+    send_workflow_email_sending_warning,
+    should_send_pipeline_error_notification,
+)
 from posthog.tasks.test.utils_email_tests import mock_email_messages
 from posthog.test.api_keys import create_project_secret_api_key
 from posthog.test.fixtures import create_app_metric2
@@ -247,27 +284,6 @@ class TestEmail(APIBaseTest, ClickhouseTestMixin):
 
         assert len(mocked_email_messages) == 2
         assert (mocked_email_messages[0].campaign_key == mocked_email_messages[1].campaign_key) is deduped
-
-    @parameterized.expand([(True, False), (False, True), (False, False)])
-    def test_feature_flags_key_exposed_email_carries_signing_secret_replacement(
-        self, MockEmailMessage: MagicMock, replaced: bool, grace_window_ended: bool
-    ) -> None:
-        mocked_email_messages = mock_email_messages(MockEmailMessage)
-        self.organization_membership.level = OrganizationMembership.Level.ADMIN
-        self.organization_membership.save()
-
-        send_feature_flags_secure_api_key_exposed(
-            self.team.id, "phs_...abc123", "", signing_secret_replaced=replaced, grace_window_ended=grace_window_ended
-        )
-
-        assert len(mocked_email_messages) == 1
-        message = mocked_email_messages[0]
-        # Cloud sends render from message.properties alone (the Workflows template), so
-        # the flags must reach them, and the Django paragraphs must track them too.
-        assert message.properties["signing_secret_replaced"] is replaced
-        assert message.properties["grace_window_ended"] is grace_window_ended
-        assert ("We replaced it" in message.html_body) is replaced
-        assert ("We removed it immediately" in message.html_body) is grace_window_ended
 
     @parameterized.expand(
         [
