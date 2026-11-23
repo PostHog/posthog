@@ -62,7 +62,6 @@ MAX_EVENTS_PER_KEY = 3
 # Each merge check is a model call, so only the strongest pairs are checked.
 MAX_MERGE_PAIRS = 40
 MAX_CANDIDATES_PER_CHECK = 5
-# How much each kind of shared evidence counts when the pairs are ranked for the cap.
 MERGE_EVIDENCE_WEIGHTS = {"href": 3, "control": 2, "name": 2, "label": 1, "object": 1}
 NAME_EVIDENCE = frozenset({"name", "object"})
 

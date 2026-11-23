@@ -73,7 +73,6 @@ def url_pattern(*paths: str) -> str | None:
     if not paths or not all(path.startswith("/") for path in paths):
         return None
     split = [path.split("/") for path in paths]
-    # The leading segments every page shares are written once, so each page adds only what sets it apart.
     shared = 1
     while all(len(segments) > shared + 1 for segments in split) and len({tuple(s[: shared + 1]) for s in split}) == 1:
         shared += 1
