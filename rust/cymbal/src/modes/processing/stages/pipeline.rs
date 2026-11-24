@@ -60,13 +60,15 @@ impl Stage for ExceptionEventPipeline {
     }
 
     async fn process(self, batch: Batch<Self::Input>) -> StageResult<Self> {
-        let mut budget = BatchBudget::start(self.app_context.main_lane_budget);
+        let ctx = &self.app_context;
+        let mut budget = BatchBudget::start(ctx.main_lane_budget);
         let budget_deadline = budget.deadline();
+
         // Resolve stack traces and the event-level release
-        let batch = batch
-            .apply_stage(ResolutionStage::from(&self.app_context))
-            .await
-            .inspect(|_| budget.end_stage("resolution"))?;
+        let batch = budget.end_stage(
+            "resolution",
+            batch.apply_stage(ResolutionStage::from(ctx)).await,
+        )?;
         if !self.isolate_event_failures {
             // A caller that cannot take a per-event failure retries the whole batch, so the
             // other events must not create issues, produce, or charge rate limits first.
@@ -78,30 +80,32 @@ impl Stage for ExceptionEventPipeline {
                 return Err(UnhandledError::Other(err.to_string()));
             }
         }
-        batch
-            // Group events by fingerprint
-            .apply_stage(GroupingStage::from(&self.app_context))
-            .await
-            .inspect(|_| budget.end_stage("grouping"))?
-            // Link events to issues and suppress
-            .apply_stage(LinkingStage {
-                budget_deadline,
-                ..LinkingStage::from(&self.app_context)
-            })
-            .await
-            .inspect(|_| budget.end_stage("linking"))?
-            // Drop rate-limited events as soon as issue_id is known — before
-            // alerting/enrichment, so spike detection never counts them.
-            .apply_stage(RateLimitingStage::from(&self.app_context))
-            .await
-            .inspect(|_| budget.end_stage("rate_limiting"))?
-            .apply_stage(AdaptiveIngestionStage::from(&self.app_context))
-            .await
-            .inspect(|_| budget.end_stage("adaptive_ingestion"))?
-            // Send internal events for alerting
-            .apply_stage(AlertingStage::from(&self.app_context))
-            .await
-            .inspect(|_| budget.end_stage("alerting"))
+        // Group events by fingerprint
+        let batch = budget.end_stage(
+            "grouping",
+            batch.apply_stage(GroupingStage::from(ctx)).await,
+        )?;
+        // Link events to issues and suppress
+        let linking = LinkingStage {
+            budget_deadline,
+            ..LinkingStage::from(ctx)
+        };
+        let batch = budget.end_stage("linking", batch.apply_stage(linking).await)?;
+        // Drop rate-limited events as soon as issue_id is known — before
+        // alerting/enrichment, so spike detection never counts them.
+        let batch = budget.end_stage(
+            "rate_limiting",
+            batch.apply_stage(RateLimitingStage::from(ctx)).await,
+        )?;
+        let batch = budget.end_stage(
+            "adaptive_ingestion",
+            batch.apply_stage(AdaptiveIngestionStage::from(ctx)).await,
+        )?;
+        // Send internal events for alerting
+        budget.end_stage(
+            "alerting",
+            batch.apply_stage(AlertingStage::from(ctx)).await,
+        )
     }
 }
 
