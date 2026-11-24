@@ -9,8 +9,14 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.constants import AvailableFeature
 from posthog.models import Team
 
+from products.access_control.backend.facade.contracts import PropertyAccessLevel
+from products.access_control.backend.facade.testing import (
+    create_property_access_control,
+    delete_property_access_control_rule,
+)
 from products.approvals.backend.actions.feature_flags import (
     DisableFeatureFlagAction,
     EnableFeatureFlagAction,
@@ -22,6 +28,7 @@ from products.approvals.backend.policies import PolicyEngine
 from products.approvals.backend.services import ChangeRequestService
 from products.cohorts.backend.models.cohort import Cohort
 from products.dashboards.backend.models.dashboard import Dashboard
+from products.event_definitions.backend.models import PropertyDefinition
 from products.experiments.backend.facade.testing import create_experiment
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 
@@ -578,6 +585,57 @@ class TestRelatedFieldsInIntent(APIBaseTest):
         applied_flag = FeatureFlag.objects.get(team=self.team, key="test-flag")
         assert applied_flag.active is True
         assert list(applied_flag.analytics_dashboards.all()) == [dashboard]
+
+
+@patch("products.approvals.backend.decorators._is_approvals_enabled", return_value=True)
+class TestPropertyAccessOnApply(APIBaseTest):
+    def test_change_applies_after_the_requester_loses_read_access_to_a_targeted_property(self, _mock_enabled):
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.PROPERTY_ACCESS_CONTROL, "name": AvailableFeature.PROPERTY_ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        salary = PropertyDefinition.objects.create(
+            team=self.team, name="salary", property_type="String", type=PropertyDefinition.Type.PERSON
+        )
+        create_property_access_control(
+            team_id=self.team.pk, property_definition_id=salary.id, access_level=PropertyAccessLevel.NONE.value
+        )
+        member_read = create_property_access_control(
+            team_id=self.team.pk,
+            property_definition_id=salary.id,
+            access_level=PropertyAccessLevel.READ.value,
+            organization_member_id=self.organization_membership.id,
+        )
+        ApprovalPolicy.objects.create(
+            organization=self.organization,
+            team=self.team,
+            action_key="feature_flag.update",
+            conditions={},
+            approver_config={"quorum": 1, "users": [self.user.id]},
+            created_by=self.user,
+        )
+        salary_condition = {"key": "salary", "type": "person", "operator": "gt", "value": "100000"}
+        flag = FeatureFlag.objects.create(
+            team=self.team,
+            key="test-flag",
+            filters={"groups": [{"properties": [salary_condition], "rollout_percentage": 50}]},
+            created_by=self.user,
+        )
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
+            {"filters": {"groups": [{"properties": [salary_condition], "rollout_percentage": 60}]}},
+            format="json",
+        )
+        assert response.status_code == 409, response.content
+        change_request = ChangeRequest.objects.get(action_key="feature_flag.update")
+
+        delete_property_access_control_rule(team_id=self.team.pk, property_access_control_id=member_read)
+        result = ChangeRequestService(change_request, self.user).approve()
+
+        assert result.status == "applied"
+        flag.refresh_from_db()
+        assert flag.filters["groups"][0]["rollout_percentage"] == 60
 
 
 class TestUpdateFeatureFlagActionDisplayData(SimpleTestCase):
