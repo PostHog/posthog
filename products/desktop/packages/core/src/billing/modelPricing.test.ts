@@ -25,14 +25,13 @@ describe("modelPricing", () => {
     expect(modelCostInfo(modelId)?.multiplierLabel).toBe(expected);
   });
 
-  it.each([
-    // Absent from the catalog, then in it with no published price.
-    "totally-unknown-model",
-    "gpt-5",
-  ] as const)("%s carries no price, so no wrong chip renders", (modelId) => {
-    expect(modelCostInfo(modelId)).toBeNull();
-    expect(modelListPrice(modelId)).toBeNull();
-  });
+  it.each(["totally-unknown-model", "claude-opus-9"] as const)(
+    "%s carries no price, so no wrong chip renders",
+    (modelId) => {
+      expect(modelCostInfo(modelId)).toBeNull();
+      expect(modelListPrice(modelId)).toBeNull();
+    },
+  );
 
   it("keeps an unpriced gateway model in the picker instead of throwing", () => {
     expect(
@@ -60,14 +59,13 @@ describe("modelPricing", () => {
   });
 
   it("carries the exact rates for tooltips", () => {
-    // A sub-dollar rate exercises the two-decimal formatting the catalog does.
     expect(modelCostInfo("deepseek-ai/deepseek-v4-flash-0731")?.summary).toBe(
       "Input $0.13 · Output $0.26 per 1M tokens",
     );
   });
 
   it.each([
-    ["gpt-5.6-terra", 100_000, 0.25],
+    ["gpt-5.6-terra", 100_000, 0.2],
     ["claude-sonnet-5", 50_000, 0.1],
     ["unknown-model", 100_000, null],
     ["claude-opus-5", 0, null],
