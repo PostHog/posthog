@@ -422,5 +422,8 @@ class ProviderImportViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def _require_project_access(self, level: Literal["viewer", "editor"]) -> None:
         # Runs cover the whole project, not one workflow. Without this check, access to a single workflow would be
         # enough to read or start every import.
-        if not self.user_access_control.check_access_level_for_resource("hog_flow", level):
+        if not authorization.check(
+            resource=Resource(type=ResourceType.HOG_FLOW, project_id=self.team_id),
+            action={"viewer": Action.VIEW, "editor": Action.EDIT}[level],
+        ):
             raise PermissionDenied(f"You need project-wide workflow {level} access to use messaging imports.")
