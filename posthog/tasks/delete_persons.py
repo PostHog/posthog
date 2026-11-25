@@ -38,6 +38,9 @@ MAX_DELETION_RETRIES = 3
 GAVE_UP_LOGGED_DISTINCT_IDS = 1000
 RETRY_BACKOFF_SECONDS = 60
 RETRY_BACKOFF_MAX_SECONDS = 600
+# A deferred chunk retries until it gets a slot and never reaches the give-up log, so past this many deferrals,
+# about an hour of backoff, each deferral logs an error that names the starved persons.
+SLOT_DEFERRALS_BEFORE_ERROR = 8
 
 
 def _retry_countdown(retries: int) -> int:
@@ -214,12 +217,22 @@ def delete_persons_async(
             )
         if not deferred_uuids:
             return
-        logger.info(
-            "delete_persons_async deferring persons until a batch slot is free",
-            team_id=team_id,
-            deferred_count=len(deferred_uuids),
-            slot_deferrals=slot_deferrals,
-        )
+        if slot_deferrals >= SLOT_DEFERRALS_BEFORE_ERROR:
+            logger.error(
+                "delete_persons_async starved of a batch slot",
+                team_id=team_id,
+                person_uuids=deferred_uuids,
+                delete_profile=delete_profile,
+                delete_recordings=delete_recordings,
+                slot_deferrals=slot_deferrals,
+            )
+        else:
+            logger.info(
+                "delete_persons_async deferring persons until a batch slot is free",
+                team_id=team_id,
+                deferred_count=len(deferred_uuids),
+                slot_deferrals=slot_deferrals,
+            )
         raise self.retry(
             kwargs={
                 **retry_kwargs,

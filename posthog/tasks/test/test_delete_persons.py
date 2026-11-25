@@ -12,6 +12,7 @@ from posthog.models.person import Person
 from posthog.models.person.bulk_delete import PersonDeletionFailure, PersonDeletionStep, PersonProfileDeletionResult
 from posthog.tasks.delete_persons import (
     MAX_DELETION_RETRIES,
+    SLOT_DEFERRALS_BEFORE_ERROR,
     PersonDeletionIncomplete,
     delete_persons_async,
     queue_person_deletion,
@@ -201,6 +202,28 @@ class TestDeletePersonsAsync(SimpleTestCase):
             [],
             1,
         )
+
+    @parameterized.expand(
+        [
+            ("before_the_threshold", SLOT_DEFERRALS_BEFORE_ERROR - 1, False),
+            ("at_the_threshold", SLOT_DEFERRALS_BEFORE_ERROR, True),
+        ]
+    )
+    def test_a_long_starved_chunk_logs_an_error_naming_its_persons(
+        self, _name: str, slot_deferrals: int, logs_error: bool
+    ) -> None:
+        deferred = uuid4()
+        self._attempt(retries=slot_deferrals)
+
+        with patch("posthog.tasks.delete_persons.logger") as log, self.assertRaises(Retry):
+            self._run(PersonProfileDeletionResult(deleted_count=0, deferred=[deferred]), slot_deferrals=slot_deferrals)
+
+        starved = [c for c in log.error.call_args_list if c.args == ("delete_persons_async starved of a batch slot",)]
+        if logs_error:
+            assert len(starved) == 1
+            assert (starved[0].kwargs["team_id"], starved[0].kwargs["person_uuids"]) == (1, [str(deferred)])
+        else:
+            assert starved == []
 
     @parameterized.expand(
         [
