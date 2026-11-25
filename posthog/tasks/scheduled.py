@@ -190,6 +190,7 @@ from products.wizard.backend.facade.tasks import reconcile_wizard_runs
 from products.workflows.backend.facade.tasks import (
     capture_workflow_first_real_sends,
     check_ses_sender_health,
+    notify_unusable_workflow_email_senders,
     poll_ses_account_enforcement,
     poll_ses_reputation_findings,
     recheck_pending_email_senders,
@@ -1179,6 +1180,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(minute="23"),
         check_ses_sender_health.s(),
         name="workflows ses sender health check",
+    )
+
+    add_periodic_task_with_expiry(
+        sender,
+        crontab(hour="9", minute="10"),
+        notify_unusable_workflow_email_senders.s(),
+        name="workflows unusable email sender notices",
     )
 
     add_periodic_task_with_expiry(

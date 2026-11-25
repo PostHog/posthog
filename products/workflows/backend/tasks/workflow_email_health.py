@@ -9,6 +9,7 @@ from posthog.tasks.utils import CeleryQueue
 
 from products.workflows.backend.services.first_real_sends import capture_first_real_sends
 from products.workflows.backend.services.workflow_email_health import sweep_workflow_email_health
+from products.workflows.backend.services.workflow_email_senders import notify_unusable_email_senders
 
 logger = get_logger(__name__)
 
@@ -35,3 +36,9 @@ def capture_workflow_first_real_sends() -> None:
         capture_first_real_sends(now=timezone.now())
     finally:
         cache.delete(FIRST_REAL_SENDS_LOCK_KEY)
+
+
+@shared_task(ignore_result=True, queue=CeleryQueue.LONG_RUNNING.value)
+@skip_team_scope_audit
+def notify_unusable_workflow_email_senders() -> None:
+    notify_unusable_email_senders()
