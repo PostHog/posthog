@@ -8,6 +8,7 @@ import { DateFilter } from 'lib/components/DateFilter/DateFilter'
 import { PropertyFilters } from 'lib/components/PropertyFilters/PropertyFilters'
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
+import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { groupsModel } from '~/models/groupsModel'
@@ -26,6 +27,7 @@ import { PeopleSetupCard } from './components/PeopleSetupCard'
 import { peopleTableColumns } from './components/PeopleTableColumns'
 import { PEOPLE_LIST_FILTERS, peopleListLogic } from './peopleListLogic'
 import { peopleNewCountLogic } from './peopleNewCountLogic'
+import { personCellsLogic } from './personCellsLogic'
 
 // pinned: autocapture dashboards and tests select the list and its controls by this value and the suffixes built on it
 const DATA_ATTR = 'ai-observability-people-list'
@@ -51,14 +53,23 @@ export function PeopleListHost(): JSX.Element {
     const { setPropertyFilters, setSearchDraft, toggleQuickFilter, clearFilters } = useActions(
         listFiltersLogic(PEOPLE_LIST_FILTERS)
     )
+    const { firstSeen } = useValues(personCellsLogic)
+    const { timezone } = useValues(teamLogic)
     const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
     const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     const { searchParams } = useValues(router)
 
     const columns = useMemo(
-        () => peopleTableColumns({ order: sortedBy, onOrder: setOrder, 'data-attr': DATA_ATTR }),
-        [sortedBy, setOrder]
+        () =>
+            peopleTableColumns({
+                order: sortedBy,
+                onOrder: setOrder,
+                firstSeen,
+                timezone,
+                'data-attr': DATA_ATTR,
+            }),
+        [sortedBy, setOrder, firstSeen, timezone]
     )
     const onRow = useCallback(
         (item: PersonListItemApi) => ({
