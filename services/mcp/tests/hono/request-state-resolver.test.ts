@@ -9,6 +9,7 @@ const {
     mockRedisFailures,
     mockPinned,
     mockGetApiKey,
+    mockInboxForYouCount,
     mockAnalyticsContext,
     mockDistinctId,
     mockOrgLookups,
@@ -27,6 +28,7 @@ const {
         request: vi.fn(),
     },
     mockGetApiKey: vi.fn(),
+    mockInboxForYouCount: vi.fn(),
     mockAnalyticsContext: { current: undefined as MCPAnalyticsContext | undefined },
     mockDistinctId: { current: 'distinct-id' },
     mockAiConsent: { current: undefined as boolean | undefined },
@@ -178,6 +180,7 @@ vi.mock('@/hono/request-context', async () => {
                             setDefaultOrganizationAndProject: vi.fn(async () => {}),
                             getProjectId: vi.fn(async () => '1'),
                             getApiKey: mockGetApiKey,
+                            getOrFetchInboxForYouCount: mockInboxForYouCount,
                             getAiConsentGiven: vi.fn(async () => {
                                 mockOrgLookups.started += 1
                                 return mockAiConsent.current
@@ -201,7 +204,12 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SERVED_SKILLS_LIST_FLAG } from '@/hono/constants'
+import {
+    MCP_CURSOR_EXEC_MODE_FLAG,
+    MCP_EXEC_SKILLS_FEATURE_FLAG,
+    MCP_SELF_DRIVING_NUDGE_FLAG,
+    MCP_SERVED_SKILLS_LIST_FLAG,
+} from '@/hono/constants'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
@@ -1168,6 +1176,67 @@ describe('RequestStateResolver MCP client contexts', () => {
         // The inbox instructions line reads the origin from the state to leave out runs that PostHog started.
         expect(result.taskOriginProduct).toBe(overrides.taskOriginProduct)
     })
+
+    it.each([
+        {
+            name: 'the count variant',
+            flag: 'line-with-count',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: 3,
+        },
+        {
+            name: 'the line variant',
+            flag: 'line',
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+        },
+        {
+            name: 'a flag without variants',
+            flag: true,
+            props: {},
+            scopes: ['*'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+        },
+        {
+            name: 'the count variant without the list tool',
+            flag: 'line-with-count',
+            props: {},
+            scopes: ['*'],
+            tools: [],
+            count: undefined,
+        },
+        {
+            name: 'the count variant in a run that PostHog started',
+            flag: 'line-with-count',
+            props: { mcpConsumer: 'posthog-code', taskOriginProduct: 'signal_report' },
+            // Only a server-minted token makes the declared consumer count.
+            scopes: ['internal_run:read'],
+            tools: ['inbox-reports-list'],
+            count: undefined,
+        },
+    ])(
+        'reads the inbox count only where the inbox line shows it: $name',
+        async ({ flag, props, scopes, tools, count }) => {
+            mockApiKey.scopes = scopes
+            vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({
+                flags: { [MCP_SELF_DRIVING_NUDGE_FLAG]: flag },
+                payloads: {},
+            })
+            mockInboxForYouCount.mockReset().mockResolvedValue(3)
+            const { resolver, getFilteredTools } = makeResolverWithCatalog()
+            getFilteredTools.mockReturnValue(tools.map((name) => ({ name, scopes: [] })))
+
+            const result = await resolver.resolve(makeProps(props))
+
+            expect(result.inboxWaitingCount).toBe(count)
+            expect(mockInboxForYouCount).toHaveBeenCalledTimes(count === undefined ? 0 : 1)
+        }
+    )
 
     it('keeps Store connections on individual tools without nested connectors', async () => {
         vi.mocked(resolveFeatureFlagOverrides).mockReturnValueOnce({ 'mcp-gateway': true })
