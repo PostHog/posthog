@@ -103,11 +103,13 @@ export function PublishedNotebookAppControls({
                         Open notebook
                     </LemonButton>
                     {canEditNotebook && !isTemplate && (
-                        <LemonButton size="small" to={urls.notebook(shortId) + '?view=builder'}>
+                        <>
+                            <LemonButton size="small" to={urls.notebook(shortId) + '?view=builder'}>
                             App builder
                         </LemonButton>
+                            <NotebookAppAccess project={viewer.project} shortId={shortId} />
+                        </>
                     )}
-                    {canEditNotebook && !isTemplate && <NotebookAppAccess project={viewer.project} shortId={shortId} />}
                     <LemonButton
                         size="small"
                         disabledReason={dirty ? 'Apply your filters before copying this view.' : undefined}
