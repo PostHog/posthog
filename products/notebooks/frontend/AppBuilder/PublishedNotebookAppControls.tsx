@@ -11,6 +11,7 @@ import { notebookLogic } from 'scenes/notebooks/Notebook/notebookLogic'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
+import { NotebookAppAccess } from './NotebookAppAccess'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { notebookAppViewPath } from './notebookAppViewLink'
 
@@ -106,6 +107,7 @@ export function PublishedNotebookAppControls({
                             App builder
                         </LemonButton>
                     )}
+                    {canEditNotebook && !isTemplate && <NotebookAppAccess project={viewer.project} shortId={shortId} />}
                     <LemonButton
                         size="small"
                         disabledReason={dirty ? 'Apply your filters before copying this view.' : undefined}

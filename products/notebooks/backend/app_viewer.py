@@ -45,6 +45,11 @@ def plan_viewer_queries(
     return _plan_layout_queries(team_id, notebook_id, release, inputs)
 
 
+def native_app_output_ids(cells: list[NotebookCellState]) -> set[str]:
+    by_id = {cell.node_id: cell for cell in cells}
+    return set(by_id) - unsupported_viewer_cells(by_id)
+
+
 def plan_draft_queries(
     team_id: int, notebook_id: UUID, revision: int, layout: dict[str, object], inputs: dict[str, NotebookVariableValue]
 ) -> list[AppViewerQuery]:
