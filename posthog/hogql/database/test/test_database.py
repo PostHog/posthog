@@ -4731,6 +4731,8 @@ class TestDatabase(BaseTest, QueryMatchingTest):
             "logs_kafka_metrics",
             "web_stats_dimensional_preaggregated",
             "web_bounces_dimensional_preaggregated",
+            "web_stats_dimensional_preaggregated_by_day",
+            "web_bounces_dimensional_preaggregated_by_day",
             "preaggregation_results",
             "experiment_exposures_preaggregated",
             "experiment_metric_events_preaggregated",
