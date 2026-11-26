@@ -3488,7 +3488,7 @@ class UsageMetricFormat(StrEnum):
     CURRENCY = "currency"
 
 
-class Type(StrEnum):
+class UserTypeEnumApi(StrEnum):
     HUMAN = "human"
     SERVICE_ACCOUNT = "service_account"
 
