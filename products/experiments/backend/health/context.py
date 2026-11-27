@@ -399,7 +399,8 @@ class ExposureTotals:
     # The rows of a warehouse-native exposure query that the totals leave out, by reason. Only the exposure query of a
     # warehouse-native experiment sets it, and None when its count of those rows failed.
     rows_left_out: ExperimentWarehouseNativeRowsLeftOut | None = None
-    # The end of the window that the totals count. Only the exposure query sets it.
+    # The end of the exposures that the totals count. Precomputed exposures of the current day end at the time of their
+    # last build. Only the exposure query sets it.
     data_until: datetime | None = None
 
     @property
