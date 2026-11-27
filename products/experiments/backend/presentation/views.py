@@ -71,6 +71,7 @@ from products.authorization.backend.facade.enums import Action, ResourceType
 from products.experiments.backend.facade import (
     experiments as experiments_facade,
     lifecycle,
+    saved_metrics as saved_metrics_facade,
 )
 from products.experiments.backend.facade.api import (
     RECALCULATION_TRIGGER_AGENT_MCP,
@@ -130,7 +131,6 @@ from products.experiments.backend.facade.sessions import (
 )
 from products.experiments.backend.facade.setup_context import build_setup_context
 from products.experiments.backend.facade.warehouse_native_access import validate_warehouse_native_connection_access
-from products.experiments.backend.presentation.saved_metrics import list_access
 from products.experiments.backend.presentation.scout_writes import (
     is_true,
     refuse_scout_cleanup_pr,
@@ -586,7 +586,7 @@ class EnterpriseExperimentsViewSet(
     def _list_access(
         self, resource: Literal["experiment", "experiment_saved_metric"], *, include_all_if_admin: bool = False
     ) -> ListAccess | None:
-        return list_access(
+        return saved_metrics_facade.list_access(
             resource,
             team_id=self.team.pk,
             subject=request_subject(self.request),
