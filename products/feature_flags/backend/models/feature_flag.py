@@ -3,6 +3,7 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.contrib.postgres.aggregates import ArrayAgg
+from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import DatabaseError, models, router
 from django.db.models import BooleanField, F, Func, IntegerField, Q, QuerySet, Value
@@ -277,6 +278,18 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
         blank=True,
         help_text="Last time this feature flag was called (from $feature_flag_called events)",
     )
+
+    # Set on a replica: the flag in another project that this flag replicates. Flag evaluation never reads it,
+    # so the flags cache and the local evaluation payload leave it out. db_index=False: the replication state lives
+    # in FeatureFlagReplica, so nothing looks flags up by this column, and an index build would lock the table.
+    # db_constraint=False keeps the migration off the locks on this table.
+    replica_of = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="+", db_constraint=False, db_index=False
+    )
+    # One stable ID per release condition, in the order of filters.groups. Only flags that replicate and their
+    # replicas have it. It lives outside filters because the Terraform provider fails on unknown keys inside it,
+    # and the flags cache and the local evaluation payload leave it out.
+    condition_ids = ArrayField(models.CharField(max_length=36), null=True, blank=True)
 
     objects = FeatureFlagManager()  # type: ignore
     objects_including_soft_deleted: models.Manager["FeatureFlag"] = RootTeamManager()

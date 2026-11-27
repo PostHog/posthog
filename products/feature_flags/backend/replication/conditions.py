@@ -1,0 +1,227 @@
+"""Stable release condition IDs, and the replica's filters built from its source.
+
+A condition has two parts. Who is eligible (properties and variant) is the definition of the flag and replicates.
+How many of them get the flag (the rollout percentage) belongs to each project. The sync matches the conditions of
+the source and the replica by ID, so a replica keeps its rollout when the source reorders, edits or removes a
+condition.
+"""
+
+import copy
+import uuid
+from collections.abc import Collection, Mapping, Sequence
+from typing import Any
+
+from posthog.dataclasses import frozen
+
+from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
+
+ALL_REPLICATED_PARTS = frozenset(FeatureFlagReplicatedPart)
+# The filters keys that the release conditions part takes from the source, besides the groups. A source never
+# aggregates by group, so replicating the key clears it on a replica that does.
+CONDITION_FILTER_KEYS = ("aggregation_group_type_index", "early_exit")
+# The payload key of a flag without variants.
+BOOLEAN_PAYLOAD_KEY = "true"
+# Rollout that a condition gets in a replica the first time it arrives, so nothing reaches more users in a project
+# until someone there raises it.
+NEW_CONDITION_ROLLOUT = 0
+
+
+class AmbiguousConditionsError(ValueError):
+    """A save changes more than one condition in a way that can't be matched to the stored conditions."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This flag replicates to other projects, and this save changes several release conditions at once. "
+            "Change one condition at a time, or send condition_ids with the conditions."
+        )
+
+
+def new_condition_id() -> str:
+    return str(uuid.uuid4())
+
+
+def _definition(group: Mapping[str, Any]) -> tuple[str, Any]:
+    # Who is eligible: the properties and the variant override, compared without the rollout.
+    return (repr(group.get("properties") or []), group.get("variant"))
+
+
+def _property_keys(group: Mapping[str, Any]) -> set[str]:
+    return {
+        str(prop.get("key")) for prop in group.get("properties") or [] if isinstance(prop, Mapping) and "key" in prop
+    }
+
+
+def _looks_like_an_edit(new: Mapping[str, Any], stored: Mapping[str, Any]) -> bool:
+    if _property_keys(new) & _property_keys(stored):
+        return True
+    return new.get("variant") is not None and new.get("variant") == stored.get("variant")
+
+
+def assign_condition_ids(
+    groups: Sequence[Mapping[str, Any]],
+    *,
+    stored_groups: Sequence[Mapping[str, Any]],
+    stored_ids: Sequence[str] | None,
+    sent_ids: Sequence[str | None] | None = None,
+) -> list[str]:
+    """One ID per condition of ``groups``, in order.
+
+    ``sent_ids`` are the IDs a client sent with the conditions, ``None`` for a new one. Without them, a condition
+    takes the ID of the stored condition with the same properties and variant. When one condition is left on each
+    side, it keeps the stored ID only if both share a property key or a variant, because then it is an edit.
+    Raises AmbiguousConditionsError when more than that is left to match, because every per-project rollout of
+    those conditions could drop to 0%.
+    """
+    if sent_ids is not None:
+        if len(sent_ids) != len(groups):
+            raise ValueError("Send one condition ID for each release condition.")
+        known = set(stored_ids or [])
+        chosen = [
+            condition_id if condition_id is not None and condition_id in known else new_condition_id()
+            for condition_id in sent_ids
+        ]
+        if len(set(chosen)) != len(chosen):
+            raise ValueError("Each release condition needs its own condition ID.")
+        return chosen
+
+    stored = list(zip(stored_ids or [], stored_groups))
+    ids: list[str | None] = [None] * len(groups)
+    for index, group in enumerate(groups):
+        match = next((pair for pair in stored if _definition(pair[1]) == _definition(group)), None)
+        if match is not None:
+            ids[index] = match[0]
+            stored.remove(match)
+
+    unmatched = [index for index, condition_id in enumerate(ids) if condition_id is None]
+    if unmatched and stored:
+        if len(unmatched) > 1 or len(stored) > 1:
+            raise AmbiguousConditionsError()
+        stored_id, stored_group = stored[0]
+        if _looks_like_an_edit(groups[unmatched[0]], stored_group):
+            ids[unmatched[0]] = stored_id
+    return [condition_id or new_condition_id() for condition_id in ids]
+
+
+def adopt_condition_ids(
+    replica_groups: Sequence[Mapping[str, Any]],
+    *,
+    source_groups: Sequence[Mapping[str, Any]],
+    source_ids: Sequence[str],
+) -> list[str]:
+    """IDs for the conditions of an existing flag that a replica takes over.
+
+    A condition with the same properties and variant as a source condition takes its ID, so it keeps its rollout.
+    Any other condition gets an ID the source doesn't have, so the sync removes it, and the source conditions
+    without a match arrive at 0%.
+    """
+    unclaimed = list(zip(source_ids, source_groups))
+    ids = []
+    for group in replica_groups:
+        match = next((pair for pair in unclaimed if _definition(pair[1]) == _definition(group)), None)
+        if match is None:
+            ids.append(new_condition_id())
+        else:
+            ids.append(match[0])
+            unclaimed.remove(match)
+    return ids
+
+
+@frozen
+class ReplicaConditions:
+    filters: dict[str, Any]
+    condition_ids: list[str]
+
+
+def _variant_keys(filters: Mapping[str, Any]) -> list[str]:
+    multivariate = filters.get("multivariate")
+    variants = multivariate.get("variants") if isinstance(multivariate, Mapping) else None
+    if not variants:
+        return [BOOLEAN_PAYLOAD_KEY]
+    return [str(variant.get("key")) for variant in variants if isinstance(variant, Mapping)]
+
+
+def _kept_payloads(source_filters: Mapping[str, Any], replica_filters: Mapping[str, Any]) -> dict[str, Any]:
+    """The replica's own payloads for the variants it already has, and the source's payload for a variant that is
+    new to it."""
+    source_payloads = source_filters.get("payloads") or {}
+    replica_payloads = replica_filters.get("payloads") or {}
+    known = set(_variant_keys(replica_filters))
+    payloads: dict[str, Any] = {}
+    for key in _variant_keys(source_filters):
+        payload = replica_payloads.get(key) if key in known else source_payloads.get(key)
+        if payload is not None:
+            payloads[key] = copy.deepcopy(payload)
+    return payloads
+
+
+def build_replica_filters(
+    source_filters: Mapping[str, Any],
+    source_ids: Sequence[str],
+    *,
+    replica_filters: Mapping[str, Any],
+    replica_ids: Sequence[str] | None,
+    parts: Collection[str],
+) -> ReplicaConditions:
+    """The replica's filters after a sync: the source's variants, and the source's conditions and payloads when
+    ``parts`` has them. A condition keeps the replica's rollout, and a condition new to it arrives at 0%. A part
+    left out keeps the replica's own value.
+
+    Raises ValueError when either side has a different number of IDs than conditions, because a zip would drop
+    conditions without notice."""
+    source_groups = source_filters.get("groups") or []
+    replica_groups = replica_filters.get("groups") or []
+    if len(source_ids) != len(source_groups) or (replica_ids is not None and len(replica_ids) != len(replica_groups)):
+        raise ValueError("Each release condition needs one condition ID.")
+
+    filters = {
+        **copy.deepcopy(dict(replica_filters)),
+        "multivariate": copy.deepcopy(source_filters.get("multivariate")),
+    }
+    condition_ids = list(replica_ids or [])
+    if FeatureFlagReplicatedPart.CONDITIONS in parts:
+        replica_rollouts: dict[str, Any] = {}
+        for condition_id, group in zip(replica_ids or [], replica_groups):
+            if isinstance(group, Mapping):
+                replica_rollouts[condition_id] = group.get("rollout_percentage")
+        groups = []
+        for condition_id, group in zip(source_ids, source_groups):
+            replica_group = copy.deepcopy(dict(group))
+            replica_group["rollout_percentage"] = replica_rollouts.get(condition_id, NEW_CONDITION_ROLLOUT)
+            groups.append(replica_group)
+        filters["groups"] = groups
+        for key in CONDITION_FILTER_KEYS:
+            filters[key] = copy.deepcopy(source_filters.get(key))
+        condition_ids = list(source_ids)
+    if FeatureFlagReplicatedPart.PAYLOADS in parts:
+        filters["payloads"] = copy.deepcopy(source_filters.get("payloads"))
+    else:
+        filters["payloads"] = _kept_payloads(source_filters, replica_filters)
+    return ReplicaConditions(filters=filters, condition_ids=condition_ids)
+
+
+def replicated_definition(
+    *,
+    key: str,
+    name: str | None,
+    bucketing_identifier: str | None,
+    filters: Mapping[str, Any],
+    parts: Collection[str],
+) -> dict[str, Any]:
+    """The part of a flag that replicates with these ``parts``. A change to it starts a sync, and a change to
+    anything else doesn't."""
+    definition: dict[str, Any] = {
+        "key": key,
+        "name": name or "",
+        "bucketing_identifier": bucketing_identifier,
+        "multivariate": filters.get("multivariate"),
+    }
+    if FeatureFlagReplicatedPart.CONDITIONS in parts:
+        definition["groups"] = [
+            {k: v for k, v in group.items() if k != "rollout_percentage"}
+            for group in filters.get("groups") or []
+            if isinstance(group, Mapping)
+        ]
+        definition.update({filter_key: filters.get(filter_key) for filter_key in CONDITION_FILTER_KEYS})
+    if FeatureFlagReplicatedPart.PAYLOADS in parts:
+        definition["payloads"] = filters.get("payloads")
+    return definition
