@@ -2331,6 +2331,7 @@ export namespace Schemas {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
+     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -2459,6 +2460,7 @@ export namespace Schemas {
       Person: 'person',
       Plugin: 'plugin',
       ProductEnablement: 'product_enablement',
+      ProductTour: 'product_tour',
       Project: 'project',
       PropertyDefinition: 'property_definition',
       Query: 'query',
@@ -2587,6 +2589,7 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
+       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -2838,6 +2841,7 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
+       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -3261,6 +3265,7 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
+       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -24690,7 +24695,20 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
-    export interface BoardListItem {
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
+    }
+
+    export interface BoardSummary {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
       /** Identifier of the board in URLs. Unique among the project's live boards. */
@@ -24733,26 +24751,6 @@ export namespace Schemas {
          * @nullable
          */
       last_modified_by_id: number | null;
-      /** The user who created the board, or null. */
-      readonly created_by: UserBasic | null;
-      /**
-         * When the requesting user last opened the board, or null if never.
-         * @nullable
-         */
-      readonly last_viewed_at: string | null;
-    }
-
-    export interface BoardRestore {
-      /**
-         * The saved version whose document to restore.
-         * @minimum 1
-         */
-      version: number;
-      /**
-         * The `version` this restore is based on. A board at another version answers 409.
-         * @minimum 1
-         */
-      base_version?: number;
     }
 
     /**
@@ -36138,26 +36136,6 @@ export namespace Schemas {
       AiGenerated: 'ai_generated',
     } as const;
 
-    /**
-     * * `feature_flags` - feature_flags
-     * * `experiments` - experiments
-     * * `surveys` - surveys
-     * * `early_access_features` - early_access_features
-     * * `web_experiments` - web_experiments
-     * * `product_tours` - product_tours
-     */
-    export type CreationContextEnum = typeof CreationContextEnum[keyof typeof CreationContextEnum];
-
-
-    export const CreationContextEnum = {
-      FeatureFlags: 'feature_flags',
-      Experiments: 'experiments',
-      Surveys: 'surveys',
-      EarlyAccessFeatures: 'early_access_features',
-      WebExperiments: 'web_experiments',
-      ProductTours: 'product_tours',
-    } as const;
-
     export interface Credential {
       readonly id: string;
       readonly created_by: UserBasic;
@@ -43937,6 +43915,11 @@ export namespace Schemas {
          * @nullable
          */
       estimated_monthly_observations: number | null;
+    }
+
+    export interface DraftStatusResponse {
+      updated_at: string;
+      has_draft: boolean;
     }
 
     /**
@@ -58662,6 +58645,96 @@ export namespace Schemas {
     }
 
     /**
+     * * `feature_flags` - feature_flags
+     * * `experiments` - experiments
+     * * `surveys` - surveys
+     * * `early_access_features` - early_access_features
+     * * `web_experiments` - web_experiments
+     * * `product_tours` - product_tours
+     */
+    export type FeatureFlagCreationContextEnum = typeof FeatureFlagCreationContextEnum[keyof typeof FeatureFlagCreationContextEnum];
+
+
+    export const FeatureFlagCreationContextEnum = {
+      FeatureFlags: 'feature_flags',
+      Experiments: 'experiments',
+      Surveys: 'surveys',
+      EarlyAccessFeatures: 'early_access_features',
+      WebExperiments: 'web_experiments',
+      ProductTours: 'product_tours',
+    } as const;
+
+    /**
+     * * `conditions` - Release conditions
+     * * `payloads` - Payloads
+     */
+    export type FeatureFlagReplicatedPartEnum = typeof FeatureFlagReplicatedPartEnum[keyof typeof FeatureFlagReplicatedPartEnum];
+
+
+    export const FeatureFlagReplicatedPartEnum = {
+      Conditions: 'conditions',
+      Payloads: 'payloads',
+    } as const;
+
+    /**
+     * * `pending` - Pending
+     * * `synced` - Synced
+     * * `failed` - Failed
+     * * `detached` - Detached
+     */
+    export type FeatureFlagReplicaStatusEnum = typeof FeatureFlagReplicaStatusEnum[keyof typeof FeatureFlagReplicaStatusEnum];
+
+
+    export const FeatureFlagReplicaStatusEnum = {
+      Pending: 'pending',
+      Synced: 'synced',
+      Failed: 'failed',
+      Detached: 'detached',
+    } as const;
+
+    export interface FeatureFlagReplicationTarget {
+      /** ID of the project the flag replicates to. */
+      project_id: number;
+      /** Name of that project. */
+      project_name: string;
+      /** pending until the first sync, synced, failed (last_error says why), or detached after someone edited the replica in that project.
+       *
+       * * `pending` - Pending
+       * * `synced` - Synced
+       * * `failed` - Failed
+       * * `detached` - Detached */
+      status: FeatureFlagReplicaStatusEnum;
+      /**
+         * ID of the replica in that project, once the sync created it.
+         * @nullable
+         */
+      replica_flag_id: number | null;
+      /**
+         * When the replica last received this flag.
+         * @nullable
+         */
+      last_synced_at: string | null;
+      /**
+         * Why the last sync to that project failed.
+         * @nullable
+         */
+      last_error: string | null;
+      /** The parts of the flag that the replica in that project keeps in sync. */
+      replicated_parts: FeatureFlagReplicatedPartEnum[];
+    }
+
+    export interface FeatureFlagReplicaSource {
+      /** ID of the flag this replica replicates. */
+      flag_id: number;
+      /** Key of that flag. */
+      flag_key: string;
+      /** ID of the project that flag is in. */
+      project_id: number;
+      /** Name of that project. */
+      project_name: string;
+    }
+
+    /**
      * Serializer mixin that handles tags for objects.
      */
     export interface FeatureFlag {
@@ -58711,7 +58784,7 @@ export namespace Schemas {
        * * `early_access_features` - early_access_features
        * * `web_experiments` - web_experiments
        * * `product_tours` - product_tours */
-      creation_context?: CreationContextEnum;
+      creation_context?: FeatureFlagCreationContextEnum;
       /** @nullable */
       is_remote_configuration?: boolean | null;
       /** @nullable */
@@ -58739,6 +58812,21 @@ export namespace Schemas {
       readonly is_used_in_replay_settings: boolean;
       /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
+      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      replicate_to?: number[];
+      /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part. */
+      replicated_parts?: FeatureFlagReplicatedPartEnum[];
+      /** Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on/off state, and only its conditions identical to this flag's keep their rollout. */
+      take_over_existing_flags?: boolean;
+      /**
+         * Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.
+         * @nullable
+         */
+      condition_ids?: (string | null)[] | null;
+      /** The projects this flag replicates to, with the state of each replica. */
+      readonly replication: readonly FeatureFlagReplicationTarget[];
+      /** The flag this flag replicates in another project, or null when it isn't a replica. */
+      readonly replica_of: FeatureFlagReplicaSource | null;
     }
 
     /**
@@ -59129,6 +59217,45 @@ export namespace Schemas {
       target_project: ReplicationLinkProject | null;
       /** When the projects were linked. */
       readonly created_at: string;
+    }
+
+    /**
+     * Release conditions, variants and payloads.
+     */
+    export type FeatureFlagReplicationPreviewExistingFilters = { [key: string]: unknown };
+
+    export interface FeatureFlagReplicationPreviewExisting {
+      /** Description of the flag. */
+      name: string;
+      /** Release conditions, variants and payloads. */
+      filters: FeatureFlagReplicationPreviewExistingFilters;
+      /** ID of the flag with the same key in that project. */
+      id: number;
+      /** Whether that flag is on. Replication keeps it as it is. */
+      active: boolean;
+    }
+
+    /**
+     * Release conditions, variants and payloads.
+     */
+    export type FeatureFlagReplicationPreviewFlagFilters = { [key: string]: unknown };
+
+    export interface FeatureFlagReplicationPreviewFlag {
+      /** Description of the flag. */
+      name: string;
+      /** Release conditions, variants and payloads. */
+      filters: FeatureFlagReplicationPreviewFlagFilters;
+    }
+
+    export interface FeatureFlagReplicationPreview {
+      /** ID of the project. */
+      project_id: number;
+      /** The flag with the same key in that project now, or null when there is none. */
+      existing_flag: FeatureFlagReplicationPreviewExisting | null;
+      /** The flag in that project after the replication. Its conditions keep that project's rollout. */
+      replicated: FeatureFlagReplicationPreviewFlag;
+      /** Why the existing flag can't become a replica, if it can't. */
+      blockers: string[];
     }
 
     /**
@@ -64175,8 +64302,6 @@ export namespace Schemas {
       mock_async_functions?: boolean;
       /** Start execution from this action ID instead of the trigger. Each test run executes a single node and returns the next action id. */
       current_action_id?: string;
-      /** The saved message template this test sends. Needs current_action_id to name a PostHog test sender step in the configuration of the request, so it can't be combined with use_draft. The test is refused when the template is protected (sensitive), or when it is transactional and in a marketing category. The step sends in the template's saved message category, as transactional for a transactional template, whatever category the step names. */
-      message_template_id?: string;
       /** Test the workflow's staged draft instead of its live config. Set this only when workflows-get returns a non-null 'draft'; it can't be combined with an explicit configuration override. */
       use_draft?: boolean;
     }
@@ -79280,6 +79405,7 @@ export namespace Schemas {
        * * `person` - person
        * * `plugin` - plugin
        * * `product_enablement` - product_enablement
+       * * `product_tour` - product_tour
        * * `project` - project
        * * `property_definition` - property_definition
        * * `query` - query
@@ -85670,13 +85796,13 @@ export namespace Schemas {
       results: BillingTimeSeriesPoint[];
     }
 
-    export interface PaginatedBoardListItemList {
+    export interface PaginatedBoardSummaryList {
       count: number;
       /** @nullable */
       next?: string | null;
       /** @nullable */
       previous?: string | null;
-      results: BoardListItem[];
+      results: BoardSummary[];
     }
 
     export interface PaginatedBoardVersionList {
@@ -87451,6 +87577,52 @@ export namespace Schemas {
       /** @nullable */
       previous?: string | null;
       results: ProductBriefList[];
+    }
+
+    /**
+     * Return the targeting flag filters, excluding the base exclusion properties.
+     * @nullable
+     */
+    export type ProductTourTargetingFlagFilters = { [key: string]: unknown } | null;
+
+    /**
+     * Read-only serializer for ProductTour.
+     */
+    export interface ProductTour {
+      readonly id: string;
+      /** @maxLength 400 */
+      name: string;
+      description?: string;
+      readonly internal_targeting_flag: MinimalFeatureFlag;
+      readonly linked_flag: MinimalFeatureFlag;
+      /**
+         * Return the targeting flag filters, excluding the base exclusion properties.
+         * @nullable
+         */
+      readonly targeting_flag_filters: ProductTourTargetingFlagFilters;
+      content?: unknown;
+      readonly draft_content: unknown;
+      readonly has_draft: boolean;
+      auto_launch?: boolean;
+      /** @nullable */
+      start_date?: string | null;
+      /** @nullable */
+      end_date?: string | null;
+      readonly created_at: string;
+      readonly created_by: UserBasic;
+      readonly updated_at: string;
+      archived?: boolean;
+      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of a searched field) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`. */
+      readonly search_match_type: SearchMatchTypeEnum | null;
+    }
+
+    export interface PaginatedProductTourList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: ProductTour[];
     }
 
     /**
@@ -98811,6 +98983,17 @@ export namespace Schemas {
          * @minimum 0
          */
       version?: number;
+      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      replicate_to?: number[];
+      /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part. */
+      replicated_parts?: FeatureFlagReplicatedPartEnum[];
+      /** Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on/off state, and only its conditions identical to this flag's keep their rollout. */
+      take_over_existing_flags?: boolean;
+      /**
+         * Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.
+         * @nullable
+         */
+      condition_ids?: (string | null)[] | null;
     }
 
     export interface PatchedFeatureRequestProductArea {
@@ -101482,6 +101665,48 @@ export namespace Schemas {
       product_key?: string;
       /** Whether the intro counts as seen. Send false to show it again. */
       seen?: boolean;
+    }
+
+    /**
+     * * `app` - app
+     * * `toolbar` - toolbar
+     */
+    export type ProductTourSerializerCreateUpdateOnlyCreationContextEnum = typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum[keyof typeof ProductTourSerializerCreateUpdateOnlyCreationContextEnum];
+
+
+    export const ProductTourSerializerCreateUpdateOnlyCreationContextEnum = {
+      App: 'app',
+      Toolbar: 'toolbar',
+    } as const;
+
+    /**
+     * Serializer for creating and updating ProductTour.
+     */
+    export interface PatchedProductTourSerializerCreateUpdateOnly {
+      readonly id?: string;
+      /** @maxLength 400 */
+      name?: string;
+      description?: string;
+      readonly internal_targeting_flag?: MinimalFeatureFlag;
+      readonly linked_flag?: MinimalFeatureFlag;
+      /** @nullable */
+      linked_flag_id?: number | null;
+      targeting_flag_filters?: unknown;
+      content?: unknown;
+      auto_launch?: boolean;
+      /** @nullable */
+      start_date?: string | null;
+      /** @nullable */
+      end_date?: string | null;
+      readonly created_at?: string;
+      readonly created_by?: UserBasic;
+      readonly updated_at?: string;
+      archived?: boolean;
+      /** Where the tour was created/updated from
+       *
+       * * `app` - app
+       * * `toolbar` - toolbar */
+      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
     }
 
     export type PatchedProjectBackwardCompatGroupTypesItem = { [key: string]: unknown };
@@ -108781,6 +109006,36 @@ export namespace Schemas {
          * @nullable
          */
       readonly ends_at: string | null;
+    }
+
+    /**
+     * Serializer for creating and updating ProductTour.
+     */
+    export interface ProductTourSerializerCreateUpdateOnly {
+      readonly id: string;
+      /** @maxLength 400 */
+      name: string;
+      description?: string;
+      readonly internal_targeting_flag: MinimalFeatureFlag;
+      readonly linked_flag: MinimalFeatureFlag;
+      /** @nullable */
+      linked_flag_id?: number | null;
+      targeting_flag_filters?: unknown;
+      content?: unknown;
+      auto_launch?: boolean;
+      /** @nullable */
+      start_date?: string | null;
+      /** @nullable */
+      end_date?: string | null;
+      readonly created_at: string;
+      readonly created_by: UserBasic;
+      readonly updated_at: string;
+      archived?: boolean;
+      /** Where the tour was created/updated from
+       *
+       * * `app` - app
+       * * `toolbar` - toolbar */
+      creation_context?: ProductTourSerializerCreateUpdateOnlyCreationContextEnum;
     }
 
     export interface ProductboardFeedbackSignalExtra {
@@ -128738,24 +128993,6 @@ export namespace Schemas {
       Ready: 'ready',
     } as const;
 
-    /**
-     * * `replay_off` - replay_off
-     * * `page_urls_restricted` - page_urls_restricted
-     * * `rate_limited` - rate_limited
-     * * `no_recording` - no_recording
-     * * `render_failed` - render_failed
-     */
-    export type SnapshotUnavailableReasonEnum = typeof SnapshotUnavailableReasonEnum[keyof typeof SnapshotUnavailableReasonEnum];
-
-
-    export const SnapshotUnavailableReasonEnum = {
-      ReplayOff: 'replay_off',
-      PageUrlsRestricted: 'page_urls_restricted',
-      RateLimited: 'rate_limited',
-      NoRecording: 'no_recording',
-      RenderFailed: 'render_failed',
-    } as const;
-
     export interface SiteStyle {
       /** Hex color of the page surface behind its main content. */
       background_color: string;
@@ -128779,20 +129016,12 @@ export namespace Schemas {
     }
 
     export interface SiteSnapshot {
-      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no snapshot can be shown. `unavailable_reason` says why.
+      /** `ready` when the snapshot image can be loaded, `rendering` while it is being created, `unavailable` when no recent session recording matches the survey or the user cannot view recordings.
        *
        * * `unavailable` - unavailable
        * * `rendering` - rendering
        * * `ready` - ready */
       status: SnapshotStatusEnum;
-      /** Why the status is `unavailable`, null otherwise. `replay_off`: the project does not record sessions. `page_urls_restricted`: the user cannot see page URLs. `rate_limited`: the project started too many snapshots this hour. `no_recording`: no desktop visit with a recording, on any page, in the last 4 weeks, or the user cannot view the newest matching recording. `render_failed`: the snapshot image could not be created.
-       *
-       * * `replay_off` - replay_off
-       * * `page_urls_restricted` - page_urls_restricted
-       * * `rate_limited` - rate_limited
-       * * `no_recording` - no_recording
-       * * `render_failed` - render_failed */
-      unavailable_reason: SnapshotUnavailableReasonEnum | null;
       /**
          * ID of the exported image. Load it from the exports content endpoint once the status is `ready`.
          * @nullable
@@ -133782,17 +134011,6 @@ export namespace Schemas {
       artifacts: TaskRunLivingArtifactResponse[];
     }
 
-    export type TaskRunLogPageResponseEntriesItem = { [key: string]: unknown };
-
-    export interface TaskRunLogPageResponse {
-      /** The log entries of the page, oldest first. An entry that is not valid JSON is unparseable_line. */
-      entries: TaskRunLogPageResponseEntriesItem[];
-      /** The index of the first returned entry. */
-      offset: number;
-      /** The number of entries in the log, counting only the matching entries when a filter is given. */
-      count: number;
-    }
-
     export interface TaskRunPostHogReference {
       /**
          * Fallback display name for the referenced object.
@@ -137698,13 +137916,6 @@ export namespace Schemas {
       team_id?: number | null;
       /** Optional client hint (e.g. posthog_code) for return routing after OAuth. */
       connect_from?: string;
-      /** Sign in with GitHub and link the installations the account can already access, instead of opening GitHub's install page. That page never returns to PostHog for an account that already has the App installed. When the account can access no installation, the flow continues to the install page. */
-      discover?: boolean;
-      /**
-         * Relative path on this site to return to after linking. Only used with `discover`.
-         * @maxLength 2048
-         */
-      next?: string;
     }
 
     export interface UserGitHubLinkStartResponse {
@@ -154555,6 +154766,13 @@ export namespace Schemas {
     repository?: string;
     };
 
+    export type FeatureFlagsReplicationPreviewRetrieveParams = {
+    /**
+     * ID of the project to preview the replication to.
+     */
+    project_id: number;
+    };
+
     export type FeatureFlagsAllActivityRetrieveParams = {
     /**
      * Number of items per page
@@ -159261,6 +159479,21 @@ export namespace Schemas {
     limit?: number;
     };
 
+    export type ProductToursListParams = {
+    /**
+     * Number of results to return per page.
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    /**
+     * Match against product tour `name` and `description`. Returns exact (case-insensitive substring) matches only; if no exact match exists, returns similar (fuzzy trigram — typos, prefix-as-you-type) matches instead. Each result's `search_match_type` is `exact` or `similar`.
+     */
+    search?: string;
+    };
+
     export type ProjectSecretApiKeysListParams = {
     /**
      * Number of results to return per page.
@@ -162089,128 +162322,14 @@ export namespace Schemas {
     version?: number;
     };
 
-    export type TasksRunsLogEntriesRetrieveParams = {
-    /**
-     * Only return events after this ISO8601 timestamp
-     */
-    after?: string;
-    /**
-     * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
-     * @minimum 0
-     */
-    before?: number;
-    /**
-     * Comma-separated list of event types to include
-     * @minLength 1
-     */
-    event_types?: string;
-    /**
-     * Comma-separated list of event types to exclude
-     * @minLength 1
-     */
-    exclude_types?: string;
-    /**
-     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
-     * @minimum 1
-     * @maximum 5000
-     */
-    limit?: number;
-    /**
-     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
-     *
-     * * `jsonl` - jsonl
-     * * `json` - json
-     * @minLength 1
-     */
-    output?: TasksRunsLogEntriesRetrieveOutput;
-    /**
-     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
-     *
-     * * `chain` - chain
-     * * `run` - run
-     * @minLength 1
-     */
-    scope?: TasksRunsLogEntriesRetrieveScope;
-    /**
-     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
-     * @minimum 0
-     */
-    start?: number;
-    /**
-     * Return only the latest turns of the log: the shortest suffix that starts at a user turn and holds at least this many bytes. The X-Log-Offset and X-Log-Count headers give the index of the first tail entry and the size of the full log. The slice starts with X-Log-Preamble earlier entries that still set run state, such as the run start, usage, mode, commands and open permission requests. X-Log-Turns-Before counts the user turns before the slice, so a client numbers turns the way the full log does.
-     * @minimum 1
-     */
-    tail_bytes?: number;
-    /**
-     * 'full' returns every entry as stored. 'thread' drops the duplicate tool response copy in _meta.claudeCode.toolResponse and keeps only its decisionReason and message, for clients that render the conversation. It applies to the full log and to every slice.
-     *
-     * * `full` - full
-     * * `thread` - thread
-     * @minLength 1
-     */
-    view?: TasksRunsLogEntriesRetrieveView;
-    };
-
-    export type TasksRunsLogEntriesRetrieveOutput = typeof TasksRunsLogEntriesRetrieveOutput[keyof typeof TasksRunsLogEntriesRetrieveOutput];
-
-
-    export const TasksRunsLogEntriesRetrieveOutput = {
-      Jsonl: 'jsonl',
-      Json: 'json',
-    } as const;
-
-    export type TasksRunsLogEntriesRetrieveScope = typeof TasksRunsLogEntriesRetrieveScope[keyof typeof TasksRunsLogEntriesRetrieveScope];
-
-
-    export const TasksRunsLogEntriesRetrieveScope = {
-      Chain: 'chain',
-      Run: 'run',
-    } as const;
-
-    export type TasksRunsLogEntriesRetrieveView = typeof TasksRunsLogEntriesRetrieveView[keyof typeof TasksRunsLogEntriesRetrieveView];
-
-
-    export const TasksRunsLogEntriesRetrieveView = {
-      Full: 'full',
-      Thread: 'thread',
-    } as const;
-
     export type TasksRunsLogsRetrieveParams = {
     /**
-     * Only return events after this ISO8601 timestamp
-     */
-    after?: string;
-    /**
      * With tail_bytes, end the window before this entry index, so a client can page back through older turns: pass the X-Log-Offset of the oldest page it holds.
      * @minimum 0
      */
     before?: number;
     /**
-     * Comma-separated list of event types to include
-     * @minLength 1
-     */
-    event_types?: string;
-    /**
-     * Comma-separated list of event types to exclude
-     * @minLength 1
-     */
-    exclude_types?: string;
-    /**
-     * Return at most this many entries from start, which defaults to 0. A page also stops before it passes 16 MiB, so it can hold fewer entries. X-Log-Offset is the index of the first entry, and X-Log-Count is the number of entries, counting only the matching entries when a filter is given. More entries remain while X-Log-Offset plus the number of returned entries is below X-Log-Count. Cannot be combined with tail_bytes or before.
-     * @minimum 1
-     * @maximum 5000
-     */
-    limit?: number;
-    /**
-     * 'jsonl' returns the entries as JSONL text. 'json' returns a page read as a JSON object with entries, offset and count, for clients that read only JSON. Without limit, a JSON page holds at most 1000 entries. An entry that is not valid JSON comes back as an object with its text in unparseable_line. Cannot be combined with tail_bytes or before.
-     *
-     * * `jsonl` - jsonl
-     * * `json` - json
-     * @minLength 1
-     */
-    output?: TasksRunsLogsRetrieveOutput;
-    /**
-     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log, every slice and every page.
+     * 'chain' returns the run's whole history: the logs of the runs it continues, oldest first, then its own log. 'run' returns only this run's own log. It applies to the full log and to every slice.
      *
      * * `chain` - chain
      * * `run` - run
@@ -162218,7 +162337,7 @@ export namespace Schemas {
      */
     scope?: TasksRunsLogsRetrieveScope;
     /**
-     * Return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. With tail_bytes, when those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start. With after, event_types or exclude_types, the index counts only the matching entries.
+     * With tail_bytes, return every entry from this index to the end, with no preamble, so a client that holds the entries before it can catch up after a disconnect: pass the X-Log-Count of its last read. When those entries are too large, the response holds the latest turns as tail_bytes alone returns them, and X-Log-Offset is greater than start.
      * @minimum 0
      */
     start?: number;
@@ -162236,14 +162355,6 @@ export namespace Schemas {
      */
     view?: TasksRunsLogsRetrieveView;
     };
-
-    export type TasksRunsLogsRetrieveOutput = typeof TasksRunsLogsRetrieveOutput[keyof typeof TasksRunsLogsRetrieveOutput];
-
-
-    export const TasksRunsLogsRetrieveOutput = {
-      Jsonl: 'jsonl',
-      Json: 'json',
-    } as const;
 
     export type TasksRunsLogsRetrieveScope = typeof TasksRunsLogsRetrieveScope[keyof typeof TasksRunsLogsRetrieveScope];
 

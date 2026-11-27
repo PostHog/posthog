@@ -1,4 +1,5 @@
 import time
+from typing import Any
 
 from django.conf import settings
 from django.core.cache import cache as django_cache
@@ -52,6 +53,7 @@ from products.feature_flags.backend.local_evaluation_v2 import (
 )
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rebuild_queue import drain_rebuild_requests
+from products.feature_flags.backend.replication.sync import sync_replicas
 
 logger = structlog.get_logger(__name__)
 
@@ -741,3 +743,24 @@ def feature_flags_local_eval_canary_task(self: PushGatewayTask) -> None:
         run_local_eval_canary(self.metrics_registry)
     finally:
         django_cache.delete(lock_key)
+
+
+SYNC_REPLICAS_MAX_RETRIES = 5
+
+
+@shared_task(
+    bind=True, ignore_result=True, queue=CeleryQueue.FEATURE_FLAGS.value, max_retries=SYNC_REPLICAS_MAX_RETRIES
+)
+@skip_team_scope_audit
+def sync_feature_flag_replicas(
+    self: Any, flag_id: int, acting_user_id: int | None = None, replica_ids: list[int] | None = None
+) -> None:
+    """Write a source flag into its replicas. Targets that fail on an unexpected error retry with backoff."""
+    final_attempt = self.request.retries >= SYNC_REPLICAS_MAX_RETRIES
+    retry_ids = sync_replicas(
+        flag_id, acting_user_id=acting_user_id, replica_ids=replica_ids, final_attempt=final_attempt
+    )
+    if retry_ids:
+        raise self.retry(
+            kwargs={"flag_id": flag_id, "replica_ids": retry_ids}, countdown=min(30 * 2**self.request.retries, 900)
+        )

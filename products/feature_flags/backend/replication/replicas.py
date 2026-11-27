@@ -1,0 +1,26 @@
+"""Ending the replication of a flag to a project."""
+
+from collections.abc import Sequence
+
+from products.feature_flags.backend.models.feature_flag import FeatureFlag
+from products.feature_flags.backend.models.replication import FeatureFlagReplica
+
+
+def detach_rows(row_ids: Sequence[int]) -> None:
+    """Remove projects from a flag's replication. Their replicas become normal flags, and nothing is deleted."""
+    # nosemgrep: idor-lookup-without-team (row ids come from the replication rows of one flag, never from a request)
+    rows = list(FeatureFlagReplica.objects.unscoped().filter(pk__in=row_ids))
+    replica_flag_ids = [row.replica_flag_id for row in rows if row.replica_flag_id is not None]
+    FeatureFlag.objects_including_soft_deleted.filter(pk__in=replica_flag_ids).update(
+        replica_of=None, condition_ids=None
+    )
+    FeatureFlagReplica.objects.unscoped().filter(pk__in=row_ids).delete()  # nosemgrep: idor-lookup-without-team
+    remaining_sources = set(
+        FeatureFlagReplica.objects.unscoped()
+        .filter(source_flag_id__in={row.source_flag_id for row in rows})
+        .values_list("source_flag_id", flat=True)
+    )
+    # A source left without targets stops replicating, so it no longer needs condition IDs.
+    FeatureFlag.objects_including_soft_deleted.filter(
+        pk__in={row.source_flag_id for row in rows} - remaining_sources
+    ).update(condition_ids=None)

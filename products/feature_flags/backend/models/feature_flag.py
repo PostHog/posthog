@@ -441,6 +441,10 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
         require_v1_config(filters)
         return filters
 
+    def v1_filters(self) -> dict:
+        """The stored document when it is config version 1. Any other format raises ``ConfigFormatError``."""
+        return self._v1_filters()
+
     @property
     def conditions(self):
         "Each feature flag can have multiple conditions to match, they are OR-ed together."
