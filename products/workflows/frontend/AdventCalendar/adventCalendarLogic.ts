@@ -16,13 +16,11 @@ import {
 } from 'products/workflows/frontend/generated/api.schemas'
 
 import type { PreflightStatus, UserType } from '../../../../frontend/src/types'
-import { adventQuestionBefore, AdventReward } from './adventContent'
+import { AdventReward } from './adventContent'
 import { AdventRewards, drawAdventRewards } from './adventDraw'
 import {
     AdventDoor,
-    adventDoorCenter,
     AdventGraph,
-    AdventPoint,
     AdventProgress,
     buildAdventGraph,
     EMPTY_ADVENT_PROGRESS,
@@ -59,14 +57,6 @@ function captureLive(isLive: boolean, event: string, properties: Record<string, 
     if (isLive) {
         posthog.capture(event, properties)
     }
-}
-
-// The doors past a question on the branch its answer did not take. They puff away as the answered door opens.
-function doorsNotTaken(graph: AdventGraph, question: AdventDoor, optionIndex: number): AdventDoor[] {
-    const notTaken = optionIndex === 0 ? 'lower' : 'upper'
-    return graph.doors.filter(
-        (candidate) => adventQuestionBefore(candidate.day) === question.day && candidate.id.endsWith(notTaken)
-    )
 }
 
 function isPollDay(day: number): day is AdventCalendarDayEnumApi {
@@ -119,10 +109,6 @@ function sharesOfAnswered(results: AdventCalendarResultsApi | null, picks: Recor
             Object.fromEntries(question.shares.map((share) => [share.option, share.share])),
         ])
     )
-}
-
-export interface AdventSnowPuff extends AdventPoint {
-    id: string
 }
 
 function withChange(
@@ -207,7 +193,6 @@ export interface adventCalendarLogicValues {
     rewards: AdventRewards
     selectedDoor: AdventDoor | null
     selectedDoorId: string | null
-    snowPuffs: AdventSnowPuff[]
     ticketDays: number[]
     ticketFlight: number | null
     tickets: number
@@ -242,9 +227,6 @@ export interface adventCalendarLogicActions {
         optionId: string
     }
     clearSelection: () => {
-        value: true
-    }
-    clearSnowPuffs: () => {
         value: true
     }
     clickTip: (day: number) => {
@@ -287,9 +269,6 @@ export interface adventCalendarLogicActions {
     }
     preloadImages: () => {
         value: true
-    }
-    puffSnow: (puffs: AdventSnowPuff[]) => {
-        puffs: AdventSnowPuff[]
     }
     refreshClock: () => {
         localDate: number
@@ -417,8 +396,6 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
         startReveal: (doorId: string) => ({ doorId }),
         finishReveal: true,
         clearSelection: true,
-        puffSnow: (puffs: AdventSnowPuff[]) => ({ puffs }),
-        clearSnowPuffs: true,
         clickTip: (day: number) => ({ day }),
         share: true,
         preloadImages: true,
@@ -512,13 +489,6 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
             {
                 startReveal: (_, { doorId }) => doorId,
                 finishReveal: () => null,
-            },
-        ],
-        snowPuffs: [
-            [] as AdventSnowPuff[],
-            {
-                puffSnow: (_, { puffs }) => puffs,
-                clearSnowPuffs: () => [],
             },
         ],
         ticketFlight: [
@@ -670,7 +640,6 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                     actions.loadPollResults()
                     return
                 }
-                const vanishing = doorsNotTaken(values.graph, door, index)
                 captureLive(values.isLive, EVENTS.answerPicked, { day: door.day, option: optionId })
                 actions.openDoor(uuid, door.day, optionId, values.isLive, isOnTime(door.day))
                 const answer = pollAnswerOf(door.day, values.progress.answers[door.day] ?? optionId)
@@ -678,9 +647,6 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                     actions.savePollAnswer(answer)
                 }
                 if (!prefersReducedMotion()) {
-                    actions.puffSnow(
-                        vanishing.map((candidate) => ({ id: candidate.id, ...adventDoorCenter(candidate) }))
-                    )
                     actions.startReveal(door.id)
                 }
             },

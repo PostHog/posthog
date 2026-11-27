@@ -4,6 +4,7 @@ import posthog from 'posthog-js'
 
 import { userLogic } from 'scenes/userLogic'
 
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { UserType } from '~/types'
 
@@ -320,5 +321,35 @@ describe('AdventFlowStage', () => {
         act(() => fireEvent.click(document.querySelector('[data-attr="advent-exit"]') as HTMLElement))
 
         expect(document.body.textContent).toContain('Drawn after the 24th.')
+    })
+
+    it('shows both shares of a question in the card of its open door', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/workflow_advent_calendar/results/': {
+                    questions: [
+                        {
+                            day: 2,
+                            answer: 'tim',
+                            shares: [
+                                { option: 'james', share: 38 },
+                                { option: 'tim', share: 62 },
+                            ],
+                        },
+                    ],
+                },
+            },
+        })
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 1200, height: 830 })
+        await act(async () => {
+            await jest.advanceTimersByTimeAsync(100)
+        })
+
+        act(() => fireEvent.click(door(2) as HTMLElement))
+
+        expect(document.querySelector('[data-attr="advent-door-shares"]')?.textContent).toBe(
+            'How people answeredJames38%Tim62%'
+        )
     })
 })

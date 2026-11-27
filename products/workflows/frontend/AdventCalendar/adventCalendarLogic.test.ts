@@ -425,18 +425,13 @@ describe('adventCalendarLogic', () => {
         expect(logic.values.openCount).toBe(2)
     })
 
-    it('opens a question door with the answer and puffs away the path not taken', async () => {
+    it('opens a question door with the answer and drops the path not taken', async () => {
         logic.actions.activateDoor('door-1')
         logic.actions.finishReveal()
 
         await expectLogic(logic, () => {
             logic.actions.answerDoor('door-2', 'tim')
-        }).toMatchValues({
-            snowPuffs: [
-                expect.objectContaining({ id: 'door-3-upper' }),
-                expect.objectContaining({ id: 'door-4-upper' }),
-            ],
-        })
+        }).toFinishAllListeners()
 
         expect(doorOf(logic, 'door-2')).toEqual({ status: 'open', reward: 'Tim Glaser' })
         expect(doorOf(logic, 'door-3-upper')).toBeNull()

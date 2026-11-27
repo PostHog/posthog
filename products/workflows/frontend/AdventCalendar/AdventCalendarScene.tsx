@@ -6,8 +6,8 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { appLogic } from 'scenes/appLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 
+import { AdventRaffleFlowStage } from './AdventRaffleFlowStage'
 import { AdventShareButton } from './AdventShareButton'
-import { AdventStage } from './AdventStage'
 
 export const scene: SceneExport = {
     component: AdventCalendarScene,
@@ -30,7 +30,7 @@ export function AdventCalendarScene(): JSX.Element {
                 <h1 className="m-0 text-xl font-bold">A very merry PostHog</h1>
                 <AdventShareButton />
             </div>
-            <AdventStage />
+            <AdventRaffleFlowStage />
         </div>
     )
 }
