@@ -1,0 +1,15 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "id": {
+            "description": "A unique integer value identifying this feature flag.",
+            "type": "number"
+        },
+        "project_id": {
+            "description": "ID of the project to preview the replication to.",
+            "type": "number"
+        }
+    },
+    "required": ["id", "project_id"],
+    "type": "object"
+}

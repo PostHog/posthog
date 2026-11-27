@@ -89,12 +89,15 @@ def assign_condition_ids(
     """One ID per condition of ``groups``, in order.
 
     ``sent_ids`` are the IDs a client sent with the conditions, ``None`` for a new one. Without them, a condition
-    takes the ID of the stored condition with the same properties and variant. When one condition is left on each
-    side, it keeps the stored ID only if both share a property key or a variant, because then it is an edit.
-    Raises AmbiguousConditionsError when more than that is left to match, or when a save removes some of the stored
+    takes the ID of the stored condition with the same properties and variant. When one side has a single condition
+    left, the condition on the other side that shares a property key or a variant with it is its edit and keeps the
+    ID. Raises AmbiguousConditionsError when that doesn't settle it, or when a save removes some of the stored
     conditions that have the same properties and variant, because every per-project rollout of those conditions
     could drop to 0% or move to another of them.
     """
+    if sent_ids is not None and stored_ids and not set(sent_ids) & set(stored_ids):
+        # None of the sent IDs is stored, so the client lost them. Matching by content keeps the rollouts.
+        sent_ids = None
     if sent_ids is not None:
         if len(sent_ids) != len(groups):
             raise ValueError("Send one condition ID for each release condition.")
@@ -117,11 +120,20 @@ def assign_condition_ids(
 
     unmatched = [index for index, condition_id in enumerate(ids) if condition_id is None]
     if unmatched and stored:
-        if len(unmatched) > 1 or len(stored) > 1:
+        if len(unmatched) > 1 and len(stored) > 1:
             raise AmbiguousConditionsError()
-        stored_id, stored_group = stored[0]
-        if _looks_like_an_edit(groups[unmatched[0]], stored_group):
-            ids[unmatched[0]] = stored_id
+        # One side has a single condition left. It is an edit of the one condition on the other side that shares
+        # a property key or a variant with it. With none, every condition left is new or removed.
+        edits = [
+            (index, stored_id)
+            for index in unmatched
+            for stored_id, stored_group in stored
+            if _looks_like_an_edit(groups[index], stored_group)
+        ]
+        if len(edits) > 1:
+            raise AmbiguousConditionsError()
+        for index, stored_id in edits:
+            ids[index] = stored_id
     return [condition_id or new_condition_id() for condition_id in ids]
 
 

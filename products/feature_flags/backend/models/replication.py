@@ -4,7 +4,7 @@ from django.db.models import F, Q
 
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 
-from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
+from products.feature_flags.backend.facade.enums import FeatureFlagReplicaStatus, FeatureFlagReplicatedPart
 
 
 def all_replicated_parts() -> list[str]:
@@ -43,13 +43,7 @@ class FeatureFlagReplica(TeamScopedRootMixin, models.Model):
     so a replica has one source and can't have replicas.
     """
 
-    class Status(models.TextChoices):
-        # Added to the source, not synced yet.
-        PENDING = "pending", "Pending"
-        SYNCED = "synced", "Synced"
-        FAILED = "failed", "Failed"
-        # Someone edited the replica, so the source no longer writes it.
-        DETACHED = "detached", "Detached"
+    Status = FeatureFlagReplicaStatus
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, related_name="+", db_constraint=False)
     # db_constraint=False on both flag relations: adding a constraint locks posthog_featureflag, which every flag write
@@ -69,7 +63,9 @@ class FeatureFlagReplica(TeamScopedRootMixin, models.Model):
         # The unique constraint below indexes it.
         db_index=False,
     )
-    status = models.CharField(max_length=16, choices=Status.choices, default=Status.PENDING)
+    status = models.CharField(
+        max_length=16, choices=FeatureFlagReplicaStatus.choices, default=FeatureFlagReplicaStatus.PENDING.value
+    )
     # The parts of the source that the replica keeps in sync. A part left out arrives once, when the sync creates
     # the replica, and after that each project keeps its own. The key, the name and the variants always sync.
     replicated_parts = ArrayField(models.CharField(max_length=16), default=all_replicated_parts)

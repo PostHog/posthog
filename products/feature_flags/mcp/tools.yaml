@@ -411,6 +411,55 @@ tools:
                 cast: string-int
                 aliases:
                     - version
+    feature-flag-replication-links-create:
+        operation: feature_flag_replication_links_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: false
+        title: Link a project to receive flags
+        description: >
+            Let the current project send feature flags to another project of the organization, for example Staging to
+            Production. A project sends or receives, never both, and receives from one project at most. The link
+            replicates nothing by itself. Requires admin access to both projects. Take the project ID from
+            `projects-get`, and confirm the direction with the user first.
+        feature_flag: feature-flag-replication
+    feature-flag-replication-links-delete:
+        operation: feature_flag_replication_links_destroy
+        enabled: true
+        title: Remove a flag replication link
+        description: >
+            Stop sending feature flags between two projects. The flags that replicated between them become normal flags
+            and nothing is deleted, but later changes stop replicating. Confirm with the user first.
+        feature_flag: feature-flag-replication
+    feature-flag-replication-links-list:
+        operation: feature_flag_replication_links_list
+        enabled: true
+        title: List flag replication links
+        description: >
+            List the projects that the current project sends feature flags to, or the project it receives them from. A
+            flag replicates only to projects that this list links, after the flag opts in with `replicate_to` in
+            `update-feature-flag`.
+        feature_flag: feature-flag-replication
+    feature-flag-replication-preview:
+        operation: feature_flags_replication_preview_retrieve
+        enabled: true
+        title: Preview flag replication to a project
+        description: >
+            Show what replicating a feature flag to a linked project writes there, next to the flag with the same key
+            that is there now. Use it before `update-feature-flag` with `replicate_to` and `take_over_existing_flags`,
+            and show the user what changes in that project: the release conditions, variants and payloads change, while
+            on/off and the rollout of each condition that matches stay.
+        param_overrides:
+            id:
+                cast: string-int
+                aliases:
+                    - flagId
+                    - flag_id
+                    - feature_flag_id
+                    - featureFlagId
+        feature_flag: feature-flag-replication
     feature-flag-restore:
         operation: feature_flags_partial_update
         enabled: true
@@ -701,6 +750,60 @@ tools:
                 - status
                 - version
                 - filters
+    feature-flag-set-replication:
+        operation: feature_flags_partial_update
+        enabled: true
+        scopes:
+            - feature_flag:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Set the projects a feature flag replicates to
+        description: >
+            Choose the linked projects a feature flag replicates to. Send the full list in `replicate_to`: a project
+            left out stops receiving changes, and its replica becomes a normal flag. The name, the key and the variants
+            replicate, and so do the release conditions and payloads unless `replicated_parts` leaves them out, for
+            example when each project needs its own payloads. On/off and the rollout of each condition stay per project,
+            a new replica starts off, and a new condition arrives in a replica at 0%. When a project already has a flag
+            with the same key, the call fails until you show the user `feature-flag-replication-preview` and they
+            confirm, then send `take_over_existing_flags: true`. Flags with cohorts, flag dependencies, group targeting,
+            holdouts, experiments or early access can't replicate yet. List the linked projects with
+            `feature-flag-replication-links-list`.
+        include_params:
+            - replicate_to
+            - replicated_parts
+            - take_over_existing_flags
+        param_overrides:
+            id:
+                cast: string-int
+                aliases:
+                    - flagId
+                    - flag_id
+                    - feature_flag_id
+                    - featureFlagId
+        feature_flag: feature-flag-replication
+    feature-flag-sync-replicas:
+        operation: feature_flags_sync_replicas_create
+        enabled: true
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Sync feature flag replicas
+        description: >
+            Write a feature flag again to every project it replicates to, as the current user. Use it when a project
+            shows the status failed. The sync runs in the background, so read the flag's `replication` field later for
+            the result.
+        param_overrides:
+            id:
+                cast: string-int
+                aliases:
+                    - flagId
+                    - flag_id
+                    - feature_flag_id
+                    - featureFlagId
+        feature_flag: feature-flag-replication
     feature-flag-unarchive:
         operation: feature_flags_unarchive_create
         enabled: true

@@ -115,6 +115,10 @@ const DeleteFeatureFlagSchema = () => {
                     ensure_experience_continuity: true,
                     evaluation_runtime: true,
                     bucketing_identifier: true,
+                    replicate_to: true,
+                    replicated_parts: true,
+                    take_over_existing_flags: true,
+                    condition_ids: true,
                 }).shape
             )
             .extend({ id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']) })
@@ -418,6 +422,102 @@ const featureFlagGetVersion = (): ToolBase<
     },
 })
 
+const FeatureFlagReplicationLinksCreateSchema = () => {
+    const FeatureFlagReplicationLinksCreateBody = orvalSchemas.FeatureFlagReplicationLinksCreateBody()
+    return FeatureFlagReplicationLinksCreateBody
+}
+
+const featureFlagReplicationLinksCreate = (): ToolBase<
+    ReturnType<typeof FeatureFlagReplicationLinksCreateSchema>,
+    Schemas.FeatureFlagReplicationLink
+> => ({
+    name: 'feature-flag-replication-links-create',
+    schema: FeatureFlagReplicationLinksCreateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagReplicationLinksCreateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.target_project_id !== undefined) {
+            body['target_project_id'] = params.target_project_id
+        }
+        const result = await context.api.request<Schemas.FeatureFlagReplicationLink>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flag_replication_links/`,
+            body,
+        })
+        return result
+    },
+})
+
+const FeatureFlagReplicationLinksDeleteSchema = () => {
+    const FeatureFlagReplicationLinksDestroyParams = orvalSchemas.FeatureFlagReplicationLinksDestroyParams()
+    return FeatureFlagReplicationLinksDestroyParams.omit({ project_id: true })
+}
+
+const featureFlagReplicationLinksDelete = (): ToolBase<
+    ReturnType<typeof FeatureFlagReplicationLinksDeleteSchema>,
+    unknown
+> => ({
+    name: 'feature-flag-replication-links-delete',
+    schema: FeatureFlagReplicationLinksDeleteSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagReplicationLinksDeleteSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'DELETE',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flag_replication_links/${encodeURIComponent(String(params.id))}/`,
+        })
+        return result
+    },
+})
+
+const FeatureFlagReplicationLinksListSchema = () => z.object({})
+
+const featureFlagReplicationLinksList = (): ToolBase<
+    ReturnType<typeof FeatureFlagReplicationLinksListSchema>,
+    Schemas.FeatureFlagReplicationLink[]
+> => ({
+    name: 'feature-flag-replication-links-list',
+    schema: FeatureFlagReplicationLinksListSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof FeatureFlagReplicationLinksListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.FeatureFlagReplicationLink[]>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flag_replication_links/`,
+        })
+        return result
+    },
+})
+
+const FeatureFlagReplicationPreviewSchema = () => {
+    const FeatureFlagsReplicationPreviewRetrieveParams = orvalSchemas.FeatureFlagsReplicationPreviewRetrieveParams()
+    const FeatureFlagsReplicationPreviewRetrieveQueryParams =
+        orvalSchemas.FeatureFlagsReplicationPreviewRetrieveQueryParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['flagId', 'flag_id', 'feature_flag_id', 'featureFlagId'] }),
+        FeatureFlagsReplicationPreviewRetrieveParams.omit({ project_id: true })
+            .extend(FeatureFlagsReplicationPreviewRetrieveQueryParams.shape)
+            .extend({ id: z.preprocess(castStringToInt, FeatureFlagsReplicationPreviewRetrieveParams.shape['id']) })
+    )
+}
+
+const featureFlagReplicationPreview = (): ToolBase<
+    ReturnType<typeof FeatureFlagReplicationPreviewSchema>,
+    Schemas.FeatureFlagReplicationPreview
+> => ({
+    name: 'feature-flag-replication-preview',
+    schema: FeatureFlagReplicationPreviewSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagReplicationPreviewSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.FeatureFlagReplicationPreview>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/replication_preview/`,
+            query: {
+                project_id: params.project_id,
+            },
+        })
+        return result
+    },
+})
+
 const FeatureFlagRestoreSchema = () => {
     const FeatureFlagsPartialUpdateBody = orvalSchemas.FeatureFlagsPartialUpdateBody()
     const FeatureFlagsPartialUpdateParams = orvalSchemas.FeatureFlagsPartialUpdateParams()
@@ -441,6 +541,10 @@ const FeatureFlagRestoreSchema = () => {
                     evaluation_runtime: true,
                     bucketing_identifier: true,
                     version: true,
+                    replicate_to: true,
+                    replicated_parts: true,
+                    take_over_existing_flags: true,
+                    condition_ids: true,
                 }).shape
             )
             .extend({ id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']) })
@@ -643,6 +747,89 @@ const featureFlagSetReleaseConditionRollout = (): ToolBase<
             return await withPostHogUrl(context, filtered, `/feature-flags/${filtered.id}`)
         }
     ),
+})
+
+const FeatureFlagSetReplicationSchema = () => {
+    const FeatureFlagsPartialUpdateBody = orvalSchemas.FeatureFlagsPartialUpdateBody()
+    const FeatureFlagsPartialUpdateParams = orvalSchemas.FeatureFlagsPartialUpdateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['flagId', 'flag_id', 'feature_flag_id', 'featureFlagId'] }),
+        FeatureFlagsPartialUpdateParams.omit({ project_id: true })
+            .extend(
+                FeatureFlagsPartialUpdateBody.omit({
+                    ask_rollback_reason: true,
+                    rollback_reason: true,
+                    rollback_reason_note: true,
+                    key: true,
+                    name: true,
+                    filters: true,
+                    active: true,
+                    archived: true,
+                    tags: true,
+                    evaluation_contexts: true,
+                    is_remote_configuration: true,
+                    ensure_experience_continuity: true,
+                    evaluation_runtime: true,
+                    bucketing_identifier: true,
+                    version: true,
+                    condition_ids: true,
+                }).shape
+            )
+            .extend({ id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']) })
+    )
+}
+
+const featureFlagSetReplication = (): ToolBase<
+    ReturnType<typeof FeatureFlagSetReplicationSchema>,
+    Schemas.FeatureFlag
+> => ({
+    name: 'feature-flag-set-replication',
+    schema: FeatureFlagSetReplicationSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagSetReplicationSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.replicate_to !== undefined) {
+            body['replicate_to'] = params.replicate_to
+        }
+        if (params.replicated_parts !== undefined) {
+            body['replicated_parts'] = params.replicated_parts
+        }
+        if (params.take_over_existing_flags !== undefined) {
+            body['take_over_existing_flags'] = params.take_over_existing_flags
+        }
+        const result = await context.api.request<Schemas.FeatureFlag>({
+            method: 'PATCH',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/`,
+            body,
+        })
+        return result
+    },
+})
+
+const FeatureFlagSyncReplicasSchema = () => {
+    const FeatureFlagsSyncReplicasCreateParams = orvalSchemas.FeatureFlagsSyncReplicasCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['flagId', 'flag_id', 'feature_flag_id', 'featureFlagId'] }),
+        FeatureFlagsSyncReplicasCreateParams.omit({ project_id: true }).extend({
+            id: z.preprocess(castStringToInt, FeatureFlagsSyncReplicasCreateParams.shape['id']),
+        })
+    )
+}
+
+const featureFlagSyncReplicas = (): ToolBase<
+    ReturnType<typeof FeatureFlagSyncReplicasSchema>,
+    Schemas.FeatureFlagReplicationTarget[]
+> => ({
+    name: 'feature-flag-sync-replicas',
+    schema: FeatureFlagSyncReplicasSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagSyncReplicasSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.FeatureFlagReplicationTarget[]>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/sync_replicas/`,
+        })
+        return result
+    },
 })
 
 const FeatureFlagUnarchiveSchema = () => {
@@ -1235,6 +1422,10 @@ const UpdateFeatureFlagSchema = () => {
                     ask_rollback_reason: true,
                     rollback_reason: true,
                     rollback_reason_note: true,
+                    replicate_to: true,
+                    replicated_parts: true,
+                    take_over_existing_flags: true,
+                    condition_ids: true,
                 }).shape
             )
             .extend({
@@ -1325,11 +1516,17 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'feature-flag-get-all': featureFlagGetAll,
     'feature-flag-get-definition': featureFlagGetDefinition,
     'feature-flag-get-version': featureFlagGetVersion,
+    'feature-flag-replication-links-create': featureFlagReplicationLinksCreate,
+    'feature-flag-replication-links-delete': featureFlagReplicationLinksDelete,
+    'feature-flag-replication-links-list': featureFlagReplicationLinksList,
+    'feature-flag-replication-preview': featureFlagReplicationPreview,
     'feature-flag-restore': featureFlagRestore,
     'feature-flag-restore-version': featureFlagRestoreVersion,
     'feature-flag-roll-out-to-everyone': featureFlagRollOutToEveryone,
     'feature-flag-rules-update': featureFlagRulesUpdate,
     'feature-flag-set-release-condition-rollout': featureFlagSetReleaseConditionRollout,
+    'feature-flag-set-replication': featureFlagSetReplication,
+    'feature-flag-sync-replicas': featureFlagSyncReplicas,
     'feature-flag-unarchive': featureFlagUnarchive,
     'feature-flags-activity-retrieve': featureFlagsActivityRetrieve,
     'feature-flags-bulk-delete-create': featureFlagsBulkDeleteCreate,
