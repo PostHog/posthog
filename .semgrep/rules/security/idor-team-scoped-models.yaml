@@ -251,6 +251,8 @@ rules:
                               |FeatureFlagCodeAnalysis
                               |FeatureFlagReplica
                               |FeatureFlagReplicationLink
+                              |FlagObservationWindow
+                              |FlagWindowsCursor
                               |FeatureRequest
                               |FeatureRequestAccountLink
                               |FeatureRequestEvidence
@@ -826,6 +828,8 @@ rules:
                         |FeatureFlagCodeAnalysis
                         |FeatureFlagReplica
                         |FeatureFlagReplicationLink
+                        |FlagObservationWindow
+                        |FlagWindowsCursor
                         |FeatureRequest
                         |FeatureRequestAccountLink
                         |FeatureRequestEvidence
