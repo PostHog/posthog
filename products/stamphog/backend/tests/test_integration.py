@@ -20,7 +20,6 @@ from posthog.dataclasses import frozen
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
 from posthog.models import OAuthAccessToken, Team, User
-from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
 from posthog.redis import get_client
 from posthog.slack.block_actions import block_action_handler_for
@@ -4164,7 +4163,7 @@ def test_inbox_review_approves_a_selfdriving_draft_pr_end_to_end(team, stamphog_
     )
 
     with (
-        override_instance_config("GITHUB_APP_SLUG", "posthog-code"),
+        override_settings(GITHUB_APP_SLUG="posthog-code"),
         # An opted-in reviewer for the execution-time re-check (fail-closed when unregistered).
         patch(
             "products.stamphog.backend.facade.inbox_hooks._inbox_acting_reviewer_resolver",
