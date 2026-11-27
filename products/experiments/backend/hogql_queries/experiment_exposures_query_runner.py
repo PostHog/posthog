@@ -624,6 +624,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
                 reason=check.reason,
                 values={key.value: value for key, value in check.values.items()},
                 rule=ExperimentExposuresQueryRunner._health_check_rule(check.rule) if check.rule else None,
+                as_of=check.as_of,
             )
             for check in health.checks
         ]
@@ -824,6 +825,7 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             has_positive_test_account_filter=has_positive_test_account_filter(self.team),
             reads_precomputed_exposures=self._reads_precomputed_exposures,
             rows_left_out=self._rows_left_out,
+            data_until=ensure_utc(analysis_window_end(self.window_end_date, self.as_of)),
         )
         if exposure_params is None:
             health = self._evaluate_warehouse_native_health(exposures)
