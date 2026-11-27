@@ -24723,6 +24723,149 @@
             "validators": []
         }
     },
+    "feature-flag-replication-links-create": {
+        "name": "feature-flag-replication-links-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/feature_flag_replication_links/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "target_project_id",
+                    "key": "target_project_id"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "feature-flag-replication-links-delete": {
+        "name": "feature-flag-replication-links-delete",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "DELETE",
+            "path": "/api/projects/{project_id}/feature_flag_replication_links/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "feature-flag-replication-links-list": {
+        "name": "feature-flag-replication-links-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/feature_flag_replication_links/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "feature-flag-replication-preview": {
+        "name": "feature-flag-replication-preview",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/feature_flags/{id}/replication_preview/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "project_id",
+                    "key": "project_id",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["flagId", "flag_id", "feature_flag_id", "featureFlagId"]
+            },
+            "casts": {
+                "id": "castStringToInt"
+            },
+            "validators": []
+        }
+    },
     "feature-flag-restore": {
         "name": "feature-flag-restore",
         "kind": "http",
@@ -24942,6 +25085,91 @@
                 "suffix": "",
                 "source": "result"
             },
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["flagId", "flag_id", "feature_flag_id", "featureFlagId"]
+            },
+            "casts": {
+                "id": "castStringToInt"
+            },
+            "validators": []
+        }
+    },
+    "feature-flag-set-replication": {
+        "name": "feature-flag-set-replication",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/feature_flags/{id}/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "replicate_to",
+                    "key": "replicate_to"
+                },
+                {
+                    "param": "replicated_parts",
+                    "key": "replicated_parts"
+                },
+                {
+                    "param": "take_over_existing_flags",
+                    "key": "take_over_existing_flags"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["flagId", "flag_id", "feature_flag_id", "featureFlagId"]
+            },
+            "casts": {
+                "id": "castStringToInt"
+            },
+            "validators": []
+        }
+    },
+    "feature-flag-sync-replicas": {
+        "name": "feature-flag-sync-replicas",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/feature_flags/{id}/sync_replicas/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
             "agentNote": null,
             "informational": null,
             "textInclude": []

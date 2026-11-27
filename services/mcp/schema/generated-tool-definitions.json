@@ -8323,6 +8323,70 @@
             "readOnlyHint": true
         }
     },
+    "feature-flag-replication-links-create": {
+        "description": "Let the current project send feature flags to another project of the organization, for example Staging to Production. A project sends or receives, never both, and receives from one project at most. The link replicates nothing by itself. Requires admin access to both projects. Take the project ID from `projects-get`, and confirm the direction with the user first.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Link a project to receive flags",
+        "title": "Link a project to receive flags",
+        "required_scopes": ["project:write"],
+        "api_operations": ["POST /api/projects/{project_id}/feature_flag_replication_links/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": false,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "feature-flag-replication"
+    },
+    "feature-flag-replication-links-delete": {
+        "description": "Stop sending feature flags between two projects. The flags that replicated between them become normal flags and nothing is deleted, but later changes stop replicating. Confirm with the user first.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Remove a flag replication link",
+        "title": "Remove a flag replication link",
+        "required_scopes": ["project:write"],
+        "api_operations": ["DELETE /api/projects/{project_id}/feature_flag_replication_links/{id}/"],
+        "annotations": {
+            "destructiveHint": true,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "feature-flag-replication"
+    },
+    "feature-flag-replication-links-list": {
+        "description": "List the projects that the current project sends feature flags to, or the project it receives them from. A flag replicates only to projects that this list links, after the flag opts in with `replicate_to` in `update-feature-flag`.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "List flag replication links",
+        "title": "List flag replication links",
+        "required_scopes": ["project:read"],
+        "api_operations": ["GET /api/projects/{project_id}/feature_flag_replication_links/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "feature-flag-replication"
+    },
+    "feature-flag-replication-preview": {
+        "description": "Show what replicating a feature flag to a linked project writes there, next to the flag with the same key that is there now. Use it before `update-feature-flag` with `replicate_to` and `take_over_existing_flags`, and show the user what changes in that project: the release conditions, variants and payloads change, while on/off and the rollout of each condition that matches stay.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Preview flag replication to a project",
+        "title": "Preview flag replication to a project",
+        "required_scopes": ["feature_flag:read"],
+        "api_operations": ["GET /api/projects/{project_id}/feature_flags/{id}/replication_preview/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "feature-flag-replication"
+    },
     "feature-flag-restore": {
         "description": "Restore a soft-deleted feature flag by ID, undoing `delete-feature-flag` or a bulk delete. Requires the flag's numeric ID. Deleted flags are hidden from `feature-flag-get-all`, so take the ID from the delete call's response, the experiment that uses the flag, or `system.feature_flags` with `deleted = true` in `execute-sql`. There, match the key by prefix, because the delete may have renamed it as described below.\n\nSets `deleted` to false and never accepts or replaces the `filters` object. A flag linked to an experiment had its key renamed to `<key>:deleted:<id>` when it was deleted. Restoring puts the original key back, or adds a numeric suffix when another flag has taken that key since, so check the returned `key` and tell the user if it changed. The flag comes back enabled or disabled, as it was before the delete. A flag that was archived before the delete stays archived, so check the returned `archived` and call `feature-flag-unarchive` if the user wants it back in the flag list.\n\nReturns 400 when the flag's `filters.version` is 2: those flags cannot be restored yet. Returns 400 under `filters` when a release condition targets a cohort that has been deleted: name that condition to the user, and if they agree, remove it with `update-feature-flag` and retry. Returns 404 when the flag was removed for good, for example because a new flag took its key after the delete. Restoring a flag that is not deleted succeeds and leaves it as it was, so retrying is safe.",
         "category": "Feature flags",
@@ -8399,6 +8463,38 @@
             "openWorldHint": true,
             "readOnlyHint": false
         }
+    },
+    "feature-flag-set-replication": {
+        "description": "Choose the linked projects a feature flag replicates to. Send the full list in `replicate_to`: a project left out stops receiving changes, and its replica becomes a normal flag. The name, the key and the variants replicate, and so do the release conditions and payloads unless `replicated_parts` leaves them out, for example when each project needs its own payloads. On/off and the rollout of each condition stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. When a project already has a flag with the same key, the call fails until you show the user `feature-flag-replication-preview` and they confirm, then send `take_over_existing_flags: true`. Flags with cohorts, flag dependencies, group targeting, holdouts, experiments or early access can't replicate yet. List the linked projects with `feature-flag-replication-links-list`.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Set the projects a feature flag replicates to",
+        "title": "Set the projects a feature flag replicates to",
+        "required_scopes": ["feature_flag:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/feature_flags/{id}/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "feature-flag-replication"
+    },
+    "feature-flag-sync-replicas": {
+        "description": "Write a feature flag again to every project it replicates to, as the current user. Use it when a project shows the status failed. The sync runs in the background, so read the flag's `replication` field later for the result.",
+        "category": "Feature flags",
+        "feature": "flags",
+        "summary": "Sync feature flag replicas",
+        "title": "Sync feature flag replicas",
+        "required_scopes": ["feature_flag:write"],
+        "api_operations": ["POST /api/projects/{project_id}/feature_flags/{id}/sync_replicas/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "feature-flag-replication"
     },
     "feature-flag-unarchive": {
         "description": "Restore an archived feature flag to the default flag list. Requires the flag's numeric ID; pass `{\"archived\":\"true\"}` to `feature-flag-get-all` to find archived flags.\n\nSets `archived` to false and changes nothing else. This tool never accepts or replaces the `filters` object. There is no request body.\n\nThe flag stays turned off. Call `feature-flag-enable` when the user also wants it serving again. Unarchiving a flag that is not archived succeeds and changes nothing, so retrying is safe.\n\nReturns 400 when a release condition targets a deleted cohort. Remove that condition with `update-feature-flag` first.",

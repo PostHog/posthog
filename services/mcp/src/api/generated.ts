@@ -58485,6 +58485,76 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `conditions` - Release conditions
+     * * `payloads` - Payloads
+     */
+    export type FeatureFlagReplicatedPartEnum = typeof FeatureFlagReplicatedPartEnum[keyof typeof FeatureFlagReplicatedPartEnum];
+
+
+    export const FeatureFlagReplicatedPartEnum = {
+      Conditions: 'conditions',
+      Payloads: 'payloads',
+    } as const;
+
+    /**
+     * * `pending` - Pending
+     * * `synced` - Synced
+     * * `failed` - Failed
+     * * `detached` - Detached
+     */
+    export type FeatureFlagReplicaStatusEnum = typeof FeatureFlagReplicaStatusEnum[keyof typeof FeatureFlagReplicaStatusEnum];
+
+
+    export const FeatureFlagReplicaStatusEnum = {
+      Pending: 'pending',
+      Synced: 'synced',
+      Failed: 'failed',
+      Detached: 'detached',
+    } as const;
+
+    export interface FeatureFlagReplicationTarget {
+      /** ID of the project the flag replicates to. */
+      project_id: number;
+      /** Name of that project. */
+      project_name: string;
+      /** pending until the first sync, synced, failed (last_error says why), or detached after someone edited the replica in that project.
+       *
+       * * `pending` - Pending
+       * * `synced` - Synced
+       * * `failed` - Failed
+       * * `detached` - Detached */
+      status: FeatureFlagReplicaStatusEnum;
+      /**
+         * ID of the replica in that project, once the sync created it.
+         * @nullable
+         */
+      replica_flag_id: number | null;
+      /**
+         * When the replica last received this flag.
+         * @nullable
+         */
+      last_synced_at: string | null;
+      /**
+         * Why the last sync to that project failed.
+         * @nullable
+         */
+      last_error: string | null;
+      /** The parts of the flag that the replica in that project keeps in sync. */
+      replicated_parts: FeatureFlagReplicatedPartEnum[];
+    }
+
+    export interface FeatureFlagReplicaSource {
+      /** ID of the flag this replica replicates. */
+      flag_id: number;
+      /** Key of that flag. */
+      flag_key: string;
+      /** ID of the project that flag is in. */
+      project_id: number;
+      /** Name of that project. */
+      project_name: string;
+    }
+
+    /**
      * Serializer mixin that handles tags for objects.
      */
     export interface FeatureFlag {
@@ -58562,6 +58632,21 @@ export namespace Schemas {
       readonly is_used_in_replay_settings: boolean;
       /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
+      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      replicate_to?: number[];
+      /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part. */
+      replicated_parts?: FeatureFlagReplicatedPartEnum[];
+      /** Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on/off state, and only its conditions identical to this flag's keep their rollout. */
+      take_over_existing_flags?: boolean;
+      /**
+         * Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.
+         * @nullable
+         */
+      condition_ids?: (string | null)[] | null;
+      /** The projects this flag replicates to, with the state of each replica. */
+      readonly replication: readonly FeatureFlagReplicationTarget[];
+      /** The flag this flag replicates in another project, or null when it isn't a replica. */
+      readonly replica_of: FeatureFlagReplicaSource | null;
     }
 
     /**
@@ -58952,6 +59037,45 @@ export namespace Schemas {
       target_project: ReplicationLinkProject | null;
       /** When the projects were linked. */
       readonly created_at: string;
+    }
+
+    /**
+     * Release conditions, variants and payloads.
+     */
+    export type FeatureFlagReplicationPreviewExistingFilters = { [key: string]: unknown };
+
+    export interface FeatureFlagReplicationPreviewExisting {
+      /** Description of the flag. */
+      name: string;
+      /** Release conditions, variants and payloads. */
+      filters: FeatureFlagReplicationPreviewExistingFilters;
+      /** ID of the flag with the same key in that project. */
+      id: number;
+      /** Whether that flag is on. Replication keeps it as it is. */
+      active: boolean;
+    }
+
+    /**
+     * Release conditions, variants and payloads.
+     */
+    export type FeatureFlagReplicationPreviewFlagFilters = { [key: string]: unknown };
+
+    export interface FeatureFlagReplicationPreviewFlag {
+      /** Description of the flag. */
+      name: string;
+      /** Release conditions, variants and payloads. */
+      filters: FeatureFlagReplicationPreviewFlagFilters;
+    }
+
+    export interface FeatureFlagReplicationPreview {
+      /** ID of the project. */
+      project_id: number;
+      /** The flag with the same key in that project now, or null when there is none. */
+      existing_flag: FeatureFlagReplicationPreviewExisting | null;
+      /** The flag in that project after the replication. Its conditions keep that project's rollout. */
+      replicated: FeatureFlagReplicationPreviewFlag;
+      /** Why the existing flag can't become a replica, if it can't. */
+      blockers: string[];
     }
 
     /**
@@ -98568,6 +98692,17 @@ export namespace Schemas {
          * @minimum 0
          */
       version?: number;
+      /** IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag. */
+      replicate_to?: number[];
+      /** The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part. */
+      replicated_parts?: FeatureFlagReplicatedPartEnum[];
+      /** Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on/off state, and only its conditions identical to this flag's keep their rollout. */
+      take_over_existing_flags?: boolean;
+      /**
+         * Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.
+         * @nullable
+         */
+      condition_ids?: (string | null)[] | null;
     }
 
     export interface PatchedFeatureRequestProductArea {
@@ -154135,6 +154270,13 @@ export namespace Schemas {
      * @maxLength 255
      */
     repository?: string;
+    };
+
+    export type FeatureFlagsReplicationPreviewRetrieveParams = {
+    /**
+     * ID of the project to preview the replication to.
+     */
+    project_id: number;
     };
 
     export type FeatureFlagsAllActivityRetrieveParams = {

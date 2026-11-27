@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 30 enabled ops
+ * PostHog API - MCP 35 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -88,6 +88,51 @@ export const OrgFeatureFlagsDeleteInProjectsBody = () => zod.object({
         .min(1)
         .max(orgFeatureFlagsDeleteInProjectsBodyProjectIdsMax)
         .describe('IDs of the projects to delete the flag from. All of them must belong to this organization.'),
+})
+
+/**
+ * List the links where this project sends feature flags or receives them.
+ * @summary List replication links
+ */
+export const FeatureFlagReplicationLinksListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Let this project send feature flags to another project of the organization. Flags replicate only after each flag opts in. Requires admin access to both projects.
+ * @summary Link a project to receive flags
+ */
+export const FeatureFlagReplicationLinksCreateParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const FeatureFlagReplicationLinksCreateBody = () => zod.object({
+    target_project_id: zod
+        .number()
+        .describe(
+            'ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project.'
+        ),
+})
+
+/**
+ * Stop sending feature flags between the two projects. Requires admin access to both projects.
+ * @summary Remove a replication link
+ */
+export const FeatureFlagReplicationLinksDestroyParams = () => zod.object({
+    id: zod.string(),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
 })
 
 /**
@@ -986,6 +1031,34 @@ export const FeatureFlagsPartialUpdateBody = () => zod.object({
         .describe(
             "The `version` from your most recent read of this flag. Required when the flag's `filters.version` is 2: the update is then refused with 409 if anyone else changed the flag after that version. Other flags do not check it."
         ),
+    replicate_to: zod
+        .array(zod.number())
+        .optional()
+        .describe(
+            'IDs of the projects this flag replicates to. Each one must receive flags from this project. The name, the key, the variants and the parts in replicated_parts replicate. On\/off and rollout percentages stay per project, a new replica starts off, and a new condition arrives in a replica at 0%. Send the full list: a project left out stops receiving changes, and its replica becomes a normal flag.'
+        ),
+    replicated_parts: zod
+        .array(
+            zod
+                .enum(['conditions', 'payloads'])
+                .describe('\* `conditions` - Release conditions\n\* `payloads` - Payloads')
+        )
+        .optional()
+        .describe(
+            'The parts of this flag that its replicas keep in sync: conditions (the release conditions) and payloads. A part left out arrives only when the sync creates a replica, and after that each project keeps its own. A variant that is new to a replica still brings its payload. Defaults to every part.'
+        ),
+    take_over_existing_flags: zod
+        .boolean()
+        .optional()
+        .describe(
+            "Confirm that a flag with the same key in a project in replicate_to becomes a replica. It keeps its on\/off state, and only its conditions identical to this flag's keep their rollout."
+        ),
+    condition_ids: zod
+        .array(zod.string().nullable())
+        .nullish()
+        .describe(
+            'Only for a flag that replicates: one ID per release condition, in the order of filters.groups, so each project keeps its rollout of a condition after an edit. Send the IDs you read, and null for a new condition. Without them, a save may change only one condition at a time.'
+        ),
 })
 
 /**
@@ -1113,6 +1186,24 @@ export const FeatureFlagsEnableCreateBody = () => zod.object({
 })
 
 /**
+ * Show what replicating this flag to a project writes there, next to the flag with the same key that is
+ * there now, if any. Use it before taking over an existing flag.
+ * @summary Preview the replication of a flag to a project
+ */
+export const FeatureFlagsReplicationPreviewRetrieveParams = () => zod.object({
+    id: zod.number().describe('A unique integer value identifying this feature flag.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const FeatureFlagsReplicationPreviewRetrieveQueryParams = () => zod.object({
+    project_id: zod.number().describe('ID of the project to preview the replication to.'),
+})
+
+/**
  * Serve a feature flag to every user.
  *
  * Adds a release condition with no property filters at 100% and keeps the existing
@@ -1223,6 +1314,22 @@ export const FeatureFlagsSetReleaseConditionRolloutCreateBody = () => zod.object
  * If you're looking to use feature flags on your application, you can either use our JavaScript Library or our dedicated endpoint to check if feature flags are enabled for a given user.
  */
 export const FeatureFlagsStatusRetrieveParams = () => zod.object({
+    id: zod.number().describe('A unique integer value identifying this feature flag.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+/**
+ * Write this flag again to every project it replicates to, except detached ones, as you.
+ *
+ * The sync runs in the background. Read `replication` on the flag for the result: each project shows
+ * synced, or failed with the reason.
+ * @summary Sync a flag to the projects it replicates to
+ */
+export const FeatureFlagsSyncReplicasCreateParams = () => zod.object({
     id: zod.number().describe('A unique integer value identifying this feature flag.'),
     project_id: zod
         .string()

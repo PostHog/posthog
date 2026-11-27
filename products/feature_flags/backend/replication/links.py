@@ -18,7 +18,8 @@ from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.ph_client import feature_enabled_or_false
 
-from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
+from products.feature_flags.backend.models.replication import FeatureFlagReplica, FeatureFlagReplicationLink
+from products.feature_flags.backend.replication.replicas import detach_rows
 
 # pinned: feature flag key, rollout state lives server-side
 REPLICATION_FEATURE_FLAG = "feature-flag-replication"
@@ -125,7 +126,15 @@ def create_link(source: Team, target: Team, *, user: User, was_impersonated: boo
 
 
 def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> bool:
+    """Remove a link. The replicas in the target project become normal flags."""
     with transaction.atomic():
+        detach_rows(
+            list(
+                FeatureFlagReplica.objects.unscoped()
+                .filter(team_id=link.team_id, target_team_id=link.target_team_id)
+                .values_list("id", flat=True)
+            )
+        )
         # A concurrent delete of the same link already logged it.
         deleted, _ = FeatureFlagReplicationLink.objects.unscoped().filter(pk=link.pk).delete()
         if deleted:
