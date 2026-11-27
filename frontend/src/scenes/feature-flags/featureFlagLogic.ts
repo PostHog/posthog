@@ -129,7 +129,9 @@ import {
     conditionIdsForSave,
     withConditionIdsAsSortKeys,
 } from 'products/feature_flags/frontend/replication/conditionIds'
+import { confirmStopReplication } from 'products/feature_flags/frontend/replication/confirmStopReplication'
 import { offerReplicationAfterCreate } from 'products/feature_flags/frontend/replication/offerReplication'
+import { replicatedFieldsChanged } from 'products/feature_flags/frontend/replication/replicaEdits'
 import {
     RollbackReasonAnswer,
     RollbackReasonRequestFields,
@@ -4854,6 +4856,15 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 actions.askRollbackReason('save')
                 return
             }
+            // The form check missed a change to a replica's replicated fields, so the API asked instead.
+            // pinned: error code from the flag API
+            if (errorObject?.code === 'replica_edit_stops_replication' && values.featureFlag.replica_of) {
+                const refusedSave = cache.lastSaveAttempt ?? values.featureFlag
+                if (await confirmStopReplication(values.featureFlag.replica_of)) {
+                    actions.saveFeatureFlag({ ...refusedSave, stop_replication: true } as Partial<FeatureFlagType>)
+                }
+                return
+            }
             if (isApprovalRequiredError(errorObject)) {
                 const changeRequestId: string = errorObject.data.change_request_id
                 showApprovalRequiredToast(changeRequestId, undefined, errorObject.data.code)
@@ -5713,13 +5724,23 @@ export const featureFlagLogic = kea<featureFlagLogicType>([
                 }
             }
 
+            let flagToSave: FeatureFlagType = featureFlag
+            // The baseline stores payloads by variant key, so compare it with the working copy in the same shape.
+            if (featureFlag.replica_of && replicatedFieldsChanged(originalFlag, toFeatureFlagBaseline(featureFlag))) {
+                const confirmed = await confirmStopReplication(featureFlag.replica_of)
+                if (!confirmed) {
+                    return
+                }
+                flagToSave = { ...featureFlag, stop_replication: true } as FeatureFlagType
+            }
+
             await sharedListeners.checkDependentFlagsAndConfirm(
                 {
                     originalFlag,
-                    updatedFlag: featureFlag,
+                    updatedFlag: flagToSave,
                     onConfirm: () => {
-                        if (featureFlag.id) {
-                            actions.saveFeatureFlag(featureFlag)
+                        if (flagToSave.id) {
+                            actions.saveFeatureFlag(flagToSave)
                         } else {
                             actions.saveFeatureFlag({ ...featureFlag, _create_in_folder: 'Unfiled/Feature Flags' })
                         }

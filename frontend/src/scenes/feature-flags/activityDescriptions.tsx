@@ -680,7 +680,40 @@ function describeExposureUnfrozen(logItem: ActivityLogItem, asNotification?: boo
     }
 }
 
+// job_type must stay in sync with REPLICATION_STOPPED_JOB_TYPE in
+// products/feature_flags/backend/replication/replicas.py.
+function describeReplicationStopped(logItem: ActivityLogItem, asNotification?: boolean): HumanizedChange {
+    const { source_flag_key, source_project_name, replica_flag_id, replica_project_name } =
+        logItem.detail.trigger?.payload ?? {}
+    const onReplica = String(replica_flag_id) === String(logItem.item_id)
+    const text = onReplica
+        ? `stopped the replication from ${source_flag_key ?? 'the source flag'} in ${source_project_name ?? 'another project'}`
+        : `stopped the replication to ${replica_project_name ?? 'another project'}`
+    return {
+        summary: activityLogSummary(
+            logItem,
+            text.charAt(0).toUpperCase() + text.slice(1),
+            nameOrLinkToFlag(logItem.item_id, logItem.detail.name),
+            undefined,
+            getActorName(logItem)
+        ),
+        description: (
+            <SentenceList
+                listParts={[text]}
+                prefix={getActorName(logItem)}
+                suffix={
+                    <>
+                        on {asNotification && ' the flag '}
+                        {nameOrLinkToFlag(logItem?.item_id, logItem?.detail.name)}
+                    </>
+                }
+            />
+        ),
+    }
+}
+
 const FLAG_TRIGGER_DESCRIBERS = new Map<string, Describer>([
+    ['feature_flag_replication_stopped', describeReplicationStopped],
     ['cohort_conditions_updated', describeLinkedCohortUpdate],
     ['flag_dependency_updated', describeLinkedFlagUpdate],
     ['experiment_exposure_frozen', describeExposureFrozen],
