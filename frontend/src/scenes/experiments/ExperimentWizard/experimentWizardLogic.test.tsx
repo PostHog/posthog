@@ -9,6 +9,7 @@ import { expectLogic, partial } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
+import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { featureFlagsLogic } from 'scenes/feature-flags/featureFlagsLogic'
 
@@ -29,6 +30,7 @@ import { NEW_EXPERIMENT } from 'products/experiments/frontend/constants'
 import { experimentsLogic } from '../../../../../products/experiments/frontend/scenes/experimentsLogic'
 import { createExperimentLogic } from '../ExperimentForm/createExperimentLogic'
 import { variantsPanelLogic } from '../ExperimentForm/variantsPanelLogic'
+import { linkedFlagConfig } from '../utils'
 import { experimentWizardLogic, stepStorageKey } from './experimentWizardLogic'
 import { AboutStep } from './steps/AboutStep'
 import { AnalyticsStep } from './steps/AnalyticsStep'
@@ -1055,6 +1057,83 @@ describe('experimentWizardLogic', () => {
             })
 
             expect(logic.values.stepValidationErrors.analytics).toEqual(expectedErrors)
+        })
+
+        it('sends the save again after the server refuses it', async () => {
+            let posts = 0
+            useMocks({
+                post: {
+                    [`/api/projects/${MOCK_TEAM_ID}/experiments/`]: () => {
+                        posts += 1
+                        return [400, { type: 'validation_error', detail: 'The rule already belongs to experiment 30.' }]
+                    },
+                },
+            })
+            const toastError = jest.spyOn(lemonToast, 'error')
+            variantsPanelLogic({
+                experiment: { ...NEW_EXPERIMENT },
+                disabled: false,
+            }).actions.validateFeatureFlagKeySuccess({
+                valid: false,
+                error: 'A feature flag with this key already exists.',
+                key: 'flag-with-rules',
+                existingFlag: flagWithRules,
+            })
+            render(
+                <BindLogic logic={experimentWizardLogic} props={{}}>
+                    <AboutStep />
+                </BindLogic>
+            )
+            await userEvent.click(await screen.findByText('Use this flag'))
+            createLogic.actions.setExperimentValue('name', 'Checkout on a rule')
+
+            logic.actions.saveExperiment()
+            await waitFor(() => expect(posts).toEqual(1))
+            await waitFor(() => expect(logic.values.isExperimentSubmitting).toEqual(false))
+            logic.actions.saveExperiment()
+            await waitFor(() => expect(posts).toEqual(2))
+
+            expect(toastError).not.toHaveBeenCalledWith('Please fix variants configuration')
+        })
+
+        describe('when experiments already run on its rules', () => {
+            const withExperimentsOn = (...ruleIds: string[]): FeatureFlagType => ({
+                ...flagWithRules,
+                experiment_set_metadata: ruleIds.map((ruleId, index) => ({
+                    id: 30 + index,
+                    name: `Experiment on ${ruleId}`,
+                    is_running: true,
+                    feature_flag_rule_id: ruleId,
+                })),
+            })
+
+            it('links the free rule and shows the other one as used', async () => {
+                const flag = withExperimentsOn('rule-a')
+                render(
+                    <BindLogic logic={experimentWizardLogic} props={{}}>
+                        <AboutStep />
+                    </BindLogic>
+                )
+                logic.actions.setLinkedFeatureFlag(flag)
+                logic.actions.setFeatureFlagConfig(linkedFlagConfig(flag))
+
+                expect(logic.values.experiment.feature_flag_rule_id).toEqual('rule-b')
+                await userEvent.click(await screen.findByText('Rule 3: Checkout test'))
+                const taken = await screen.findByText('Rule 2 (used by "Experiment on rule-a")')
+                expect(taken.closest('button')).toHaveAttribute('aria-disabled', 'true')
+                expect(logic.values.stepValidationErrors.about).toEqual([])
+            })
+
+            it('blocks the save when every rule has an experiment', () => {
+                const flag = withExperimentsOn('rule-a', 'rule-b')
+                logic.actions.setLinkedFeatureFlag(flag)
+                logic.actions.setFeatureFlagConfig(linkedFlagConfig(flag))
+
+                expect(logic.values.stepValidationErrors.about).toEqual([
+                    'Every experiment rule of this flag already has an experiment. Add an experiment rule to the flag, or pick another flag.',
+                ])
+                expect(logic.values.saveDisabledReason).toBeTruthy()
+            })
         })
     })
 

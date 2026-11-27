@@ -578,6 +578,11 @@ export interface FeatureFlagExperimentSetMetadataApi {
     name: string
     /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
     is_running: boolean
+    /**
+     * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+     * @nullable
+     */
+    feature_flag_rule_id: string | null
 }
 
 /**

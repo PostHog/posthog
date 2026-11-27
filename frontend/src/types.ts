@@ -4322,7 +4322,9 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     version: number | null
     last_modified_by: UserBasicType | null
     experiment_set: number[] | null
-    experiment_set_metadata: { id: number; name: string; is_running: boolean }[] | null
+    experiment_set_metadata:
+        | { id: number; name: string; is_running: boolean; feature_flag_rule_id?: string | null }[]
+        | null
     features: MinimalEarlyAccessFeatureType[] | null
     surveys: Survey[] | null
     /** Archived flags are hidden from the flag list by default and must be disabled. */

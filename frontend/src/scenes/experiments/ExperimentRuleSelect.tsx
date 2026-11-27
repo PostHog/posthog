@@ -5,7 +5,12 @@ import type { FeatureFlagRulesV2ExperimentRule, FeatureFlagType } from '~/types'
 
 import { isRulesV2FeatureFlagConfig } from 'products/feature_flags/frontend/featureFlagConfigFormat'
 
-import { experimentRuleIneligibleReason, getFlagExperimentRule, getFlagExperimentRules } from './utils'
+import {
+    experimentRuleUnavailableReason,
+    getFlagExperimentRule,
+    getFlagExperimentRules,
+    getRuleExperiment,
+} from './utils'
 
 // Rules are numbered by their position in the flag, as on the flag's page
 const ruleLabel = (flag: FeatureFlagType, rule: FeatureFlagRulesV2ExperimentRule): string => {
@@ -41,11 +46,17 @@ export function ExperimentRuleSelect({
                 size="small"
                 value={getFlagExperimentRule(flag, ruleId)?.id ?? null}
                 onChange={(value) => value && onChange?.(value)}
-                options={experimentRules.map((rule) => ({
-                    value: rule.id,
-                    label: ruleLabel(flag, rule),
-                    disabledReason: experimentRuleIneligibleReason(rule) ?? undefined,
-                }))}
+                options={experimentRules.map((rule) => {
+                    const experiment = getRuleExperiment(flag, rule.id)
+                    return {
+                        value: rule.id,
+                        label: ruleLabel(flag, rule),
+                        labelInMenu: experiment
+                            ? `${ruleLabel(flag, rule)} (used by "${experiment.name}")`
+                            : ruleLabel(flag, rule),
+                        disabledReason: experimentRuleUnavailableReason(flag, rule) ?? undefined,
+                    }
+                })}
                 placeholder="Select an experiment rule"
                 disabledReason={disabledReason ?? (onChange ? undefined : 'The rule cannot be changed here.')}
                 data-attr="experiment-flag-rule"

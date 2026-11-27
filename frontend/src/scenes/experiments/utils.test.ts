@@ -32,6 +32,7 @@ import {
     FUNNEL_DATA_WAREHOUSE_COMPLETION_REASON,
     FUNNEL_SERVER_SIDE_COMPLETION_REASON,
     NOT_A_FUNNEL_REASON,
+    experimentRuleError,
     exposureConfigToSeries,
     featureFlagEligibleForExperiment,
     getBaselineVariantKey,
@@ -466,6 +467,64 @@ describe('checkFeatureFlagEligibility', () => {
                     { key: 'test', rollout_percentage: 50 },
                 ],
                 feature_flag_rule_id: null,
+            })
+        })
+
+        describe('rules that experiments already run on', () => {
+            const withExperiments = (
+                flag: FeatureFlagType,
+                experiments: { id: number; name: string; feature_flag_rule_id: string | null }[]
+            ): FeatureFlagType => ({
+                ...flag,
+                experiment_set_metadata: experiments.map((experiment) => ({ ...experiment, is_running: false })),
+            })
+            const twoRules = withRules(experimentRule('a', ['control', 'test']), experimentRule('b', ['old', 'new']))
+
+            it('links the first rule that no experiment runs on', () => {
+                const flag = withExperiments(twoRules, [{ id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' }])
+
+                expect(linkedFlagConfig(flag).feature_flag_rule_id).toEqual('b')
+                expect(experimentRuleError(flag)).toBeNull()
+            })
+
+            it.each([
+                ['no experiment runs on a rule', [], 'a', null],
+                [
+                    'the picked rule has an experiment and another is free',
+                    [{ id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' }],
+                    'a',
+                    'Used by the experiment "Pro plan". Pick another rule.',
+                ],
+                [
+                    'every rule has an experiment',
+                    [
+                        { id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' },
+                        { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                    ],
+                    null,
+                    'Every experiment rule of this flag already has an experiment. Add an experiment rule to the flag, or pick another flag.',
+                ],
+                [
+                    'an experiment on the flag runs on no rule',
+                    [{ id: 30, name: 'Legacy', feature_flag_rule_id: null }],
+                    'a',
+                    null,
+                ],
+            ])('explains the rule when %s', (_, experiments, ruleId, expected) => {
+                expect(experimentRuleError(withExperiments(twoRules, experiments), ruleId)).toEqual(expected)
+            })
+
+            it('has no rule error for a flag without rules', () => {
+                expect(experimentRuleError(withVariants(['control', 'test']))).toBeNull()
+            })
+
+            it('still counts a flag whose rules all have experiments as eligible', () => {
+                const flag = withExperiments(twoRules, [
+                    { id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' },
+                    { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                ])
+
+                expect(featureFlagEligibleForExperiment(flag)).toEqual(true)
             })
         })
     })

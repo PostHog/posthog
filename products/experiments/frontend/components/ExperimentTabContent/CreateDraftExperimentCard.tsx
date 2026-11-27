@@ -5,7 +5,7 @@ import { IconFlask } from '@posthog/icons'
 import { LemonButton, LemonInput, LemonTextArea } from '@posthog/lemon-ui'
 
 import { ExperimentRuleSelect } from 'scenes/experiments/ExperimentRuleSelect'
-import { getFlagExperimentRule } from 'scenes/experiments/utils'
+import { experimentRuleError, getFlagExperimentRule } from 'scenes/experiments/utils'
 
 import type { FeatureFlagType } from '~/types'
 
@@ -75,7 +75,11 @@ export function CreateDraftExperimentCard({ featureFlag }: CreateDraftExperiment
                         type="primary"
                         onClick={() => createDraftExperiment(ruleId)}
                         loading={isLoading}
-                        disabledReason={!experimentName.trim() ? 'Name is required' : undefined}
+                        disabledReason={
+                            !experimentName.trim()
+                                ? 'Name is required'
+                                : (experimentRuleError(featureFlag, ruleId) ?? undefined)
+                        }
                     >
                         Create draft
                     </LemonButton>

@@ -20,7 +20,7 @@ import { createExperimentLogic } from '../ExperimentForm/createExperimentLogic'
 import type { FeatureFlagKeyValidation } from '../ExperimentForm/variantsPanelLogic'
 import { variantsPanelLogic } from '../ExperimentForm/variantsPanelLogic'
 import { type ExposureSource, getExposureSource, ruleExposureCriteriaError } from '../exposureContract'
-import { getExperimentVariants, linkedFlagConfig } from '../utils'
+import { experimentRuleError, getExperimentVariants, linkedFlagConfig } from '../utils'
 
 export type ExperimentWizardStep = 'about' | 'variants' | 'analytics'
 
@@ -162,6 +162,9 @@ export interface experimentWizardLogicActions {
     clearFeatureFlagKeyValidation: () => {
         value: true
     } // variantsPanelLogic
+    setMode: (mode: 'create' | 'link') => {
+        mode: 'create' | 'link'
+    } // variantsPanelLogic
     validateFeatureFlagKey: (key: string) => {
         key: string
     } // variantsPanelLogic
@@ -275,7 +278,7 @@ export const experimentWizardLogic = kea<experimentWizardLogicType>([
                 'saveExperimentSuccess',
             ],
             variantsPanelLogic({ experiment: { ...NEW_EXPERIMENT }, disabled: false }),
-            ['validateFeatureFlagKey', 'clearFeatureFlagKeyValidation'],
+            ['validateFeatureFlagKey', 'clearFeatureFlagKeyValidation', 'setMode'],
             selectExistingFeatureFlagModalLogic,
             ['loadFeatureFlagsForAutocomplete', 'loadFeatureFlagsSuccess'],
             eventUsageLogic,
@@ -430,6 +433,12 @@ export const experimentWizardLogic = kea<experimentWizardLogicType>([
                 if (!linkedFeatureFlag && featureFlagKeyValidation?.valid === false && featureFlagKeyValidation.error) {
                     errors.about.push(featureFlagKeyValidation.error)
                 }
+                const ruleError = linkedFeatureFlag
+                    ? experimentRuleError(linkedFeatureFlag, experiment.feature_flag_rule_id)
+                    : null
+                if (ruleError) {
+                    errors.about.push(ruleError)
+                }
 
                 // Linked feature flags show variants read-only so we skip validations
                 if (!linkedFeatureFlag) {
@@ -491,7 +500,12 @@ export const experimentWizardLogic = kea<experimentWizardLogicType>([
                 actions.reportExperimentWizardStepViewed(step, STEP_ORDER[step] + 1, previousStep, navigation)
             }
         },
+        // A linked flag's key exists by design, so the variants check must not count it as taken
+        setLinkedFeatureFlag: ({ flag }) => {
+            actions.setMode(flag ? 'link' : 'create')
+        },
         resetWizard: () => {
+            actions.setMode('create')
             try {
                 sessionStorage.removeItem(stepStorageKey())
             } catch {
@@ -499,6 +513,7 @@ export const experimentWizardLogic = kea<experimentWizardLogicType>([
             }
         },
         saveExperimentSuccess: () => {
+            actions.setMode('create')
             try {
                 sessionStorage.removeItem(stepStorageKey())
             } catch {

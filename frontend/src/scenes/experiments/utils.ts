@@ -134,7 +134,25 @@ export function experimentRuleIneligibleReason(rule: FeatureFlagRulesV2Experimen
     return null
 }
 
-/** The rule `ruleId` names, else the first experiment rule that can back an experiment. */
+/** The experiment that runs on the rule. A deleted experiment keeps its rule, but the flag does not list it. */
+export function getRuleExperiment(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    ruleId: string
+): { id: number; name: string } | null {
+    const experiments = flag && 'experiment_set_metadata' in flag ? flag.experiment_set_metadata : null
+    return experiments?.find((experiment) => experiment.feature_flag_rule_id === ruleId) ?? null
+}
+
+/** Why a new experiment can't run on the rule, or null. */
+export function experimentRuleUnavailableReason(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    rule: FeatureFlagRulesV2ExperimentRule
+): string | null {
+    const experiment = getRuleExperiment(flag, rule.id)
+    return experimentRuleIneligibleReason(rule) ?? (experiment ? `Used by the experiment "${experiment.name}".` : null)
+}
+
+/** The rule `ruleId` names, else the first rule a new experiment can run on, else the first that can back one. */
 export function getFlagExperimentRule(
     flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
     ruleId?: string | null
@@ -143,7 +161,28 @@ export function getFlagExperimentRule(
     if (ruleId) {
         return rules.find((rule) => rule.id === ruleId) ?? null
     }
-    return rules.find((rule) => experimentRuleIneligibleReason(rule) === null) ?? null
+    return (
+        rules.find((rule) => experimentRuleUnavailableReason(flag, rule) === null) ??
+        rules.find((rule) => experimentRuleIneligibleReason(rule) === null) ??
+        null
+    )
+}
+
+/** Why a new experiment can't run on the rule `ruleId` names, or on the default rule. Null for a flag without rules. */
+export function experimentRuleError(
+    flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
+    ruleId?: string | null
+): string | null {
+    const rules = getFlagExperimentRules(flag)
+    const rule = getFlagExperimentRule(flag, ruleId)
+    const reason = rule ? experimentRuleUnavailableReason(flag, rule) : 'This rule is no longer on the flag.'
+    if (rules.length === 0 || !reason) {
+        return null
+    }
+    if (rules.some((candidate) => experimentRuleUnavailableReason(flag, candidate) === null)) {
+        return `${reason} Pick another rule.`
+    }
+    return 'Every experiment rule of this flag already has an experiment. Add an experiment rule to the flag, or pick another flag.'
 }
 
 /**
@@ -436,7 +475,7 @@ export function getSessionLinkabilityEventNames(experiment: Experiment): string[
 // Mirrors the backend eligibility rule (FeatureFlag.is_eligible_for_experiment)
 export function featureFlagEligibleForExperiment(featureFlag: FeatureFlagType): true {
     if (isRulesV2FeatureFlagConfig(featureFlag.filters)) {
-        if (!getFlagExperimentRule(featureFlag)) {
+        if (!getFlagExperimentRules(featureFlag).some((rule) => experimentRuleIneligibleReason(rule) === null)) {
             throw new Error(`Feature flag must have an experiment rule with 2 to ${MAX_EXPERIMENT_VARIANTS} variants.`)
         }
         return true
