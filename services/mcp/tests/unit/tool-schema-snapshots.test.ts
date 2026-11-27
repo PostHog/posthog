@@ -132,6 +132,7 @@ async function loadSnapshotTools(): Promise<Tool<ZodObjectAny>[]> {
         'dwh-custom-source-ai-builder': true,
         'feature-flag-rules-v2-mcp': true,
         'feature-flag-delete-in-projects': true,
+        'feature-flag-replication': true,
         'discussions-slack-sync': true,
         'ui-customization': true,
         'platform-alerts-source-warehouse': true,

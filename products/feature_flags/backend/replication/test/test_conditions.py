@@ -71,6 +71,12 @@ class TestAssignConditionIds(SimpleTestCase):
         assert ids[0] == "b"
         assert ids[1] not in ("b",)
 
+    def test_an_edit_and_a_new_condition_in_one_save(self) -> None:
+        ids = assign_condition_ids([_group("email", "b@example.com"), PLAN], stored_groups=[EMAIL], stored_ids=["a"])
+
+        assert ids[0] == "a"
+        assert ids[1] != "a"
+
     def test_rejects_several_edits_at_once(self) -> None:
         with pytest.raises(AmbiguousConditionsError):
             assign_condition_ids(
@@ -78,6 +84,13 @@ class TestAssignConditionIds(SimpleTestCase):
                 stored_groups=[EMAIL, COUNTRY],
                 stored_ids=["a", "b"],
             )
+
+    def test_sent_ids_that_match_nothing_fall_back_to_content(self) -> None:
+        ids = assign_condition_ids(
+            [COUNTRY, EMAIL], stored_groups=[EMAIL, COUNTRY], stored_ids=["a", "b"], sent_ids=[None, "lost"]
+        )
+
+        assert ids == ["b", "a"]
 
     def test_sent_ids_win_and_unknown_ones_become_new(self) -> None:
         ids = assign_condition_ids(
