@@ -1,0 +1,133 @@
+"""Project links for feature flag replication: which project sends flags to which.
+
+A project sends or receives, never both, and receives from at most one project.
+Both projects belong to the same organization. Callers check admin access to both projects.
+"""
+
+from collections.abc import Iterable
+from typing import Literal
+
+from django.db import connection, transaction
+from django.db.models import Q
+
+import posthoganalytics
+from rest_framework.exceptions import ValidationError
+
+from posthog.models import Team, User
+from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
+
+from products.feature_flags.backend.models.replication import FeatureFlagReplicationLink
+
+# pinned: feature flag key, rollout state lives server-side
+REPLICATION_FEATURE_FLAG = "feature-flag-replication"
+
+
+def replication_enabled(user: User, organization_id: str) -> bool:
+    return bool(
+        posthoganalytics.feature_enabled(
+            REPLICATION_FEATURE_FLAG,
+            user.distinct_id or str(user.uuid),
+            groups={"organization": organization_id},
+            only_evaluate_locally=False,
+            send_feature_flag_events=False,
+        )
+    )
+
+
+def links_of_team(team_id: int) -> list[FeatureFlagReplicationLink]:
+    """The links where the project sends or receives, with both projects loaded."""
+    # unscoped: a link concerns both projects, and the receiving one reads it too.
+    return list(
+        FeatureFlagReplicationLink.objects.unscoped()
+        .filter(Q(team_id=team_id) | Q(target_team_id=team_id))
+        .select_related("team", "target_team", "created_by")
+        .order_by("created_at", "id")
+    )
+
+
+def _lock_organization_links(organization_id: str) -> None:
+    # The rules read links of several projects, so two concurrent creates could both pass them.
+    # A transaction-scoped advisory lock per organization serializes link changes without locking a hot row.
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtext(%s))", [f"ff-replication-links:{organization_id}"])
+
+
+def _validate_new_link(source: Team, target: Team) -> None:
+    if source.pk == target.pk:
+        raise ValidationError({"target_project_id": "A project can't send flags to itself."})
+    if source.organization_id != target.organization_id:
+        raise ValidationError({"target_project_id": "Both projects must be in the same organization."})
+    links = FeatureFlagReplicationLink.objects.unscoped()
+    if links.filter(target_team_id=source.pk).exists():
+        raise ValidationError(
+            {"target_project_id": f"{source.name} receives flags, so it can't send them. A project can't do both."}
+        )
+    if links.filter(team_id=target.pk).exists():
+        raise ValidationError(
+            {"target_project_id": f"{target.name} sends flags, so it can't receive them. A project can't do both."}
+        )
+    existing_source = links.filter(target_team_id=target.pk).select_related("team").first()
+    if existing_source is not None:
+        raise ValidationError(
+            {"target_project_id": f"{target.name} already receives flags from {existing_source.team.name}."}
+        )
+
+
+def _log_link_change(
+    link: FeatureFlagReplicationLink, user: User | None, was_impersonated: bool, action: Literal["created", "deleted"]
+) -> None:
+    value = {"source_project": link.team_id, "target_project": link.target_team_id}
+    change = Change(
+        type="Team",
+        action=action,
+        field="feature_flag_replication_link",
+        before=value if action == "deleted" else None,
+        after=value if action == "created" else None,
+    )
+    for team in (link.team, link.target_team):
+        log_activity(
+            organization_id=team.organization_id,
+            team_id=team.pk,
+            user=user,
+            was_impersonated=was_impersonated,
+            item_id=team.pk,
+            scope="Team",
+            activity="updated",
+            detail=Detail(name=team.name, changes=[change]),
+        )
+
+
+def create_link(source: Team, target: Team, *, user: User, was_impersonated: bool) -> FeatureFlagReplicationLink:
+    with transaction.atomic():
+        _lock_organization_links(str(source.organization_id))
+        # Read both projects again under the lock: a project that moved to another organization meanwhile
+        # must fail the same-organization rule.
+        source = Team.objects.get(pk=source.pk)
+        target = Team.objects.get(pk=target.pk)
+        _validate_new_link(source, target)
+        link = FeatureFlagReplicationLink.objects.unscoped().create(team=source, target_team=target, created_by=user)
+        _log_link_change(link, user, was_impersonated, "created")
+    return link
+
+
+def delete_link(link: FeatureFlagReplicationLink, *, user: User | None, was_impersonated: bool) -> None:
+    with transaction.atomic():
+        link.delete()
+        _log_link_change(link, user, was_impersonated, "deleted")
+
+
+def remove_links_of_teams(team_ids: Iterable[int], *, user: User | None, was_impersonated: bool) -> None:
+    """Remove every link of these projects, for example when they move to another organization."""
+    team_ids = list(team_ids)
+    with transaction.atomic():
+        for organization_id in sorted(
+            {str(org) for org in Team.objects.filter(pk__in=team_ids).values_list("organization_id", flat=True)}
+        ):
+            _lock_organization_links(organization_id)
+        links = (
+            FeatureFlagReplicationLink.objects.unscoped()
+            .filter(Q(team_id__in=team_ids) | Q(target_team_id__in=team_ids))
+            .select_related("team", "target_team")
+        )
+        for link in links:
+            delete_link(link, user=user, was_impersonated=was_impersonated)

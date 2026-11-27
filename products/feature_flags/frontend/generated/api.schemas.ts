@@ -513,6 +513,29 @@ export interface EvaluationContextSuggestionResponseApi {
     hidden_from_suggestions: boolean
 }
 
+export interface ReplicationLinkProjectApi {
+    /** ID of the project. */
+    id: number
+    /** Name of the project. */
+    name: string
+}
+
+export interface FeatureFlagReplicationLinkApi {
+    /** ID of the link. */
+    readonly id: number
+    /** The project that sends flags. */
+    source_project: ReplicationLinkProjectApi
+    /** The project that receives flags. */
+    target_project: ReplicationLinkProjectApi
+    /** When the projects were linked. */
+    readonly created_at: string
+}
+
+export interface CreateFeatureFlagReplicationLinkApi {
+    /** ID of the project that receives flags from this project. It must be in the same organization, must not send flags, and must not receive flags from another project. */
+    target_project_id: number
+}
+
 /**
  * * `remote_evaluation` - remote_evaluation
  * * `local_evaluation` - local_evaluation
