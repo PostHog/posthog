@@ -37,6 +37,9 @@ class FeatureFlagVisitor(
         "last_called_at",
         "deleted",
         "_evaluation_tag_names",
+        # A copy in another project is a normal flag, not a replica.
+        "replica_of",
+        "condition_ids",
     ],
     friendly_name="Feature flag",
 ):

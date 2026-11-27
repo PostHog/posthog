@@ -69,6 +69,9 @@ _REFERENCE_ACCESSORS: frozenset[str] = frozenset(
         "featureflagdashboards_set",
         # A code analysis reads where the repository checks the flag. It doesn't own the flag.
         "code_analyses",
+        # Replication links a flag to its copies in other projects. The flag product owns both sides.
+        "replicas",
+        "replica_state",
     }
 )
 

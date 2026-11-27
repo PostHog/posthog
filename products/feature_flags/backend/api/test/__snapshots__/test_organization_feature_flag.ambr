@@ -247,7 +247,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE ("posthog_featureflag"."deleted"
@@ -921,7 +923,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   INNER JOIN "posthog_team" ON ("posthog_featureflag"."team_id" = "posthog_team"."id")
   WHERE (NOT ("posthog_featureflag"."deleted")
@@ -1208,7 +1212,9 @@
          "posthog_featureflag"."has_encrypted_payloads",
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
-         "posthog_featureflag"."last_called_at"
+         "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids"
   FROM "posthog_featureflag"
   WHERE (NOT ("posthog_featureflag"."deleted")
          AND NOT "posthog_featureflag"."deleted"
@@ -1506,6 +1512,8 @@
          "posthog_featureflag"."evaluation_runtime",
          "posthog_featureflag"."bucketing_identifier",
          "posthog_featureflag"."last_called_at",
+         "posthog_featureflag"."replica_of_id",
+         "posthog_featureflag"."condition_ids",
          "posthog_user"."id",
          "posthog_user"."password",
          "posthog_user"."last_login",
