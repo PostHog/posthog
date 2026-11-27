@@ -554,6 +554,10 @@ def split_ranges_by_ttl(
 # nothing was written and a later attempt can pick the build up where it left off.
 TOO_MANY_SIMULTANEOUS_QUERIES_CODE = 202
 
+# ClickHouse TIMEOUT_EXCEEDED. Under an `insert_deadline` it means the caller's time ran out, not that the
+# build is broken.
+TIMEOUT_EXCEEDED_CODE = 159
+
 # ClickHouse error codes that should NOT be retried.
 # These are errors where retrying will never help - the query itself is broken,
 # or the user needs to change something about their request.
@@ -567,7 +571,7 @@ NON_RETRYABLE_CLICKHOUSE_ERROR_CODES = {
     16,  # NO_SUCH_COLUMN_IN_TABLE
     # Timeout means the query is too expensive - retrying won't help,
     # and we want to surface this to the user so they can adjust their query.
-    159,  # TIMEOUT_EXCEEDED
+    TIMEOUT_EXCEEDED_CODE,
     # Too many simultaneous queries means the cluster is overloaded.
     # Rather than adding to the load with retries, surface the error.
     TOO_MANY_SIMULTANEOUS_QUERIES_CODE,
@@ -635,6 +639,16 @@ def is_capacity_rejected_error(error: Exception) -> bool:
     current: BaseException | None = error
     while current is not None:
         if isinstance(current, ServerException) and current.code == TOO_MANY_SIMULTANEOUS_QUERIES_CODE:
+            return True
+        current = current.__cause__
+    return False
+
+
+def is_timeout_error(error: Exception) -> bool:
+    """True if the error (or any wrapped cause) is a ClickHouse TIMEOUT_EXCEEDED."""
+    current: BaseException | None = error
+    while current is not None:
+        if isinstance(current, ServerException) and current.code == TIMEOUT_EXCEEDED_CODE:
             return True
         current = current.__cause__
     return False
@@ -770,6 +784,9 @@ class LazyComputationResult:
     # range is (for example the latest day) instead of only the oldest stamp.
     served_windows: tuple[ServedWindow, ...] = ()
     wait_timed_out: bool = False
+    # True if an INSERT failed with ClickHouse TIMEOUT_EXCEEDED. With an `insert_deadline` that is the caller's
+    # time running out, so a caller can tell it apart from a build that failed.
+    insert_timed_out: bool = False
 
 
 def _served_windows(jobs: list[PreaggregationJob]) -> tuple[ServedWindow, ...]:
@@ -1624,6 +1641,7 @@ class LazyComputationExecutor:
                                     errors=errors,
                                     memory_exceeded=memory_exceeded,
                                     capacity_rejected=capacity_rejected,
+                                    insert_timed_out=is_timeout_error(e),
                                 )
                                 _log_execution("non_retryable_error", result)
                                 return result

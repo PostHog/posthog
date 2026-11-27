@@ -277,6 +277,22 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert "INSERT grant missing" in str(error)
         assert context["alert_id"] == str(alert.pk)
 
+    def test_an_insert_that_runs_out_of_time_is_not_ready_and_not_captured(self) -> None:
+        alert = self._alert(detector=None)
+        live = check_alert_for_insight(alert)
+        with (
+            patch(
+                "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute",
+                side_effect=ServerException("Timeout exceeded", code=159),
+            ),
+            patch(f"{_SHADOW}.capture_exception") as capture,
+        ):
+            shadowed, properties = self._shadowed_check(alert)
+
+        assert shadowed == live
+        assert (properties["outcome"], properties["reason"]) == ("unavailable", "not_ready")
+        capture.assert_not_called()
+
     def test_a_check_without_time_for_the_build_skips_it(self) -> None:
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
