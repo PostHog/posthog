@@ -24,6 +24,11 @@
             "description": "Source project ID to copy the flag from",
             "type": "number"
         },
+        "stop_replication": {
+            "default": false,
+            "description": "Confirm that copying over a flag that replicates from another project stops that replication. Without it, those projects fail with the reason.",
+            "type": "boolean"
+        },
         "target_project_ids": {
             "description": "List of target project IDs to copy the flag to",
             "items": {

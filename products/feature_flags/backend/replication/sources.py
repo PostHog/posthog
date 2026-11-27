@@ -13,8 +13,10 @@ from django.db import IntegrityError, transaction
 
 from rest_framework.exceptions import PermissionDenied, ValidationError
 
+from posthog.exceptions import Conflict
 from posthog.models import Team, User
 
+from products.feature_flags.backend.encrypted_flag_payloads import REDACTED_PAYLOAD_VALUE
 from products.feature_flags.backend.facade.enums import FeatureFlagReplicatedPart
 from products.feature_flags.backend.facade.replication_contracts import SourceSave, SourceSavePlan
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
@@ -35,10 +37,12 @@ from products.feature_flags.backend.replication.conditions import (
     replicated_definition,
 )
 from products.feature_flags.backend.replication.links import replication_enabled
-from products.feature_flags.backend.replication.replicas import detach_rows
+from products.feature_flags.backend.replication.replicas import detach_replica, detach_rows
 
 # The error code a client reads to offer the take over of an existing flag.
 TAKE_OVER_REQUIRED_CODE = "replication_take_over_required"
+# The error code of an edit to a replica's replicated fields, until the client confirms with stop_replication.
+STOP_REPLICATION_REQUIRED_CODE = "replica_edit_stops_replication"
 
 
 def _rows(flag: FeatureFlag | None) -> list[FeatureFlagReplica]:
@@ -205,13 +209,61 @@ def _condition_ids(flag: FeatureFlag | None, save: SourceSave) -> list[str]:
         raise ValidationError({"condition_ids": str(error)}) from error
 
 
+def replica_edit_message(flag: FeatureFlag) -> str:
+    source = (
+        FeatureFlag.objects_including_soft_deleted.filter(pk=flag.replica_of_id).select_related("team").first()
+        if flag.replica_of_id is not None
+        else None
+    )
+    origin = f"`{source.key}` in {source.team.name}" if source is not None else "another project"
+    return (
+        f"This flag is replicated from {origin}. If you edit it here, replication to this project stops, and later "
+        "changes there won't reach it. Send stop_replication: true to edit it anyway. Turning it on or off, "
+        "changing rollout percentages and editing the parts that each project keeps don't stop the replication."
+    )
+
+
+def _comparable_filters(filters: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
+    """Filters in the shape a comparison with the stored ones needs. A form sends encrypted payloads back redacted,
+    and an empty payloads object where the stored filters have none."""
+    stored_payloads = stored.get("payloads") or {}
+    payloads = {
+        key: stored_payloads.get(key, value) if value == REDACTED_PAYLOAD_VALUE else value
+        for key, value in (filters.get("payloads") or {}).items()
+    }
+    return {**filters, "payloads": payloads}
+
+
+def _parts_of_replica(flag: FeatureFlag) -> list[str]:
+    row = FeatureFlagReplica.objects.unscoped().filter(replica_flag_id=flag.pk).first()
+    return _ordered_parts(row.replicated_parts if row is not None else ALL_REPLICATED_PARTS)
+
+
+def _plan_replica_save(flag: FeatureFlag, save: SourceSave) -> SourceSavePlan:
+    if save.replicate_to:
+        raise ValidationError({"replicate_to": "A replica can't replicate to other projects."})
+    # An edit to a part that the replica doesn't sync keeps it attached.
+    parts = _parts_of_replica(flag)
+    stored = flag.v1_filters()
+    before = _definition(flag.key, flag.name, flag.bucketing_identifier, _comparable_filters(stored, stored), parts)
+    after = _definition(
+        save.key, save.name, save.bucketing_identifier, _comparable_filters(save.filters, stored), parts
+    )
+    if before != after and not save.deleted:
+        if not save.stop_replication:
+            raise Conflict(replica_edit_message(flag), code=STOP_REPLICATION_REQUIRED_CODE)
+        return SourceSavePlan(detach_replica=True)
+    # On/off and rollout edits keep the replica attached. Its IDs stay on its own conditions, so the next sync
+    # keeps each rollout on its condition. A replica attached again has no IDs until its next sync matches them.
+    if flag.condition_ids is None:
+        return SourceSavePlan()
+    return SourceSavePlan(condition_ids=_condition_ids(flag, save))
+
+
 def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, user: User | None) -> SourceSavePlan:
     """Check a save of ``flag`` (None for a new flag) against the replication rules."""
     if flag is not None and flag.replica_of_id is not None:
-        if save.replicate_to:
-            raise ValidationError({"replicate_to": "A replica can't replicate to other projects."})
-        # Keep the replica's IDs on its own conditions, so the next sync keeps each rollout on its condition.
-        return SourceSavePlan(condition_ids=_condition_ids(flag, save))
+        return _plan_replica_save(flag, save)
     existing_rows = _rows(flag)
     if save.deleted:
         # The replicas of a deleted source become normal flags.
@@ -252,6 +304,9 @@ def plan_source_save(flag: FeatureFlag | None, save: SourceSave, *, team: Team, 
 def apply_source_save(flag: FeatureFlag, plan: SourceSavePlan, *, user: User | None) -> list[int]:
     """Store the projects a saved flag replicates to, and the parts they keep in sync. Returns the rows to sync after
     the commit: the new ones, and the attached ones that sync other parts now."""
+    if plan.detach_replica:
+        detach_replica(flag.pk, user=user)
+        return []
     parts = plan.replicated_parts if plan.replicated_parts is not None else _ordered_parts(ALL_REPLICATED_PARTS)
     try:
         with transaction.atomic():

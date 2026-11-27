@@ -96,3 +96,14 @@ def replication_preview(flag_id: int, *, team_id: int, target: Team, user: User)
     Raises NotFound when ``target`` doesn't receive flags from the flag's project, and PermissionDenied when ``user``
     can't edit the flag there."""
     return _service.replication_preview(flag_id, team_id=team_id, target=target, user=user)
+
+
+def replicate_again(flag_id: int, target: Team, *, user: User) -> list[ReplicationTarget]:
+    """Attach a detached replica in ``target`` again. The next sync overwrites it with the source, and only its
+    conditions identical to the source's keep their rollout. Raises NotFound or PermissionDenied."""
+    return _service.replicate_again(flag_id, target, user=user)
+
+
+def lock_replication_of_replica(replica_flag_id: int) -> None:
+    """Lock the replication row of a replica, before the flag row, in the order the sync takes them."""
+    _service.lock_replication_of_replica(replica_flag_id)

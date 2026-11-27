@@ -33,6 +33,7 @@ import type {
     FeatureFlagCodeAnalysisTargetApi,
     FeatureFlagCodeCleanupStartApi,
     FeatureFlagCreateRequestSchemaApi,
+    FeatureFlagReplicateAgainRequestApi,
     FeatureFlagReplicationLinkApi,
     FeatureFlagReplicationPreviewApi,
     FeatureFlagReplicationTargetApi,
@@ -1102,6 +1103,30 @@ export const featureFlagsRemoteConfigRetrieve = async (
     return apiMutator<void>(getFeatureFlagsRemoteConfigRetrieveUrl(projectId, id), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getFeatureFlagsReplicateAgainCreateUrl = (projectId: string, id: number) => {
+    return `/api/projects/${projectId}/feature_flags/${id}/replicate_again/`
+}
+
+/**
+ * Attach the detached replica in a project again. The sync then overwrites that replica with this flag: its
+ * on/off state stays, and only its conditions identical to this flag's keep their rollout. Show the user
+ * `replication_preview` for that project first.
+ * @summary Replicate a flag again to a project where its replica was detached
+ */
+export const featureFlagsReplicateAgainCreate = async (
+    projectId: string,
+    id: number,
+    featureFlagReplicateAgainRequestApi: FeatureFlagReplicateAgainRequestApi,
+    options?: RequestInit
+): Promise<FeatureFlagReplicationTargetApi[]> => {
+    return apiMutator<FeatureFlagReplicationTargetApi[]>(getFeatureFlagsReplicateAgainCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(featureFlagReplicateAgainRequestApi),
     })
 }
 

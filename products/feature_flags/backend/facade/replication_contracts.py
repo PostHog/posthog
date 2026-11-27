@@ -29,6 +29,8 @@ class ReplicationTarget:
     replica_flag_id: int | None
     last_synced_at: datetime | None
     last_error: str | None
+    detached_by: str | None = None
+    detached_at: datetime | None = None
     replicated_parts: list[str] = field(default_factory=list)
 
 
@@ -52,6 +54,8 @@ class SourceSave:
     take_over_existing_flags: bool
     condition_ids: list[str | None] | None
     deleted: bool = False
+    # Only for a replica: the person confirmed that the edit stops its replication.
+    stop_replication: bool = False
     # The parts the replicas keep in sync, or None to leave them as they are.
     replicated_parts: list[str] | None = None
     is_remote_configuration: bool = False
@@ -67,6 +71,8 @@ class SourceSavePlan:
     removed: list[int] = field(default_factory=list)
     # The condition IDs to store, or None to leave them as they are.
     condition_ids: list[str] | None = None
+    # Only for a replica: the save detaches it from its source.
+    detach_replica: bool = False
     # The parts that every replica keeps in sync, a new one included, or None to leave them as they are.
     replicated_parts: list[str] | None = None
 

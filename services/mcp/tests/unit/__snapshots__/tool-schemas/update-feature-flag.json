@@ -567,6 +567,10 @@
             "description": "Feature flag description (stored in the `name` field for backwards compatibility).",
             "type": "string"
         },
+        "stop_replication": {
+            "description": "Only for a flag that replicates from another project. An edit to its conditions, variants, payloads, name or key returns 409 and names the source. Tell the user that the edit stops the replication to this project, and send true only after they confirm.",
+            "type": "boolean"
+        },
         "tags": {
             "description": "Organizational tags for this feature flag.",
             "items": {

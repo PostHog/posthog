@@ -24723,6 +24723,47 @@
             "validators": []
         }
     },
+    "feature-flag-replicate-again": {
+        "name": "feature-flag-replicate-again",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/feature_flags/{id}/replicate_again/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "project_id",
+                    "key": "project_id"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["flagId", "flag_id", "feature_flag_id", "featureFlagId"]
+            },
+            "casts": {
+                "id": "castStringToInt"
+            },
+            "validators": []
+        }
+    },
     "feature-flag-replication-links-create": {
         "name": "feature-flag-replication-links-create",
         "kind": "http",
@@ -25483,6 +25524,10 @@
                 {
                     "param": "copy_dependencies",
                     "key": "copy_dependencies"
+                },
+                {
+                    "param": "stop_replication",
+                    "key": "stop_replication"
                 }
             ],
             "injectBody": {},

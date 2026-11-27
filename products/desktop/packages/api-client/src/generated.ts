@@ -12869,6 +12869,8 @@ export namespace Schemas {
          * Why the last sync to that project failed.
          */
         last_error: string | null;
+        detached_by?: (string | null) | undefined;
+        detached_at?: (string | null) | undefined;
         /**
          * The parts of the flag that the replica in that project keeps in sync.
          */
@@ -13017,6 +13019,10 @@ export namespace Schemas {
          * Serializer mixin that handles tags for objects.
          */
         take_over_existing_flags?: boolean | undefined;
+        /**
+         * Serializer mixin that handles tags for objects.
+         */
+        stop_replication?: boolean | undefined;
         /**
          * Serializer mixin that handles tags for objects.
          */
@@ -17293,6 +17299,7 @@ export namespace Schemas {
         replicate_to: Array<number>;
         replicated_parts: Array<FeatureFlagReplicatedPartEnum>;
         take_over_existing_flags: boolean;
+        stop_replication: boolean;
         condition_ids: Array<string | null> | null;
     }>;
     export type PatchedHogFlowSchedule = Partial<{

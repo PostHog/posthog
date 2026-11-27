@@ -118,6 +118,7 @@ const DeleteFeatureFlagSchema = () => {
                     replicate_to: true,
                     replicated_parts: true,
                     take_over_existing_flags: true,
+                    stop_replication: true,
                     condition_ids: true,
                 }).shape
             )
@@ -418,6 +419,38 @@ const featureFlagGetVersion = (): ToolBase<
     },
 })
 
+const FeatureFlagReplicateAgainSchema = () => {
+    const FeatureFlagsReplicateAgainCreateBody = orvalSchemas.FeatureFlagsReplicateAgainCreateBody()
+    const FeatureFlagsReplicateAgainCreateParams = orvalSchemas.FeatureFlagsReplicateAgainCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['flagId', 'flag_id', 'feature_flag_id', 'featureFlagId'] }),
+        FeatureFlagsReplicateAgainCreateParams.omit({ project_id: true })
+            .extend(FeatureFlagsReplicateAgainCreateBody.shape)
+            .extend({ id: z.preprocess(castStringToInt, FeatureFlagsReplicateAgainCreateParams.shape['id']) })
+    )
+}
+
+const featureFlagReplicateAgain = (): ToolBase<
+    ReturnType<typeof FeatureFlagReplicateAgainSchema>,
+    Schemas.FeatureFlagReplicationTarget[]
+> => ({
+    name: 'feature-flag-replicate-again',
+    schema: FeatureFlagReplicateAgainSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof FeatureFlagReplicateAgainSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.project_id !== undefined) {
+            body['project_id'] = params.project_id
+        }
+        const result = await context.api.request<Schemas.FeatureFlagReplicationTarget[]>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/replicate_again/`,
+            body,
+        })
+        return result
+    },
+})
+
 const FeatureFlagReplicationLinksCreateSchema = () => {
     const FeatureFlagReplicationLinksCreateBody = orvalSchemas.FeatureFlagReplicationLinksCreateBody()
     return FeatureFlagReplicationLinksCreateBody
@@ -540,6 +573,7 @@ const FeatureFlagRestoreSchema = () => {
                     replicate_to: true,
                     replicated_parts: true,
                     take_over_existing_flags: true,
+                    stop_replication: true,
                     condition_ids: true,
                 }).shape
             )
@@ -768,6 +802,7 @@ const FeatureFlagSetReplicationSchema = () => {
                     evaluation_runtime: true,
                     bucketing_identifier: true,
                     version: true,
+                    stop_replication: true,
                     condition_ids: true,
                 }).shape
             )
@@ -1044,6 +1079,9 @@ const featureFlagsCopyFlagsCreate = (): ToolBase<
         }
         if (params.copy_dependencies !== undefined) {
             body['copy_dependencies'] = params.copy_dependencies
+        }
+        if (params.stop_replication !== undefined) {
+            body['stop_replication'] = params.stop_replication
         }
         const result = await context.api.request<Schemas.CopyFlagsResponse>({
             method: 'POST',
@@ -1425,6 +1463,9 @@ const UpdateFeatureFlagSchema = () => {
                 }).shape
             )
             .extend({
+                stop_replication: FeatureFlagsPartialUpdateBody.shape['stop_replication'].describe(
+                    'Only for a flag that replicates from another project. An edit to its conditions, variants, payloads, name or key returns 409 and names the source. Tell the user that the edit stops the replication to this project, and send true only after they confirm.'
+                ),
                 id: z.preprocess(castStringToInt, FeatureFlagsPartialUpdateParams.shape['id']),
                 filters: UpdateFeatureFlagFiltersSchema.optional(),
                 is_remote_configuration: FeatureFlagsPartialUpdateBody.shape['is_remote_configuration'].describe(
@@ -1492,6 +1533,9 @@ const updateFeatureFlag = (): ToolBase<
             if (params.version !== undefined) {
                 body['version'] = params.version
             }
+            if (params.stop_replication !== undefined) {
+                body['stop_replication'] = params.stop_replication
+            }
             const result = await context.api.request<Schemas.FeatureFlag>({
                 method: 'PATCH',
                 path: `/api/projects/${encodeURIComponent(String(projectId))}/feature_flags/${encodeURIComponent(String(params.id))}/`,
@@ -1512,6 +1556,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'feature-flag-get-all': featureFlagGetAll,
     'feature-flag-get-definition': featureFlagGetDefinition,
     'feature-flag-get-version': featureFlagGetVersion,
+    'feature-flag-replicate-again': featureFlagReplicateAgain,
     'feature-flag-replication-links-create': featureFlagReplicationLinksCreate,
     'feature-flag-replication-links-delete': featureFlagReplicationLinksDelete,
     'feature-flag-replication-links-list': featureFlagReplicationLinksList,
