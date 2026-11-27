@@ -5507,6 +5507,18 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `markdown` - Markdown
+     * * `dashboards-v2` - Dashboards v2
+     */
+    export type AccountViewEngineEnum = typeof AccountViewEngineEnum[keyof typeof AccountViewEngineEnum];
+
+
+    export const AccountViewEngineEnum = {
+      Markdown: 'markdown',
+      DashboardsV2: 'dashboards-v2',
+    } as const;
+
+    /**
      * * `doc` - doc
      */
     export type AccountViewContentTypeEnum = typeof AccountViewContentTypeEnum[keyof typeof AccountViewContentTypeEnum];
@@ -5568,6 +5580,11 @@ export namespace Schemas {
        * * `private` - Personal
        * * `team` - Team */
       readonly visibility: AccountViewVisibilityEnum;
+      /** How the view's content is stored and rendered: `markdown` widget tags or a `dashboards-v2` document.
+       *
+       * * `markdown` - Markdown
+       * * `dashboards-v2` - Dashboards v2 */
+      readonly engine: AccountViewEngineEnum;
       /** Validated Markdown notebook document. */
       readonly content: AccountViewContent;
       /** Searchable component labels extracted from content. */

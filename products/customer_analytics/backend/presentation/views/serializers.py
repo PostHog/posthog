@@ -84,6 +84,7 @@ from products.customer_analytics.backend.facade.contracts import (
 from products.customer_analytics.backend.facade.enums import (
     AccountPropertyPinKind,
     AccountRelationshipSource,
+    AccountViewEngine,
     AccountViewVisibility,
     CustomPropertyOptionColor,
     DefaultPinnedAccountPropertiesSourceKind,
@@ -998,6 +999,11 @@ class AccountViewSerializer(DataclassSerializer):
         choices=AccountViewVisibility.choices,
         help_text="Whether the view is personal or available to the project.",
     )
+    engine = serializers.ChoiceField(
+        read_only=True,
+        choices=AccountViewEngine.choices,
+        help_text="How the view's content is stored and rendered: `markdown` widget tags or a `dashboards-v2` document.",
+    )
     content = AccountViewContentSerializer(read_only=True, help_text="Validated Markdown notebook document.")
     text_content = serializers.CharField(
         read_only=True, help_text="Searchable component labels extracted from content."
@@ -1025,6 +1031,7 @@ class AccountViewSerializer(DataclassSerializer):
             "id",
             "name",
             "visibility",
+            "engine",
             "content",
             "text_content",
             "version",

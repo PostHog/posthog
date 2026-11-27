@@ -61,6 +61,7 @@ const view: AccountViewApi = {
     id: '11111111-2222-4333-8444-555555555555',
     name: 'Invented private view name',
     visibility: 'private',
+    engine: 'markdown',
     content: createAccountViewContent(components),
     text_content: 'Invented private view content',
     version: 1,

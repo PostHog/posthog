@@ -24,7 +24,10 @@ from pydantic.dataclasses import dataclass
 from posthog.constants import UserType
 from posthog.dataclasses import frozen
 
-from products.customer_analytics.backend.facade.enums import WarehousePersonPropertyMissingRowBehavior
+from products.customer_analytics.backend.facade.enums import (
+    AccountViewEngine,
+    WarehousePersonPropertyMissingRowBehavior,
+)
 
 if TYPE_CHECKING:
     from posthog.schema import PersonPropertyFilter
@@ -939,6 +942,7 @@ class AccountView:
     id: UUID
     name: str
     visibility: Literal["private", "team"]
+    engine: AccountViewEngine
     content: dict[str, Any]
     text_content: str
     version: int

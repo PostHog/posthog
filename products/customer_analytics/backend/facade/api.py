@@ -113,6 +113,7 @@ from products.customer_analytics.backend.facade.email_matching import (
 from products.customer_analytics.backend.facade.enums import (
     AccountPropertyPinKind,
     AccountRelationshipSource,
+    AccountViewEngine,
     AccountViewVisibility,
     TaskDigestCadence,
     WarehousePersonPropertyMissingRowBehavior,
@@ -1332,6 +1333,7 @@ def _to_account_view(
         id=view.id,
         name=view.name,
         visibility=cast(Literal["private", "team"], view.visibility),
+        engine=AccountViewEngine(view.engine),
         content=view.content,
         text_content=view.text_content,
         version=view.version,

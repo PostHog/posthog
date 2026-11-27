@@ -13,6 +13,7 @@ const visibilityOnlyTeamView: AccountViewApi = {
     id: '11111111-2222-4333-8444-555555555555',
     name: 'Restricted team view',
     visibility: 'team',
+    engine: 'markdown',
     content: createAccountViewContent([{ nodeId: 'usage-one', kind: 'usage', span: 12, title: 'Usage' }]),
     text_content: 'Usage',
     version: 1,

@@ -4,7 +4,7 @@ from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 
-from products.customer_analytics.backend.facade.enums import AccountViewVisibility
+from products.customer_analytics.backend.facade.enums import AccountViewEngine, AccountViewVisibility
 
 
 class AccountView(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
@@ -14,6 +14,12 @@ class AccountView(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
         max_length=16,
         choices=AccountViewVisibility.choices,
         default=AccountViewVisibility.PRIVATE.value,
+    )
+    engine = models.CharField(
+        max_length=32,
+        choices=AccountViewEngine.choices,
+        default=AccountViewEngine.MARKDOWN.value,
+        db_default=AccountViewEngine.MARKDOWN.value,
     )
     content = models.JSONField()
     text_content = models.TextField(default="", db_default="")

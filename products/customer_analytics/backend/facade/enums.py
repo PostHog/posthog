@@ -43,6 +43,11 @@ class AccountViewVisibility(LabeledStrEnum):
     TEAM = "team", "Team"
 
 
+class AccountViewEngine(LabeledStrEnum):
+    MARKDOWN = "markdown", "Markdown"
+    DASHBOARDS_V2 = "dashboards-v2", "Dashboards v2"
+
+
 class WarehousePersonPropertyMissingRowBehavior(LabeledStrEnum):
     KEEP = "keep", "Keep the last synced values"
     REMOVE = "remove", "Remove mapped properties"

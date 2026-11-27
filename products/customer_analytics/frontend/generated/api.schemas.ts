@@ -597,6 +597,17 @@ export const AccountViewVisibilityEnumApi = {
 } as const
 
 /**
+ * * `markdown` - Markdown
+ * * `dashboards-v2` - Dashboards v2
+ */
+export type AccountViewEngineEnumApi = (typeof AccountViewEngineEnumApi)[keyof typeof AccountViewEngineEnumApi]
+
+export const AccountViewEngineEnumApi = {
+    Markdown: 'markdown',
+    DashboardsV2: 'dashboards-v2',
+} as const
+
+/**
  * * `doc` - doc
  */
 export type AccountViewContentTypeEnumApi =
@@ -658,6 +669,11 @@ export interface AccountViewApi {
      * * `private` - Personal
      * * `team` - Team */
     readonly visibility: AccountViewVisibilityEnumApi
+    /** How the view's content is stored and rendered: `markdown` widget tags or a `dashboards-v2` document.
+     *
+     * * `markdown` - Markdown
+     * * `dashboards-v2` - Dashboards v2 */
+    readonly engine: AccountViewEngineEnumApi
     /** Validated Markdown notebook document. */
     readonly content: AccountViewContentApi
     /** Searchable component labels extracted from content. */
