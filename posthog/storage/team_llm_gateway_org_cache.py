@@ -18,6 +18,12 @@ Shape:
             "subscription_past_due_since": "2026-11-03T00:00:00Z" | null
         }
 
+PostHog writes an organization's entries only while the `ai-gateway-org-wallet` flag is on for it. The gateway
+charges the calls of a team with an entry to its organization's wallet. On the team's first call, it also moves
+the team's balance to that wallet. So the flag decides which organizations move to the org wallet. Turning the
+flag off stops the writes, and each entry stays until its TTL ends. After the first move, the gateway's ledger
+records the organization for the team, so the team stays on the org wallet without an entry.
+
 `version` is the entry's schema. The entry isn't signed. Every team of an organization carries the same
 organization values. Admission reads the billed team's entry, so one read gives the gateway the organization
 and its settings. The values come from billing's status, which `BillingManager.update_org_details` keeps on the
@@ -55,6 +61,7 @@ import structlog
 from posthog.caching.ai_gateway_redis_cache import AI_GATEWAY_DEDICATED_CACHE_ALIAS
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
+from posthog.ph_client import feature_enabled_or_false
 from posthog.storage.cache_expiry_manager import (
     CacheRefreshCounts,
     refresh_expiring_caches as refresh_generic,
@@ -73,6 +80,7 @@ LLM_GATEWAY_ORG_CACHE_MISS_TTL = int(os.environ.get("LLM_GATEWAY_ORG_CACHE_MISS_
 LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET = "llm_gateway_org_cache_expiry"
 
 LLM_GATEWAY_ORG_FIELDS = ("id", "usage", "customer_trust_scores")
+LLM_GATEWAY_ORG_WALLET_FLAG = "ai-gateway-org-wallet"
 MICROS_PER_USD = 1_000_000
 
 
@@ -113,8 +121,34 @@ def _organizations(organization_ids: set[Any]) -> dict[Any, Organization]:
     return {org.id: org for org in Organization.objects.filter(id__in=organization_ids).only(*LLM_GATEWAY_ORG_FIELDS)}
 
 
+def publishes_llm_gateway_org(organization_id: Any) -> bool:
+    organization = str(organization_id)
+    # Local evaluation only, so a flag that the loaded definitions don't hold answers off without a network call
+    # for each team of a backfill.
+    return feature_enabled_or_false(
+        LLM_GATEWAY_ORG_WALLET_FLAG,
+        organization,
+        groups={"organization": organization},
+        group_properties={"organization": {"id": organization}},
+        only_evaluate_locally=True,
+        send_feature_flag_events=False,
+    )
+
+
+def _team_organization_id(team: Team | int) -> Any:
+    if isinstance(team, Team):
+        return team.organization_id
+    return Team.objects.filter(id=team).values_list("organization_id", flat=True).first()
+
+
 def _batch_load_llm_gateway_org(teams: list[Team]) -> dict[int, dict[str, Any]]:
-    organizations = _organizations({team.organization_id for team in teams})
+    organizations = _organizations(
+        {
+            organization_id
+            for organization_id in {team.organization_id for team in teams}
+            if publishes_llm_gateway_org(organization_id)
+        }
+    )
     return {
         team.id: _entry(team.id, organizations[team.organization_id])
         for team in teams
@@ -155,6 +189,10 @@ def get_team_llm_gateway_org(team: Team | int) -> dict[str, Any] | None:
 
 
 def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None) -> bool:
+    """Writes nothing for an organization without the flag. That isn't a failure, so the refresh doesn't count it
+    as one."""
+    if not publishes_llm_gateway_org(_team_organization_id(team)):
+        return True
     success = team_llm_gateway_org_hypercache.update_cache(team, ttl=ttl)
     if not success:
         logger.warning("Failed to update the llm-gateway organization entry", team_id=getattr(team, "id", team))
@@ -163,6 +201,8 @@ def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None) 
 
 def update_organization_llm_gateway_org_cache(organization_id: Any) -> int:
     """Rewrite the entry of every team of the organization, child environments included. Returns how many."""
+    if not publishes_llm_gateway_org(organization_id):
+        return 0
     organization = Organization.objects.only(*LLM_GATEWAY_ORG_FIELDS).filter(id=organization_id).first()
     if organization is None:
         return 0

@@ -1,6 +1,8 @@
 """The per-team organization entry the Go ai-gateway reads for org-wallet admission."""
 
 import json
+from collections.abc import Callable
+from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
@@ -8,9 +10,12 @@ from unittest.mock import MagicMock, patch
 from django.core.management import call_command
 from django.test import override_settings
 
+from parameterized import parameterized
+
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 from posthog.storage.team_llm_gateway_org_cache import (
+    LLM_GATEWAY_ORG_WALLET_FLAG,
     _batch_load_llm_gateway_org,
     clear_team_llm_gateway_org_cache,
     get_team_llm_gateway_org,
@@ -23,9 +28,21 @@ GATEWAY_REDIS = "redis://localhost:6379/1"
 PERIOD = ["2026-10-01T00:00:00Z", "2026-11-01T00:00:00Z"]
 
 
+def org_wallet_flag(*organizations: Organization):
+    on = {str(organization.id) for organization in organizations}
+
+    def feature_enabled(key: str, distinct_id: str, groups: dict[str, str] | None = None, **kwargs: Any) -> bool:
+        return key == LLM_GATEWAY_ORG_WALLET_FLAG and (groups or {}).get("organization") in on
+
+    return patch("posthoganalytics.feature_enabled", side_effect=feature_enabled)
+
+
 class TestLLMGatewayOrgEntry(BaseTest):
     def setUp(self):
         super().setUp()
+        flag = org_wallet_flag(self.organization)
+        flag.start()
+        self.addCleanup(flag.stop)
         self.organization.usage = {
             "period": PERIOD,
             "billing_status_computed_at": "2026-11-02T10:00:00+00:00",
@@ -109,6 +126,27 @@ class TestLLMGatewayOrgEntry(BaseTest):
         clear_team_llm_gateway_org_cache(self.team, kinds=["redis"])
 
         call_command("warm_llm_gateway_org_cache", "--no-stagger", stdout=MagicMock())
+
+        raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
+        assert json.loads(raw) == self._expected(self.team)
+
+    @parameterized.expand(
+        [
+            ("team", lambda test: update_team_llm_gateway_org_cache(test.team)),
+            ("organization", lambda test: update_organization_llm_gateway_org_cache(test.organization.id)),
+            ("backfill", lambda test: call_command("warm_llm_gateway_org_cache", "--no-stagger", stdout=MagicMock())),
+        ]
+    )
+    @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
+    def test_an_organization_without_the_flag_keeps_its_entry_as_written(
+        self, _name: str, write: Callable[["TestLLMGatewayOrgEntry"], object]
+    ):
+        update_team_llm_gateway_org_cache(self.team)
+        self.organization.usage = {**(self.organization.usage or {}), "ai_low_balance_threshold_usd": "9.00"}
+        self.organization.save()
+
+        with org_wallet_flag():
+            write(self)
 
         raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
         assert json.loads(raw) == self._expected(self.team)
