@@ -316,6 +316,26 @@ class TestVisionAlertMatchOutbox(BaseTest):
         assert VisionAlertMatch.all_teams.filter(alert_id=loud.id, delivered_at__isnull=True).count() == 1
         assert not VisionAlertMatch.all_teams.filter(alert_id=quiet.id, delivered_at__isnull=True).exists()
 
+    def test_quiet_hours_alerts_do_not_fill_the_drain_budget(self) -> None:
+        all_day = {"blocked_windows": [{"start": "00:00", "end": "12:00"}, {"start": "12:00", "end": "00:00"}]}
+        held = [
+            self._make_match_alert(name=f"held-{i}", selection={"verdict": ["no"]}, schedule_restriction=all_day)
+            for i in range(3)
+        ]
+        drainable = self._make_match_alert(name="drainable", selection={"verdict": ["yes"]})
+        self._succeed(self._make_pending_observation(), verdict="no")
+        self._succeed(self._make_pending_observation(), verdict="yes")
+
+        with patch(f"{_ACTIVITIES}.MAX_DRAIN_ALERTS_PER_TICK", 2):
+            output, produce = self._drain(delivered=True)
+
+        assert output.alerts_notified == 1
+        assert produce.call_count == 1
+        assert not VisionAlertMatch.all_teams.filter(alert_id=drainable.id, delivered_at__isnull=True).exists()
+        assert (
+            VisionAlertMatch.all_teams.filter(alert_id__in=[a.id for a in held], delivered_at__isnull=True).count() == 3
+        )
+
     def test_cleanup_reaps_delivered_and_stale_rows(self) -> None:
         self._make_match_alert(selection={})
         self._succeed(self._make_pending_observation())
