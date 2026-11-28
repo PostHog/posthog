@@ -35,6 +35,7 @@ import {
     markScannerHandoffIntent,
 } from './scannerHandoffIntent'
 import { scannerObservationsLogic } from './scannerObservationsLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { ClassifierScanner, ScorerScanner } from './types'
 
 jest.mock('lib/forms/scrollToFormError', () => ({
@@ -1548,6 +1549,7 @@ describe('replayScannerLogic', () => {
         // path, which resets the form from the server and refires the observation loads.
         it('advances the sweep watermark without resetting form edits or reloading observations', async () => {
             const observationsLogic = scannerObservationsLogic({ id: 'new' })
+            const statsLogic = scannerObservationStatsLogic({ id: 'new' })
             observationsLogic.mount()
             try {
                 logic.actions.loadScannerSuccess({ ...logic.values.scanner!, id: 'abc', name: 'Loaded' })
@@ -1560,7 +1562,7 @@ describe('replayScannerLogic', () => {
                     .toNotHaveDispatchedActions([
                         'setScannerValues',
                         observationsLogic.actionTypes.loadObservations,
-                        observationsLogic.actionTypes.loadObservationStats,
+                        statsLogic.actionTypes.loadObservationStats,
                     ])
                 expect(logic.values.scanner?.name).toBe('Edited')
                 expect(logic.values.scanner?.last_swept_at).toBe('2026-08-13T10:00:00Z')

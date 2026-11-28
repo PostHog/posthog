@@ -20,7 +20,7 @@ import { ReplayScannerTab } from '../replayScannerSceneLogic'
 import { scanDrought } from '../scanDrought'
 import { disabledReasonDetail, FREE_CREDITS_STOPPING, limitReachedTooltip, stoppedByFreeCredits } from '../scannerCopy'
 import { scannerEditUrl } from '../scannerEditorSceneLogic'
-import { scannerObservationsLogic } from '../scannerObservationsLogic'
+import { scannerObservationStatsLogic } from '../scannerObservationStatsLogic'
 import { ScannerStatus, SWEEP_INTERVAL_MINUTES, scannerStatus, spendAgainstLimit } from '../scannerStatus'
 import { HERO_CARD_HEADER, HERO_CARD_HEIGHT } from './scannerHeroCard'
 import { ScannerStatusLabel } from './ScannerStatusLabel'
@@ -91,7 +91,7 @@ function statusDetail(status: ScannerStatus, resetsOn: string | null): React.Rea
 
 export function ScannerStatusStrip({ scannerId }: { scannerId: string }): JSX.Element | null {
     const { scanner, togglingEnabled, turningOffFreeOnly } = useValues(replayScannerLogic({ id: scannerId }))
-    const { observationStatsApi } = useValues(scannerObservationsLogic({ id: scannerId }))
+    const { observationStatsApi } = useValues(scannerObservationStatsLogic({ id: scannerId }))
     const { toggleEnabled, turnOffFreeOnly } = useActions(replayScannerLogic({ id: scannerId }))
     const { quota } = useValues(visionQuotaLogic)
     const { recordingsBlock } = useValues(replayRecordingsLogic)

@@ -8,14 +8,14 @@ import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
 import { formatCreditCount } from '../../utils/credits'
 import { sessionIdFromInput } from '../../utils/sessionIdInput'
 import { replayScannerLogic } from '../replayScannerLogic'
-import { scannerObservationsLogic } from '../scannerObservationsLogic'
+import { scannerObservationStatsLogic } from '../scannerObservationStatsLogic'
 
 export function ScanSingleRecording({ scannerId }: { scannerId: string }): JSX.Element {
     const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
     const { triggeringOnDemandObservation, onDemandObservationSuccessCount } = useValues(
-        scannerObservationsLogic({ id: scannerId })
+        scannerObservationStatsLogic({ id: scannerId })
     )
-    const { triggerOnDemandObservation } = useActions(scannerObservationsLogic({ id: scannerId }))
+    const { triggerOnDemandObservation } = useActions(scannerObservationStatsLogic({ id: scannerId }))
     const [sessionId, setSessionId] = useState('')
     const lastSeenSuccessCount = useRef(onDemandObservationSuccessCount)
     const editDisabledReason = getReplayVisionEditDisabledReason(scanner?.user_access_level)

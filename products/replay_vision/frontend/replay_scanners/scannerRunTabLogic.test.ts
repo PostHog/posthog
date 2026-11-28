@@ -21,7 +21,7 @@ describe('scannerRunTabLogic', () => {
         useMocks({
             get: {
                 '/api/projects/:team/vision/scanners/:id/': () => [404, {}],
-                // The connected scannerObservationsLogic loads stats on mount; give it a valid shape so its
+                // The connected scannerObservationStatsLogic loads stats on mount; give it a valid shape so its
                 // status-counts selector doesn't throw when this test awaits the full listener cascade.
                 '/api/projects/:team/vision/scanners/:id/observations/stats/': () => [
                     200,
@@ -75,7 +75,6 @@ describe('scannerRunTabLogic', () => {
                 errorReason: 'too_short:Only 5.0s long; min is 15s',
             },
         })
-        // The connected scannerObservationsLogic fires its own paged list load; ours is the session_id lookup.
         const lookupUrl = requestedUrls.find((url) => url.includes('session_id='))
         expect(lookupUrl).not.toBeUndefined()
         // On the server's default page size the tail is dropped and those sessions render "Not scanned";

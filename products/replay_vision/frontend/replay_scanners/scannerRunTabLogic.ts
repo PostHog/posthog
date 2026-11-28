@@ -25,7 +25,7 @@ import { OBSERVE_POLL_GRACE_MS, scheduleObservationPoll, shouldPollObservations 
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { getReplayVisionEditDisabledReason } from '../utils/accessControl'
 import { replayScannerLogic } from './replayScannerLogic'
-import { scannerObservationsLogic } from './scannerObservationsLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { isOffByChoice } from './scannerStatus'
 import { captureScheduleOffer } from './scheduleOffer'
 import type { ScannerFormValues } from './types'
@@ -121,7 +121,7 @@ export interface scannerRunTabLogicValues {
     scanner: ScannerFormValues // replayScannerLogic
     scannerEstimate: EstimateResponseApi | null // replayScannerLogic
     scannerEstimateLoading: boolean // replayScannerLogic
-    triggeringOnDemandObservation: boolean // scannerObservationsLogic
+    triggeringOnDemandObservation: boolean // scannerObservationStatsLogic
     bulkScanning: boolean
     observationBySession: Record<string, RowObservation>
     pendingId: string | null
@@ -153,13 +153,13 @@ export interface scannerRunTabLogicActions {
     ) => {
         sessionId: string
         silent: any
-    } // scannerObservationsLogic
+    } // scannerObservationStatsLogic
     triggerOnDemandObservationFailure: () => {
         value: true
-    } // scannerObservationsLogic
+    } // scannerObservationStatsLogic
     triggerOnDemandObservationSuccess: () => {
         value: true
-    } // scannerObservationsLogic
+    } // scannerObservationStatsLogic
     acceptScheduleOffer: () => {
         value: true
     }
@@ -227,13 +227,13 @@ export const scannerRunTabLogic = kea<scannerRunTabLogicType>([
 
     connect((props: ScannerRunTabLogicProps) => ({
         values: [
-            scannerObservationsLogic({ id: props.scannerId }),
+            scannerObservationStatsLogic({ id: props.scannerId }),
             ['triggeringOnDemandObservation'],
             replayScannerLogic({ id: props.scannerId }),
             ['scanner', 'scannerEstimate', 'scannerEstimateLoading'],
         ],
         actions: [
-            scannerObservationsLogic({ id: props.scannerId }),
+            scannerObservationStatsLogic({ id: props.scannerId }),
             ['triggerOnDemandObservation', 'triggerOnDemandObservationSuccess', 'triggerOnDemandObservationFailure'],
             replayScannerLogic({ id: props.scannerId }),
             ['loadScannerEstimate', 'toggleEnabled', 'toggleEnabledSuccess', 'toggleEnabledFailure'],

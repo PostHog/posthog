@@ -7,23 +7,22 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { parseCsvParam, parseNumericParam, parseSortParam } from '../utils/urlParams'
-import { ObservationVerdictValue } from './replayScannerLogic'
 import {
     buildObservationListParams,
     ObservationStatusValue,
     ObservationTriggeredByValue,
-    scannerObservationsLogic,
-} from './scannerObservationsLogic'
+} from './observationListParams'
+import { ObservationVerdictValue } from './replayScannerLogic'
+import { scannerObservationsLogic } from './scannerObservationsLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { observationsDrilldownSearchParams } from './scannerOverviewLogic'
 import { ReplayScanner } from './types'
 
 describe('scannerObservationsLogic', () => {
     let logic: ReturnType<typeof scannerObservationsLogic.build>
-    let observeSpy: jest.Mock
     let retrySpy: jest.Mock
 
     beforeEach(() => {
-        observeSpy = jest.fn(() => [202, { workflow_id: 'wf-test' }])
         retrySpy = jest.fn(() => [202, { workflow_id: 'wf-retry' }])
         useMocks({
             get: {
@@ -36,7 +35,6 @@ describe('scannerObservationsLogic', () => {
                 },
             },
             post: {
-                '/api/projects/:team/vision/scanners/:id/observe/': observeSpy,
                 '/api/projects/:team/vision/observations/:id/retry/': retrySpy,
             },
         })
@@ -275,48 +273,151 @@ describe('scannerObservationsLogic', () => {
             scannedLogic.mount()
         })
 
-        it('loads rows only when the table opens and preserves filters across tab changes', async () => {
+        it('restores filters, sort and page from the URL when the table remounts after a tab change', async () => {
+            useMocks({
+                get: {
+                    '/api/projects/:team/vision/scanners/:id/observations/': ({ request }) => {
+                        observationRequests.push(new URL(request.url))
+                        return [200, { results: [{ id: 'obs-1', session_id: 's1', status: 'succeeded' }], count: 500 }]
+                    },
+                },
+            })
+            router.actions.push(urls.replayVision('sid'))
             await expectLogic(scannedLogic).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(0)
-            expect(scannedLogic.values.observationStatsApi).not.toBeNull()
 
             await expectLogic(scannedLogic, () => {
-                router.actions.push(urls.replayVision('sid'), {
-                    tab: 'configuration',
-                    status: 'failed',
-                    sort: 'created_at',
-                })
-            }).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(0)
-
-            await expectLogic(scannedLogic, () =>
-                scannedLogic.actions.setObservationsActive(true)
-            ).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(1)
-            expect(observationRequests[0].searchParams.get('status')).toBe('failed')
-            expect(observationRequests[0].searchParams.get('order_by')).toBe('created_at')
-
-            await expectLogic(scannedLogic, () => scannedLogic.actions.refreshObservations()).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(2)
-
-            await expectLogic(scannedLogic, () => {
-                scannedLogic.actions.setObservationsActive(false)
-                scannedLogic.actions.refreshObservations()
                 scannedLogic.actions.setObservationStatusFilter(['succeeded'])
+                scannedLogic.actions.setObservationsSort({ columnKey: 'created_at', order: 1 })
+                scannedLogic.actions.setObservationsPage(2)
             }).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(2)
+            scannedLogic.unmount()
 
-            await expectLogic(scannedLogic, () =>
-                scannedLogic.actions.setObservationsActive(true)
-            ).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(3)
-            expect(observationRequests[2].searchParams.get('status')).toBe('succeeded')
-            expect(observationRequests[2].searchParams.get('order_by')).toBe('created_at')
+            router.actions.push(urls.replayVision('sid'), { ...router.values.searchParams, tab: 'alerts' })
+            router.actions.push(urls.replayVision('sid'), { ...router.values.searchParams, tab: 'observations' })
+            observationRequests = []
+            scannedLogic = scannerObservationsLogic({ id: 'sid' })
+            scannedLogic.mount()
+            await expectLogic(scannedLogic).toFinishAllListeners()
+
+            expect(observationRequests).toHaveLength(1)
+            expect(observationRequests[0].searchParams.get('status')).toBe('succeeded')
+            expect(observationRequests[0].searchParams.get('order_by')).toBe('created_at')
+            expect(observationRequests[0].searchParams.get('offset')).toBe('50')
         })
 
         afterEach(() => {
             scannedLogic?.unmount()
         })
+
+        it.each<[string, (l: typeof scannedLogic) => void, Record<string, string>, Record<string, string>]>([
+            [
+                'status',
+                (l) => l.actions.setObservationStatusFilter(['failed', 'succeeded']),
+                { status: 'failed,succeeded' },
+                { status: 'failed,succeeded' },
+            ],
+            [
+                'triggered by',
+                (l) => l.actions.setObservationTriggeredByFilter(['on_demand']),
+                { triggered_by: 'on_demand' },
+                { triggered_by: 'on_demand' },
+            ],
+            [
+                'verdict',
+                (l) => l.actions.setObservationVerdictFilter(['yes', 'inconclusive']),
+                { verdict: 'yes,inconclusive' },
+                { verdict: 'yes,inconclusive' },
+            ],
+            [
+                'tags',
+                (l) => l.actions.setObservationTagFilter(['onboarding', 'support']),
+                { tags: 'onboarding,support' },
+                { tags: 'onboarding,support' },
+            ],
+            [
+                'score range',
+                (l) => l.actions.setObservationScoreRange(0, 3.5),
+                { min_score: '0', max_score: '3.5' },
+                { min_score: '0', max_score: '3.5' },
+            ],
+            [
+                'subject',
+                (l) => l.actions.setObservationSubjectFilter('acme'),
+                { recording_subject: 'acme' },
+                { recording_subject: 'acme' },
+            ],
+            [
+                'date range',
+                (l) => l.actions.setObservationDateRange('-7d', '2026-07-01'),
+                { date_from: '-7d', date_to: '2026-07-01' },
+                { date_from: '-7d', date_to: '2026-07-01' },
+            ],
+            [
+                'backfill',
+                (l) => l.actions.setObservationBackfillFilter('bf-1'),
+                { backfill_id: 'bf-1' },
+                { backfill_id: 'bf-1' },
+            ],
+            [
+                'variant',
+                (l) => l.actions.setObservationVariantFilter('control'),
+                { variant: 'control' },
+                { variant: 'control' },
+            ],
+            [
+                'watch group',
+                (l) => l.actions.setObservationWatchGroupFilter('group-1'),
+                { watch_group: 'group-1' },
+                { watch_group: 'group-1' },
+            ],
+            [
+                'watch category link',
+                () => router.actions.push(urls.replayVision('sid'), { watch_group: 'group-1', watch_category: 'bug' }),
+                { watch_group: 'group-1', watch_category: 'bug' },
+                { watch_group: 'group-1', watch_category: 'bug' },
+            ],
+            [
+                'sort',
+                (l) => l.actions.setObservationsSort({ columnKey: 'version', order: 1 }),
+                { sort: 'version' },
+                { order_by: 'scanner_version' },
+            ],
+            ['page', (l) => l.actions.setObservationsPage(3), { page: '3' }, { limit: '50', offset: '100' }],
+        ])(
+            'round-trips the %s through the URL and sends the same list request after a remount',
+            async (_, apply, expectedUrlParams, expectedRequestParams) => {
+                useMocks({
+                    get: {
+                        '/api/projects/:team/vision/scanners/:id/observations/': ({ request }) => {
+                            observationRequests.push(new URL(request.url))
+                            return [
+                                200,
+                                { results: [{ id: 'obs-1', session_id: 's1', status: 'succeeded' }], count: 500 },
+                            ]
+                        },
+                    },
+                })
+                router.actions.push(urls.replayVision('sid'))
+                await expectLogic(scannedLogic).toFinishAllListeners()
+                await expectLogic(scannedLogic, () => apply(scannedLogic)).toFinishAllListeners()
+
+                const urlParams = Object.fromEntries(
+                    Object.entries(router.values.searchParams).map(([key, value]) => [key, String(value)])
+                )
+                expect(urlParams).toMatchObject(expectedUrlParams)
+                const requestBefore = Object.fromEntries(observationRequests.at(-1)!.searchParams.entries())
+                expect(requestBefore).toMatchObject(expectedRequestParams)
+
+                scannedLogic.unmount()
+                observationRequests = []
+                scannedLogic = scannerObservationsLogic({ id: 'sid' })
+                scannedLogic.mount()
+                await expectLogic(scannedLogic).toFinishAllListeners()
+
+                expect(observationRequests).toHaveLength(1)
+                expect(Object.fromEntries(observationRequests[0].searchParams.entries())).toEqual(requestBefore)
+            }
+        )
 
         it.each([
             ['status', (l: typeof scannedLogic) => l.actions.setObservationStatusFilter(['failed'])],
@@ -370,33 +471,6 @@ describe('scannerObservationsLogic', () => {
         })
     })
 
-    describe('triggerOnDemandObservation', () => {
-        it.each([
-            { name: 'empty string', input: '' },
-            { name: 'whitespace only', input: '   ' },
-        ])('bails on $name session ID without calling the API', async ({ input }) => {
-            const persisted = scannerObservationsLogic({ id: 'abc-123' })
-            persisted.mount()
-            try {
-                await expectLogic(persisted, () =>
-                    persisted.actions.triggerOnDemandObservation(input)
-                ).toDispatchActions(['triggerOnDemandObservationFailure'])
-                expect(persisted.values.triggeringOnDemandObservation).toBe(false)
-                expect(observeSpy).not.toHaveBeenCalled()
-            } finally {
-                persisted.unmount()
-            }
-        })
-
-        it('bails when scanner ID is new (unsaved scanner)', async () => {
-            await expectLogic(logic, () => logic.actions.triggerOnDemandObservation('019a3f47-8c2d')).toDispatchActions(
-                ['triggerOnDemandObservationFailure']
-            )
-            expect(logic.values.triggeringOnDemandObservation).toBe(false)
-            expect(observeSpy).not.toHaveBeenCalled()
-        })
-    })
-
     describe('retrying failed observations', () => {
         it('retryObservation hits the endpoint and re-arms the poll window for the replacement row', async () => {
             const persisted = scannerObservationsLogic({ id: 'abc-123' })
@@ -408,7 +482,7 @@ describe('scannerObservationsLogic', () => {
                 expect(retrySpy).toHaveBeenCalledTimes(1)
                 expect(persisted.values.retryingObservationIds).toEqual([])
                 // Without the grace window the replacement row, inserted moments later, is never polled in.
-                expect(persisted.values.pollUntil).toBeGreaterThan(Date.now())
+                expect(scannerObservationStatsLogic({ id: 'abc-123' }).values.pollUntil).toBeGreaterThan(Date.now())
             } finally {
                 persisted.unmount()
             }
@@ -416,19 +490,20 @@ describe('scannerObservationsLogic', () => {
     })
 
     describe('background polling', () => {
-        it('background reloads stay silent so the table stays interactable, foreground loads do not', () => {
+        it('background reloads stay silent so the table stays interactable, foreground loads do not', async () => {
             const persisted = scannerObservationsLogic({ id: 'abc-123' })
             persisted.mount()
             try {
                 // The initial foreground load (also manual refresh, filter/sort/pagination) shows the overlay.
-                persisted.actions.setObservationsActive(true)
                 expect(persisted.values.observationsLoading).toBe(true)
 
                 persisted.actions.loadObservationsSuccess([], 0)
                 expect(persisted.values.observationsLoading).toBe(false)
 
                 // The 3s in-flight poll reloads in the background — no overlay, so rows update in place.
-                persisted.actions.loadObservations(true)
+                await expectLogic(persisted, () =>
+                    scannerObservationStatsLogic({ id: 'abc-123' }).actions.pollObservations()
+                ).toDispatchActions([persisted.actionCreators.loadObservations(true)])
                 expect(persisted.values.observationsLoading).toBe(false)
 
                 // A foreground reload still shows it — proving the silent case isn't just a no-op action.

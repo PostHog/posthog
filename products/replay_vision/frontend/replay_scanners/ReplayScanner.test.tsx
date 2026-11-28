@@ -66,8 +66,8 @@ describe('ReplayScanner', () => {
         const { unmount } = render(<ReplayScannerSceneComponent />)
         await screen.findByText('Overview content')
         expect(mockImportedTabs).toEqual([])
-        const logic = scannerObservationsLogic({ id: 'scanner-example' })
-        expect(logic.values.observationsActive).toBe(false)
+        const tableLogicMounted = (): boolean => !!scannerObservationsLogic.findMounted({ id: 'scanner-example' })
+        expect(tableLogicMounted()).toBe(false)
 
         const backfillId = '12345678-1234-4000-8000-123456789abc'
         act(() => {
@@ -90,19 +90,21 @@ describe('ReplayScanner', () => {
             await screen.findByText(`${tab} content scanner-example`)
             expect(mockImportedTabs).toEqual(tabs.slice(0, index + 1))
             expect(router.values.searchParams.tab).toBe(key)
-            expect(logic.values.observationsActive).toBe(false)
+            expect(tableLogicMounted()).toBe(false)
         }
 
         fireEvent.click(screen.getByText('Observations', { exact: true }))
-        await waitFor(() => expect(logic.values.observationsActive).toBe(true))
+        await waitFor(() => expect(observationRequests).toHaveLength(2))
+        expect(tableLogicMounted()).toBe(true)
+        expect(observationRequests[1].get('backfill_id')).toBe(backfillId)
         fireEvent.click(screen.getByText('Scouts', { exact: true }))
         await screen.findByText('Scouts content scanner-example')
-        expect(logic.values.observationsActive).toBe(false)
+        expect(tableLogicMounted()).toBe(false)
         expect(mockImportedTabs).toEqual(tabs)
 
         fireEvent.click(screen.getByText('Observations', { exact: true }))
-        await waitFor(() => expect(logic.values.observationsActive).toBe(true))
+        await waitFor(() => expect(tableLogicMounted()).toBe(true))
         unmount()
-        expect(logic.values.observationsActive).toBe(false)
+        expect(tableLogicMounted()).toBe(false)
     })
 })

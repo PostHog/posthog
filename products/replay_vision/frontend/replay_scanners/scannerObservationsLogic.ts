@@ -20,208 +20,31 @@ import { objectsEqual } from 'lib/utils/objects'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import {
-    visionScannersObservationsList,
-    visionScannersObservationsStatsRetrieve,
-    visionScannersObserveCreate,
-} from '../generated/api'
-import { ObservationStatusEnumApi, ObservationTriggerEnumApi } from '../generated/api.schemas'
-import type { ObservationStatsApi, ReplayObservationApi } from '../generated/api.schemas'
-import { OBSERVE_POLL_GRACE_MS, scheduleObservationPoll, shouldPollObservations } from '../logics/observationPolling'
+import { visionScannersObservationsList } from '../generated/api'
+import type { ReplayObservationApi } from '../generated/api.schemas'
+import type { ObservationStatusEnumApi, ObservationTriggerEnumApi } from '../generated/api.schemas'
 import { requestObservationRetry } from '../logics/observationRetry'
-import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { neighborFilterParams } from '../observations/replayObservationLogic'
 import { lastObservationsPage } from '../observations/replayObservationSceneLogic'
 import { observationClipboardText } from '../utils/observation'
 import {
-    type UrlSorting,
-    parseCsvParam,
-    parseNumericParam,
-    parseSortParam,
-    serializeSortParam,
-} from '../utils/urlParams'
+    type ObservationListUrlState,
+    type ObservationStatusValue,
+    type ObservationTriggeredByValue,
+    type ObservationsSorting,
+    buildObservationListParams,
+    observationListUrlParams,
+    parseObservationListUrl,
+} from './observationListParams'
 import { type ObservationVerdictValue, replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab } from './replayScannerSceneLogic'
-import type { ObservationStatusStats } from './scannerStats'
-import { availableTagsFromStats, daysFromDateRange, deriveObservationStatusStats } from './scannerStats'
-import { OBSERVATION_LIST_URL_PARAM_KEYS, ReplayScanner, ScannerType } from './types'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
+import { OBSERVATION_LIST_URL_PARAM_KEYS, ReplayScanner } from './types'
 import type { ScannerFormValues } from './types'
 
-export type ObservationStatusValue = ReplayObservationApi['status']
-export type ObservationTriggeredByValue = ReplayObservationApi['triggered_by']
-
-// Derived from the generated runtime enums so a backend enum change can't strand a stale copy here.
-const OBSERVATION_STATUS_VALUES: readonly ObservationStatusValue[] = Object.values(ObservationStatusEnumApi)
-const OBSERVATION_TRIGGERED_BY_VALUES: readonly ObservationTriggeredByValue[] = Object.values(ObservationTriggerEnumApi)
-const OBSERVATION_VERDICT_VALUES: readonly ObservationVerdictValue[] = ['yes', 'no', 'inconclusive']
-
 export const OBSERVATIONS_PAGE_SIZE = 50
-/** Newest first: the sort the table falls back to, and the one the URL leaves out. */
-const DEFAULT_OBSERVATIONS_SORT: ObservationsSorting = { columnKey: 'created_at', order: -1 }
 // Past this many rows the clipboard is the wrong tool.
 const COPY_ALL_OBSERVATIONS_LIMIT = 500
-
-interface ObservationListParams {
-    limit?: number
-    offset?: number
-    status?: string
-    triggered_by?: string
-    backfill_id?: string
-    variant?: string
-    watch_group?: string
-    watch_category?: string
-    verdict?: string
-    tags?: string
-    min_score?: number
-    max_score?: number
-    recording_subject?: string
-    date_from?: string
-    date_to?: string
-    order_by?: string
-}
-
-export type ObservationsSorting = UrlSorting
-
-const STATIC_ORDER_KEYS: Record<string, string> = {
-    created_at: 'created_at',
-    version: 'scanner_version',
-    recording_subject: 'recording_subject_email',
-    confidence: 'result_confidence',
-}
-// Only monitor and scorer have a JSONB-backed Result sort key on the server.
-const RESULT_ORDER_KEY_BY_TYPE: Partial<Record<ScannerType, string>> = {
-    scorer: 'result_score',
-    monitor: 'result_verdict',
-}
-
-export function resolveOrderByKey(columnKey: string, scannerType: ScannerType | undefined): string | null {
-    if (columnKey === 'result') {
-        return (scannerType && RESULT_ORDER_KEY_BY_TYPE[scannerType]) ?? null
-    }
-    return STATIC_ORDER_KEYS[columnKey] ?? null
-}
-
-interface ObservationFilterValues {
-    observationStatusFilter: ObservationStatusValue[]
-    observationTriggeredByFilter: ObservationTriggeredByValue[]
-    observationVerdictFilter: ObservationVerdictValue[]
-    observationTagFilter: string[]
-    observationMinScoreFilter: number | null
-    observationMaxScoreFilter: number | null
-    observationSubjectFilter: string
-    observationDateFrom: string | null
-    observationDateTo: string | null
-    observationBackfillFilter: string | null
-    observationVariantFilter: string | null
-    observationWatchGroupFilter: string | null
-    observationWatchCategoryFilter: string | null
-}
-
-type ObservationFilterParamKeys =
-    | 'status'
-    | 'triggered_by'
-    | 'verdict'
-    | 'tags'
-    | 'min_score'
-    | 'max_score'
-    | 'recording_subject'
-    | 'date_from'
-    | 'date_to'
-    | 'backfill_id'
-    | 'variant'
-    | 'watch_group'
-    | 'watch_category'
-
-/** The filter (non-pagination, non-sort) params shared by the list/stats endpoints and the URL query string. */
-function observationFilterParams(
-    values: ObservationFilterValues
-): Pick<ObservationListParams, ObservationFilterParamKeys> {
-    const params: Pick<ObservationListParams, ObservationFilterParamKeys> = {}
-    if (values.observationStatusFilter.length > 0) {
-        params.status = values.observationStatusFilter.join(',')
-    }
-    if (values.observationTriggeredByFilter.length > 0) {
-        params.triggered_by = values.observationTriggeredByFilter.join(',')
-    }
-    if (values.observationVerdictFilter.length > 0) {
-        params.verdict = values.observationVerdictFilter.join(',')
-    }
-    if (values.observationTagFilter.length > 0) {
-        params.tags = values.observationTagFilter.join(',')
-    }
-    if (values.observationMinScoreFilter !== null) {
-        params.min_score = values.observationMinScoreFilter
-    }
-    if (values.observationMaxScoreFilter !== null) {
-        params.max_score = values.observationMaxScoreFilter
-    }
-    if (values.observationSubjectFilter.trim()) {
-        params.recording_subject = values.observationSubjectFilter.trim()
-    }
-    if (values.observationDateFrom) {
-        params.date_from = values.observationDateFrom
-    }
-    if (values.observationDateTo) {
-        params.date_to = values.observationDateTo
-    }
-    if (values.observationBackfillFilter) {
-        params.backfill_id = values.observationBackfillFilter
-    }
-    if (values.observationVariantFilter) {
-        params.variant = values.observationVariantFilter
-    }
-    if (values.observationWatchGroupFilter) {
-        params.watch_group = values.observationWatchGroupFilter
-    }
-    if (values.observationWatchCategoryFilter) {
-        params.watch_category = values.observationWatchCategoryFilter
-    }
-    return params
-}
-
-/**
- * The observations table's filter + sort + page as URL query params. The scanner page's URL sync and
- * the observation detail links both build from this, so the view a reader returns to via "back" is by
- * construction the same one the list URL writes.
- */
-export function observationListUrlParams(
-    values: ObservationFilterValues & { observationsSort: ObservationsSorting | null; observationsPage: number }
-): Record<string, string | number> {
-    const params: Record<string, string | number> = { ...observationFilterParams(values) }
-    const sort = serializeSortParam(values.observationsSort, DEFAULT_OBSERVATIONS_SORT)
-    if (sort) {
-        params.sort = sort
-    }
-    if (values.observationsPage > 1) {
-        params.page = values.observationsPage
-    }
-    return params
-}
-
-/** Translate kea filter + sort state into the query params accepted by the list and stats endpoints. */
-export function buildObservationListParams(
-    values: ObservationFilterValues & {
-        observationsSort: ObservationsSorting | null
-        scanner: ReplayScanner | null
-    },
-    limit?: number,
-    offset?: number
-): ObservationListParams {
-    const params: ObservationListParams = { ...observationFilterParams(values) }
-    if (limit !== undefined) {
-        params.limit = limit
-    }
-    if (offset !== undefined && offset > 0) {
-        params.offset = offset
-    }
-    if (values.observationsSort) {
-        const orderKey = resolveOrderByKey(values.observationsSort.columnKey, values.scanner?.scanner_type)
-        if (orderKey) {
-            params.order_by = values.observationsSort.order === -1 ? `-${orderKey}` : orderKey
-        }
-    }
-    return params
-}
 
 export interface ScannerObservationsLogicProps {
     id: string
@@ -230,21 +53,14 @@ export interface ScannerObservationsLogicProps {
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface scannerObservationsLogicValues {
     scanner: ScannerFormValues // replayScannerLogic
-    availableTags: string[]
-    chartDateFrom: string | null
-    chartDateTo: string | null
     copyingAllObservations: boolean
     hasActiveObservationFilters: boolean
-    hasObservationsInFlight: boolean
     observationBackfillFilter: string | null
     observationDateFrom: string | null
     observationDateTo: string | null
     observationDetailLinkParams: Record<string, number | string>
     observationMaxScoreFilter: number | null
     observationMinScoreFilter: number | null
-    observationStats: ObservationStatusStats
-    observationStatsApi: ObservationStatsApi | null
-    observationStatsApiLoading: boolean
     observationStatusFilter: ObservationStatusValue[]
     observationSubjectFilter: string
     observationTagFilter: string[]
@@ -254,15 +70,11 @@ export interface scannerObservationsLogicValues {
     observationWatchCategoryFilter: string | null
     observationWatchGroupFilter: string | null
     observations: ReplayObservationApi[]
-    observationsActive: boolean
     observationsLoading: boolean
     observationsPage: number
     observationsSort: ObservationsSorting | null
     observationsTotal: number
-    onDemandObservationSuccessCount: number
-    pollUntil: number
     retryingObservationIds: string[]
-    triggeringOnDemandObservation: boolean
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
@@ -270,6 +82,18 @@ export interface scannerObservationsLogicActions {
     loadScannerSuccess: (scanner: ScannerFormValues) => {
         scanner: ScannerFormValues
     } // replayScannerLogic
+    holdPollOpen: () => {
+        value: true
+    } // scannerObservationStatsLogic
+    loadObservationStats: () => {
+        value: true
+    } // scannerObservationStatsLogic
+    pollObservations: () => {
+        value: true
+    } // scannerObservationStatsLogic
+    triggerOnDemandObservationSuccess: () => {
+        value: true
+    } // scannerObservationStatsLogic
     clearObservationFilters: () => {
         value: true
     }
@@ -278,15 +102,6 @@ export interface scannerObservationsLogicActions {
     }
     copyAllObservationsFinished: () => {
         value: true
-    }
-    loadObservationStats: () => {
-        value: true
-    }
-    loadObservationStatsFailure: () => {
-        value: true
-    }
-    loadObservationStatsSuccess: (stats: ObservationStatsApi) => {
-        stats: ObservationStatsApi
     }
     loadObservations: (background?: any) => {
         background: any
@@ -304,39 +119,7 @@ export interface scannerObservationsLogicActions {
     refreshObservations: () => {
         value: true
     }
-    restoreObservationsTableState: (state: {
-        backfillId: string | null
-        dateFrom: string | null
-        dateTo: string | null
-        maxScore: number | null
-        minScore: number | null
-        page: number
-        sort: ObservationsSorting | null
-        status: ObservationStatusValue[]
-        subject: string
-        tags: string[]
-        triggeredBy: ObservationTriggeredByValue[]
-        variant: string | null
-        verdict: ObservationVerdictValue[]
-        watchCategory: string | null
-        watchGroup: string | null
-    }) => {
-        backfillId: string | null
-        dateFrom: string | null
-        dateTo: string | null
-        maxScore: number | null
-        minScore: number | null
-        page: number
-        sort: ObservationsSorting | null
-        status: ObservationStatusValue[]
-        subject: string
-        tags: string[]
-        triggeredBy: ObservationTriggeredByValue[]
-        variant: string | null
-        verdict: ObservationVerdictValue[]
-        watchCategory: string | null
-        watchGroup: string | null
-    }
+    restoreObservationsTableState: (state: ObservationListUrlState) => ObservationListUrlState
     retryObservation: (observationId: string) => {
         observationId: string
     }
@@ -345,13 +128,6 @@ export interface scannerObservationsLogicActions {
     }
     retryObservationSuccess: (observationId: string) => {
         observationId: string
-    }
-    setChartDateRange: (
-        dateFrom: string | null,
-        dateTo: string | null
-    ) => {
-        dateFrom: string | null
-        dateTo: string | null
     }
     setObservationBackfillFilter: (value: string | null) => {
         value: string | null
@@ -391,27 +167,11 @@ export interface scannerObservationsLogicActions {
     setObservationWatchGroupFilter: (value: string | null) => {
         value: string | null
     }
-    setObservationsActive: (active: boolean) => {
-        active: boolean
-    }
     setObservationsPage: (page: number) => {
         page: number
     }
     setObservationsSort: (sorting: ObservationsSorting | null) => {
         sorting: ObservationsSorting | null
-    }
-    triggerOnDemandObservation: (
-        sessionId: string,
-        silent?: any
-    ) => {
-        sessionId: string
-        silent: any
-    }
-    triggerOnDemandObservationFailure: () => {
-        value: true
-    }
-    triggerOnDemandObservationSuccess: () => {
-        value: true
     }
 }
 
@@ -419,7 +179,6 @@ export interface scannerObservationsLogicActions {
 export interface scannerObservationsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        hasObservationsInFlight: (observationStatsApi: ObservationStatsApi | null) => boolean
         hasActiveObservationFilters: (
             observationStatusFilter: ObservationStatusEnumApi[],
             observationTriggeredByFilter: ObservationTriggerEnumApi[],
@@ -452,8 +211,6 @@ export interface scannerObservationsLogicMeta {
             observationsSort: ObservationsSorting | null,
             scanner: ScannerFormValues
         ) => Record<string, number | string>
-        availableTags: (observationStatsApi: ObservationStatsApi | null) => string[]
-        observationStats: (observationStatsApi: ObservationStatsApi | null) => ObservationStatusStats
     }
 }
 
@@ -470,19 +227,20 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
     key((props) => props.id),
     connect((props: ScannerObservationsLogicProps) => ({
         values: [replayScannerLogic({ id: props.id }), ['scanner']],
-        actions: [replayScannerLogic({ id: props.id }), ['loadScannerSuccess']],
+        actions: [
+            replayScannerLogic({ id: props.id }),
+            ['loadScannerSuccess'],
+            scannerObservationStatsLogic({ id: props.id }),
+            ['loadObservationStats', 'holdPollOpen', 'pollObservations', 'triggerOnDemandObservationSuccess'],
+        ],
     })),
 
     actions({
-        setObservationsActive: (active: boolean) => ({ active }),
         loadObservations: (background = false) => ({ background }),
         loadObservationsSuccess: (observations: ReplayObservationApi[], total: number) => ({ observations, total }),
         loadObservationsFailure: true,
         setObservationsPage: (page: number) => ({ page }),
         setObservationsSort: (sorting: ObservationsSorting | null) => ({ sorting }),
-        loadObservationStats: true,
-        loadObservationStatsSuccess: (stats: ObservationStatsApi) => ({ stats }),
-        loadObservationStatsFailure: true,
         setObservationStatusFilter: (values: ObservationStatusValue[]) => ({ values }),
         setObservationTriggeredByFilter: (values: ObservationTriggeredByValue[]) => ({ values }),
         setObservationVerdictFilter: (values: ObservationVerdictValue[]) => ({ values }),
@@ -494,28 +252,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
         setObservationVariantFilter: (value: string | null) => ({ value }),
         setObservationWatchGroupFilter: (value: string | null) => ({ value }),
         clearObservationFilters: true,
-        restoreObservationsTableState: (state: {
-            page: number
-            sort: ObservationsSorting | null
-            status: ObservationStatusValue[]
-            triggeredBy: ObservationTriggeredByValue[]
-            verdict: ObservationVerdictValue[]
-            tags: string[]
-            minScore: number | null
-            maxScore: number | null
-            subject: string
-            dateFrom: string | null
-            dateTo: string | null
-            backfillId: string | null
-            variant: string | null
-            watchGroup: string | null
-            watchCategory: string | null
-        }) => state,
-        setChartDateRange: (dateFrom: string | null, dateTo: string | null) => ({ dateFrom, dateTo }),
-        // `silent` skips the success toast, since the list view has its own inline spinner/result feedback.
-        triggerOnDemandObservation: (sessionId: string, silent = false) => ({ sessionId, silent }),
-        triggerOnDemandObservationSuccess: true,
-        triggerOnDemandObservationFailure: true,
+        restoreObservationsTableState: (state: ObservationListUrlState) => state,
         retryObservation: (observationId: string) => ({ observationId }),
         retryObservationSuccess: (observationId: string) => ({ observationId }),
         retryObservationFailure: (observationId: string) => ({ observationId }),
@@ -525,34 +262,11 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
     }),
 
     reducers({
-        observationsActive: [false, { setObservationsActive: (_, { active }) => active }],
-        triggeringOnDemandObservation: [
-            false,
-            {
-                triggerOnDemandObservation: () => true,
-                triggerOnDemandObservationSuccess: () => false,
-                triggerOnDemandObservationFailure: () => false,
-            },
-        ],
         copyingAllObservations: [
             false,
             {
                 copyAllObservations: () => true,
                 copyAllObservationsFinished: () => false,
-            },
-        ],
-        onDemandObservationSuccessCount: [
-            0,
-            {
-                triggerOnDemandObservationSuccess: (state: number) => state + 1,
-            },
-        ],
-        pollUntil: [
-            0,
-            {
-                triggerOnDemandObservationSuccess: () => Date.now() + OBSERVE_POLL_GRACE_MS,
-                // The replacement row is inserted by the workflow moments after the retry 202 lands.
-                retryObservationSuccess: () => Date.now() + OBSERVE_POLL_GRACE_MS,
             },
         ],
         retryingObservationIds: [
@@ -597,14 +311,14 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
                 setObservationWatchGroupFilter: () => 1,
                 setObservationsSort: () => 1,
                 clearObservationFilters: () => 1,
-                restoreObservationsTableState: (_, { page }) => Math.max(1, page),
+                restoreObservationsTableState: (_, { observationsPage }) => Math.max(1, observationsPage),
             },
         ],
         observationsSort: [
             { columnKey: 'created_at', order: -1 } as ObservationsSorting | null,
             {
                 setObservationsSort: (_, { sorting }) => sorting,
-                restoreObservationsTableState: (_, { sort }) => sort,
+                restoreObservationsTableState: (_, { observationsSort }) => observationsSort,
             },
         ],
         observationsLoading: [
@@ -616,26 +330,12 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
                 loadObservationsFailure: () => false,
             },
         ],
-        observationStatsApi: [
-            null as ObservationStatsApi | null,
-            {
-                loadObservationStatsSuccess: (_, { stats }) => stats,
-            },
-        ],
-        observationStatsApiLoading: [
-            false,
-            {
-                loadObservationStats: () => true,
-                loadObservationStatsSuccess: () => false,
-                loadObservationStatsFailure: () => false,
-            },
-        ],
         observationStatusFilter: [
             [] as ObservationStatusValue[],
             {
                 setObservationStatusFilter: (_, { values }) => values,
                 clearObservationFilters: () => [],
-                restoreObservationsTableState: (_, { status }) => status,
+                restoreObservationsTableState: (_, { observationStatusFilter }) => observationStatusFilter,
             },
         ],
         observationTriggeredByFilter: [
@@ -643,7 +343,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationTriggeredByFilter: (_, { values }) => values,
                 clearObservationFilters: () => [],
-                restoreObservationsTableState: (_, { triggeredBy }) => triggeredBy,
+                restoreObservationsTableState: (_, { observationTriggeredByFilter }) => observationTriggeredByFilter,
             },
         ],
         observationVerdictFilter: [
@@ -651,7 +351,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationVerdictFilter: (_, { values }) => values,
                 clearObservationFilters: () => [],
-                restoreObservationsTableState: (_, { verdict }) => verdict,
+                restoreObservationsTableState: (_, { observationVerdictFilter }) => observationVerdictFilter,
             },
         ],
         observationTagFilter: [
@@ -659,7 +359,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationTagFilter: (_, { values }) => values,
                 clearObservationFilters: () => [],
-                restoreObservationsTableState: (_, { tags }) => tags,
+                restoreObservationsTableState: (_, { observationTagFilter }) => observationTagFilter,
             },
         ],
         observationMinScoreFilter: [
@@ -667,7 +367,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationScoreRange: (_, { minScore }) => minScore,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { minScore }) => minScore,
+                restoreObservationsTableState: (_, { observationMinScoreFilter }) => observationMinScoreFilter,
             },
         ],
         observationMaxScoreFilter: [
@@ -675,7 +375,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationScoreRange: (_, { maxScore }) => maxScore,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { maxScore }) => maxScore,
+                restoreObservationsTableState: (_, { observationMaxScoreFilter }) => observationMaxScoreFilter,
             },
         ],
         observationSubjectFilter: [
@@ -683,7 +383,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationSubjectFilter: (_, { value }) => value,
                 clearObservationFilters: () => '',
-                restoreObservationsTableState: (_, { subject }) => subject,
+                restoreObservationsTableState: (_, { observationSubjectFilter }) => observationSubjectFilter,
             },
         ],
         observationDateFrom: [
@@ -691,7 +391,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationDateRange: (_, { dateFrom }) => dateFrom,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { dateFrom }) => dateFrom,
+                restoreObservationsTableState: (_, { observationDateFrom }) => observationDateFrom,
             },
         ],
         observationDateTo: [
@@ -699,7 +399,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationDateRange: (_, { dateTo }) => dateTo,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { dateTo }) => dateTo,
+                restoreObservationsTableState: (_, { observationDateTo }) => observationDateTo,
             },
         ],
         observationBackfillFilter: [
@@ -707,7 +407,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationBackfillFilter: (_, { value }) => value,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { backfillId }) => backfillId,
+                restoreObservationsTableState: (_, { observationBackfillFilter }) => observationBackfillFilter,
             },
         ],
         observationVariantFilter: [
@@ -715,7 +415,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationVariantFilter: (_, { value }) => value,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { variant }) => variant,
+                restoreObservationsTableState: (_, { observationVariantFilter }) => observationVariantFilter,
             },
         ],
         observationWatchGroupFilter: [
@@ -723,7 +423,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationWatchGroupFilter: (_, { value }) => value,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { watchGroup }) => watchGroup,
+                restoreObservationsTableState: (_, { observationWatchGroupFilter }) => observationWatchGroupFilter,
             },
         ],
         // Narrows a similar-sessions list to the kinds the Highlights feed showed, so it matches the card's count.
@@ -732,18 +432,13 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             {
                 setObservationWatchGroupFilter: () => null,
                 clearObservationFilters: () => null,
-                restoreObservationsTableState: (_, { watchCategory }) => watchCategory,
+                restoreObservationsTableState: (_, { observationWatchCategoryFilter }) =>
+                    observationWatchCategoryFilter,
             },
         ],
-        chartDateFrom: ['-14d' as string | null, { setChartDateRange: (_, { dateFrom }) => dateFrom }],
-        chartDateTo: [null as string | null, { setChartDateRange: (_, { dateTo }) => dateTo }],
     }),
 
     selectors({
-        hasObservationsInFlight: [
-            (s) => [s.observationStatsApi],
-            (stats: ObservationStatsApi | null): boolean => (stats?.status_counts.in_flight ?? 0) > 0,
-        ],
         hasActiveObservationFilters: [
             (s) => [
                 s.observationStatusFilter,
@@ -858,45 +553,18 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
                 return params
             },
         ],
-        // Tag options for the observations-list Tag filter pill. Wrapped in an inline arrow with an
-        // explicit return type so kea-typegen can infer it (it can't from bare function references).
-        availableTags: [
-            (s) => [s.observationStatsApi],
-            (stats: ObservationStatsApi | null): string[] => availableTagsFromStats(stats),
-        ],
-        // The observations metric strip (Total / Succeeded / Failed / Ineligible / In flight).
-        // The per-type overview panels (verdict mix, tag rankings, score distribution, coverage) moved
-        // to the Overview tab (scannerOverviewLogic), which derives them from the same helpers.
-        observationStats: [
-            (s) => [s.observationStatsApi],
-            (stats: ObservationStatsApi | null): ObservationStatusStats => deriveObservationStatusStats(stats),
-        ],
     }),
 
-    listeners(({ actions, props, values, cache }) => {
-        const reschedulePoll = (): void => {
-            scheduleObservationPoll(
-                cache.disposables,
-                shouldPollObservations(values.hasObservationsInFlight, values.pollUntil),
-                () => reloadObservationsAndStats(true)
-            )
-        }
-        const reloadObservationsAndStats = (background = false): void => {
-            if (values.observationsActive) {
-                actions.loadObservations(background)
-            }
+    listeners(({ actions, props, values }) => {
+        const reloadObservationsAndStats = (): void => {
+            actions.loadObservations()
             actions.loadObservationStats()
         }
         return {
             loadScannerSuccess: ({ scanner }) => {
                 // A `?sort=result` deep-link can't resolve order_by until the scanner type is known, so refire now.
-                if (
-                    values.observationsActive &&
-                    values.observationsSort?.columnKey === 'result' &&
-                    scanner.scanner_type
-                ) {
-                    actions.loadObservations()
-                    actions.loadObservationStats()
+                if (values.observationsSort?.columnKey === 'result' && scanner.scanner_type) {
+                    reloadObservationsAndStats()
                 }
             },
             loadObservationsSuccess: ({ observations, total }) => {
@@ -908,37 +576,8 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
                     filterParams: neighborFilterParams(values.observationDetailLinkParams),
                 }
             },
-            triggerOnDemandObservation: async ({ sessionId, silent }) => {
-                if (props.id === 'new') {
-                    actions.triggerOnDemandObservationFailure()
-                    return
-                }
-                const teamId = teamLogic.values.currentTeamId
-                if (!teamId) {
-                    actions.triggerOnDemandObservationFailure()
-                    return
-                }
-                const trimmed = sessionId.trim()
-                if (!trimmed) {
-                    actions.triggerOnDemandObservationFailure()
-                    return
-                }
-                try {
-                    await visionScannersObserveCreate(String(teamId), props.id, { session_id: trimmed })
-                    if (!silent) {
-                        lemonToast.success(
-                            'Scanning recording — the observation will appear on the Observations tab shortly.'
-                        )
-                    }
-                    actions.triggerOnDemandObservationSuccess()
-                    actions.refreshObservations()
-                } catch (error: any) {
-                    lemonToast.error(`Failed to scan session${error.detail ? `: ${error.detail}` : ''}`)
-                    actions.triggerOnDemandObservationFailure()
-                }
-            },
-
-            triggerOnDemandObservationSuccess: () => refreshVisionQuota(),
+            pollObservations: () => actions.loadObservations(true),
+            triggerOnDemandObservationSuccess: () => actions.loadObservations(),
 
             retryObservation: async ({ observationId }) => {
                 if (props.id === 'new' || !(await requestObservationRetry(observationId))) {
@@ -946,6 +585,8 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
                     return
                 }
                 actions.retryObservationSuccess(observationId)
+                // The replacement row is inserted by the workflow moments after the retry 202 lands.
+                actions.holdPollOpen()
                 reloadObservationsAndStats()
             },
 
@@ -978,12 +619,6 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
                     await copyToClipboard(texts.join('\n\n---\n\n'), description)
                 } finally {
                     actions.copyAllObservationsFinished()
-                }
-            },
-
-            setObservationsActive: ({ active }) => {
-                if (active) {
-                    actions.loadObservations()
                 }
             },
 
@@ -1020,65 +655,28 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             },
 
             setObservationsPage: () => actions.loadObservations(),
-            restoreObservationsTableState: () => reloadObservationsAndStats(),
+            restoreObservationsTableState: () => actions.loadObservations(),
             setObservationsSort: () => actions.loadObservations(),
-            // Any change to the filter set has to refresh both the current page and the aggregate cards above it.
-            setObservationStatusFilter: () => reloadObservationsAndStats(),
-            setObservationTriggeredByFilter: () => reloadObservationsAndStats(),
-            setObservationVerdictFilter: () => reloadObservationsAndStats(),
-            setObservationTagFilter: () => reloadObservationsAndStats(),
+            // The stats logic refetches from the URL these filters write, so only the page reloads here.
+            setObservationStatusFilter: () => actions.loadObservations(),
+            setObservationTriggeredByFilter: () => actions.loadObservations(),
+            setObservationVerdictFilter: () => actions.loadObservations(),
+            setObservationTagFilter: () => actions.loadObservations(),
             setObservationScoreRange: async (_, breakpoint) => {
                 // Typed into number inputs; debounce so each keystroke of "10" does not fire its own request.
                 await breakpoint(300)
-                reloadObservationsAndStats()
+                actions.loadObservations()
             },
-            setObservationBackfillFilter: () => reloadObservationsAndStats(),
-            setObservationVariantFilter: () => reloadObservationsAndStats(),
-            setObservationWatchGroupFilter: () => reloadObservationsAndStats(),
-            setObservationDateRange: () => reloadObservationsAndStats(),
+            setObservationBackfillFilter: () => actions.loadObservations(),
+            setObservationVariantFilter: () => actions.loadObservations(),
+            setObservationWatchGroupFilter: () => actions.loadObservations(),
+            setObservationDateRange: () => actions.loadObservations(),
             setObservationSubjectFilter: async (_, breakpoint) => {
                 // Free-text search: debounce so typing doesn't fire a request per keystroke.
                 await breakpoint(300)
-                reloadObservationsAndStats()
+                actions.loadObservations()
             },
-            clearObservationFilters: () => reloadObservationsAndStats(),
-
-            setChartDateRange: () => {
-                actions.loadObservationStats()
-            },
-
-            loadObservationStats: async (_, breakpoint) => {
-                if (props.id === 'new') {
-                    actions.loadObservationStatsFailure()
-                    return
-                }
-                const teamId = teamLogic.values.currentTeamId
-                if (!teamId) {
-                    actions.loadObservationStatsFailure()
-                    return
-                }
-                try {
-                    // Stats endpoint accepts the same filters as the list, but `order_by` is meaningless on an aggregate.
-                    const { order_by: _ignored, ...params } = buildObservationListParams(values)
-                    const recentDays = daysFromDateRange(values.chartDateFrom, values.chartDateTo)
-                    const response = await visionScannersObservationsStatsRetrieve(String(teamId), props.id, {
-                        ...params,
-                        recent_days: recentDays,
-                    })
-                    // Drop out-of-order responses; the superseding load reschedules the poll itself.
-                    breakpoint()
-                    actions.loadObservationStatsSuccess(response)
-                } catch (error) {
-                    if (error instanceof Error && isBreakpoint(error)) {
-                        throw error
-                    }
-                    actions.loadObservationStatsFailure()
-                }
-            },
-
-            // Rescheduled on failure too, because a transient API hiccup shouldn't permanently kill the polling cycle.
-            loadObservationStatsSuccess: reschedulePoll,
-            loadObservationStatsFailure: reschedulePoll,
+            clearObservationFilters: () => actions.loadObservations(),
         }
     }),
 
@@ -1128,75 +726,34 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             if (id !== props.id) {
                 return
             }
-            const pageRaw = Number(searchParams.page ?? 1)
-            const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1
-            const sort = parseSortParam(searchParams.sort) ?? DEFAULT_OBSERVATIONS_SORT
-            const status = parseCsvParam<ObservationStatusValue>(searchParams.status, OBSERVATION_STATUS_VALUES)
-            const triggeredBy = parseCsvParam<ObservationTriggeredByValue>(
-                searchParams.triggered_by,
-                OBSERVATION_TRIGGERED_BY_VALUES
-            )
-            const verdict = parseCsvParam<ObservationVerdictValue>(searchParams.verdict, OBSERVATION_VERDICT_VALUES)
-            const tags = parseCsvParam<string>(searchParams.tags)
-            const minScore = parseNumericParam(searchParams.min_score)
-            const maxScore = parseNumericParam(searchParams.max_score)
-            const subjectRaw = searchParams.recording_subject
-            // String() so a numeric-looking subject (`?recording_subject=12345`) survives the router's coercion.
-            const subject =
-                typeof subjectRaw === 'string' ? subjectRaw : typeof subjectRaw === 'number' ? String(subjectRaw) : ''
-            const dateFrom = typeof searchParams.date_from === 'string' ? searchParams.date_from : null
-            const dateTo = typeof searchParams.date_to === 'string' ? searchParams.date_to : null
-            const backfillId = typeof searchParams.backfill_id === 'string' ? searchParams.backfill_id : null
-            // The new-scanner wizard reads its own `?variant=` for an experiment deep link; this list
-            // filter only runs on a saved scanner's page. String() so a numeric key survives the router.
-            const variantRaw = searchParams.variant
-            const variant =
-                typeof variantRaw === 'string' || typeof variantRaw === 'number' ? String(variantRaw) || null : null
-            const watchGroup = typeof searchParams.watch_group === 'string' ? searchParams.watch_group : null
-            const watchCategory =
-                watchGroup && typeof searchParams.watch_category === 'string' ? searchParams.watch_category : null
+            const state = parseObservationListUrl(searchParams)
             const sameAsCurrent =
-                page === values.observationsPage &&
-                sort.columnKey === values.observationsSort?.columnKey &&
-                sort.order === values.observationsSort?.order &&
-                objectsEqual(status, values.observationStatusFilter) &&
-                objectsEqual(triggeredBy, values.observationTriggeredByFilter) &&
-                objectsEqual(verdict, values.observationVerdictFilter) &&
-                objectsEqual(tags, values.observationTagFilter) &&
-                minScore === values.observationMinScoreFilter &&
-                maxScore === values.observationMaxScoreFilter &&
-                subject === values.observationSubjectFilter &&
-                dateFrom === values.observationDateFrom &&
-                dateTo === values.observationDateTo &&
-                backfillId === values.observationBackfillFilter &&
-                variant === values.observationVariantFilter &&
-                watchGroup === values.observationWatchGroupFilter &&
-                watchCategory === values.observationWatchCategoryFilter
+                state.observationsPage === values.observationsPage &&
+                state.observationsSort.columnKey === values.observationsSort?.columnKey &&
+                state.observationsSort.order === values.observationsSort?.order &&
+                objectsEqual(state.observationStatusFilter, values.observationStatusFilter) &&
+                objectsEqual(state.observationTriggeredByFilter, values.observationTriggeredByFilter) &&
+                objectsEqual(state.observationVerdictFilter, values.observationVerdictFilter) &&
+                objectsEqual(state.observationTagFilter, values.observationTagFilter) &&
+                state.observationMinScoreFilter === values.observationMinScoreFilter &&
+                state.observationMaxScoreFilter === values.observationMaxScoreFilter &&
+                state.observationSubjectFilter === values.observationSubjectFilter &&
+                state.observationDateFrom === values.observationDateFrom &&
+                state.observationDateTo === values.observationDateTo &&
+                state.observationBackfillFilter === values.observationBackfillFilter &&
+                state.observationVariantFilter === values.observationVariantFilter &&
+                state.observationWatchGroupFilter === values.observationWatchGroupFilter &&
+                state.observationWatchCategoryFilter === values.observationWatchCategoryFilter
             if (!sameAsCurrent) {
-                actions.restoreObservationsTableState({
-                    page,
-                    sort,
-                    status,
-                    triggeredBy,
-                    verdict,
-                    tags,
-                    minScore,
-                    maxScore,
-                    subject,
-                    dateFrom,
-                    dateTo,
-                    backfillId,
-                    variant,
-                    watchGroup,
-                    watchCategory,
-                })
+                actions.restoreObservationsTableState(state)
             }
         },
     })),
 
-    afterMount(({ actions, props }) => {
-        if (props.id !== 'new') {
-            actions.loadObservationStats()
+    afterMount(({ actions, values }) => {
+        // A URL restore on mount has already started the first load.
+        if (!values.observationsLoading) {
+            actions.loadObservations()
         }
     }),
 ])
