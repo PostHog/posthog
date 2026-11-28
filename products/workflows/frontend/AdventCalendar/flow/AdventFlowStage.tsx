@@ -95,11 +95,15 @@ export function AdventFlowStage({
     }
     const onTrackClick = (event: MouseEvent): void => {
         if (!(event.target as Element).closest('button')) {
-            dismiss()
+            if (revealingDoor) {
+                finishReveal()
+            } else {
+                dismiss()
+            }
         }
     }
     const onColumnScroll = (): void => {
-        if (revealingDoor || hover.card.current?.doorId) {
+        if (!revealingDoor && hover.card.current?.doorId) {
             dismiss()
         }
     }

@@ -1,4 +1,4 @@
-import { act, fireEvent, render, RenderResult, screen } from '@testing-library/react'
+import { act, fireEvent, render, RenderResult, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
@@ -331,22 +331,64 @@ describe('AdventFlowStage', () => {
         }
     )
 
-    it.each([
-        ['a pinned card', 2, true],
-        ['the card of a door still opening', 3, false],
-    ])('closes %s when the phone column scrolls under it', async (_, day, isPinnedBeforeScroll) => {
+    it('closes a pinned card when the phone column scrolls under it', async () => {
         jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
         seed([1, 2], { 2: 'tim' })
         renderStage({ width: 375, height: 700 })
 
-        act(() => fireEvent.click(door(day) as HTMLElement))
+        act(() => fireEvent.click(door(2) as HTMLElement))
         const isPinned = !!card()
         act(() => fireEvent.scroll(document.querySelector('.AdventFlowStage__track') as HTMLElement))
         await act(async () => {
-            await jest.advanceTimersByTimeAsync(2600)
+            await jest.advanceTimersByTimeAsync(600)
         })
 
-        expect([isPinned, card()]).toEqual([isPinnedBeforeScroll, null])
+        expect([isPinned, card()]).toEqual([true, null])
+    })
+
+    it.each([
+        ['a scroll of the column, and opens its card when the opening ends', fireEvent.scroll, 2600],
+        ['a tap on the blank canvas, which ends the opening with its card open', fireEvent.click, 600],
+    ])('keeps the door that is opening on a phone selected through %s', async (_, touch, wait) => {
+        jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 375, height: 700 })
+
+        act(() => fireEvent.click(door(3) as HTMLElement))
+        const whileOpening = card()
+        act(() => {
+            touch(document.querySelector('.AdventFlowStage__track') as HTMLElement)
+        })
+        for (const step of [wait, 100]) {
+            await act(async () => {
+                await jest.advanceTimersByTimeAsync(step)
+            })
+        }
+
+        const name = document.getElementById(card()?.getAttribute('aria-labelledby') ?? '')?.textContent
+        expect([whileOpening, card()?.getAttribute('data-open'), name]).toEqual([null, 'true', 'Reading'])
+    })
+
+    it('shows the raffle terms and the ticket count on the card of the locked last door', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: [1, 2] },
+            },
+        })
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 1200, height: 830 })
+        await act(async () => {
+            await jest.advanceTimersByTimeAsync(100)
+        })
+
+        act(() => fireEvent.mouseEnter(door(24) as HTMLElement))
+        const shown = card() as HTMLElement
+
+        expect([
+            !!within(shown).queryByText('Opens December 24.'),
+            !!within(shown).queryByText('Open each door on its day to enter the raffle.'),
+            !!within(shown).queryByText('You have 2 tickets.'),
+        ]).toEqual([true, true, true])
     })
 
     it.each([
@@ -551,6 +593,7 @@ describe('AdventFlowStage', () => {
                             ],
                         },
                     ],
+                    ticket_days: [],
                 },
             },
         })

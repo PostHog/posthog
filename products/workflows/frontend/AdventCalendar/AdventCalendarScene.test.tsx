@@ -1,4 +1,4 @@
-import { act, fireEvent, render, RenderResult } from '@testing-library/react'
+import { act, fireEvent, render, RenderResult, screen } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -49,11 +49,11 @@ describe('AdventCalendarScene', () => {
             .mockReturnValue({ width: 1200, height: 830 } as DOMRect)
         initKeaTests()
         useMocks({
-            get: { '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [] } },
+            get: { '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: [] } },
             post: {
                 '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                     const { day } = (await request.json()) as { day: number }
-                    return [200, { day, opened_at: new Date().toISOString() }]
+                    return [200, { day, opened_at: new Date().toISOString(), ticket_days: [day] }]
                 },
             },
         })
@@ -72,10 +72,10 @@ describe('AdventCalendarScene', () => {
     })
 
     it.each([
-        ['on', true, [true, true, 'false', false]],
-        ['off', false, [false, false, null, true]],
+        ['on', true, [true, true, true, 'false', false]],
+        ['off', false, [false, false, false, null, true]],
     ])(
-        'with the flag %s, shows the flow stage with its doors and the share button, or the not found page',
+        'with the flag %s, shows the raffle flow stage with its doors and the share button, or the not found page',
         async (_, isFlagOn, expected) => {
             await renderScene(isFlagOn)
 
@@ -83,6 +83,7 @@ describe('AdventCalendarScene', () => {
                 !!stage(),
                 document.querySelector('button[data-attr="advent-door-3"]')?.getAttribute('aria-label') ===
                     'Door 3, ready',
+                !!screen.queryByText('Raffle draw'),
                 share(),
                 !!document.querySelector('[data-attr="not-found-page"]'),
             ]).toEqual(expected)
