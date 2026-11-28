@@ -155,17 +155,14 @@ export const anomalyInvestigateLogic = kea<anomalyInvestigateLogicType>([
             posthog.capture('anomalies tab investigate clicked', { interval: series.interval, route })
             const contextItems = anomalyInvestigateContextItems(series, shortId)
             if (route === 'ai-scene') {
-                // The rail keeps legacy PostHog AI in the /ai scene, in the same tab.
                 router.actions.push(urls.ai(undefined, anomalyInvestigateMessage(contextItems)))
                 return
             }
             if (route === 'legacy-ask') {
-                // The shared ask path opens the question in a new PostHog AI tab.
                 actions.askSidePanelMax(anomalyInvestigateMessage(contextItems))
                 return
             }
             if (route === 'side-panel-already-launching') {
-                // Show the investigation already starting rather than queueing a second one.
                 actions.openSidePanel(SidePanelTab.Max)
                 return
             }
