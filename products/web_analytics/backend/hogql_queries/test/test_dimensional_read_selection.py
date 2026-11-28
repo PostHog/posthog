@@ -3,6 +3,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import time_machine
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.test import SimpleTestCase, override_settings
@@ -14,23 +15,30 @@ from posthog.schema import (
     CustomChannelField,
     CustomChannelOperator,
     CustomChannelRule,
+    DateRange,
     EventPropertyFilter,
     FilterLogicalOperator,
     HogQLQueryModifiers,
+    HogQLQueryResponse,
     MaterializationMode,
     PersonsOnEventsMode,
     PropertyOperator,
     SessionPropertyFilter,
     SessionTableVersion,
+    WebAnalyticsOrderByDirection,
+    WebAnalyticsOrderByFields,
     WebAnalyticsQueryModifiers,
     WebStatsBreakdown,
+    WebStatsTableQuery,
 )
 
 from posthog.hogql import ast
+from posthog.hogql.visitor import TraversingVisitor
 
 from posthog.clickhouse.query_tagging import get_query_tag_value, reset_query_tags
 
 from products.analytics_platform.backend.lazy_computation.lazy_computation_executor import LazyComputationResult
+from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
 from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import (
     WEB_BOUNCES_DIMENSIONAL_READ_TABLE,
     WEB_STATS_DIMENSIONAL_READ_TABLE,
@@ -39,7 +47,10 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_precompute imp
 )
 from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
     DIMENSIONAL_INELIGIBLE_REASON_TAG,
+    DIMENSIONAL_TOP_K_PATHS,
+    DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
     WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG,
+    WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG,
     WEB_ANALYTICS_QUERY_MODIFIERS_FLAG,
     DimensionalIneligibleReason,
     DimensionalStatsTableQueryBuilder,
@@ -47,6 +58,7 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
 )
 
 _READ = "products.web_analytics.backend.hogql_queries.web_dimensional_read"
+_STATS_TABLE = "products.web_analytics.backend.hogql_queries.stats_table"
 _PRECOMPUTE = "products.web_analytics.backend.hogql_queries.web_dimensional_precompute"
 _STATS_IDS = [uuid.uuid4()]
 _BOUNCES_IDS = [uuid.uuid4()]
@@ -97,12 +109,15 @@ def _runner(
     properties: list | None = None,
     kind: str = "WebStatsTableQuery",
     modifiers: HogQLQueryModifiers | None = None,
+    top_k_paths: bool = False,
 ) -> MagicMock:
     runner = MagicMock()
     runner.team.pk = team_id
     runner.query.kind = kind
     runner.query.webQueryModifiers = (
-        None if opted_in is None else WebAnalyticsQueryModifiers(useDimensionalTables=opted_in)
+        None
+        if opted_in is None and not top_k_paths
+        else WebAnalyticsQueryModifiers(useDimensionalTables=opted_in, useDimensionalTopKPaths=top_k_paths or None)
     )
     runner.query.properties = properties or []
     runner.query.breakdownBy = breakdown_by
@@ -120,6 +135,43 @@ def _runner(
             datetime(2026, 3, 1, tzinfo=compare_from.tzinfo) - timedelta(microseconds=1)
         )
     return runner
+
+
+def _candidate_filters(query: ast.SelectQuery, candidates: list[str]) -> list[ast.CompareOperation]:
+    class Finder(TraversingVisitor):
+        def __init__(self) -> None:
+            self.found: list[ast.CompareOperation] = []
+
+        def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+            if node.op == ast.CompareOperationOp.In and node.right == ast.Constant(value=candidates):
+                self.found.append(node)
+            else:
+                super().visit_compare_operation(node)
+
+    finder = Finder()
+    finder.visit(query)
+    return finder.found
+
+
+def _top_k_builder(
+    breakdown_by: WebStatsBreakdown,
+    top_k_paths: bool = True,
+    order_by: list | None = None,
+    limit: int = 10,
+    offset: int = 0,
+) -> DimensionalStatsTableQueryBuilder:
+    runner = _runner(True, breakdown_by=breakdown_by, top_k_paths=top_k_paths)
+    runner.query_date_range.date_from.return_value = datetime(2026, 3, 1, tzinfo=UTC)
+    runner.query.conversionGoal = None
+    runner.query.includeHost = False
+    runner.query.includeTrafficMetrics = False
+    runner.query.includeBounceRate = breakdown_by != WebStatsBreakdown.EXIT_PAGE
+    runner.query.doPathCleaning = False
+    runner.query.orderBy = order_by
+    runner.paginator.limit = limit
+    runner.paginator.offset = offset or None
+    runner._fill_fraction.return_value = None
+    return DimensionalStatsTableQueryBuilder(runner, _JOB_IDS)
 
 
 def _result(
@@ -141,7 +193,11 @@ class TestDimensionalReadSelection(SimpleTestCase):
         insert_modifiers_patcher = patch(f"{_READ}.dimensional_insert_modifiers", return_value=HogQLQueryModifiers())
         insert_modifiers_patcher.start()
         self.addCleanup(insert_modifiers_patcher.stop)
-        self.flags = {WEB_ANALYTICS_QUERY_MODIFIERS_FLAG: True, WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG: False}
+        self.flags = {
+            WEB_ANALYTICS_QUERY_MODIFIERS_FLAG: True,
+            WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG: False,
+            WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG: False,
+        }
         flag_patcher = patch(
             f"{_READ}.feature_enabled_or_false", side_effect=lambda key, *args, **kwargs: self.flags[key]
         )
@@ -437,6 +493,137 @@ class TestDimensionalReadSelection(SimpleTestCase):
 
     @parameterized.expand(
         [
+            ("page_breakdown_over_8_days", WebStatsBreakdown.PAGE, 8, None),
+            ("page_breakdown_over_9_days", WebStatsBreakdown.PAGE, 9, DimensionalIneligibleReason.PATH_BREAKDOWN_RANGE),
+        ]
+    )
+    def test_top_k_paths_keep_the_path_breakdown_range_cap(self, _name, breakdown_by, calendar_days, reason):
+        date_from = datetime(2026, 4, 1, tzinfo=_NEW_YORK) - timedelta(days=calendar_days)
+        runner = _runner(True, breakdown_by=breakdown_by, date_from=date_from, top_k_paths=True)
+        with (
+            patch(f"{_READ}.team_has_property_access_rules", return_value=False),
+            patch(f"{_READ}.dimensional_job_ids", return_value=_JOB_IDS),
+        ):
+            assert ready_dimensional_job_ids(runner, _BOTH_TABLES) == (_JOB_IDS if reason is None else None)
+        assert get_query_tag_value(DIMENSIONAL_INELIGIBLE_REASON_TAG) == reason
+
+    @parameterized.expand(
+        [
+            ("unset_follows_the_flag_on", None, True, True),
+            ("unset_follows_the_flag_off", None, False, False),
+            ("requested_overrides_the_flag", True, False, True),
+            ("opted_out_overrides_the_flag", False, True, False),
+        ]
+    )
+    def test_top_k_paths_are_gated_by_the_project_flag(self, _name, requested, flag_on, wants):
+        self.flags[WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG] = flag_on
+        builder = _top_k_builder(WebStatsBreakdown.PAGE)
+        builder.runner.query.webQueryModifiers = WebAnalyticsQueryModifiers(
+            useDimensionalTables=True, useDimensionalTopKPaths=requested
+        )
+        assert builder.wants_top_k_paths() == wants
+
+    @parameterized.expand(
+        [
+            ("page_breakdown", WebStatsBreakdown.PAGE, True, None, 10, 0, True),
+            ("entry_page_breakdown", WebStatsBreakdown.INITIAL_PAGE, True, None, 10, 0, True),
+            ("exit_page_breakdown", WebStatsBreakdown.EXIT_PAGE, True, None, 10, 0, True),
+            (
+                "ordered_by_views",
+                WebStatsBreakdown.PAGE,
+                True,
+                [WebAnalyticsOrderByFields.VIEWS, WebAnalyticsOrderByDirection.DESC],
+                10,
+                0,
+                True,
+            ),
+            ("not_requested", WebStatsBreakdown.PAGE, False, None, 10, 0, False),
+            (
+                "ordered_by_bounce_rate",
+                WebStatsBreakdown.PAGE,
+                True,
+                [WebAnalyticsOrderByFields.BOUNCE_RATE, WebAnalyticsOrderByDirection.DESC],
+                10,
+                0,
+                False,
+            ),
+            (
+                "ascending_order",
+                WebStatsBreakdown.PAGE,
+                True,
+                [WebAnalyticsOrderByFields.VISITORS, WebAnalyticsOrderByDirection.ASC],
+                10,
+                0,
+                False,
+            ),
+            ("last_page_within_the_candidates", WebStatsBreakdown.PAGE, True, None, 10, 490, True),
+            ("page_past_the_candidates", WebStatsBreakdown.PAGE, True, None, 10, 491, False),
+            ("device_breakdown", WebStatsBreakdown.DEVICE_TYPE, True, None, 10, 0, False),
+        ]
+    )
+    def test_top_k_paths_serve_only_pages_the_candidates_can_fill(
+        self, _name, breakdown_by, top_k_paths, order_by, limit, offset, wants
+    ):
+        builder = _top_k_builder(breakdown_by, top_k_paths=top_k_paths, order_by=order_by, limit=limit, offset=offset)
+        assert builder.wants_top_k_paths() == wants
+
+    @parameterized.expand(
+        [
+            ("page_breakdown_filters_both_sides", WebStatsBreakdown.PAGE, 2),
+            ("entry_page_breakdown_filters_both_sides", WebStatsBreakdown.INITIAL_PAGE, 2),
+            ("exit_page_breakdown_has_no_bounce_join", WebStatsBreakdown.EXIT_PAGE, 1),
+        ]
+    )
+    def test_top_k_paths_filter_the_read_to_the_candidates(self, _name, breakdown_by, expected_filters):
+        builder = _top_k_builder(breakdown_by)
+        candidates = builder.top_k_candidates_query()
+        assert candidates.limit == ast.Constant(value=DIMENSIONAL_TOP_K_PATHS)
+        assert candidates.select_from is not None and isinstance(candidates.select_from.table, ast.Field)
+        assert candidates.select_from.table.chain == [WEB_STATS_DIMENSIONAL_READ_TABLE]
+        assert candidates.where == builder.get_query().where
+
+        builder.set_top_k_candidates([["/a", 900], ["/b", 300]])
+        query = builder.get_query()
+
+        filters = _candidate_filters(query, ["/a", "/b"])
+        assert len(filters) == expected_filters
+        assert all(isinstance(f.left, ast.Call) for f in filters)
+
+    @parameterized.expand(
+        [
+            ("last_shown_row_beats_the_last_candidate", 500, [[8000], [5000], [600]], "visitors", True),
+            ("last_shown_row_ties_the_last_candidate", 500, [[8000], [5000], [500]], "visitors", False),
+            ("last_shown_row_below_the_last_candidate", 500, [[8000], [5000], [499]], "visitors", False),
+            ("later_page_uses_its_own_last_row", 500, [[499], [498]], "visitors", False),
+            ("fewer_candidates_than_k_is_exact", None, [[1], [0]], "visitors", True),
+            ("views_order_checks_views", 500, [[9000], [8000]], "views", True),
+            ("views_order_checks_views_not_visitors", 500, [[9000], [400]], "views", False),
+        ]
+    )
+    def test_top_k_bound_falls_back_when_a_hidden_path_could_reach_the_page(
+        self, _name, last_candidate_views, metric_values, order_field, holds
+    ):
+        order_by = (
+            [WebAnalyticsOrderByFields.VIEWS, WebAnalyticsOrderByDirection.DESC] if order_field == "views" else None
+        )
+        builder = _top_k_builder(WebStatsBreakdown.PAGE, order_by=order_by)
+        rows = [["/x", i] for i in range(DIMENSIONAL_TOP_K_PATHS if last_candidate_views is not None else 2)]
+        if last_candidate_views is not None:
+            rows[-1][1] = last_candidate_views
+        builder.set_top_k_candidates(rows)
+        columns = ["context.columns.breakdown_value", "context.columns.visitors", "context.columns.views"]
+        results = [
+            [
+                "/p",
+                (v[0], None) if order_field == "visitors" else (10**9, None),
+                (v[0], None) if order_field == "views" else (10**9, None),
+            ]
+            for v in metric_values
+        ]
+        assert builder.top_k_bound_holds(results, columns) == holds
+
+    @parameterized.expand(
+        [
             ("team_on_and_request_unset", None, True, True, False, True),
             ("team_off_and_request_unset_with_the_modifiers_flag", None, False, True, False, True),
             ("team_off_and_request_unset_without_the_modifiers_flag", None, False, False, False, False),
@@ -607,3 +794,60 @@ class TestDimensionalReadSelection(SimpleTestCase):
         assert len(job_id_filters) == 1
         assert job_id_filters[0].left == ast.Field(chain=[table_name, "job_id"])
         assert job_id_filters[0].right == ast.Constant(value=[str(job_id) for job_id in job_ids])
+
+
+_TOP_K_COLUMNS = [
+    "context.columns.breakdown_value",
+    "context.columns.visitors",
+    "context.columns.views",
+    "context.columns.bounce_rate",
+    "context.columns.ui_fill_fraction",
+]
+
+
+def _page_rows(visitors: list[int]) -> list[list]:
+    return [[f"/p{i}", (v, None), (v * 3, None), (0.5, None), 0.1] for i, v in enumerate(visitors)]
+
+
+class TestTopKPathsFallbackWiring(BaseTest):
+    @parameterized.expand(
+        [
+            ("bound_holds_serves_the_candidates", [900, 800, 700], 1),
+            ("bound_fails_reruns_the_full_read", [900, 800, 10], 2),
+        ]
+    )
+    def test_falls_back_to_the_full_read_when_a_hidden_path_could_reach_the_page(self, _name, visitors, reads):
+        runner = WebStatsTableQueryRunner(
+            team=self.team,
+            query=WebStatsTableQuery(
+                dateRange=DateRange(date_from="2026-03-01", date_to="2026-03-07"),
+                properties=[],
+                breakdownBy=WebStatsBreakdown.PAGE,
+                includeBounceRate=True,
+                limit=3,
+                webQueryModifiers=WebAnalyticsQueryModifiers(useDimensionalTables=True, useDimensionalTopKPaths=True),
+            ),
+        )
+        candidate_paths = [f"/c{i}" for i in range(DIMENSIONAL_TOP_K_PATHS)]
+        candidates = [[path, 1000 - i] for i, path in enumerate(candidate_paths)]
+        with (
+            patch(f"{_STATS_TABLE}.ready_dimensional_job_ids", return_value=_JOB_IDS),
+            patch(
+                f"{_STATS_TABLE}.execute_hogql_query", return_value=HogQLQueryResponse(results=candidates)
+            ) as mock_candidates,
+            patch(
+                "posthog.hogql_queries.paginators.execute_hogql_query",
+                return_value=HogQLQueryResponse(results=_page_rows(visitors), columns=_TOP_K_COLUMNS),
+            ) as mock_read,
+        ):
+            response = runner.calculate()
+
+        assert response.results is not None and len(response.results) == 3
+        assert mock_read.call_count == reads
+        assert (
+            mock_candidates.call_args.kwargs["settings"].max_bytes_before_external_group_by
+            == DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY
+        )
+        assert len(_candidate_filters(mock_read.call_args_list[0].kwargs["query"], candidate_paths)) == 2
+        if reads == 2:
+            assert _candidate_filters(mock_read.call_args_list[1].kwargs["query"], candidate_paths) == []

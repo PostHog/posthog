@@ -29,9 +29,10 @@ from posthog.hogql.property import (
     get_property_value,
     property_to_expr,
 )
+from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import TraversingVisitor
 
-from posthog.clickhouse.query_tagging import clear_tag
+from posthog.clickhouse.query_tagging import clear_tag, tag_queries
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 
 from products.web_analytics.backend.hogql_queries.first_pageview_attribution import (
@@ -64,6 +65,7 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_precompute imp
     WEB_STATS_DIMENSIONAL_READ_TABLE,
 )
 from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
+    DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
     DimensionalReadFailure,
     DimensionalStatsTableQueryBuilder,
     classify_dimensional_read_failure,
@@ -877,6 +879,10 @@ WHERE and(
         ):
             self._session_id_set_selectivity_ok = self._check_session_id_set_selectivity()
 
+        builder = self.dimensional_query_builder
+        if builder is not None and builder.wants_top_k_paths():
+            self._run_top_k_candidates(builder)
+
         query = self.to_query()
 
         # Pre-aggregated tables store data in UTC **buckets**, so we need to disable timezone conversion
@@ -907,6 +913,11 @@ WHERE and(
         results = self.paginator.results
 
         assert results is not None
+
+        if builder is not None and builder.top_k_active and not builder.top_k_bound_holds(results, response.columns):
+            builder.top_k_disabled = True
+            tag_queries(web_analytics_dimensional_top_k="bound_failed")
+            return self._calculate_from_query()
 
         results_mapped = map_columns(
             results,
@@ -954,6 +965,25 @@ WHERE and(
             preComputedAt=dimensional_precomputed_at(dimensional_job_ids),
             **self.paginator.response_params(),
         )
+
+    def _run_top_k_candidates(self, builder: DimensionalStatsTableQueryBuilder) -> None:
+        modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+        modifiers.convertToProjectTimezone = False
+        response = execute_hogql_query(
+            query_type="web_stats_dimensional_top_k_candidates",
+            query=builder.top_k_candidates_query(),
+            team=self.team,
+            user=self.user,
+            timings=self.timings,
+            modifiers=modifiers,
+            limit_context=self.limit_context,
+            settings=HogQLGlobalSettings(
+                max_bytes_before_external_group_by=DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY
+            ),
+            **self._hogql_context_kwargs(),
+        )
+        builder.set_top_k_candidates(response.results or [])
+        tag_queries(web_analytics_dimensional_top_k="candidates")
 
     def _join_with_aggregation_value(self, breakdown_value: str, row: list):
         if self.query.breakdownBy != WebStatsBreakdown.LANGUAGE:
