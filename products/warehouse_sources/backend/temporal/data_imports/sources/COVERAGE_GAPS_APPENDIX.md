@@ -11499,7 +11499,7 @@ Note: Persona's own repo note (products/warehouse_sources/sources/persona/api_in
 
 ## Personio — **thin**
 
-Today (11): `absence_periods`, `absence_types`, `attendance_periods`, `compensations`, `cost_centers`, `employments`, `org_units`, `persons`, `recruiting_categories`, `recruiting_jobs`, `salary_bands`
+Today (16): `absence_periods`, `absence_types`, `attendance_periods`, `compensation_types`, `compensations`, `cost_centers`, `employments`, `jobs`, `legal_entities`, `org_units`, `persons`, `project_members`, `projects`, `recruiting_categories`, `recruiting_jobs`, `salary_bands`
 
 Diffed against: <https://developer.personio.de/llms.txt>
 
@@ -11509,10 +11509,10 @@ Diffed against: <https://developer.personio.de/llms.txt>
 - [x] `GET /v2/org-units` — department/team hierarchy lookup for grouping persons, absences and attendance (high)
 - [x] `GET /v2/cost-centers` — cost center lookup for allocating attendance and compensation to finance dimensions (medium)
 - [x] `GET /v2/salary-bands` — salary band ranges (min/max/mid, currency) and the workplaces they apply to (medium)
-- [ ] `GET /v2/legal-entities` — legal entity lookup for multi-entity headcount and payroll splits (medium)
-- [ ] `GET /v2/jobs` — job/position catalog referenced from employments (medium)
-- [ ] `GET /v2/compensations/types` — lookup resolving compensation type IDs on compensation rows (medium)
-- [ ] `GET /v2/projects and /v2/projects/{id}/members` — project catalog and membership that attendance periods are booked against (medium)
+- [x] `GET /v2/legal-entities` — legal entity lookup for multi-entity headcount and payroll splits (medium)
+- [x] `GET /v2/jobs` — job/position catalog referenced from employments (medium)
+- [x] `GET /v2/compensations/types` — lookup resolving compensation type IDs on compensation rows (medium)
+- [x] `GET /v2/projects and /v2/projects/{id}/members` — project catalog and membership that attendance periods are booked against (medium)
 - [ ] `GET /v2/recruiting/applications` — application pipeline records, the main recruiting funnel object (medium)
 - [ ] `GET /v2/recruiting/applications/{id}/stage-transitions` — stage transition history - exactly the state-change data needed for time-in-stage metrics (medium)
 - [ ] `GET /v2/recruiting/candidates` — candidate records joined to applications above (medium)
