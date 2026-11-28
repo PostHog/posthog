@@ -19,6 +19,7 @@ Call `characterize-metric-anomaly` with the metric name and `anomalyFrom` (the a
 
 - **How bad:** `direction`, `change_ratio`, `anomaly_peak` vs `baseline_mean`. If `direction` is `flat`, your window or metric is wrong — widen the window, or compare against the same window yesterday via `baselineFrom`/`baselineTo` (daily-pattern metrics often look "anomalous" against the immediately-preceding hours).
 - **When:** `onset_time` — treat this timestamp as the pivot for everything that follows.
+  When `onset_time` is null and `direction` is `up` or `down`, no complete bucket in the anomaly window crossed the onset threshold (3 stddevs or a 50% change from `baseline_mean`). The change is gradual, noisy, or already underway when the window starts. Don't invent an exact onset. Read `series` against `baseline_mean` and `baseline_stddev`, and pick a bounded suspected window from the last bucket that looks like the baseline to the first bucket that clearly does not. Use that suspected window as the pivot instead. If the series moves away from the baseline gradually, keep the whole anomaly window as the suspected window.
 - **Where:** `top_movers` — label values whose behavior changed. One mover (a single pod, shard, or endpoint) means a localized culprit; everything moving together means a shared cause (an upstream dependency, a deploy, infra).
 
 ### 3. Sharpen with targeted metric queries
@@ -31,14 +32,14 @@ Use `query-metrics` to test the hypotheses the report raises:
 
 ### 4. Correlate across signals at the onset
 
-Pivot into logs and traces using the **same service and a window bracketing `onset_time`** (a few buckets before, through the peak):
+Pivot into logs and traces using the **same service and a window bracketing `onset_time`** (a few buckets before, through the peak). When `onset_time` is null, use the suspected window from step 2, with a few buckets of margin on each side:
 
 - **Logs:** use `query-logs` (follow its own discover-first workflow) filtered to the implicated `service.name` and window, severity `error` first, then `warn`. Restarts, crash loops, connection errors, and deploy markers right before onset are the classic causes. Widen to other services in the request path if the service's own logs are clean.
 - **Traces:** use the APM span tools (`query-apm-spans` etc.) for the same service/window — slow or erroring spans show _which dependency_ degraded, and a `trace_id` from an exemplar or log line links a concrete request across all three signals.
 
 ### 5. Conclude with evidence, not vibes
 
-State: the symptom (metric, magnitude, onset), the probable cause (what you found in logs/traces and how its timing aligns with the onset), the blast radius (which services/labels are affected, from the movers and grouped queries), and the confidence level. If the cause is still ambiguous, say which hypothesis the evidence favors and what would disambiguate (e.g. "the lag began draining at 20:12 — consistent with a consumer restart; check who restarted it").
+State: the symptom (metric, magnitude, onset), the probable cause (what you found in logs/traces and how its timing aligns with the onset), the blast radius (which services/labels are affected, from the movers and grouped queries), and the confidence level. If `onset_time` was null, give the suspected window and say the exact onset is uncertain. If the cause is still ambiguous, say which hypothesis the evidence favors and what would disambiguate (e.g. "the lag began draining at 20:12 — consistent with a consumer restart; check who restarted it").
 
 ## Worked example: "ingestion lag is rising — why?"
 
