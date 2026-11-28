@@ -11,19 +11,29 @@ const GRAPH = buildAdventGraph(
 )
 
 describe('AdventPictureCast', () => {
-    it('shows the hog of each opened door and the answer picked there, as pictures only', () => {
+    it('shows the hog of each opened door with the answer picked there, as pictures only', () => {
         const { container } = render(<AdventPictureCast graph={GRAPH} />)
 
-        const opened = GRAPH.doors.filter((door) => door.status === 'open')
-        expect(opened.map((door) => door.day)).toEqual([1, 2, 3])
-        expect(screen.getAllByRole('img').map((image) => image.getAttribute('alt'))).toEqual(
-            opened.map((door) => door.reward?.name)
-        )
+        const shown = [1, 2, 3].map((day) => {
+            const hog = container.querySelector(`[data-attr="advent-hog-${day}"]`)
+            return {
+                hog: hog?.querySelector('img')?.getAttribute('alt'),
+                pick: hog?.parentElement?.querySelector('[data-attr="advent-door-pick"]')?.textContent ?? null,
+            }
+        })
+        const rewardOf = (day: number): string | undefined =>
+            GRAPH.doors.find((door) => door.day === day && door.status === 'open')?.reward?.name
+
+        expect(screen.getAllByRole('img')).toHaveLength(3)
+        expect(shown).toEqual([
+            { hog: rewardOf(1), pick: null },
+            { hog: rewardOf(2), pick: 'Favorite founderTim' },
+            { hog: rewardOf(3), pick: null },
+        ])
         expect(
-            Array.from(container.querySelectorAll('[data-attr="advent-door-pick"]'), (pick) =>
-                Array.from(pick.children, (line) => line.textContent)
+            container.querySelectorAll(
+                'button, a[href], input, select, textarea, [tabindex], [role], [contenteditable]'
             )
-        ).toEqual([['Favorite founder', 'Tim']])
-        expect(container.querySelectorAll('button, a, input, [tabindex]')).toHaveLength(0)
+        ).toHaveLength(0)
     })
 })
