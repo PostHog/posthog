@@ -23,7 +23,6 @@ from posthog.session_recordings.queries.session_replay_events import SessionRepl
 from posthog.sync import database_sync_to_async
 
 from products.access_control.backend.facade.user_access_control import AccessControlLevel, UserAccessControl
-from products.replay_vision.backend.api.scanners.list_filters import SCANNER_QUERY_FILTER_KEYS
 from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
@@ -54,6 +53,7 @@ from products.replay_vision.backend.scanner_access import (
     scanner_for_reading_observations,
 )
 from products.replay_vision.backend.scanner_config import scanner_config_error
+from products.replay_vision.backend.scanner_query import SCANNER_QUERY_FILTER_KEYS
 from products.replay_vision.backend.scanning import (
     MAX_SESSIONS_PER_SCAN,
     RetryOutcome,
