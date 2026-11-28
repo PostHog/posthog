@@ -22,12 +22,16 @@ import { visionScannersObservationsStatsRetrieve, visionScannersObserveCreate } 
 import type { ObservationStatsApi } from '../generated/api.schemas'
 import { OBSERVE_POLL_GRACE_MS, scheduleObservationPoll, shouldPollObservations } from '../logics/observationPolling'
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
-import { type ObservationFilterParams, observationFilterParams, parseObservationListUrl } from './observationListParams'
+import {
+    DEFAULT_OBSERVATION_TABLE_FILTERS,
+    type ObservationTableFilters,
+    isTypedFilterChange,
+    observationFilterParams,
+    parseObservationListUrl,
+} from './observationListParams'
 import type { ObservationStatusStats } from './scannerStats'
 import { availableTagsFromStats, daysFromDateRange, deriveObservationStatusStats } from './scannerStats'
 
-// Typed into inputs, so a change to only these waits for typing to pause before it refetches.
-const DEBOUNCED_FILTER_PARAM_KEYS: ReadonlySet<string> = new Set(['recording_subject', 'min_score', 'max_score'])
 const STATS_RECENT_DAYS_FROM = '-14d'
 
 export interface ScannerObservationStatsLogicProps {
@@ -43,7 +47,7 @@ export interface scannerObservationStatsLogicValues {
     observationStatsApiLoading: boolean
     onDemandObservationSuccessCount: number
     pollUntil: number
-    statsFilterParams: ObservationFilterParams
+    statsFilters: ObservationTableFilters
     triggeringOnDemandObservation: boolean
 }
 
@@ -64,12 +68,12 @@ export interface scannerObservationStatsLogicActions {
     pollObservations: () => {
         value: true
     }
-    setStatsFilterParams: (
-        params: ObservationFilterParams,
+    setStatsFilters: (
+        filters: ObservationTableFilters,
         debounce: boolean
     ) => {
         debounce: boolean
-        params: ObservationFilterParams
+        filters: ObservationTableFilters
     }
     triggerOnDemandObservation: (
         sessionId: string,
@@ -110,7 +114,7 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
     path((key) => ['products', 'replay_vision', 'frontend', 'replay_scanners', 'scannerObservationStatsLogic', key]),
 
     actions({
-        setStatsFilterParams: (params: ObservationFilterParams, debounce: boolean) => ({ params, debounce }),
+        setStatsFilters: (filters: ObservationTableFilters, debounce: boolean) => ({ filters, debounce }),
         loadObservationStats: true,
         loadObservationStatsSuccess: (stats: ObservationStatsApi) => ({ stats }),
         loadObservationStatsFailure: true,
@@ -124,10 +128,10 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
     }),
 
     reducers({
-        statsFilterParams: [
-            {} as ObservationFilterParams,
+        statsFilters: [
+            DEFAULT_OBSERVATION_TABLE_FILTERS,
             {
-                setStatsFilterParams: (_, { params }) => params,
+                setStatsFilters: (_, { filters }) => filters,
             },
         ],
         observationStatsApi: [
@@ -194,7 +198,7 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
             )
         }
         return {
-            setStatsFilterParams: async ({ debounce }, breakpoint) => {
+            setStatsFilters: async ({ debounce }, breakpoint) => {
                 if (debounce) {
                     await breakpoint(300)
                 }
@@ -247,7 +251,7 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
                 }
                 try {
                     const response = await visionScannersObservationsStatsRetrieve(String(teamId), props.id, {
-                        ...values.statsFilterParams,
+                        ...observationFilterParams(values.statsFilters),
                         recent_days: daysFromDateRange(STATS_RECENT_DAYS_FROM, null),
                     })
                     // Drop out-of-order responses; the superseding load reschedules the poll itself.
@@ -274,16 +278,17 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
             }
             const isFirstRead = !cache.readFiltersFromUrl
             cache.readFiltersFromUrl = true
-            const params = observationFilterParams(parseObservationListUrl(searchParams))
-            const previous = values.statsFilterParams
-            if (objectsEqual(params, previous)) {
+            const { filters } = parseObservationListUrl(searchParams)
+            const previous = values.statsFilters
+            if (objectsEqual(filters, previous)) {
                 return
             }
-            const changedKeys = [...new Set([...Object.keys(params), ...Object.keys(previous)])].filter(
-                (key) => params[key as keyof ObservationFilterParams] !== previous[key as keyof ObservationFilterParams]
+            const changed = Object.fromEntries(
+                Object.entries(filters).filter(
+                    ([key, value]) => !objectsEqual(value, previous[key as keyof ObservationTableFilters])
+                )
             )
-            const debounce = !isFirstRead && changedKeys.every((key) => DEBOUNCED_FILTER_PARAM_KEYS.has(key))
-            actions.setStatsFilterParams(params, debounce)
+            actions.setStatsFilters(filters, !isFirstRead && isTypedFilterChange(changed))
         },
     })),
 
