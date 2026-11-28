@@ -2578,15 +2578,9 @@ describe('runner through seed, drive and judge', () => {
     }, 30_000)
     it('marks every webhook row incomplete when an interrupt drops a trigger cdp-api has not answered yet', async () => {
         const interrupt = new AbortController()
-        let triggers = 0
-        const intake = http.createServer((request, response) => {
-            triggers += 1
+        const intake = http.createServer((request) => {
             request.resume()
-            if (triggers <= 2) {
-                response.writeHead(200).end('{}')
-            } else {
-                interrupt.abort()
-            }
+            interrupt.abort()
         })
         await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
         try {
@@ -2627,8 +2621,14 @@ describe('runner through seed, drive and judge', () => {
         })
         await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
         const actual = jest.requireActual<{ internalFetch: typeof internalFetch }>('~/common/utils/request')
+        const stateDir = path.join(cacheHome, 'posthog-scenarios')
+        const converging = (): boolean =>
+            readdirSync(stateDir)
+                .map((name) => path.join(stateDir, name, LIVE_FILE))
+                .filter((file) => existsSync(file))
+                .some((file) => readFileSync(file, 'utf8').includes('"phase":"converge"'))
         jest.mocked(internalFetch).mockImplementation((url, options) => {
-            if (url.includes('/_truth?after=') && !url.includes('limit=')) {
+            if (url.includes('/_truth') && converging()) {
                 interrupt.abort()
             }
             return actual.internalFetch(url, options)
