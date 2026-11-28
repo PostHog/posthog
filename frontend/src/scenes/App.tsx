@@ -21,6 +21,8 @@ import { userLogic } from 'scenes/userLogic'
 
 import { AppLoadError } from '~/layout/AppLoadError'
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
+import { TodayAppSkeleton } from '~/layout/today/skeleton/TodayAppSkeleton'
+import { todayBootSkeletonLayout } from '~/layout/today/todayBootLayout'
 import { useThemedHtml } from '~/layout/useThemedHtml'
 
 import { AppToaster } from './AppToaster'
@@ -28,6 +30,7 @@ import { AuthenticatedShellFallback } from './AuthenticatedShellFallback'
 import { ChunkLoadErrorBoundary } from './ChunkLoadErrorBoundary'
 import { mountSupportRouter } from './mountSupportRouter'
 import { SceneContentFallback, SceneRenderedMarkContext } from './SceneContentFallback'
+import { SceneLoadingFallback } from './SceneLoadingFallback'
 import { useSceneContentReady } from './useSceneContentReady'
 
 const AuthenticatedShell = React.lazy(() => retryImport(() => import('./AuthenticatedShell')))
@@ -108,6 +111,8 @@ export function App(): JSX.Element | null {
 
     useThemedHtml()
 
+    const [bootLayout] = useState(() => todayBootSkeletonLayout())
+
     useLayoutEffect(() => markBootPhase('app_first_render'), [])
 
     // A cloud OAuth redirect lands at /oauth/callback on the local origin. Render the exchange
@@ -131,6 +136,8 @@ export function App(): JSX.Element | null {
                             <AppScene />
                             {showingDevTools ? <KeaDevtoolsLoader /> : null}
                         </>
+                    ) : bootLayout ? (
+                        <TodayAppSkeleton layout={bootLayout} />
                     ) : (
                         <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
                     )}
@@ -184,7 +191,7 @@ function AppScene(): JSX.Element | null {
             <Suspense
                 fallback={
                     <SceneContentFallback>
-                        <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+                        <SceneLoadingFallback showSpinner={showingDelayedSpinner} />
                     </SceneContentFallback>
                 }
             >
@@ -198,7 +205,7 @@ function AppScene(): JSX.Element | null {
 
         sceneElement = <SceneAnimationRoot key={`scene-${activeSceneId}`}>{resolvedNode}</SceneAnimationRoot>
     } else {
-        sceneElement = <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+        sceneElement = <SceneLoadingFallback showSpinner={showingDelayedSpinner} />
     }
 
     const sceneContent = activeExportedScene?.logic ? (

@@ -26,6 +26,7 @@ import { isTodayHomePaneEnabled, isTodayPaneEnabled } from './todayPaneFlags'
 import { paneConfigProductForPath } from './todayPaneProducts'
 import { isPeopleDetailPath, isPeopleListPath } from './todayPeople'
 import { TODAY_PRODUCT_PANES, isProductPane } from './todayProductPanes'
+import { TODAY_PHONE_MAX_WIDTH, TODAY_RAIL_WIDTH } from './todayShellSizes'
 
 export type TodayRailPane =
     | 'home'
@@ -55,8 +56,6 @@ export type TodaySidebarToggleSource =
     | 'scene_breadcrumb'
     | 'navigation'
 
-export const TODAY_RAIL_WIDTH = 60
-export const TODAY_PHONE_MAX_WIDTH = 768
 export const TODAY_SIDEBAR_DEFAULT_WIDTH: number = 312
 export const TODAY_SIDEBAR_MIN_WIDTH = 240
 export const TODAY_SIDEBAR_MAX_WIDTH = 480

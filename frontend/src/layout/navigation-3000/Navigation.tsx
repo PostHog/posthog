@@ -1,13 +1,14 @@
 import './Navigation.scss'
 
 import { useMountedLogic, useValues } from 'kea'
-import { ReactNode, useLayoutEffect } from 'react'
+import { ReactNode, useEffect, useLayoutEffect } from 'react'
 
 import { mcpHintLogic } from 'lib/components/MCPHint/mcpHintLogic'
 import { navSwitchLogic } from 'lib/components/NavSwitch/navSwitchLogic'
 import { SceneConfig } from 'scenes/sceneTypes'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
+import { writeTodayBootLayout } from '~/layout/today/todayBootLayout'
 import { todayPanelChatSessionLogic } from '~/layout/today/todayPanelChatSessionLogic'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 
@@ -62,6 +63,9 @@ export function Navigation({
         todayRail,
         phoneLayout,
     })
+
+    const leftToday = layoutMode === 'classic' || layoutMode === 'today-phone'
+    useEffect(() => (leftToday ? writeTodayBootLayout(null) : undefined), [leftToday])
 
     switch (layoutMode) {
         case 'bare':
