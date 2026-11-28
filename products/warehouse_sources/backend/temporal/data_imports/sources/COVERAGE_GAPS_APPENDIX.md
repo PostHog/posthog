@@ -12442,10 +12442,10 @@ Diffed against: <https://api-docs.render.com/reference/introduction>
 - [x] `/blueprints and /blueprints/{id}/syncs` — IaC definitions plus their sync history, the deploy path for most multi-service accounts (medium)
 - [x] `/snapshots (list-snapshots)` — backup/restore point history for Postgres instances already synced (medium) — the operation is `/disks/{diskId}/snapshots`, so this is persistent disk snapshots, synced as `disk_snapshots`
 - [x] `/postgres/{id}/top-queries, /table-scans, /processes` — database performance insight rows - the reason most people query Render data at all (medium) — top queries and table scans added; processes skipped, as it is a live `pg_stat_activity` view with no history
-- [ ] `/tasks and /task-runs (listtasks, listtaskruns)` — Render Tasks execution history, analogous to the jobs table already exposed (medium)
-- [ ] `/workflows and /workflows/{id}/versions` — workflow definitions and version history for the newer Workflows product (medium)
-- [ ] `/redis (list-redis)` — legacy Redis instances are a separate resource from key_value and are invisible today (medium)
-- [ ] `/maintenance (list-maintenance)` — scheduled maintenance windows, needed to explain downtime in deploy/event analysis (low)
+- [x] `/tasks and /task-runs (listtasks, listtaskruns)` — Render Tasks execution history, analogous to the jobs table already exposed (medium)
+- [x] `/workflows and /workflows/{id}/versions` — workflow definitions and version history for the newer Workflows product (medium). The version list is `/workflowversions` with the `workflowID` filter.
+- [ ] `/redis (list-redis)` — legacy Redis instances are a separate resource from key_value and are invisible today (medium). Skipped: Render deprecated this endpoint in favor of `/key-value`, which includes legacy Redis instances.
+- [x] `/maintenance (list-maintenance)` — scheduled maintenance windows, needed to explain downtime in deploy/event analysis (low)
 - [ ] `/logs (list-logs)` — application and request logs joinable to services and deploys (low)
 
 Note: Render's ReadMe-hosted OpenAPI file (api-docs.render.com/openapi/6140fb3daeae351056086186) now 404s; the resource list was read from the reference sidebar embedded in the introduction page.
