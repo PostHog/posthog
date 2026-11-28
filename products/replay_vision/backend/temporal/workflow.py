@@ -29,6 +29,8 @@ with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
 from products.replay_vision.backend.core.constants import APPLY_SCANNER_WORKFLOW_NAME
+from products.replay_vision.backend.core.scanners.base import has_embeddable_text
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities import (
     call_scanner_provider_activity,
@@ -71,8 +73,6 @@ from products.replay_vision.backend.temporal.media_types import (
     ObservationMediaInputs,
     build_media_workflow_id,
 )
-from products.replay_vision.backend.temporal.scanners.base import has_embeddable_text
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput
 from products.replay_vision.backend.temporal.types import (
     OBSERVATION_PHASE_INDEX,
     OBSERVATION_PHASE_ORDER,

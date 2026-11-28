@@ -24,6 +24,9 @@ from posthog.kafka_client.client import ProduceResult
 from posthog.kafka_client.routing import producer_scope
 from posthog.kafka_client.topics import KAFKA_DOCUMENT_EMBEDDINGS_INPUT_TOPIC
 
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
+from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
 from products.replay_vision.backend.embeddings import (
     EMBEDDING_DOCUMENT_TYPE,
     EMBEDDING_PRODUCT,
@@ -33,9 +36,6 @@ from products.replay_vision.backend.observation_formatting import flatten_markdo
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.constants import KAFKA_DELIVERY_TIMEOUT_S
 from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
-from products.replay_vision.backend.temporal.scanners.scorer import ScorerOutput
 from products.replay_vision.backend.temporal.types import AnyScannerOutput, EmbedObservationInputs
 
 logger = structlog.get_logger(__name__)

@@ -1,12 +1,11 @@
 """Summarizer scanner: one core turn producing a title + body, embedded whole for free-text search."""
 
 from collections.abc import Sequence
-from typing import Any, ClassVar, Literal, Self
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, Self
 
 from pydantic import BaseModel, Field, field_validator
 
-from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.scanners.base import (
+from products.replay_vision.backend.core.scanners.base import (
     BaseScanner,
     BaseScannerOutput,
     EmbeddingDocument,
@@ -16,7 +15,10 @@ from products.replay_vision.backend.temporal.scanners.base import (
     strip_citation_markers,
     thumbnail_field,
 )
-from products.replay_vision.backend.temporal.video_clock import VideoClock
+from products.replay_vision.backend.models.replay_scanner import ScannerType
+
+if TYPE_CHECKING:
+    from products.replay_vision.backend.temporal.video_clock import VideoClock
 
 SummaryLength = Literal["short", "medium", "long"]
 
@@ -159,7 +161,7 @@ def summary_embedding_text(output: SummarizerOutput) -> str:
 
 
 def resolve_chapters(
-    chapters: Sequence[SummaryChapterResponse], duration_ms: int, clock: VideoClock
+    chapters: Sequence[SummaryChapterResponse], duration_ms: int, clock: "VideoClock"
 ) -> list[SummaryChapter]:
     """Repair the model's chapters into an ordered list over the active time, on the session clock.
 
@@ -202,7 +204,7 @@ def resolve_chapters(
     return resolved
 
 
-def inactive_periods(clock: VideoClock, duration_ms: int) -> list[InactivePeriod]:
+def inactive_periods(clock: "VideoClock", duration_ms: int) -> list[InactivePeriod]:
     return [
         InactivePeriod(start_ms=stretch.start_ms, end_ms=stretch.end_ms)
         for stretch in clock.inactive_session_ms(duration_ms)
@@ -228,14 +230,14 @@ class SummarizerScanner(BaseScanner, frozen=True):
             "chapter_target": self.chapter_target,
         }
 
-    def bind_session(self, clock: VideoClock, duration_ms: int) -> Self:
+    def bind_session(self, clock: "VideoClock", duration_ms: int) -> Self:
         # The video is the active time only, so the target follows how much the user did, not how long the tab was open.
         return self.model_copy(
             update={"chapter_target": chapter_target(clock.citable_duration_s(duration_ms / 1000) or 0)}
         )
 
     def resolve_session_clock(
-        self, output: BaseScannerOutput, core_response: BaseModel | None, clock: VideoClock, duration_ms: int
+        self, output: BaseScannerOutput, core_response: BaseModel | None, clock: "VideoClock", duration_ms: int
     ) -> BaseScannerOutput:
         if not isinstance(output, SummarizerOutput):
             return output

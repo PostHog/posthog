@@ -53,6 +53,11 @@ from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.api.observation_progress import _ObservationState, stream_observation_progress
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.scanners.base import ChipSegment, Segment, SignalFinding, TextSegment
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput, ClassifierScanner
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput, MonitorScanner
+from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
+from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput, SummarizerScanner
 from products.replay_vision.backend.enqueue_claims import (
     _RELEASE_GRACE_SECONDS,
     pending_enqueue_claims_for_scanner,
@@ -129,11 +134,6 @@ from products.replay_vision.backend.temporal.gemini_cleanup_sweep.constants impo
     REDIS_KEY_PREFIX as _GEMINI_REDIS_KEY_PREFIX,
 )
 from products.replay_vision.backend.temporal.network_capture import SessionNetworkPayload
-from products.replay_vision.backend.temporal.scanners.base import ChipSegment, Segment, SignalFinding, TextSegment
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput, ClassifierScanner
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput, MonitorScanner
-from products.replay_vision.backend.temporal.scanners.scorer import ScorerOutput
-from products.replay_vision.backend.temporal.scanners.summarizer import SummarizerOutput, SummarizerScanner
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
     generate_state_key,
@@ -1660,7 +1660,7 @@ class TestEmitObservationEventActivity:
     def test_experiment_scanner_event_carries_experiment_and_variant(self) -> None:
         # HogQL readouts group `$recording_observed` by these two properties instead of joining
         # the exposure data; dropping either silently empties every per-variant chart.
-        from products.replay_vision.backend.temporal.scanners.experiment import ExperimentOutput
+        from products.replay_vision.backend.core.scanners.experiment import ExperimentOutput
 
         scanner = _make_scanner(
             scanner_type=ScannerType.EXPERIMENT, scanner_config={"prompt": "p", "experiment_id": 42}
@@ -3248,7 +3248,7 @@ async def test_apply_scanner_workflow_marks_failed_when_fetch_raises() -> None:
 async def test_apply_scanner_workflow_attributes_an_experiment_scan_end_to_end(exposed: bool) -> None:
     # The gather unpacks results by position, so a swapped index would hand the provider and the
     # stored result the wrong value without any activity-level test noticing.
-    from products.replay_vision.backend.temporal.scanners.experiment import ExperimentOutput
+    from products.replay_vision.backend.core.scanners.experiment import ExperimentOutput
 
     context = {"name": "Checkout test", "feature_flag_key": "checkout-flag"}
     mocks = _WorkflowMocks(

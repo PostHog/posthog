@@ -11,7 +11,7 @@ from products.replay_vision.backend.temporal.query_budget import bounded_queries
 
 @database_sync_to_async
 def _complete_observation_requests() -> int:
-    # Deferred: observation_requests reaches scanner_config, which imports this package while it loads.
+    # Deferred: observation_requests reaches scan_trigger, which imports this package while it loads.
     from products.replay_vision.backend.observation_requests import (  # noqa: PLC0415
         complete_settled_requests,
         start_waiting_requests,

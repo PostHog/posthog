@@ -6,9 +6,7 @@ from typing import Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, Field, create_model, field_validator
 
-from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.tags import slugify_tag
-from products.replay_vision.backend.temporal.scanners.base import (
+from products.replay_vision.backend.core.scanners.base import (
     BaseScanner,
     BaseScannerOutput,
     Segment,
@@ -16,6 +14,8 @@ from products.replay_vision.backend.temporal.scanners.base import (
     key_moment_field,
     thumbnail_field,
 )
+from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.tags import slugify_tag
 
 _MAX_FREEFORM_TAGS = 5
 _REASONING_DESCRIPTION = (

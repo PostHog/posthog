@@ -30,7 +30,13 @@ from products.replay_vision.backend.enqueue_claims import (
     release_enqueue_claim,
 )
 from products.replay_vision.backend.inline_scan import create_inline_scanner, find_inline_scanner, inline_scan_key
-from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
+from products.replay_vision.backend.models.replay_observation import (
+    TERMINAL_STATUSES,
+    ObservationStatus,
+    ObservationTrigger,
+    ReplayObservation,
+)
+from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.quota import BillingSyncPending, compute_scanner_budget, quota_state
 from products.replay_vision.backend.scan_trigger import (
@@ -185,8 +191,6 @@ def start_observations(
     Decrementing a local counter as we start models each new in-flight row without re-querying (a
     started scan consumes exactly one slot).
     """
-    from products.replay_vision.backend.models.replay_observation import ObservationTrigger  # noqa: PLC0415
-
     max_starts, skip_reason = headroom.max_starts, headroom.skip_reason
     results: list[dict[str, str]] = []
     started = 0
@@ -311,12 +315,6 @@ def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[Re
     and put back, timestamps and all, whenever the replacement run doesn't start: a retry that changes
     nothing must leave the recording exactly as it found it.
     """
-    from products.replay_vision.backend.models.replay_observation import (  # noqa: PLC0415
-        ObservationStatus,
-        ObservationTrigger,
-    )
-    from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel  # noqa: PLC0415
-
     scanner = observation.scanner
     session_id = observation.session_id
     original_pk = observation.pk
