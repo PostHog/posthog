@@ -7553,6 +7553,14 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
     )
+    adGroupStatsTable: str | None = Field(
+        default=None,
+        description=("Google Ads daily ad group stats table, used for the spend of each ad group."),
+    )
+    adGroupTable: str | None = Field(
+        default=None,
+        description=("Google Ads ad group table, used for the name and status of each ad group."),
+    )
     adTable: str | None = Field(
         default=None,
         description=("Google Ads ad table, used to read the ad copy and landing pages of each ad group."),

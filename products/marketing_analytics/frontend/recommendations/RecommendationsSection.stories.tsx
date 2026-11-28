@@ -323,6 +323,26 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
             },
         ],
     }),
+    recommendation({
+        rule: 'ad_copy',
+        level: 'ad_group',
+        subject: 'Pricing',
+        campaign: 'Search - Generic',
+        action: 'Improve ad strength',
+        reason: 'It spent $1,200 in the selected dates. Its best ad strength is Average. Google recommends at least one responsive search ad rated Good or Excellent in each ad group.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'In Google Ads, open Ads and filter by Ad group for this ad group.',
+                copyValue: 'Pricing',
+                url: 'https://ads.google.com/aw/ads',
+                linkText: 'Ads',
+            },
+            {
+                text: 'Open each ad rated Poor or Average, follow its ad strength suggestions, and save.',
+            },
+        ],
+    }),
 ]
 
 const QUERY_URL = '/api/environments/:team_id/query/MarketingAnalyticsRecommendationsQuery/'

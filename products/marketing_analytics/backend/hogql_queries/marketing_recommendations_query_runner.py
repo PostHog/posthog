@@ -59,6 +59,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     LIMITED_APPROVALS,
     RECOMMENDATION_SOURCE_TYPES,
     Ad,
+    AdGroupAds,
     CampaignStats,
     ExcludedSearch,
     FlaggedAd,
@@ -429,6 +430,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         excluded_searches=self._excluded_searches(source),
                         policy_ads=tuple(self._policy_ads(source)),
                         flagged_ads=tuple(self._flagged_ads(source)),
+                        ad_groups=tuple(self._ad_groups(source)),
                         customer_id=self._customer_id(source),
                         account_name=self._account_name(source),
                         search_term_conversions=posthog_by_campaign is None,
@@ -1016,6 +1018,63 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if row[0]
         ]
 
+    def _ad_groups(self, source: MarketingAnalyticsRecommendationsSource) -> list[AdGroupAds]:
+        ad_table, ad_group_table, stats_table = source.adTable, source.adGroupTable, source.adGroupStatsTable
+        if not (
+            ad_table
+            and ad_group_table
+            and stats_table
+            and all(self._readable(table) for table in (ad_table, ad_group_table, stats_table))
+            # Without them every ad group would look like it has no responsive search ad.
+            and self._has_field(ad_table, "ad_group_ad_ad_type")
+            and self._has_field(ad_table, "ad_group_ad_ad_strength")
+            and self._has_field(ad_group_table, "ad_group_type")
+        ):
+            return []
+        strengths = {
+            row[0]: tuple(row[1])
+            for row in self._select(
+                """
+                SELECT toString(ad_group_id), groupArray(toString(ad_group_ad_ad_strength))
+                FROM {table}
+                WHERE ad_group_ad_status = 'ENABLED' AND toString(ad_group_ad_ad_type) = 'RESPONSIVE_SEARCH_AD'
+                GROUP BY ad_group_id
+                """,
+                ad_table,
+            )
+        }
+        cost = {
+            row[0]: float(row[1] or 0)
+            for row in self._select(
+                """
+                SELECT toString(ad_group_id), sum(toFloat(metrics_cost_micros)) / 1000000
+                FROM {table}
+                WHERE toDate(segments_date) >= toDate({date_from}) AND toDate(segments_date) <= toDate({date_to})
+                GROUP BY ad_group_id
+                """,
+                stats_table,
+            )
+        }
+        return [
+            AdGroupAds(
+                campaign_id=row[0],
+                ad_group_id=row[1],
+                name=row[2] or row[1],
+                cost=cost[row[1]],
+                ad_strengths=strengths.get(row[1], ()),
+            )
+            for row in self._select(
+                """
+                SELECT toString(campaign_id), toString(ad_group_id), any(ad_group_name)
+                FROM {table}
+                WHERE ad_group_status = 'ENABLED' AND toString(ad_group_type) = 'SEARCH_STANDARD'
+                GROUP BY campaign_id, ad_group_id
+                """,
+                ad_group_table,
+            )
+            if cost.get(row[1])
+        ]
+
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
         if not source.adTable or not self._readable(source.adTable):
             return []
@@ -1214,6 +1273,8 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
             searchTermTable=tables.get("search_term_stats"),
             searchTermKeywordTable=tables.get("search_term_keyword_stats"),
             adTable=tables.get("ad"),
+            adGroupTable=tables.get("ad_group"),
+            adGroupStatsTable=tables.get("ad_group_stats"),
             keywordTable=tables.get("keyword"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),

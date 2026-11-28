@@ -168,6 +168,7 @@ GOOGLE_ADS_ACCOUNT_LABEL = "Google Ads account"
 MIN_NETWORK_SPEND_SHARE = 0.05
 NETWORK_CPA_MULTIPLE = 1.5
 PRESENCE_OR_INTEREST = "PRESENCE_OR_INTEREST"
+AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
@@ -296,6 +297,16 @@ class FlaggedAd:
 
 
 @frozen
+class AdGroupAds:
+    campaign_id: str
+    ad_group_id: str
+    name: str
+    cost: float
+    # Ad strength of each enabled responsive search ad. PENDING while Google has not rated an ad yet.
+    ad_strengths: tuple[str, ...]
+
+
+@frozen
 class PolicyAds:
     campaign_id: str
     disapproved: int
@@ -320,6 +331,7 @@ class RecommendationInputs:
     excluded_searches: frozenset[ExcludedSearch] = frozenset()
     policy_ads: tuple[PolicyAds, ...] = ()
     flagged_ads: tuple[FlaggedAd, ...] = ()
+    ad_groups: tuple[AdGroupAds, ...] = ()
     # False when campaign conversions come from PostHog goals: search terms then carry Google Ads conversions,
     # which cannot be compared with or subtracted from the campaign's.
     search_term_conversions: bool = True
@@ -673,7 +685,59 @@ class _Recommender:
 
     def run(self) -> list[MarketingAnalyticsRecommendation]:
         campaign_rules = sorted(self._campaign_rules(), key=lambda rec: -(rec.impact or 0))
-        return campaign_rules + self._account_rules() + self._search_term_rules()
+        return campaign_rules + self._account_rules() + self._ad_group_rules() + self._search_term_rules()
+
+    # Ad group rules
+
+    def _ad_group_rules(self) -> list[MarketingAnalyticsRecommendation]:
+        floor = MINOR_IMPACT_SHARE * sum(campaign.cost for campaign in self.campaigns.values())
+        return [
+            recommendation
+            for ad_group in sorted(self.inputs.ad_groups, key=lambda ad_group: -ad_group.cost)
+            if ad_group.cost >= floor and (recommendation := self._ad_copy(ad_group))
+        ]
+
+    def _ad_copy(self, ad_group: AdGroupAds) -> MarketingAnalyticsRecommendation | None:
+        campaign = self.campaigns.get(ad_group.campaign_id)
+        if not campaign or campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
+            return None
+        rated = [strength for strength in ad_group.ad_strengths if strength in AD_STRENGTH_ORDER]
+        best = max(rated, key=AD_STRENGTH_ORDER.__getitem__, default=None)
+        open_ads = Step(
+            text="In Google Ads, open Ads and filter by Ad group for this ad group.",
+            copyValue=ad_group.name,
+            url=ADS_ADS_URL,
+            linkText="Ads",
+        )
+        if not ad_group.ad_strengths:
+            action = "Add a responsive search ad"
+            finding = "It has no enabled responsive search ad."
+            fix = Step(text="Add a responsive search ad and save.")
+        elif best is not None and AD_STRENGTH_ORDER[best] < AD_STRENGTH_ORDER["GOOD"]:
+            action = "Improve ad strength"
+            finding = f"Its best ad strength is {best.capitalize()}."
+            fix = Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
+        else:
+            return None
+        return self._recommendation(
+            MarketingAnalyticsRecommendationRule.AD_COPY,
+            "ad_group",
+            ad_group.name,
+            action,
+            f"It spent {self._money(ad_group.cost)} in the selected dates. {finding} Google recommends at least one "
+            "responsive search ad rated Good or Excellent in each ad group.",
+            None,
+            "gain",
+            "measured",
+            recommendation_identity(
+                MarketingAnalyticsRecommendationRule.AD_COPY,
+                self.inputs.customer_id,
+                campaign_id=ad_group.campaign_id,
+                subject=ad_group.ad_group_id,
+            ),
+            campaign.name,
+            steps=(open_ads, fix),
+        )
 
     # Account rules
 
@@ -2177,7 +2241,7 @@ class _Recommender:
     def _recommendation(
         self,
         rule: MarketingAnalyticsRecommendationRule,
-        level: Literal["account", "campaign", "search_term"],
+        level: Literal["account", "campaign", "search_term", "ad_group"],
         subject: str,
         action: str,
         reason: str,

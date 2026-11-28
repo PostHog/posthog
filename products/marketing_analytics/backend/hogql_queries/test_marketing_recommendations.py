@@ -11,6 +11,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     SEARCH_CONSOLE_PERFORMANCE_URL,
     SEARCH_CONSOLE_URL,
     Ad,
+    AdGroupAds,
     CampaignStats,
     ExcludedSearch,
     FlaggedAd,
@@ -1678,6 +1679,39 @@ class TestMarketingRecommendations(SimpleTestCase):
         assert [(rec.subject, rec.impact, rec.impactType, len(rec.steps or [])) for rec in rows] == (
             [("Search", *expected)] if expected else []
         )
+
+    @parameterized.expand(
+        [
+            ("one_strong_ad", ("GOOD",), 200.0, {}, None),
+            ("no_ads", (), 200.0, {}, ("Add a responsive search ad", 2)),
+            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, {}, ("Improve ad strength", 2)),
+            ("one_weak_ad", ("AVERAGE",), 200.0, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, {}, None),
+            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, {}, None),
+            ("under_one_percent_of_spend", (), 9.0, {}, None),
+            ("paused_campaign", (), 200.0, {"primary_status": "PAUSED"}, None),
+            ("not_search", (), 200.0, {"channel_type": "PERFORMANCE_MAX"}, None),
+        ]
+    )
+    def test_ad_copy_needs_a_responsive_search_ad_rated_good_or_better(
+        self,
+        _name: str,
+        strengths: tuple[str, ...],
+        cost: float,
+        campaign: dict[str, object],
+        expected: tuple[str, int] | None,
+    ) -> None:
+        ad_group = AdGroupAds(campaign_id="c1", ad_group_id="g1", name="Pricing", cost=cost, ad_strengths=strengths)
+        inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "ad_copy"]
+
+        assert [(rec.level, rec.subject, rec.campaign, rec.action, len(rec.steps or [])) for rec in rows] == (
+            [("ad_group", "Pricing", "Search", *expected)] if expected else []
+        )
+        for rec in rows:
+            assert (rec.identity.campaign_id, rec.identity.subject) == ("c1", "g1")
+            validate_identity(rec.identity)
 
 
 class TestHiddenSearchSpend(SimpleTestCase):

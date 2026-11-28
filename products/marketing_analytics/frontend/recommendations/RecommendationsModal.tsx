@@ -48,6 +48,7 @@ const SUBJECT_NOUNS: Record<MarketingAnalyticsRecommendation['level'], [string, 
     account: ['account', 'accounts'],
     campaign: ['campaign', 'campaigns'],
     search_term: ['search term', 'search terms'],
+    ad_group: ['ad group', 'ad groups'],
 }
 
 function subjectCount(group: RecommendationGroup): string {

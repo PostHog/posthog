@@ -30,6 +30,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     keyword_tracking: 'Keyword tracking',
     conversion_mismatch: 'Conversion counts differ',
     search_settings: 'Search campaign settings',
+    ad_copy: 'Ad copy',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -52,6 +53,8 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
         'Google Ads counts at least 3 times the conversions your PostHog goals count, because it may count other actions, or PostHog may not tie the visits to your campaigns.',
     search_settings:
         'Search campaigns that spend on search partners or the Display Network at 1.5 times or more the cost per conversion on Google Search, or that can show ads to people outside their locations.',
+    ad_copy:
+        'Search ad groups with at least 1% of spend that have no enabled responsive search ad, or none rated Good or Excellent for ad strength.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -87,6 +90,7 @@ const RULE_CATEGORIES: Record<
     keyword_tracking: 'fix',
     conversion_mismatch: 'fix',
     search_settings: 'waste',
+    ad_copy: 'fix',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -360,8 +364,18 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
     {
         table: 'ad',
         purpose:
-            'find search terms that waste spend and do not match your ad copy, organic searches that rank on pages your ads link to, and count the ads limited by policy.',
-        rules: ['spend_without_conversions', 'keyword_gap', 'policy_limited'],
+            'find search terms that waste spend and do not match your ad copy, organic searches that rank on pages your ads link to, count the ads limited by policy, and check the ad strength of responsive search ads.',
+        rules: ['spend_without_conversions', 'keyword_gap', 'policy_limited', 'ad_copy'],
+    },
+    {
+        table: 'ad_group',
+        purpose: 'find Search ad groups with no responsive search ad or a weak ad strength.',
+        rules: ['ad_copy'],
+    },
+    {
+        table: 'ad_group_stats',
+        purpose: 'measure the spend of each ad group.',
+        rules: ['ad_copy'],
     },
     {
         table: 'campaign_impression_share_stats',
@@ -449,6 +463,8 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             searchTermKeywordTable: syncedTable(source, 'search_term_keyword_stats'),
             performanceMaxSearchTermTable: syncedTable(source, 'performance_max_search_term_stats'),
             adTable: syncedTable(source, 'ad'),
+            adGroupTable: syncedTable(source, 'ad_group'),
+            adGroupStatsTable: syncedTable(source, 'ad_group_stats'),
             keywordTable: syncedTable(source, 'keyword'),
         }
     }

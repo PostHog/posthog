@@ -715,6 +715,91 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             sourceType="GoogleAds", campaignTable=tables["campaign"], campaignStatsTable=tables["campaign_stats"]
         )
 
+    def test_ad_copy_reads_enabled_search_ad_groups_with_their_ads_and_spend(self) -> None:
+        campaigns = self._table(
+            "campaign",
+            CAMPAIGN_COLUMNS,
+            ",".join(CAMPAIGN_COLUMNS) + "\n1,Search,SEARCH,100000000,0\n",
+        )
+        stats = self._table(
+            "campaign_stats",
+            {
+                "campaign_id": "Int64",
+                "segments_date": "Date",
+                "metrics_cost_micros": "Int64",
+                "metrics_conversions": "Float64",
+            },
+            "campaign_id,segments_date,metrics_cost_micros,metrics_conversions\n1,2026-01-15,1000000000,10\n",
+        )
+        ad_columns = {
+            "ad_group_id": "Int64",
+            "campaign_id": "Int64",
+            "ad_group_ad_status": "String",
+            "ad_group_ad_ad_type": "String",
+            "ad_group_ad_ad_strength": "String",
+        }
+        ads = self._table(
+            "ad",
+            ad_columns,
+            ",".join(ad_columns) + "\n"
+            "11,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
+            # A paused ad and an expanded text ad do not lift the ad group's best ad strength.
+            "11,1,PAUSED,RESPONSIVE_SEARCH_AD,EXCELLENT\n"
+            "11,1,ENABLED,EXPANDED_TEXT_AD,\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,GOOD\n"
+            "12,1,ENABLED,RESPONSIVE_SEARCH_AD,AVERAGE\n"
+            "13,1,ENABLED,RESPONSIVE_SEARCH_AD,POOR\n",
+        )
+        ad_group_columns = {
+            "ad_group_id": "Int64",
+            "campaign_id": "Int64",
+            "ad_group_name": "String",
+            "ad_group_status": "String",
+            "ad_group_type": "String",
+        }
+        ad_groups = self._table(
+            "ad_group",
+            ad_group_columns,
+            ",".join(ad_group_columns) + "\n"
+            "11,1,Pricing,ENABLED,SEARCH_STANDARD\n"
+            "12,1,Features,ENABLED,SEARCH_STANDARD\n"
+            "13,1,Old copy,PAUSED,SEARCH_STANDARD\n",
+        )
+        ad_group_stats = self._table(
+            "ad_group_stats",
+            {"ad_group_id": "Int64", "segments_date": "Date", "metrics_cost_micros": "Int64"},
+            "ad_group_id,segments_date,metrics_cost_micros\n"
+            "11,2026-01-15,300000000\n"
+            "12,2026-01-15,300000000\n"
+            "13,2026-01-15,300000000\n"
+            # Spend after the selected dates does not count.
+            "11,2026-02-05,900000000\n",
+        )
+
+        response = MarketingAnalyticsRecommendationsQueryRunner(
+            query=MarketingAnalyticsRecommendationsQuery(
+                dateRange=DateRange(date_from="2026-01-01", date_to="2026-01-30"),
+                sources=[
+                    MarketingAnalyticsRecommendationsSource(
+                        sourceType="GoogleAds",
+                        campaignTable=campaigns,
+                        campaignStatsTable=stats,
+                        adTable=ads,
+                        adGroupTable=ad_groups,
+                        adGroupStatsTable=ad_group_stats,
+                    )
+                ],
+            ),
+            team=self.team,
+            user=self.user,
+        ).calculate()
+
+        assert [
+            (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[0])
+            for rec in response.results
+            if rec.rule == "ad_copy"
+        ] == [("Pricing", "Search", "Improve ad strength", "It spent $300 in the selected dates")]
+
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
         for index in range(count):
             person = f"{utm_campaign}-{index}"
