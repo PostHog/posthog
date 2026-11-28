@@ -1,6 +1,6 @@
 import './AdventCalendar.scss'
 
-import { useEffect } from 'react'
+import { CSSProperties, useEffect } from 'react'
 
 import { cn } from 'lib/utils/css-classes'
 
@@ -8,14 +8,18 @@ import type { AdventReward } from './adventContent'
 import { AdventPresent } from './AdventPresent'
 import { AdventRewardArt } from './AdventRewardArt'
 import { AdventTicketCount } from './AdventTicketCount'
+import { ADVENT_FLOW_DOOR } from './flow/adventFlowLayout'
 import { ADVENT_FLOW_OPENING_MS } from './flow/AdventFlowStage'
 import { AdventFlowStep, AdventFlowStepProps } from './flow/AdventFlowStep'
 
+const PRESENT_SIZE = 48
 const HOGGY_HEIGHT = 44
+const PRESENT_STYLE = { width: PRESENT_SIZE, height: PRESENT_SIZE }
+const GROWN_STYLE = { '--advent-present-grow': ADVENT_FLOW_DOOR.width / PRESENT_SIZE } as CSSProperties
 
 function OpenPresent({ reward, isOpening }: { reward?: AdventReward | null; isOpening: boolean }): JSX.Element {
     return (
-        <span className={cn('AdventFlowPresent', isOpening && 'AdventFlowPresent--opening')}>
+        <span className={cn('AdventFlowPresent', isOpening && 'AdventFlowPresent--opening')} style={GROWN_STYLE}>
             <span className="AdventFlowPresent__inside">
                 {reward && (
                     <span
@@ -26,7 +30,7 @@ function OpenPresent({ reward, isOpening }: { reward?: AdventReward | null; isOp
                     </span>
                 )}
             </span>
-            <AdventPresent className="AdventFlowPresent__box size-12" />
+            <AdventPresent className="AdventFlowPresent__box" style={PRESENT_STYLE} />
         </span>
     )
 }
@@ -47,7 +51,7 @@ export function AdventFlowPresent(step: AdventFlowStepProps): JSX.Element {
         <>
             <AdventFlowStep
                 {...step}
-                face={<AdventPresent className="size-12" />}
+                face={<AdventPresent style={PRESENT_STYLE} />}
                 openFace={<OpenPresent reward={node.door?.reward} isOpening={isOpening} />}
             />
             <span

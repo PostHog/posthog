@@ -155,17 +155,19 @@
     align-items: center;
     justify-content: center;
     pointer-events: none;
+    transform: scale(var(--advent-present-grow));
+    transform-origin: 50% 25%;
 }
 
 .AdventFlowPresent__inside {
     position: absolute;
-    inset: 0 -8px calc(50% - 22px);
+    inset: 0 -8px calc(50% + 2px);
     overflow: hidden;
 }
 
 .AdventFlowPresent__hoggy {
     position: absolute;
-    bottom: 8px;
+    bottom: -16px;
     left: 50%;
     display: flex;
     translate: -50% 0;
@@ -176,13 +178,15 @@
 }
 
 .AdventFlowPresent .AdventPresent__lid {
-    transform: translate(-10px, 31px) rotate(-16deg);
+    transform: translate(-5px, 31px) rotate(-16deg);
     transform-origin: 0 100%;
     transform-box: fill-box;
 }
 
 @media (prefers-reduced-motion: no-preference) {
     .AdventFlowPresent--opening {
+        animation: AdventFlowPresent__grow var(--advent-flow-opening) ease-in-out both;
+
         .AdventFlowPresent__box {
             animation: AdventFlowPresent__shake var(--advent-flow-opening) ease-in-out both;
         }
@@ -230,12 +234,23 @@
     }
 
     64% {
-        transform: translate(-10px, 35px) rotate(-22deg);
+        transform: translate(-5px, 35px) rotate(-22deg);
     }
 
     72%,
     100% {
-        transform: translate(-10px, 31px) rotate(-16deg);
+        transform: translate(-5px, 31px) rotate(-16deg);
+    }
+}
+
+@keyframes AdventFlowPresent__grow {
+    0%,
+    40% {
+        transform: none;
+    }
+
+    100% {
+        transform: scale(var(--advent-present-grow));
     }
 }
 

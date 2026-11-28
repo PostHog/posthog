@@ -1,11 +1,19 @@
 import './AdventCalendar.scss'
 
+import { CSSProperties } from 'react'
+
 import { cn } from 'lib/utils/css-classes'
 
-export function AdventPresent({ className }: { className?: string }): JSX.Element {
+export function AdventPresent({ className, style }: { className?: string; style?: CSSProperties }): JSX.Element {
     return (
-        <svg viewBox="0 0 64 64" className={cn('AdventPresent', className)} overflow="visible" aria-hidden>
-            <g className="AdventPresent__box">
+        <svg
+            viewBox="0 0 64 64"
+            className={cn('AdventPresent', className)}
+            style={style}
+            overflow="visible"
+            aria-hidden
+        >
+            <g>
                 <rect x="10" y="29" width="44" height="32" rx="2.5" fill="var(--advent-red)" />
                 <rect x="28" y="29" width="8" height="32" fill="var(--advent-gold)" />
                 <rect x="10" y="29" width="44" height="3" fill="var(--advent-ink)" opacity="0.18" />
