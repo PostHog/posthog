@@ -385,7 +385,8 @@ def _active_backfills_by_id() -> dict[UUID, tuple[int, UUID, str]]:
         rows = list(
             ReplayScannerBackfill.objects.unscoped()
             .filter(status__in=ACTIVE_BACKFILL_STATUSES)
-            .values_list("id", "team_id", "scanner_id", "status")
+            # The row's own team is the project's main environment, but the schedule reads the scanner's.
+            .values_list("id", "scanner__team_id", "scanner_id", "status")
         )
     return {row_id: (team_id, scanner_id, row_status) for row_id, team_id, scanner_id, row_status in rows}
 

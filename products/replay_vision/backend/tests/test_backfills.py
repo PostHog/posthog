@@ -865,6 +865,37 @@ class TestBackfillsApi(APIBaseTest):
         mock_upsert.assert_not_awaited()
         mock_resume.assert_not_awaited()
 
+    @patch("products.replay_vision.backend.temporal.schedule.a_resume_backfill_schedule", new_callable=AsyncMock)
+    @patch("products.replay_vision.backend.temporal.schedule.a_upsert_backfill_schedule", new_callable=AsyncMock)
+    @patch("products.replay_vision.backend.api.backfills.WindowedCandidateQuery")
+    def test_child_environment_reads_back_and_resumes_its_own_backfill(
+        self, mock_query: MagicMock, mock_upsert: AsyncMock, mock_resume: AsyncMock
+    ) -> None:
+        mock_query.return_value.count.return_value = 1
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        scanner = ReplayScanner.objects.create(
+            team=child,
+            name="child-scanner",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "p"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+        base_url = f"/api/environments/{child.id}/vision/scanners/{scanner.id}/backfills"
+
+        created = self.client.post(f"{base_url}/", {**self._window_body(), "max_total_credits": 10**6}, format="json")
+        assert created.status_code == 201, created.json()
+        backfill_id = created.json()["id"]
+
+        assert [row["id"] for row in self.client.get(f"{base_url}/").json()["results"]] == [backfill_id]
+        assert self.client.get(f"{base_url}/{backfill_id}/").status_code == 200
+
+        ReplayScannerBackfill.objects.for_team(child.id).filter(pk=backfill_id).update(
+            status=BackfillStatus.PAUSED_QUOTA
+        )
+        resumed = self.client.post(f"{base_url}/{backfill_id}/resume/")
+        assert resumed.status_code == 200, resumed.json()
+        assert mock_resume.await_args.args[1] == mock_upsert.await_args.args[1] == child.id
+
     def test_enumerating_actions_are_throttled_and_cheap_ones_are_not(self) -> None:
         # The global burst/sustained throttles extend PersonalApiKeyRateThrottle, which gates on
         # personal-API-key auth, so a UI session skips them and could resubmit wide windows until the

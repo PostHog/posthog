@@ -19,6 +19,7 @@ from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.shared import UserBasicSerializer
 from posthog.event_usage import report_user_action
 from posthog.exceptions import as_drf_validation_error
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -541,6 +542,8 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     ]
     # `objects` is fail-closed; `safely_get_queryset` re-scopes to the request team.
     queryset = VisionAlertConfiguration.objects.unscoped().order_by("-created_at", "id")
+    # Rows save under the project's main environment, so the URL environment is matched against the scanner's team.
+    filter_rewrite_rules = {"team_id": "scanner__team_id"}
     serializer_class = VisionAlertConfigurationSerializer
     lookup_field = "id"
 
@@ -579,7 +582,9 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 ReplayScanner.objects.filter(team_id=self.team_id)
             )
             queryset = queryset.filter(scanner_id__in=accessible_scanners.values_list("id", flat=True))
-        return queryset.filter(team_id=self.team_id).select_related("created_by", "scanner", "team")
+        return queryset.filter(team_id=resolve_effective_team_id(self.team_id)).select_related(
+            "created_by", "scanner", "team"
+        )
 
     def safely_get_object(self, queryset: QuerySet) -> VisionAlertConfiguration:
         alert = get_object_or_404(
@@ -595,7 +600,11 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def _get_locked_alert(self) -> VisionAlertConfiguration:
         # No select_related here: FOR UPDATE rejects the outer join a nullable created_by adds.
-        queryset = VisionAlertConfiguration.objects.for_team(self.team_id).select_for_update()
+        queryset = (
+            VisionAlertConfiguration.objects.for_team(self.team_id)
+            .filter(scanner_id__in=ReplayScanner.objects.filter(team_id=self.team_id).values("id"))
+            .select_for_update()
+        )
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         alert = get_object_or_404(queryset, **{self.lookup_field: self.kwargs[lookup_url_kwarg]})
         self.check_object_permissions(self.request, alert)

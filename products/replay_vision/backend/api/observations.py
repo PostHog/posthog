@@ -1325,8 +1325,8 @@ class ReplayObservationViewSet(
     def viewed(self, request: Request, **kwargs: Any) -> Response:
         """Record that the calling user opened this observation. Idempotent."""
         observation = self.get_object()
-        ReplayObservationView.objects.get_or_create(
-            team_id=observation.team_id, observation=observation, user=cast(User, request.user)
+        ReplayObservationView.objects.for_team(observation.team_id).get_or_create(
+            observation=observation, user=cast(User, request.user), defaults={"team_id": observation.team_id}
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -1356,17 +1356,17 @@ class ReplayObservationViewSet(
         observation = self.get_object()
         user = cast(User, request.user)
         if request.method == "DELETE":
-            ReplayObservationFeedDismissal.objects.filter(
-                team_id=observation.team_id, observation=observation, user=user
+            ReplayObservationFeedDismissal.objects.for_team(observation.team_id).filter(
+                observation=observation, user=user
             ).delete()
             return Response(status=status.HTTP_204_NO_CONTENT)
         input_serializer = ObservationFeedDismissalSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
-        ReplayObservationFeedDismissal.objects.update_or_create(
-            team_id=observation.team_id,
+        ReplayObservationFeedDismissal.objects.for_team(observation.team_id).update_or_create(
             observation=observation,
             user=user,
             defaults={"reason": input_serializer.validated_data["reason"]},
+            create_defaults={"team_id": observation.team_id, "reason": input_serializer.validated_data["reason"]},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 

@@ -109,6 +109,23 @@ class TestVisionAlertCRUD(_VisionAlertAPITestCase):
         assert data["state"] == "not_firing"
         assert data["next_check_at"] is None
 
+    def test_child_environment_reads_back_its_own_alert(self) -> None:
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        sibling_alert = self._create_via_api()
+        scanner = self._create_scanner(team=child)
+        child_url = f"/api/environments/{child.id}/vision/alerts/"
+
+        created = self.client.post(
+            child_url, self._metric_payload(name="Child alert", scanner_id=str(scanner.id)), format="json"
+        )
+        assert created.status_code == 201, created.json()
+        alert_id = created.json()["id"]
+
+        assert [row["id"] for row in self.client.get(child_url).json()["results"]] == [alert_id]
+        assert self.client.get(f"{child_url}{alert_id}/").status_code == 200
+        assert self.client.get(f"{child_url}{sibling_alert['id']}/").status_code == 404
+        assert self.client.patch(f"{child_url}{sibling_alert['id']}/", {"name": "x"}, format="json").status_code == 404
+
     @parameterized.expand(
         [
             ("metric_without_threshold", {"kind": "metric", "threshold": None}, "threshold"),
