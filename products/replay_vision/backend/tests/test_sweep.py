@@ -26,6 +26,7 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -1693,6 +1694,44 @@ def test_sweep_tick_gates_the_candidate_query(gate: str) -> None:
     assert MockQuery.return_value.run_batch.called is (gate in ("budget_check_fails", "in_flight_partial"))
     if gate == "in_flight_partial":
         assert MockQuery.call_args.kwargs["candidate_limit"] == 10
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -> None:
+    busy = _make_scanner()
+    first = ReplayScanner.objects.create(
+        team=busy.team,
+        name="first",
+        scanner_type=ScannerType.MONITOR,
+        scanner_config={"prompt": "p"},
+        primed_at=timezone.now(),
+    )
+    second = ReplayScanner.objects.create(
+        team=busy.team,
+        name="second",
+        scanner_type=ScannerType.MONITOR,
+        scanner_config={"prompt": "p"},
+        primed_at=timezone.now(),
+    )
+    get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, first, second)))
+    team_headroom = 5
+    _seed_in_flight_observations(
+        busy, count=MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - team_headroom
+    )
+    start = timezone.now() - dt.timedelta(hours=1)
+    batch = [CandidateSession(session_id=f"sess-{i}", session_end=start + dt.timedelta(minutes=i)) for i in range(5)]
+
+    with _patched_queries() as (MockQuery, _), unsynced_allowance(credit_limit=1_000_000):
+        MockQuery.return_value.run.return_value = batch[:3]
+        first_tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=first.id, team_id=first.team_id))
+        MockQuery.return_value.run.return_value = batch
+        second_tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=second.id, team_id=second.team_id))
+
+    assert first_tick.dispatch is not None and second_tick.dispatch is not None
+    assert len(first_tick.dispatch.candidates) == 3
+    assert [c.session_id for c in second_tick.dispatch.candidates] == ["sess-0", "sess-1"]
+    # The refused tail sits past the watermark the workflow will advance to, so the next tick finds it.
+    assert (second_tick.dispatch.keyset_end, second_tick.dispatch.keyset_session_id) == (batch[1].session_end, "sess-1")
 
 
 _SCANNER_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_SCANNER - ON_DEMAND_RESERVED_SCANNER_SLOTS
