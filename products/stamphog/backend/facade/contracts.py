@@ -55,10 +55,21 @@ class RepoConfigDTO:
     routing_mode: str = ""
     routing_fork_labels: dict[str, str] = Field(default_factory=dict)
     review_on_clean_external_review: bool = False
-    broadcast_enabled: bool = False
+    broadcast_enabled: bool | None = None
     broadcast_slack_channel_id: str = ""
     broadcast_slack_channel_name: str = ""
     created_at: datetime | None = None
+    updated_at: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ProjectSettingsDTO:
+    """Stamphog settings for every repository of a project. The defaults when nobody saved any."""
+
+    team_id: int
+    broadcast_enabled: bool = False
+    broadcast_slack_channel_id: str = ""
+    broadcast_slack_channel_name: str = ""
     updated_at: datetime | None = None
 
 

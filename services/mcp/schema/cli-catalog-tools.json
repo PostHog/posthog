@@ -10715,6 +10715,83 @@
             "validators": []
         }
     },
+    "code-review-approvals-project-settings-get": {
+        "name": "code-review-approvals-project-settings-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "code-review-approvals-project-settings-update": {
+        "name": "code-review-approvals-project-settings-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "PATCH",
+            "path": "/api/projects/{project_id}/code_review/approvals/project_settings/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "broadcast_enabled",
+                    "key": "broadcast_enabled"
+                },
+                {
+                    "param": "broadcast_slack_channel_id",
+                    "key": "broadcast_slack_channel_id"
+                },
+                {
+                    "param": "broadcast_slack_channel_name",
+                    "key": "broadcast_slack_channel_name"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "code-review-approvals-pull-requests-get": {
         "name": "code-review-approvals-pull-requests-get",
         "kind": "http",

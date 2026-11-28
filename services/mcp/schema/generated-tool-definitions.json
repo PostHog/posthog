@@ -3673,6 +3673,38 @@
         },
         "feature_flag": "stamphog"
     },
+    "code-review-approvals-project-settings-get": {
+        "description": "Get the auto-approval settings that apply to every repository of the project. `broadcast_enabled` and `broadcast_slack_channel_id` decide where pull requests go for people to review, through `@posthog stamp --allow-broadcast`, review requests with `allow_broadcast`, and pull request links posted in the channel. A repository follows them while its own `broadcast_enabled` is null, uses its own channel when it is true, and stays out when it is false.",
+        "category": "PostHog Review",
+        "feature": "code_review",
+        "summary": "Get auto-approval project settings",
+        "title": "Get auto-approval project settings",
+        "required_scopes": ["code_review_approval:read"],
+        "api_operations": ["GET /api/projects/{project_id}/code_review/approvals/project_settings/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "stamphog"
+    },
+    "code-review-approvals-project-settings-update": {
+        "description": "Change the auto-approval settings that apply to every repository of the project. Send only the fields to change. Needs the Manager level on code review auto-approval. Turning `broadcast_enabled` on needs `broadcast_slack_channel_id`, in the same request or set earlier. To keep one repository out, set its `broadcast_enabled` to false with `code-review-approvals-repositories-update`.",
+        "category": "PostHog Review",
+        "feature": "code_review",
+        "summary": "Update auto-approval project settings",
+        "title": "Update auto-approval project settings",
+        "required_scopes": ["code_review_approval:write"],
+        "api_operations": ["PATCH /api/projects/{project_id}/code_review/approvals/project_settings/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "stamphog"
+    },
     "code-review-approvals-pull-requests-get": {
         "description": "Get one pull request record from PostHog Review auto-approval (approve-first pull request review) by its internal UUID — the `id` returned by `code-review-approvals-pull-requests-list`, not the GitHub PR number. Returns the repository, title, author, head branch, and merge details. To look a PR up by its GitHub number, use `code-review-approvals-pull-requests-list` with `pr_number`. `routing_mode` is the repository's reviewer routing mode now, and `routing` is the latest routing record (phase, head, trigger, timestamps), null when routing never wrote one. For CI status or merge-timing analytics on a PR, use the engineering analytics `pull-requests` or `pr-lifecycle` tools instead.",
         "category": "PostHog Review",
@@ -3754,7 +3786,7 @@
         "feature_flag": "stamphog"
     },
     "code-review-approvals-repositories-update": {
-        "description": "Change the settings of one repo config by id. Send only the fields to change. Turning reviews on (`enabled: true`) and `digest_enabled` need the Editor level on code review auto-approval. Turning reviews off (`enabled: false`), `review_mode`, `trigger_label`, `routing_mode`, `routing_fork_labels`, `review_on_clean_external_review`, `broadcast_enabled`, `broadcast_slack_channel_id` and `broadcast_slack_channel_name` need the Manager level, and a request without it is refused. Turning `broadcast_enabled` on needs `broadcast_slack_channel_id`, in the same request or set earlier. `review_on_clean_external_review` works only with `review_mode: label`: the API refuses it with `all`, and setting `review_mode` to `all` turns it off. Turn it on only in a repository where PostHog Review runs automatic reviews when a pull request opens or is marked ready. To have reviewers requested only when auto-approval does not approve, turn `review_on_clean_external_review` on first, then set `routing_mode` to `fallback`. `routing_fork_labels` replaces the whole map. `provider` and `repository` cannot change on an existing config.",
+        "description": "Change the settings of one repo config by id. Send only the fields to change. Turning reviews on (`enabled: true`) and `digest_enabled` need the Editor level on code review auto-approval. Turning reviews off (`enabled: false`), `review_mode`, `trigger_label`, `routing_mode`, `routing_fork_labels`, `review_on_clean_external_review`, `broadcast_enabled`, `broadcast_slack_channel_id` and `broadcast_slack_channel_name` need the Manager level, and a request without it is refused. `broadcast_enabled` null, the default, follows the project's Broadcast channel (`code-review-approvals-project-settings-get`). False keeps the repository out. True uses the repository's own `broadcast_slack_channel_id`, in the same request or set earlier. `review_on_clean_external_review` works only with `review_mode: label`: the API refuses it with `all`, and setting `review_mode` to `all` turns it off. Turn it on only in a repository where PostHog Review runs automatic reviews when a pull request opens or is marked ready. To have reviewers requested only when auto-approval does not approve, turn `review_on_clean_external_review` on first, then set `routing_mode` to `fallback`. `routing_fork_labels` replaces the whole map. `provider` and `repository` cannot change on an existing config.",
         "category": "PostHog Review",
         "feature": "code_review",
         "summary": "Update an auto-approval repository",

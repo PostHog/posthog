@@ -67,6 +67,7 @@ from products.stamphog.backend.models import (
     PullRequest,
     PullRequestAudience,
     ReviewRun,
+    StamphogProjectSettings,
     StamphogRepoConfig,
 )
 from products.stamphog.backend.tasks.broadcast_requests import (
@@ -4483,12 +4484,20 @@ def _escalated_engine_output() -> str:
     )
 
 
-def _broadcast_repo_config(team_id: int) -> StamphogRepoConfig:
+def _broadcast_repo_config(team_id: int, *, via_project: bool = False) -> StamphogRepoConfig:
     repo_config = _repo_config(team_id)
-    repo_config.broadcast_enabled = True
-    repo_config.broadcast_slack_channel_id = BROADCAST_CHANNEL
-    repo_config.broadcast_slack_channel_name = "reviews"
-    repo_config.save()
+    if via_project:
+        StamphogProjectSettings.objects.for_team(team_id).create(
+            team_id=team_id,
+            broadcast_enabled=True,
+            broadcast_slack_channel_id=BROADCAST_CHANNEL,
+            broadcast_slack_channel_name="reviews",
+        )
+    else:
+        repo_config.broadcast_enabled = True
+        repo_config.broadcast_slack_channel_id = BROADCAST_CHANNEL
+        repo_config.broadcast_slack_channel_name = "reviews"
+        repo_config.save()
     Integration.objects.create(team_id=team_id, kind="slack", config={}, sensitive_config={"access_token": "x"})
     return repo_config
 
@@ -4804,23 +4813,26 @@ def test_a_card_follows_the_pull_request_after_it_is_posted(team, stamphog_chain
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 @pytest.mark.parametrize(
-    "broadcast_enabled, channel_id",
+    "via_project, change",
     [
-        pytest.param(False, "", id="turned_off"),
-        pytest.param(True, "C0OTHER", id="moved_to_another_channel"),
+        pytest.param(False, {"broadcast_enabled": False, "broadcast_slack_channel_id": ""}, id="turned_off"),
+        pytest.param(False, {"broadcast_slack_channel_id": "C0OTHER"}, id="moved_to_another_channel"),
+        pytest.param(True, {"broadcast_enabled": False}, id="repository_left_the_project_channel"),
+        pytest.param(True, {"project_broadcast_enabled": False}, id="project_turned_off"),
     ],
 )
 def test_a_card_stops_following_the_pull_request_once_broadcast_leaves_its_channel(
-    team, stamphog_chain: StamphogChain, broadcast_enabled: bool, channel_id: str
+    team, stamphog_chain: StamphogChain, via_project: bool, change: dict[str, Any]
 ) -> None:
-    repo_config = _broadcast_repo_config(team.id)
+    repo_config = _broadcast_repo_config(team.id, via_project=via_project)
     recorder = stamphog_chain.recorder
     recorder.register_pr(REPO, 173, _silent_review_pr(173, "sha173a"), _pr_files())
     request = _ask_people(team.id, 173, fakes.make_fake_sandbox_class(_refused_engine_output()))
     assert len(_cards()) == 1
-    repo_config.broadcast_enabled = broadcast_enabled
-    repo_config.broadcast_slack_channel_id = channel_id
-    repo_config.save()
+    if "project_broadcast_enabled" in change:
+        StamphogProjectSettings.objects.for_team(team.id).update(broadcast_enabled=change["project_broadcast_enabled"])
+    else:
+        StamphogRepoConfig.objects.for_team(team.id).filter(id=repo_config.id).update(**change)
     fakes.FakeSlackIntegration.updated_messages.clear()
 
     recorder.pr_reviews[(REPO, 173)] = [
@@ -5072,8 +5084,8 @@ LINK_TS = "1700000100.000100"
 POSTER = "U0POSTER"
 
 
-def _link_channel(team_id: int) -> StamphogRepoConfig:
-    repo_config = _broadcast_repo_config(team_id)
+def _link_channel(team_id: int, *, via_project: bool = False) -> StamphogRepoConfig:
+    repo_config = _broadcast_repo_config(team_id, via_project=via_project)
     Integration.objects.filter(team_id=team_id, kind="slack").update(integration_id=LINK_WORKSPACE)
     # Redis outlives the test transaction, and every link test posts as the same person.
     get_client().delete(poster_budget_key(LINK_WORKSPACE, POSTER))
@@ -5102,10 +5114,13 @@ def _link_replies() -> list[str]:
 
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
+@pytest.mark.parametrize(
+    "via_project", [pytest.param(False, id="repository_channel"), pytest.param(True, id="project_channel")]
+)
 def test_a_pull_request_link_in_the_broadcast_channel_asks_people_without_a_review(
-    team, user, stamphog_chain: StamphogChain
+    team, user, stamphog_chain: StamphogChain, via_project: bool
 ) -> None:
-    repo_config = _link_channel(team.id)
+    repo_config = _link_channel(team.id, via_project=via_project)
     recorder = stamphog_chain.recorder
     recorder.register_pr(REPO, 190, _silent_review_pr(190, "sha190a"), _pr_files())
     pull_request = PullRequest.objects.for_team(team.id).create(
@@ -5174,6 +5189,7 @@ def test_a_pull_request_link_in_the_broadcast_channel_asks_people_without_a_revi
         pytest.param("no_link", False, id="no_pull_request_link"),
         pytest.param("another_repository", False, id="repository_without_broadcast"),
         pytest.param("broadcast_off", False, id="broadcast_turned_off"),
+        pytest.param("excluded_from_project", False, id="repository_out_of_the_project_channel"),
         # The post is a request for people either way, so the agent does not answer it, but nobody hears why.
         pytest.param("outsider", True, id="poster_outside_the_project"),
         pytest.param("unresolved", True, id="poster_without_a_posthog_account"),
@@ -5183,8 +5199,8 @@ def test_a_pull_request_link_in_the_broadcast_channel_asks_people_without_a_revi
 def test_a_pull_request_link_that_nobody_may_ask_about_stays_silent(
     team, user, stamphog_chain: StamphogChain, case: str, expect_handled: bool
 ) -> None:
-    repo_config = _link_channel(team.id)
-    if case == "broadcast_off":
+    repo_config = _link_channel(team.id, via_project=case == "excluded_from_project")
+    if case in ("broadcast_off", "excluded_from_project"):
         repo_config.broadcast_enabled = False
         repo_config.save()
     stamphog_chain.recorder.register_pr(REPO, 191, _silent_review_pr(191, "sha191a"), _pr_files())

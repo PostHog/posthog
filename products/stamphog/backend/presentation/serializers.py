@@ -86,23 +86,46 @@ class _ReviewOutputSummarySerializer(serializers.Serializer):
 
 
 BROADCAST_ENABLED_HELP = (
-    "Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When "
-    "auto-approval does not approve the pull request, it posts the pull request to "
-    "broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false."
+    "Whether this repository's pull requests may go to a Slack channel for people to review, through "
+    "`stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull request links posted "
+    "in the channel. Null, the default, follows the project settings. True uses this repository's own "
+    "broadcast_slack_channel_id instead and needs one. False keeps the repository out even when the project "
+    "turns Broadcast on."
 )
 BROADCAST_CHANNEL_ID_HELP = (
     "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to "
-    "review. It uses the project's Slack integration, which must be able to post in the channel. Blank when "
-    "no channel is set."
+    "review. Used only while broadcast_enabled is true. It uses the project's Slack integration, which must be "
+    "able to post in the channel. Blank when no channel is set."
 )
 BROADCAST_CHANNEL_NAME_HELP = (
     "Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and "
     "'_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not "
     "change where requests go."
 )
+PROJECT_BROADCAST_ENABLED_HELP = (
+    "Whether every repository of the project may send pull requests to broadcast_slack_channel_id for people to "
+    "review, through `stamp --allow-broadcast`, review requests with allow_broadcast set to true, and pull "
+    "request links posted in the channel. A repository with broadcast_enabled set to false stays out, and one "
+    "set to true uses its own channel. Turning it on needs a channel. Defaults to false."
+)
+PROJECT_BROADCAST_CHANNEL_ID_HELP = (
+    "Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests of the project's "
+    "repositories that need a person to review. It uses the project's Slack integration, which must be able to "
+    "post in the channel. Blank when no channel is set."
+)
 # The characters of a Slack channel name. The name goes into Slack and GitHub markdown replies, so nothing in it
 # may form a mention, a link or other markup there.
 _SLACK_CHANNEL_NAME = re.compile(r"[\w-]{1,80}")
+_CHANNEL_REQUIRED = "Set a Slack channel before you turn this on. Requests for people to review are posted there."
+
+
+def _clean_channel_name(value: str) -> str:
+    value = value.strip().lstrip("#")
+    if value and not _SLACK_CHANNEL_NAME.fullmatch(value):
+        raise serializers.ValidationError(
+            "Use the channel name as Slack shows it: letters, digits, '-' and '_', up to 80 characters."
+        )
+    return value
 
 
 @extend_schema_serializer(component_name="CodeReviewApprovalRepository")
@@ -233,6 +256,7 @@ class CodeReviewApprovalRepositorySerializer(DataclassSerializer):
             },
             "broadcast_enabled": {
                 "read_only": True,
+                "allow_null": True,
                 "help_text": BROADCAST_ENABLED_HELP,
             },
             "broadcast_slack_channel_id": {
@@ -1115,7 +1139,7 @@ class CodeReviewApprovalRepositoryWriteSerializer(serializers.Serializer):
         ),
     )
 
-    broadcast_enabled = serializers.BooleanField(required=False, help_text=BROADCAST_ENABLED_HELP)
+    broadcast_enabled = serializers.BooleanField(required=False, allow_null=True, help_text=BROADCAST_ENABLED_HELP)
     broadcast_slack_channel_id = serializers.CharField(
         required=False, allow_blank=True, max_length=64, help_text=BROADCAST_CHANNEL_ID_HELP
     )
@@ -1183,27 +1207,16 @@ class CodeReviewApprovalRepositoryWriteSerializer(serializers.Serializer):
         return value.strip()
 
     def validate_broadcast_slack_channel_name(self, value: str) -> str:
-        value = value.strip().lstrip("#")
-        if value and not _SLACK_CHANNEL_NAME.fullmatch(value):
-            raise serializers.ValidationError(
-                "Use the channel name as Slack shows it: letters, digits, '-' and '_', up to 80 characters."
-            )
-        return value
+        return _clean_channel_name(value)
 
     def _validate_broadcast_request_channel(self, attrs: dict[str, Any]) -> None:
         # Judge the stored row on a PATCH, so clearing the channel of a switched-on repo fails too.
-        enabled = attrs.get("broadcast_enabled", self.current.broadcast_enabled if self.current else False)
+        enabled = attrs.get("broadcast_enabled", self.current.broadcast_enabled if self.current else None)
         channel_id = attrs.get(
             "broadcast_slack_channel_id", self.current.broadcast_slack_channel_id if self.current else ""
         )
         if enabled and not channel_id:
-            raise serializers.ValidationError(
-                {
-                    "broadcast_slack_channel_id": (
-                        "Set a Slack channel before you turn this on. Requests for people to review are posted there."
-                    )
-                }
-            )
+            raise serializers.ValidationError({"broadcast_slack_channel_id": _CHANNEL_REQUIRED})
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         attrs = super().validate(attrs)
@@ -1221,6 +1234,50 @@ class CodeReviewApprovalRepositoryWriteSerializer(serializers.Serializer):
         # Turning reviews off takes the digest with it rather than failing the write — the same
         # pairing the soft-delete tombstone applies, and the Enabled toggle sends only `enabled`.
         attrs["digest_enabled"] = False
+        return attrs
+
+
+@extend_schema_serializer(component_name="CodeReviewApprovalProjectSettings")
+class CodeReviewApprovalProjectSettingsSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = contracts.ProjectSettingsDTO
+        fields = ["broadcast_enabled", "broadcast_slack_channel_id", "broadcast_slack_channel_name", "updated_at"]
+        extra_kwargs = {
+            "broadcast_enabled": {"help_text": PROJECT_BROADCAST_ENABLED_HELP},
+            "broadcast_slack_channel_id": {"help_text": PROJECT_BROADCAST_CHANNEL_ID_HELP},
+            "broadcast_slack_channel_name": {"help_text": BROADCAST_CHANNEL_NAME_HELP},
+            "updated_at": {"help_text": "When a manager last saved the settings. Null while the defaults apply."},
+        }
+
+
+class CodeReviewApprovalProjectSettingsWriteSerializer(serializers.Serializer):
+    broadcast_enabled = serializers.BooleanField(required=False, help_text=PROJECT_BROADCAST_ENABLED_HELP)
+    broadcast_slack_channel_id = serializers.CharField(
+        required=False, allow_blank=True, max_length=64, help_text=PROJECT_BROADCAST_CHANNEL_ID_HELP
+    )
+    broadcast_slack_channel_name = serializers.CharField(
+        required=False, allow_blank=True, max_length=255, help_text=BROADCAST_CHANNEL_NAME_HELP
+    )
+
+    def __init__(self, *args, current: contracts.ProjectSettingsDTO | None = None, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        # A PATCH sends only the changed fields, so the channel rule below needs the stored settings.
+        self.current = current
+
+    def validate_broadcast_slack_channel_id(self, value: str) -> str:
+        return value.strip()
+
+    def validate_broadcast_slack_channel_name(self, value: str) -> str:
+        return _clean_channel_name(value)
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        attrs = super().validate(attrs)
+        enabled = attrs.get("broadcast_enabled", self.current.broadcast_enabled if self.current else False)
+        channel_id = attrs.get(
+            "broadcast_slack_channel_id", self.current.broadcast_slack_channel_id if self.current else ""
+        )
+        if enabled and not channel_id:
+            raise serializers.ValidationError({"broadcast_slack_channel_id": _CHANNEL_REQUIRED})
         return attrs
 
 

@@ -12,6 +12,7 @@ from .presentation.views import (
     PullRequestViewSet,
     ReviewRunViewSet,
     RoutingRunViewSet,
+    StamphogProjectSettingsViewSet,
     StamphogRepoConfigViewSet,
 )
 
@@ -23,6 +24,13 @@ webhook_urlpatterns: list[URLPattern] = [
 
 
 def register_routes(routers: RouterRegistry) -> None:
+    # The viewset has only the project_settings action, at code_review/approvals/project_settings.
+    routers.projects.register(
+        r"code_review/approvals",
+        StamphogProjectSettingsViewSet,
+        "project_code_review_approval_project_settings",
+        ["team_id"],
+    )
     routers.projects.register(
         r"code_review/approvals/repositories",
         StamphogRepoConfigViewSet,

@@ -49,6 +49,7 @@ from .broadcast_request_slack import (
     set_reactions,
     update_card,
 )
+from .broadcast_settings import BroadcastChannel, broadcast_channel, broadcasting_to
 from .github_client import StamphogGitHubClient, expected_app_bot_login
 from .merge_approval import retained_at_head
 from .rerun_evidence import is_person
@@ -602,9 +603,10 @@ def _capture_status_change(
     transaction.on_commit(lambda: _capture(request, STATUS_CHANGED_EVENT, properties), using=using)
 
 
-def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: str, *, using: str) -> None:
+def _post_once(
+    request: BroadcastRequest, card: BroadcastRequestCard, head_sha: str, channel: BroadcastChannel, *, using: str
+) -> None:
     """Post the card unless another refresh already did. The delivery row lock makes a retry wait and then skip."""
-    repo_config = request.pull_request.repo_config
     kind = BroadcastRequestDeliveryKind.SLACK_MESSAGE
     deliveries = BroadcastRequestDelivery.objects.for_team(request.team_id).using(using)
     with transaction.atomic(using=using):
@@ -614,7 +616,7 @@ def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: 
             return
         # A card in a thread belongs to the post that asked. Once Broadcast moves to another channel, that
         # post is not there.
-        if delivery.thread_ts and delivery.channel_id != repo_config.broadcast_slack_channel_id:
+        if delivery.thread_ts and delivery.channel_id != channel.channel_id:
             logger.info("stamphog_broadcast_request_thread_in_another_channel", broadcast_request_id=str(request.id))
             return
         posted_at = timezone.now()
@@ -625,8 +627,8 @@ def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: 
         try:
             ts = post_card(
                 card,
-                repo_config.broadcast_slack_channel_id,
-                repo_config.broadcast_slack_channel_name,
+                channel.channel_id,
+                channel.channel_name,
                 thread_ts=delivery.thread_ts,
             )
         except BroadcastRequestSlackError as e:
@@ -639,7 +641,7 @@ def _post_once(request: BroadcastRequest, card: BroadcastRequestCard, head_sha: 
             delivery.save(update_fields=["state", "updated_at"])
             return
         delivery.integration_id = card.integration_id
-        delivery.channel_id = repo_config.broadcast_slack_channel_id
+        delivery.channel_id = channel.channel_id
         delivery.message_ts = ts
         delivery.state = BroadcastRequestDelivery.State.POSTED
         delivery.posted_at = posted_at
@@ -687,8 +689,8 @@ def _post_if_open(
 ) -> None:
     if state.status != BroadcastRequestStatus.OPEN:
         return
-    repo_config = request.pull_request.repo_config
-    if not repo_config.broadcast_enabled or not repo_config.broadcast_slack_channel_id:
+    channel = broadcast_channel(request.pull_request.repo_config, using=using)
+    if channel is None:
         logger.info("stamphog_broadcast_request_not_configured", broadcast_request_id=str(request.id))
         return
     integration_id = find_card_integration(request.team_id)
@@ -704,7 +706,7 @@ def _post_if_open(
         run=state.run,
         lookers=lookers,
     )
-    _post_once(request, card, head_sha, using=using)
+    _post_once(request, card, head_sha, channel, using=using)
 
 
 def refresh(team_id: int, broadcast_request_id: str, *, decided_head_sha: str = "") -> None:
@@ -776,7 +778,8 @@ def _refresh_locked(request: BroadcastRequest, *, decided_head_sha: str, using: 
         _post_if_open(request, pr, state, lookers, head_sha, using=using)
         return
     # Turning Broadcast off, or moving it to another channel, stops PR data from reaching the old card's audience.
-    if not repo_config.broadcast_enabled or repo_config.broadcast_slack_channel_id != delivery.channel_id:
+    channel = broadcast_channel(repo_config, using=using)
+    if channel is None or channel.channel_id != delivery.channel_id:
         logger.info("stamphog_broadcast_request_card_frozen", broadcast_request_id=str(request.id))
         return
 
@@ -838,10 +841,9 @@ def _set_link_post_reactions(card: BroadcastRequestCard, delivery: BroadcastRequ
         BroadcastRequest.objects.for_team(card.team_id)
         .using(using)
         .filter(
-            deliveries__in=thread_cards,
             # A repository that turned Broadcast off or moved it to another channel shares nothing more here.
-            pull_request__repo_config__broadcast_enabled=True,
-            pull_request__repo_config__broadcast_slack_channel_id=delivery.channel_id,
+            broadcasting_to(delivery.channel_id, prefix="pull_request__repo_config__"),
+            deliveries__in=thread_cards,
         )
     )
     statuses = set(requests.values_list("status", flat=True))

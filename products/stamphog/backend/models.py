@@ -78,7 +78,7 @@ class StamphogRepoConfig(ModelActivityMixin, ProductTeamModel):
     routing_fork_labels = models.JSONField(default=dict, db_default={})
     # Off by default: a clean external review starts a review outside review_mode, which widens when stamphog runs.
     review_on_clean_external_review = models.BooleanField(default=False, db_default=False)
-    broadcast_enabled = models.BooleanField(default=False, db_default=False)
+    broadcast_enabled = models.BooleanField(null=True, blank=True)
     broadcast_slack_channel_id = models.CharField(max_length=64, blank=True, default="", db_default="")
     broadcast_slack_channel_name = models.CharField(max_length=255, blank=True, default="", db_default="")
     created_at = models.DateTimeField(auto_now_add=True)
@@ -108,6 +108,23 @@ class StamphogRepoConfig(ModelActivityMixin, ProductTeamModel):
 
     def __str__(self) -> str:
         return self.repository
+
+
+class StamphogProjectSettings(ProductTeamModel):
+    """Stamphog settings that apply to every repository of a project. At most one row per project."""
+
+    id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
+    broadcast_enabled = models.BooleanField(default=False, db_default=False)
+    broadcast_slack_channel_id = models.CharField(max_length=64, blank=True, default="", db_default="")
+    broadcast_slack_channel_name = models.CharField(max_length=255, blank=True, default="", db_default="")
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    # Inherit the base Meta so default_manager_name="all_teams" survives (see StamphogRepoConfig.Meta).
+    class Meta(ProductTeamModel.Meta):
+        constraints = [
+            models.UniqueConstraint(fields=["team_id"], name="unique_stamphog_project_settings"),
+        ]
 
 
 class StamphogInstallation(ProductTeamModel):

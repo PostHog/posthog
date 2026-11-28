@@ -37,6 +37,7 @@ from .broadcast_requests import (
     open_link_request,
     stamphog_approval_live,
 )
+from .broadcast_settings import broadcasting_to
 from .github_client import StamphogGitHubClient, StamphogGitHubError
 from .installations import reviewable_repo_configs
 
@@ -116,10 +117,9 @@ def _workspace_project_ids(slack_team_id: str) -> set[int]:
 
 def _broadcast_configs(slack_team_id: str, channel_id: str) -> QuerySet[StamphogRepoConfig]:
     return StamphogRepoConfig.objects.unscoped().filter(
+        broadcasting_to(channel_id),
         team_id__in=_workspace_project_ids(slack_team_id),
         enabled=True,
-        broadcast_enabled=True,
-        broadcast_slack_channel_id=channel_id,
     )
 
 

@@ -199,7 +199,9 @@ It is read from the default branch too, so a PR cannot redirect its own digest.
 ## Broadcast: asking people to review
 
 `@posthog stamp --allow-broadcast [note]`, or a review request with `allow_broadcast: true`, asks Stamphog for a review and opens a broadcast request for the pull request.
-A manager turns it on per repository with `broadcast_enabled` and a Slack channel on the repo config API (`manager` level to change, reset when a placeholder row binds).
+A manager turns it on for the whole project with `broadcast_enabled` and a Slack channel in the project settings (`code_review/approvals/project_settings/`, `manager` level to change).
+Every repository follows the project while its own `broadcast_enabled` is null, the default.
+A repository with `broadcast_enabled: false` stays out, and one with `true` uses its own channel from the repo config API (`manager` level too, reset when a placeholder row binds).
 If Stamphog approves, or approval retention keeps its approval over a push, nothing is posted.
 If Stamphog refuses, escalates, is gated or fails, one message goes to the channel, with an "I'll take a look" button that also opens the pull request.
 That message changes as the pull request does: a person's approval of the current head, a push that makes it stale, a later Stamphog approval, a merge or a close.

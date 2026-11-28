@@ -59,6 +59,8 @@ from .serializers import (
     CodeReviewApprovalAvailableRepositoriesSerializer,
     CodeReviewApprovalInstallInfoSerializer,
     CodeReviewApprovalOwnersFileSerializer,
+    CodeReviewApprovalProjectSettingsSerializer,
+    CodeReviewApprovalProjectSettingsWriteSerializer,
     CodeReviewApprovalRepositorySerializer,
     CodeReviewApprovalRepositoryWriteSerializer,
     CodeReviewApprovalRoutingOwnersQuerySerializer,
@@ -216,36 +218,6 @@ class _StamphogTeamScopedViewSet(TeamAndOrgViewSetMixin):
         access = self.user_access_control.access_level_for_resource("code_review_approval")
         return access.access_level if access else None
 
-    def get_serializer_context(self) -> dict[str, Any]:
-        # The mixin sets context["team_id"] to the RAW url team, but a serializer validating a
-        # team-scoped lookup reads it. stamphog rows canonicalize to the parent team on save, so
-        # those lookups must target the canonical team the row is stored under: a child-environment
-        # request would otherwise validate against the wrong team's rows.
-        context = super().get_serializer_context()
-        context["team_id"] = self.canonical_team_id
-        return context
-
-    def _should_skip_parents_filter(self) -> bool:
-        # safely_get_queryset already scopes every read by canonical_team_id, which resolves a child
-        # environment's id to its parent. The default parent-lookup filter would re-add the RAW url
-        # team_id, ANDing it with the canonical filter and hiding rows stored under the parent. Skip it
-        # and let canonical_team_id be the single source of truth for team scoping.
-        return True
-
-
-class StamphogRepoConfigViewSet(_StamphogTeamScopedViewSet, viewsets.GenericViewSet):
-    """Per-repository auto-approval settings: enable or disable review, GitHub App installation, policy overrides."""
-
-    scope_object = "code_review_approval"
-    serializer_class = CodeReviewApprovalRepositorySerializer
-
-    def _get_or_404(self, pk: UUID) -> contracts.RepoConfigDTO:
-        # A keyed lookup, not a scan: an installation can surface hundreds of repositories.
-        config = facade_api.get_repo_config_by_id(self.canonical_team_id, str(pk))
-        if config is None:
-            raise NotFound()
-        return config
-
     def _require_review_level(self, request: Request, level: ReviewLevel | None) -> None:
         """Refuse a review-gating write below `level` on the stamphog resource.
 
@@ -268,6 +240,80 @@ class StamphogRepoConfigViewSet(_StamphogTeamScopedViewSet, viewsets.GenericView
         raise PermissionDenied(
             "Only an editor of code review auto-approval can turn reviews on. Ask an organization admin for editor access."
         )
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        # The mixin sets context["team_id"] to the RAW url team, but a serializer validating a
+        # team-scoped lookup reads it. stamphog rows canonicalize to the parent team on save, so
+        # those lookups must target the canonical team the row is stored under: a child-environment
+        # request would otherwise validate against the wrong team's rows.
+        context = super().get_serializer_context()
+        context["team_id"] = self.canonical_team_id
+        return context
+
+    def _should_skip_parents_filter(self) -> bool:
+        # safely_get_queryset already scopes every read by canonical_team_id, which resolves a child
+        # environment's id to its parent. The default parent-lookup filter would re-add the RAW url
+        # team_id, ANDing it with the canonical filter and hiding rows stored under the parent. Skip it
+        # and let canonical_team_id be the single source of truth for team scoping.
+        return True
+
+
+class StamphogProjectSettingsViewSet(_StamphogTeamScopedViewSet, viewsets.GenericViewSet):
+    """Auto-approval settings that apply to every repository of the project."""
+
+    scope_object = "code_review_approval"
+    serializer_class = CodeReviewApprovalProjectSettingsSerializer
+    # One action serves a read and a write, so the scope follows the method.
+    request_dependent_scope_actions = frozenset({"project_settings"})
+
+    def dangerously_get_required_scopes(self, request: Request, view: APIView | None = None) -> list[str] | None:
+        if self.action != "project_settings":
+            return None
+        if request.method == "PATCH":
+            return ["code_review_approval:write"]
+        return ["code_review_approval:read"]
+
+    @extend_schema(
+        methods=["GET"],
+        responses={200: CodeReviewApprovalProjectSettingsSerializer},
+        description="The auto-approval settings that apply to every repository of the project.",
+    )
+    @extend_schema(
+        methods=["PATCH"],
+        request=CodeReviewApprovalProjectSettingsWriteSerializer,
+        responses={200: CodeReviewApprovalProjectSettingsSerializer},
+        description=(
+            "Change the project's auto-approval settings. Only the fields sent change. Needs the manager level, "
+            "because Broadcast decides who gets asked to review."
+        ),
+    )
+    @action(detail=False, methods=["GET", "PATCH"], url_path="project_settings")
+    def project_settings(self, request: Request, **kwargs) -> Response:
+        current = facade_api.get_project_settings(self.canonical_team_id)
+        if request.method != "PATCH":
+            return Response(self.get_serializer(current).data)
+        serializer = CodeReviewApprovalProjectSettingsWriteSerializer(
+            data=request.data, partial=True, current=current, context=self.get_serializer_context()
+        )
+        serializer.is_valid(raise_exception=True)
+        if serializer.validated_data:
+            self._require_review_level(request, "manager")
+        settings = facade_api.update_project_settings(self.canonical_team_id, **serializer.validated_data)
+        return Response(self.get_serializer(settings).data)
+
+
+class StamphogRepoConfigViewSet(_StamphogTeamScopedViewSet, viewsets.GenericViewSet):
+    """Per-repository auto-approval settings: enable or disable review, GitHub App installation, policy overrides."""
+
+    scope_object = "code_review_approval"
+    serializer_class = CodeReviewApprovalRepositorySerializer
+
+    def _get_or_404(self, pk: UUID) -> contracts.RepoConfigDTO:
+        # A keyed lookup, not a scan: an installation can surface hundreds of repositories.
+        config = facade_api.get_repo_config_by_id(self.canonical_team_id, str(pk))
+        if config is None:
+            raise NotFound()
+        return config
 
     def _queue_trigger_label_creation(self, config: contracts.RepoConfigDTO) -> None:
         # Both modes act on the trigger label: LABEL mode for every review, ALL mode for a re-review.

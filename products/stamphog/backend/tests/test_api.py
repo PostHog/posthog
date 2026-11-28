@@ -48,6 +48,7 @@ from products.stamphog.backend.models import (
     RoutingRun,
     RoutingRunOwner,
     StamphogInstallation,
+    StamphogProjectSettings,
     StamphogRepoConfig,
 )
 from products.stamphog.backend.presentation.serializers import (
@@ -641,6 +642,50 @@ def _repo_config_dto(*, enabled: bool, digest_enabled: bool) -> contracts.RepoCo
     )
 
 
+class TestProjectSettingsAPI(StamphogTeamScopedTestMixin, APIBaseTest):
+    databases = PRODUCT_DATABASES
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.url = f"/api/projects/{self.team.id}/code_review/approvals/project_settings/"
+
+    def _login_as_member(self, *, stamphog_level: str | None = None) -> None:
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        member = User.objects.create_and_join(self.organization, "member@posthog.com", "testtest")
+        if stamphog_level is not None:
+            AccessControl.objects.create(
+                team=self.team,
+                resource="code_review_approval",
+                resource_id=None,
+                access_level=stamphog_level,
+                organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+            )
+        self.client.force_login(member)
+
+    @parameterized.expand(
+        [
+            ("editor", None, _BROADCAST_REQUESTS_ON, status.HTTP_403_FORBIDDEN),
+            ("manager", "manager", _BROADCAST_REQUESTS_ON, status.HTTP_200_OK),
+            ("manager_without_a_channel", "manager", {"broadcast_enabled": True}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    def test_project_broadcast_takes_a_manager_and_a_channel(
+        self, _name: str, stamphog_level: str | None, payload: dict, expected_status: int
+    ) -> None:
+        # The project channel reaches every repository of the project, so it is a manager's decision.
+        self._login_as_member(stamphog_level=stamphog_level)
+        assert self.client.get(self.url).json()["broadcast_enabled"] is False
+
+        response = self.client.patch(self.url, payload, format="json")
+
+        assert response.status_code == expected_status, response.content
+        saved = self.client.get(self.url).json()
+        assert saved["broadcast_enabled"] is (expected_status == status.HTTP_200_OK)
+
+
 class TestReviewRequestSerializerValidation(SimpleTestCase):
     @parameterized.expand(
         [
@@ -694,6 +739,12 @@ class TestStamphogRepoConfigSerializerValidation(SimpleTestCase):
         [
             ("create_without_channel", None, {"repository": "PostHog/posthog", "broadcast_enabled": True}, False),
             ("create_with_channel", None, {"repository": "PostHog/posthog", **_BROADCAST_REQUESTS_ON}, True),
+            (
+                "follow_the_project",
+                (True, "C0123456789"),
+                {"broadcast_enabled": None, "broadcast_slack_channel_id": ""},
+                True,
+            ),
             ("switch_on_without_stored_channel", (False, ""), {"broadcast_enabled": True}, False),
             ("switch_on_with_stored_channel", (False, "C0123456789"), {"broadcast_enabled": True}, True),
             ("clear_channel_while_on", (True, "C0123456789"), {"broadcast_slack_channel_id": " "}, False),
@@ -706,7 +757,7 @@ class TestStamphogRepoConfigSerializerValidation(SimpleTestCase):
         ]
     )
     def test_broadcast_requests_need_a_channel(
-        self, _name: str, stored: tuple[bool, str] | None, data: dict, expected_valid: bool
+        self, _name: str, stored: tuple[bool | None, str] | None, data: dict, expected_valid: bool
     ) -> None:
         # A request with no channel would be accepted and then never reach anybody.
         current = None
@@ -1270,7 +1321,22 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         assert not ReviewRun.objects.unscoped().filter(team_id=self.team.id).exists()
         assert self.github.github_writes == []
 
-    def test_broadcast_request_is_refused_while_the_repository_has_it_off(self) -> None:
+    @parameterized.expand(
+        [
+            ("nothing_turned_on", True, None),
+            ("repository_out_of_the_project_channel", True, False),
+            ("project_turned_off", False, None),
+        ]
+    )
+    def test_broadcast_request_is_refused_while_the_repository_has_it_off(
+        self, name: str, project_on: bool, repo_broadcast: bool | None
+    ) -> None:
+        if name != "nothing_turned_on":
+            StamphogProjectSettings.objects.for_team(self.team.id).create(
+                team_id=self.team.id, broadcast_enabled=project_on, broadcast_slack_channel_id="C0123456789"
+            )
+        StamphogRepoConfig.objects.unscoped().filter(id=self.repo_config.id).update(broadcast_enabled=repo_broadcast)
+
         response = self._request(allow_broadcast=True)
 
         assert response.status_code == status.HTTP_409_CONFLICT, response.content
@@ -1529,7 +1595,7 @@ class TestSyncInstallationAPI(StamphogTeamScopedTestMixin, APIBaseTest):
             manual.broadcast_enabled,
             manual.broadcast_slack_channel_id,
             manual.broadcast_slack_channel_name,
-        ) == (False, "", "")
+        ) == (None, "", "")
 
     @patch(f"{_GITHUB_FACADE}.list_user_accessible_repositories", return_value=["PostHog/posthog"])
     @patch(f"{_VIEWS}.user_can_access_installation", return_value=True)
