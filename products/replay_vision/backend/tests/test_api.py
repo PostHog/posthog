@@ -5627,7 +5627,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
                 obs = self._succeeded_observation(scanner, f"{prefix}-{index}", index, self._monitor_result("yes"))
                 set_rank(obs, category="failure", contrast=top - index / 100, group=None)
 
-        with patch("products.replay_vision.backend.api.scanners.highlight_feed.HIGHLIGHT_FEED_CANDIDATE_CAP", 2):
+        with patch("products.replay_vision.backend.highlight_feed_page.HIGHLIGHT_FEED_CANDIDATE_CAP", 2):
             items = self.client.get(self.feed_url).json()["results"]
         picked = {item["observation"]["session_id"] for item in items if item["reason"]["kind"] == "embedding_pick"}
         self.assertEqual(picked, {"busy-0", "quiet-0"})
@@ -5649,7 +5649,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
             root_id = root_id or str(obs.id)
 
         with (
-            patch("products.replay_vision.backend.api.scanners.highlight_feed.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
+            patch("products.replay_vision.backend.highlight_feed_page.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
             patch("products.replay_vision.backend.watch_rank.HIGHLIGHT_PICK_GROUP_CANDIDATES", group_candidates),
         ):
             items = self.client.get(self.feed_url).json()["results"]
@@ -5795,10 +5795,16 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
             ["inside"],
         )
 
-    def test_window_wider_than_the_maximum_is_rejected(self) -> None:
-        resp = self.client.get(f"{self.feed_url}?date_from=-365d")
+    @parameterized.expand(
+        [
+            ("wider_than_the_maximum", "-365d", "at most"),
+            ("unparseable", "yesterday-ish", "Unrecognized date"),
+        ]
+    )
+    def test_invalid_window_is_rejected(self, _name: str, date_from: str, message: str) -> None:
+        resp = self.client.get(self.feed_url, {"date_from": date_from})
         self.assertEqual(resp.status_code, 400, resp.json())
-        self.assertIn("at most", resp.json()["detail"])
+        self.assertIn(message, resp.json()["detail"])
 
     def test_personal_api_key_needs_both_read_scopes(self) -> None:
         scanner = self._create_scanner(name="m")

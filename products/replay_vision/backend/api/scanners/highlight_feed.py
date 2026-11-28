@@ -1,11 +1,9 @@
 """The highlight feed's serializers and its viewset actions."""
 
-from datetime import timedelta
 from typing import Any, cast
 from uuid import UUID
 
 from django.db import models
-from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema
@@ -26,29 +24,18 @@ from posthog.rate_limit import (
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.api.filters import split_csv, validate_csv_choices
 from products.replay_vision.backend.api.observations import ReplayObservationSerializer
-from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
-from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts, record_feed_impressions
-from products.replay_vision.backend.models.replay_observation import (
-    ObservationStatus,
-    ReplayObservation,
-    hydrate_for_serialization,
+from products.replay_vision.backend.highlight_feed_impressions import record_feed_impressions
+from products.replay_vision.backend.highlight_feed_page import (
+    HIGHLIGHT_FEED_CANDIDATE_CAP,
+    HIGHLIGHT_FEED_MAX_WINDOW_DAYS,
+    HighlightFeedQuery,
+    build_highlight_feed_page,
+    resolve_feed_bounds,
 )
-from products.replay_vision.backend.models.replay_observation_feed_dismissal import ReplayObservationFeedDismissal
-from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.scanner_access import (
-    accessible_observations,
-    readable_observation_scanner_ids,
-    scanners_for_reading_observations,
-)
-from products.replay_vision.backend.search import parse_date_bound
-from products.replay_vision.backend.watch_rank import (
-    ISSUE_CATEGORIES,
-    feed_window,
-    rank_highlight_feed_by_embedding,
-    select_embedding_filler,
-    select_embedding_picks,
-    views_by,
-)
+from products.replay_vision.backend.models.replay_observation import ReplayObservation
+from products.replay_vision.backend.models.replay_scanner import ScannerType
+from products.replay_vision.backend.scanner_access import accessible_observations, readable_observation_scanner_ids
+from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES
 
 from . import viewset_base
 
@@ -57,15 +44,6 @@ HIGHLIGHT_FEED_DEFAULT_LIMIT = 20
 HIGHLIGHT_FEED_MAX_LIMIT = 50
 
 HIGHLIGHT_FEED_DEFAULT_DATE_FROM = "-7d"
-
-# The `date_from` values the feed stores builds for, by window in days.
-HIGHLIGHT_FEED_PRESETS = {"-24h": 1, "-1d": 1, "-7d": 7, "-30d": 30, "-90d": 90}
-
-# Widest window one request may rank.
-HIGHLIGHT_FEED_MAX_WINDOW_DAYS = 90
-
-# The most picks one load ranks, and the furthest `offset` may reach.
-HIGHLIGHT_FEED_CANDIDATE_CAP = 1000
 
 HIGHLIGHT_FEED_IMPRESSIONS_MAX_IDS = 100
 
@@ -285,133 +263,39 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
             raise PermissionDenied("Reading replay observations requires session_recording read access.")
         as_of = params.get("as_of") or timezone.now()
         try:
-            # Relative bounds resolve against `as_of`, so every page of one load reads the same window.
-            date_from = parse_date_bound(params["date_from"], self.team.timezone_info, end_of_range=False, now=as_of)
-            date_to = (
-                parse_date_bound(params["date_to"], self.team.timezone_info, end_of_range=True, now=as_of)
-                if params.get("date_to")
-                else None
+            bounds = resolve_feed_bounds(
+                date_from=params["date_from"],
+                date_to=params.get("date_to"),
+                timezone_info=self.team.timezone_info,
+                as_of=as_of,
             )
         except ValueError as e:
             raise ValidationError(str(e))
-        window_end = min(date_to, as_of) if date_to is not None else as_of
-        if window_end - date_from > timedelta(days=HIGHLIGHT_FEED_MAX_WINDOW_DAYS):
-            raise ValidationError(
-                f"The window between date_from and date_to may span at most {HIGHLIGHT_FEED_MAX_WINDOW_DAYS} days."
-            )
-        # Scanner RBAC plus current experiment targeting; unreadable ids drop out silently so the
-        # response never confirms which of the requested scanners exist.
-        allowed_ids = readable_observation_scanner_ids(self.user_access_control, self.team_id)
-        if params.get("scanner_ids"):
-            requested = set(params["scanner_ids"])
-            allowed_ids = [scanner_id for scanner_id in allowed_ids if scanner_id in requested]
-        if params.get("tags"):
-            # Narrow by tag through the scanner rows rather than the observations: a snapshot records the
-            # scanner's config at scan time, not its tags, and a retag should take effect immediately.
-            tagged_ids = set(
-                ReplayScanner.objects.filter(
-                    team_id=self.team_id, id__in=allowed_ids, tagged_items__tag__name__in=params["tags"]
-                )
-                .distinct()
-                .values_list("id", flat=True)
-            )
-            allowed_ids = [scanner_id for scanner_id in allowed_ids if scanner_id in tagged_ids]
-        if params.get("created_by"):
-            created_ids = set(
-                ReplayScanner.objects.filter(
-                    team_id=self.team_id, id__in=allowed_ids, created_by_id__in=params["created_by"]
-                ).values_list("id", flat=True)
-            )
-            allowed_ids = [scanner_id for scanner_id in allowed_ids if scanner_id in created_ids]
-        if params.get("scanner_type"):
-            typed_ids = set(
-                scanners_for_reading_observations(self.team_id)
-                .filter(id__in=allowed_ids, scanner_type=params["scanner_type"])
-                .values_list("id", flat=True)
-            )
-            allowed_ids = [scanner_id for scanner_id in allowed_ids if scanner_id in typed_ids]
-        viewer_id = cast(User, request.user).id
-        # Before ranking, so a row the viewer marked not useful never takes a slot.
-        # Views and dismissals after `as_of` wait for the next load, so later pages of this one do not shift.
-        dismissed_ids = list(
-            ReplayObservationFeedDismissal.objects.filter(user_id=viewer_id, created_at__lte=as_of).values_list(
-                "observation_id", flat=True
-            )
-        )
-        viewed = Exists(views_by(viewer_id, as_of).filter(observation_id=OuterRef("id")))
-        categories = params.get("categories") or ISSUE_CATEGORIES
-        candidate_rows = select_embedding_picks(
-            feed_window(
-                self.team_id,
-                date_from,
-                window_end,
-                as_of,
-                None if date_to is not None else HIGHLIGHT_FEED_PRESETS.get(params["date_from"]),
-            ),
-            allowed_ids,
-            viewer_id,
-            self.user_access_control,
-            self.team_id,
-            HIGHLIGHT_FEED_CANDIDATE_CAP,
-            categories,
-            dismissed_ids,
-        )
-        # Picks in one feed group collapse into one card, so the floor counts groups.
-        pick_roots = {row["watch_group_root"] for row in candidate_rows}
-        if len(pick_roots) < HIGHLIGHT_FEED_MIN_ITEMS:
-            walkable = ReplayObservation.objects.filter(
+        page = build_highlight_feed_page(
+            HighlightFeedQuery(
                 team_id=self.team_id,
-                status=ObservationStatus.SUCCEEDED,
-                created_at__gte=date_from,
-                created_at__lte=window_end,
-                completed_at__lte=as_of,
-            ).exclude(id__in=dismissed_ids)
-            # Padding must not bring back a session the viewer hid by its category.
-            hidden = [category for category in ISSUE_CATEGORIES if category not in categories]
-            candidate_rows += select_embedding_filler(
-                walkable, allowed_ids, viewed, self.user_access_control, self.team_id, pick_roots, hidden
+                viewer_id=cast(User, request.user).id,
+                access=self.user_access_control,
+                bounds=bounds,
+                as_of=as_of,
+                offset=params["offset"],
+                limit=params["limit"],
+                scanner_ids=params.get("scanner_ids"),
+                tags=params.get("tags"),
+                created_by=params.get("created_by"),
+                scanner_type=params.get("scanner_type"),
+                categories=params.get("categories"),
             )
-        page_end = params["offset"] + params["limit"]
-        impressions = feed_impression_counts(
-            team_id=self.team_id,
-            user_id=viewer_id,
-            observation_ids=[row["id"] for row in candidate_rows],
-            as_of=as_of,
         )
-        for row in candidate_rows:
-            row["feed_impressions"] = impressions.get(row["id"], 0)
-        ranked = rank_highlight_feed_by_embedding(candidate_rows)
-        has_more = len(ranked) > page_end
-        ranked = ranked[params["offset"] : page_end]
-        reasons_by_id = {entry.observation_id: entry.reason for entry in ranked}
-        rows = {
-            row.id: row
-            for row in hydrate_for_serialization(
-                # Re-checks experiment access on the page's rows, because a later page can be served from picks
-                # cached before the viewer lost access. team_id keeps the re-fetch fail-closed on its own.
-                accessible_observations(
-                    self.user_access_control,
-                    self.team_id,
-                    ReplayObservation.objects.filter(team_id=self.team_id, id__in=list(reasons_by_id)),
-                ),
-                viewer_id=request.user.id,
-            )
-        }
-        # A row deleted between the ranking query and this re-fetch just drops out, so `limit` is a
-        # soft ceiling rather than a guarantee — harmless for a feed, not worth a retry loop.
         results = [
-            {
-                "observation": ReplayObservationSerializer(rows[entry.observation_id]).data,
-                "reason": entry.reason,
-            }
-            for entry in ranked
-            if entry.observation_id in rows
+            {"observation": ReplayObservationSerializer(item.observation).data, "reason": item.reason}
+            for item in page.items
         ]
         return Response(
             {
                 "results": results,
-                "has_more": has_more,
-                "as_of": as_of,
+                "has_more": page.has_more,
+                "as_of": page.as_of,
             }
         )
 
