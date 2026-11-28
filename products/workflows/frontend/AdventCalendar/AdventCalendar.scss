@@ -148,6 +148,112 @@
     transform: translate(-50%, -50%);
 }
 
+.AdventFlowPresent {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+}
+
+.AdventFlowPresent__inside {
+    position: absolute;
+    inset: 0 -8px calc(50% - 22px);
+    overflow: hidden;
+}
+
+.AdventFlowPresent__hoggy {
+    position: absolute;
+    bottom: 8px;
+    left: 50%;
+    display: flex;
+    translate: -50% 0;
+}
+
+.AdventFlowPresent__box {
+    position: relative;
+}
+
+.AdventFlowPresent .AdventPresent__lid {
+    transform: translate(-10px, 31px) rotate(-16deg);
+    transform-origin: 0 100%;
+    transform-box: fill-box;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .AdventFlowPresent--opening {
+        .AdventFlowPresent__box {
+            animation: AdventFlowPresent__shake var(--advent-flow-opening) ease-in-out both;
+        }
+
+        .AdventPresent__lid {
+            animation: AdventFlowPresent__lid var(--advent-flow-opening) cubic-bezier(0.3, 0.7, 0.3, 1) both;
+        }
+
+        .AdventFlowPresent__hoggy {
+            animation: AdventFlowPresent__rise var(--advent-flow-opening) cubic-bezier(0.25, 0.8, 0.3, 1.2) both;
+        }
+    }
+}
+
+@keyframes AdventFlowPresent__shake {
+    0%,
+    20%,
+    100% {
+        transform: none;
+    }
+
+    6%,
+    14% {
+        transform: rotate(-6deg);
+    }
+
+    10%,
+    18% {
+        transform: rotate(6deg);
+    }
+}
+
+@keyframes AdventFlowPresent__lid {
+    0%,
+    22% {
+        transform: none;
+    }
+
+    40% {
+        transform: translateY(-14px);
+    }
+
+    52% {
+        transform: translate(-6px, -16px) rotate(-12deg);
+    }
+
+    64% {
+        transform: translate(-10px, 35px) rotate(-22deg);
+    }
+
+    72%,
+    100% {
+        transform: translate(-10px, 31px) rotate(-16deg);
+    }
+}
+
+@keyframes AdventFlowPresent__rise {
+    0%,
+    40% {
+        transform: translateY(105%);
+    }
+
+    78% {
+        transform: translateY(-8%);
+    }
+
+    100% {
+        transform: none;
+    }
+}
+
 .AdventFlowStep__exitNote {
     max-width: 16rem;
     font-size: 0.8125rem;

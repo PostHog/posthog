@@ -23,6 +23,7 @@ export interface AdventFlowStepProps {
     onEnter: (doorId: string) => void
     onLeave: () => void
     face?: ReactNode
+    openFace?: ReactNode
     exitNote?: AdventFlowExitNote
 }
 
@@ -164,6 +165,7 @@ function DoorTile({
     onEnter,
     onLeave,
     face,
+    openFace,
 }: AdventFlowStepProps): JSX.Element {
     const door = node.door as AdventDoor
     const color = adventDayColor(door.day)
@@ -180,7 +182,11 @@ function DoorTile({
             onClick={() => onActivate(door.id)}
             {...hover}
         >
-            {isOpen ? <AdventFlowPeek door={door} isOpening={isOpening} /> : <ClosedDoor door={door} face={face} />}
+            {isOpen ? (
+                (openFace ?? <AdventFlowPeek door={door} isOpening={isOpening} />)
+            ) : (
+                <ClosedDoor door={door} face={face} />
+            )}
         </button>
     )
 }
