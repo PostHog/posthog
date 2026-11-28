@@ -1,12 +1,12 @@
 import { useActions, useValues } from 'kea'
 
 import { pinnedPage, sidebarPinnedPageLogic } from './sidebarPinnedPageLogic'
-import { sidebarPinsLogic } from './sidebarPinsLogic'
+import { pinShortcutId, sidebarPinsLogic } from './sidebarPinsLogic'
 import { SidebarRowEnter } from './SidebarRowEnter'
 import { SidebarShowMoreRow } from './SidebarShowMoreRow'
 import { SortableSidebarList } from './SortableSidebarList'
 
-export function SidebarPinnedList<T extends { key: string }>({
+export function SidebarPinnedList<T extends { key: string; type?: string; ref?: string }>({
     pane,
     pins,
     searching,
@@ -32,8 +32,8 @@ export function SidebarPinnedList<T extends { key: string }>({
         </SidebarRowEnter>
     )
     const reorder = (fromIndex: number, toIndex: number): void => {
-        const shortcutId = pinnedShortcutIds.get(shown[fromIndex].key)
-        const overShortcutId = pinnedShortcutIds.get(shown[toIndex].key)
+        const shortcutId = pinShortcutId(shown[fromIndex], pinnedShortcutIds)
+        const overShortcutId = pinShortcutId(shown[toIndex], pinnedShortcutIds)
         if (shortcutId && overShortcutId) {
             movePinned(shortcutId, overShortcutId)
         }
