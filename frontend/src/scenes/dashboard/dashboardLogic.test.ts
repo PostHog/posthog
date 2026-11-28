@@ -5488,25 +5488,32 @@ describe('dashboardLogic', () => {
 
         it('keeps the chosen default in the refresh payload when the dashboard saved another value', async () => {
             await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
-            const getInsightWithRetrySpy = jest
-                .spyOn(dashboardUtils, 'getInsightWithRetry')
-                .mockImplementation(async (_teamId, insight) => insight)
+            const insightRefreshUrls: string[] = []
+            useMocks({
+                get: {
+                    '/api/environments/:team_id/insights/:id/': ({ request }) => {
+                        insightRefreshUrls.push(request.url)
+                        return [200, logic.values.insightTiles[0]?.insight ?? null]
+                    },
+                },
+            })
 
-            try {
-                await expectLogic(logic, () => {
-                    logic.actions.overrideVariableValue(variableId, 'Default org', false)
-                }).toFinishAllListeners()
+            await expectLogic(logic, () => {
+                logic.actions.overrideVariableValue(variableId, 'Default org', false)
+            }).toFinishAllListeners()
 
-                expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
-                    expect.objectContaining({ value: 'Default org', isNull: false })
-                )
-                expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('Default org')
-                expect(getInsightWithRetrySpy.mock.calls[0][7]).toEqual({
-                    [variableId]: expect.objectContaining({ value: 'Default org', isNull: false }),
-                })
-            } finally {
-                getInsightWithRetrySpy.mockRestore()
-            }
+            expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                expect.objectContaining({ value: 'Default org', isNull: false })
+            )
+            expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('Default org')
+
+            const variablesOverrides = insightRefreshUrls.flatMap((url) => {
+                const raw = new URL(url).searchParams.get('variables_override')
+                return raw == null ? [] : [JSON.parse(raw)]
+            })
+            expect(variablesOverrides).toContainEqual({
+                [variableId]: expect.objectContaining({ value: 'Default org', isNull: false }),
+            })
         })
 
         it('keeps the saved SQL variable when that value is selected again', async () => {
