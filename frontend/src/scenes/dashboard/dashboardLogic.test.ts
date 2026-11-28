@@ -5486,6 +5486,44 @@ describe('dashboardLogic', () => {
             expect(logic.values.dashboardSettingsState).toBe('unsavedChanges')
         })
 
+        it('keeps the chosen default in the refresh payload when the dashboard saved another value', async () => {
+            await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
+            const getInsightWithRetrySpy = jest
+                .spyOn(dashboardUtils, 'getInsightWithRetry')
+                .mockImplementation(async (_teamId, insight) => insight)
+
+            try {
+                await expectLogic(logic, () => {
+                    logic.actions.overrideVariableValue(variableId, 'Default org', false)
+                }).toFinishAllListeners()
+
+                expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                    expect.objectContaining({ value: 'Default org', isNull: false })
+                )
+                expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('Default org')
+                expect(getInsightWithRetrySpy.mock.calls[0][7]).toEqual({
+                    [variableId]: expect.objectContaining({ value: 'Default org', isNull: false }),
+                })
+            } finally {
+                getInsightWithRetrySpy.mockRestore()
+            }
+        })
+
+        it('keeps the saved SQL variable when that value is selected again', async () => {
+            await mountDashboardWithVariable({ dashboardOverride: { value: 'persisted', isNull: false } })
+
+            await expectLogic(logic, () => {
+                logic.actions.overrideVariableValue(variableId, 'persisted', false)
+            }).toFinishAllListeners()
+
+            expect(logic.values.dashboardSettingsState).toBe('saved')
+            expect(logic.values.effectiveVariablesAndAssociatedInsights[0].variable.value).toBe('persisted')
+            expect(logic.values.currentDashboardSettings.variables[variableId]).toEqual(
+                expect.objectContaining({ value: 'persisted' })
+            )
+            expect(router.values.searchParams).toEqual({})
+        })
+
         it('discards filter and SQL variable changes and restores the saved settings', async () => {
             await mountDashboardWithVariable({ urlValue: 'url-val' })
             router.actions.push('/', {
