@@ -60,13 +60,21 @@ import { FakeCloud } from '../cloud/fake-cloud'
 import { pinClockAfterMinuteStart } from '../cloud/fixtures'
 import { devEnvironment, devTarget } from '../dev-target/target'
 import { Environment, RoleExit, createEnvironment, defaultStateDir } from '../environment/environment'
-import { Role, RoleSpec, SCENARIO_SESSION_PREFIX, consumerGroupsOf, roleSpecs, secretsOf } from '../environment/roles'
+import {
+    Role,
+    RoleSpec,
+    SCENARIO_SESSION_PREFIX,
+    SES_WEBHOOKS_GROUP,
+    consumerGroupsOf,
+    roleSpecs,
+    secretsOf,
+} from '../environment/roles'
 import { RESIDENT_TEAMS_FROM, cyclotronUrlOf, scratchSchema, withPostgres } from '../environment/stack'
 import { KafkaGroup, WORKFLOWS_ADAPTER, Wiring, wiringOf } from '../environment/topology'
 import { JournalEntry } from '../judge/judge'
 import { DriveWindow } from '../judge/measurements'
 import { main } from '../main'
-import { ProviderEdge, TruthRecord, WEBHOOK_HOST, startProviderEdge } from '../provider-edge'
+import { FeedbackShares, ProviderEdge, TruthRecord, WEBHOOK_HOST, startProviderEdge } from '../provider-edge'
 import { FakeProjectApi, startFakeProjectApi } from '../scorecard/fake-project-api'
 import { STORE_URL } from '../store/client'
 import { TestStore, UNREACHABLE_STORE, startTestStore, storeEnvOf } from '../store/test-store'
@@ -329,6 +337,7 @@ describe('runner', () => {
         const closed: TargetRun = {
             truth: { head: () => Promise.resolve(0), after: (next) => Promise.resolve({ records: [], next }) },
             fetchRetries: 0,
+            drainsFeedback: false,
             probe: { unfinishedJobs: () => Promise.resolve(0), runningJobs: () => Promise.resolve(0) },
             groups: [],
             connect: () => Promise.reject(new Error('the given target refused the connection')),
@@ -1102,6 +1111,8 @@ describe('runner through seed, drive and judge', () => {
     let cacheHome: string
     let env: NodeJS.ProcessEnv
     let edge: ProviderEdge
+    let feedbackReceiver: http.Server
+    let feedbackPosts: string[]
     let throughTheEdge: ProxyAgent
     let api: FakeProjectApi
     let roles: DeliveringRoles | undefined
@@ -1216,7 +1227,9 @@ describe('runner through seed, drive and judge', () => {
             warmUp,
             convergeWithin,
             settings = {},
+            feedback,
         }: {
+            feedback?: Profile['feedback']
             replicas?: Profile['replicas']
             parks?: number
             invariants?: Named[]
@@ -1262,6 +1275,7 @@ describe('runner through seed, drive and judge', () => {
                 replicas,
                 ...(loadTargets ? { load: loadTargets } : {}),
                 ...(backlog ? { backlog } : {}),
+                ...(feedback ? { feedback } : {}),
                 settings: {
                     CDP_EVENTS_CONSUMER_TOPIC: topic,
                     KAFKA_PRODUCER_METADATA_BROKER_LIST: defaultConfig.KAFKA_HOSTS,
@@ -1311,10 +1325,23 @@ describe('runner through seed, drive and judge', () => {
             CYCLOTRON_NODE_DATABASE_URL: cyclotronUrl,
             ...api.credentials,
         }
+        feedbackPosts = []
+        feedbackReceiver = http.createServer((request, response) => {
+            let body = ''
+            request.on('data', (chunk) => (body += chunk))
+            request.on('end', () => {
+                feedbackPosts.push(
+                    (parseJSON((parseJSON(body) as { Message: string }).Message) as { eventType: string }).eventType
+                )
+                response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+            })
+        })
+        await new Promise<void>((resolve) => feedbackReceiver.listen(0, '127.0.0.1', resolve))
         edge = await startProviderEdge({
             port: 0,
             trackingKeys: secretsOf(env).encryptionSaltKeys,
             caDir: path.join(cacheHome, 'edge-ca'),
+            feedbackUrl: `http://127.0.0.1:${(feedbackReceiver.address() as AddressInfo).port}/public/m/ses_webhook`,
         })
         throughTheEdge = new ProxyAgent({
             uri: edge.url,
@@ -1344,6 +1371,8 @@ describe('runner through seed, drive and judge', () => {
     const cleanUp = async (): Promise<void> => {
         await throughTheEdge.close()
         await edge.close()
+        feedbackReceiver.closeAllConnections()
+        await new Promise((resolve) => feedbackReceiver.close(resolve))
         const teams = [
             ...new Set(
                 results.flatMap((result) =>
@@ -1632,6 +1661,30 @@ describe('runner through seed, drive and judge', () => {
             ),
             dependencies: expect.objectContaining({ name: 'postgres', kind: 'gone', reason: refused.reason }),
         })
+    }, 30_000)
+
+    it('posts the feedback shares the profile names for each email the edge accepts', async () => {
+        await run('all', [], 'event_email', { feedback: FeedbackShares.parse({ delivery: 1 }) })
+
+        expect(edge.sent.length).toBeGreaterThan(0)
+        expect(feedbackPosts).toEqual(edge.sent.map(() => 'Delivery'))
+    }, 30_000)
+
+    it('does not converge a feedback run while the SES webhooks group still holds a notification', async () => {
+        const result = await createRunner(
+            {
+                ...environmentOf('all'),
+                groupLag: (group) => Promise.resolve(group === SES_WEBHOOKS_GROUP ? 1 : 0),
+            },
+            env,
+            { topologyWithinMs: 1000, topologyEveryMs: 10, counterRead: { withinMs: 5000, quietMs: 0, pollMs: 100 } }
+        ).run(
+            shortSmoke([], 'event_email', { feedback: FeedbackShares.parse({ delivery: 1 }), convergeWithin: '1s' }),
+            NEVER_ABORTED
+        )
+        results.push(result)
+
+        expect(result.convergence?.converged).toBe(false)
     }, 30_000)
 
     it('spreads the intake offers over every cdp-api replica the profile starts', async () => {
@@ -1939,9 +1992,20 @@ describe('runner through seed, drive and judge', () => {
                 drive: { startedAt: expect.any(Number), endedAt: expect.any(Number) },
                 writer: expect.arrayContaining([expect.objectContaining({ ok: true, inRecovery: false })]),
                 queue: expect.arrayContaining([expect.objectContaining({ due: expect.any(Number) })]),
+                vacuum: expect.arrayContaining([expect.objectContaining({ deadTuples: expect.any(Number) })]),
+                vacuumSettings: expect.objectContaining({
+                    settings: expect.objectContaining({ autovacuum: expect.stringMatching(/^(on|off)$/) }),
+                    storage: expect.objectContaining({ cyclotron_jobs: null }),
+                }),
                 activity: expect.arrayContaining([{ at: expect.any(Number), backends: expect.any(Array) }]),
                 dependencies: [],
             })
+            const { drive, vacuum } = evidenceOf(result, 'probes.json') as {
+                drive: { endedAt: number }
+                vacuum: { at: number }[]
+            }
+            expect(vacuum.at(-1)).toMatchObject({ at: expect.any(Number), deadTuples: expect.any(Number) })
+            expect(vacuum.at(-1)!.at).toBeGreaterThanOrEqual(drive.endedAt)
             expect(existsSync(path.join(result.evidenceDir, 'writer-cpu.json'))).toBe(false)
         },
         30_000

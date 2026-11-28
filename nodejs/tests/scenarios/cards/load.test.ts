@@ -291,6 +291,18 @@ describe('load', () => {
             { ...profile, replicas: { 'cdp-api': 2 } },
             `valves.0.target: ${valve} stops cdp-api replica 0 only, and the runner keeps sending every other request to it; run one cdp-api replica on this card`,
         ]),
+        ...(
+            [
+                ['role.kill', {}],
+                ['role.terminate', { dose: { grace: '20s' }, when: undefined, at: '5s' }],
+                ['role.freeze', {}],
+            ] as [string, object][]
+        ).map(([valve, shape]): [string, object, object, string] => [
+            `${valve} on cdp-ses-webhooks while the profile runs more than one cdp-ses-webhooks`,
+            { ...card, valves: [{ ...emailWorkerKill, valve, target: 'cdp-ses-webhooks', ...shape }] },
+            { ...profile, replicas: { 'cdp-ses-webhooks': 2 } },
+            `valves.0.target: ${valve} stops cdp-ses-webhooks replica 0 only, and another replica can keep consuming SES notifications; run one cdp-ses-webhooks replica on this card`,
+        ]),
         ...[
             ['role.kill', 'cdp-api'],
             ['role.freeze', 'cdp-cyclotron-worker-email'],
@@ -509,6 +521,16 @@ describe('load', () => {
                 synthetic: ['transactional_email_parks'],
             },
             'profile.synthetic: transactional_email_parks requires positive transactional email parks',
+        ],
+        [
+            'feedback shares on a profile with more than one cdp-api replica',
+            card,
+            {
+                ...profile,
+                replicas: { 'cdp-api': 2 },
+                feedback: { delivery: 1, hardBounce: 0, softBounce: 0, complaint: 0, open: 0, click: 0 },
+            },
+            'profile.feedback: the edge posts feedback to the first cdp-api replica only, so feedback shares need one cdp-api replica',
         ],
         [
             'a profile the repository does not ship',
@@ -740,6 +762,12 @@ describe('load', () => {
             'profile: dev does not run settings',
         ],
         ['a host block', devCard, { ...devProfile, host: { cpuCeiling: 0.5 } }, 'profile: dev does not run host'],
+        [
+            'feedback shares, which only the local edge posts',
+            devCard,
+            { ...devProfile, feedback: { delivery: 1, hardBounce: 0, softBounce: 0, complaint: 0, open: 0, click: 0 } },
+            'profile: dev does not run feedback',
+        ],
         [
             'parked flows, which the workflow on dev does not have',
             devCard,

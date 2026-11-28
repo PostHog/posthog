@@ -143,6 +143,12 @@ PLAUSIBLE_ENDPOINTS: dict[str, PlausibleEndpointConfig] = {
     "regions": PlausibleEndpointConfig(name="regions", breakdown_dimensions=["visit:region"]),
     "cities": PlausibleEndpointConfig(name="cities", breakdown_dimensions=["visit:city"]),
     "browsers": PlausibleEndpointConfig(name="browsers", breakdown_dimensions=["visit:browser"]),
+    # A version number only means something next to its browser name, so both dimensions are kept.
+    "browser_versions": PlausibleEndpointConfig(
+        name="browser_versions",
+        breakdown_dimensions=["visit:browser", "visit:browser_version"],
+        should_sync_default=False,
+    ),
     "operating_systems": PlausibleEndpointConfig(name="operating_systems", breakdown_dimensions=["visit:os"]),
     # A version number only means something next to its OS name, so both dimensions are kept.
     "operating_system_versions": PlausibleEndpointConfig(

@@ -576,6 +576,20 @@ export namespace Schemas {
       prompts: AEOPromptImport[];
     }
 
+    export interface AEOPromptBulkSetTopicRequest {
+      /**
+         * Ids of the prompts to change, from GET aeo_prompts/. At most 500. Archived prompts are refused.
+         * @minItems 1
+         * @maxItems 500
+         */
+      prompt_ids: string[];
+      /**
+         * The topic to set. A name that matches an existing topic in another letter case takes that topic's spelling. An empty string removes the topic.
+         * @maxLength 200
+         */
+      topic: string;
+    }
+
     export interface AEOPromptCheck {
       /** The sentences of 'answer_text' that name the brand, each with its own sentiment, in answer order. 'brand_sentiment' is their average. Empty when 'brand_sentiment' is null, and on checks scored before sentences were stored. */
       brand_sentiment_sentences: AEOBrandSentimentSentence[];
@@ -1172,6 +1186,47 @@ export namespace Schemas {
       competitors_confirmed: boolean;
     }
 
+    export interface AEOPromptSetRelatedSearch {
+      /** Another web search the engines ran in the same answers, normalized the same way. */
+      query: string;
+      /** Answers that ran both searches in the window. */
+      answers: number;
+      /** Share (0-1) of the answers that ran the requested search and ran this one too. */
+      share_of_answers: number;
+    }
+
+    export interface AEOPromptSetSearchDetail {
+      /** The 10 domains cited most by the answers that ran the search, most cited first, then the best-ranked own domain when it ranks lower. 'share_of_answers' is over those answers. An answer usually runs several searches, and a citation is not tied to one of them, so a domain may come from another search of the same answer. */
+      domains: AEOPromptSetDomain[];
+      /** Up to 8 other searches the same answers ran most, most common first. */
+      related_searches: AEOPromptSetRelatedSearch[];
+      /** Up to 10 prompts whose answers ran the search, the ones that ran it most first. */
+      top_prompts: AEOPromptSetSearchPrompt[];
+      /** The search, lowercased with whitespace collapsed, as in the overview's top_searches. */
+      query: string;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Answered web-search checks in the window that ran the search. The base of every share. */
+      answers: number;
+      /** Distinct prompts whose answers ran the search. */
+      prompts: number;
+      /** Of those answers, how many cited a URL on the project's own domains. */
+      cited: number;
+      /** Answer engines that ran the search, ordered by engine. */
+      engines: string[];
+      /** Distinct registrable domains those answers cited. */
+      domains_cited: number;
+      /**
+         * Place of the best-ranked own domain among the domains those answers cited, from 1. Null when none of them cited it.
+         * @nullable
+         */
+      target_rank: number | null;
+      /** The project's tracked keywords that appear in the search, alphabetical. */
+      keywords: string[];
+    }
+
     export interface AEOPromptStats {
       /** Totals per answer engine over the prompt's whole history. */
       engines: AEOPromptEngineStats[];
@@ -1316,6 +1371,47 @@ export namespace Schemas {
       topic: string;
       /** How many prompts in the set have this topic. */
       prompts: number;
+    }
+
+    export interface AEOPromptTopicChange {
+      /** How many prompts now have the new topic, archived prompts included. */
+      prompts: number;
+      /** How many past checks were relabeled with the new topic. Always 0 when setting a topic on chosen prompts, because their past checks keep the topic they ran with. */
+      checks: number;
+    }
+
+    export interface AEOPromptTopicMergeRequest {
+      /**
+         * The topic to merge away. Its prompts move to 'into_topic'. Letter case is ignored.
+         * @maxLength 200
+         */
+      topic: string;
+      /**
+         * The topic to keep, as listed by GET aeo_prompts/topics/. It keeps its current spelling. Letter case is ignored.
+         * @maxLength 200
+         */
+      into_topic: string;
+    }
+
+    export interface AEOPromptTopicRemoveRequest {
+      /**
+         * The topic to remove. Its prompts are kept and are left with no topic. Letter case is ignored.
+         * @maxLength 200
+         */
+      topic: string;
+    }
+
+    export interface AEOPromptTopicRenameRequest {
+      /**
+         * The topic to rename, as listed by GET aeo_prompts/topics/. Letter case is ignored.
+         * @maxLength 200
+         */
+      topic: string;
+      /**
+         * The new name. It may differ from the old one only in letter case, to fix its spelling. Fails with 409 when another topic already has the name: merge the two instead.
+         * @maxLength 200
+         */
+      new_topic: string;
     }
 
     export interface AEOPromptVersion {
@@ -14423,6 +14519,12 @@ export namespace Schemas {
       day: number;
       /** When the server stored the person's first open of this door. Opening it again keeps this time. */
       opened_at: string;
+      /**
+         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+         * @items.minimum 1
+         * @items.maximum 24
+         */
+      ticket_days: number[];
     }
 
     export interface AdventCalendarDoorOpenRequest {
@@ -14444,6 +14546,8 @@ export namespace Schemas {
          * @maximum 840
          */
       utc_offset_minutes: number;
+      /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
+      user_uuid?: string;
     }
 
     export interface AdventCalendarShare {
@@ -14494,6 +14598,12 @@ export namespace Schemas {
     export interface AdventCalendarResults {
       /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
       questions: AdventCalendarQuestionResult[];
+      /**
+         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+         * @items.minimum 1
+         * @items.maximum 24
+         */
+      ticket_days: number[];
     }
 
     /**
@@ -18600,6 +18710,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
       readonly created_at: string;
     }
 
@@ -19401,8 +19516,10 @@ export namespace Schemas {
          * @nullable
          */
       best_holdout_score: number | null;
-      /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+      /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
       champion_promoted: boolean;
+      /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+      champion_refreshed?: boolean;
       /** Model class of the run's best model. */
       champion_model_class: string;
       /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -50065,6 +50182,30 @@ export namespace Schemas {
     export interface EventDefinitionBasic {
       id: string;
       name: string;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenItem {
+      /** UUID of the event definition whose hidden state changed. */
+      id: string;
+      /** The event's hidden state after the update. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenRequest {
+      /**
+         * List of event definition UUIDs to update.
+         * @maxItems 500
+         */
+      ids: string[];
+      /** Target hidden state to apply to every matched event. `true` hides the events (and unverifies them, since an event cannot be both hidden and verified); `false` unhides them. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenResponse {
+      /** Events whose hidden state was changed. Events already in the target state are omitted. */
+      updated: EventDefinitionBulkUpdateHiddenItem[];
+      /** Events that were skipped (e.g. not found in this project), with a reason each. */
+      skipped: BulkUpdateTagsUUIDError[];
     }
 
     export interface EventDefinitionBulkUpdateVerifiedItem {
@@ -100868,6 +101009,13 @@ export namespace Schemas {
          */
       max_report_actions_per_day?: number;
       /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
+      /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
          * @nullable
@@ -113210,6 +113358,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
     }
 
     /**
@@ -118360,6 +118513,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -118713,6 +118873,13 @@ export namespace Schemas {
          * @maximum 20
          */
       readonly max_report_actions_per_day: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @nullable
+         */
+      readonly max_messages_per_day: number | null;
+      /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+      readonly message_cap: number;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -123516,6 +123683,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -131607,12 +131781,33 @@ export namespace Schemas {
       /** Delivered sends nobody clicked and how many converted. Null without an event. */
       without_click: TransactionalEmailConversions | null;
       /**
-         * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
+         * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most, see sessions_capped_at. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
          * @nullable
          */
       sessions: number | null;
+      /**
+         * Set when the period has more clicked sends than sessions reads: sessions then counts only the newest this many clicked sends. Null when sessions covers every clicked send, or when sessions is null.
+         * @nullable
+         */
+      sessions_capped_at: number | null;
       /** Whether the project setting that tags tracked links on the sender's own domain with ph_workflow_run is on now. The tag connects a click to its session. When false, sessions is null. Set it with workflows_config.email_workflow_run_link_tag_enabled in the project settings. */
       link_tagging_enabled: boolean;
+    }
+
+    export interface TransactionalEmailImpactSession {
+      /** The session ID, the same one session recordings use. */
+      session_id: string;
+      /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
+      message_id: string;
+      /** The session's earliest pageview from a link in the sends read. */
+      first_pageview_at: string;
+    }
+
+    export interface TransactionalEmailImpactSessions {
+      /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
+      sessions: TransactionalEmailImpactSession[];
+      /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+      has_more: boolean;
     }
 
     export interface TransactionalEmailLogEvent {
@@ -141186,11 +141381,11 @@ export namespace Schemas {
      */
     domain?: string;
     /**
-     * Only list answers from this answer engine, for example 'claude-web-search'.
-     * @minLength 1
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
      * @maxLength 64
+     * @nullable
      */
-    engine?: string;
+    engine?: string | null;
     /**
      * Set to true to return each engine's answer in answer_text. Left out by default to keep pages small.
      */
@@ -141210,6 +141405,12 @@ export namespace Schemas {
      * @maxLength 1000
      */
     search?: string;
+    /**
+     * Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.
+     * @maxLength 200
+     * @nullable
+     */
+    topic?: string | null;
     /**
      * List the answers that cited this exact URL, as it appears in cited_urls or the rankings' top_pages.
      * @minLength 1
@@ -141365,6 +141566,57 @@ export namespace Schemas {
 
 
     export const AeoPromptsRankingsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
+    export type AeoPromptsSearchDetailParams = {
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsSearchDetailBranded;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The web search to describe. Case and repeated spaces are ignored, as in the overview's top_searches.
+     * @minLength 1
+     * @maxLength 1000
+     */
+    search: string;
+    /**
+     * Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.
+     * @maxLength 200
+     * @nullable
+     */
+    topic?: string | null;
+    };
+
+    export type AeoPromptsSearchDetailBranded = typeof AeoPromptsSearchDetailBranded[keyof typeof AeoPromptsSearchDetailBranded];
+
+
+    export const AeoPromptsSearchDetailBranded = {
       All: 'all',
       Branded: 'branded',
       NonBranded: 'non_branded',
@@ -156012,6 +156264,25 @@ export namespace Schemas {
     workflow_id: string;
     };
 
+    export type TransactionalEmailLogImpactSessionsRetrieveParams = {
+    /**
+     * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
+     */
+    date_from?: string;
+    /**
+     * Only sends queued before this time. Defaults to now.
+     */
+    date_to?: string;
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string;
+    /**
+     * The workflow behind the transactional email.
+     */
+    workflow_id: string;
+    };
+
     export type TransactionalEmailLogResultsRetrieveParams = {
     /**
      * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
@@ -156455,6 +156726,15 @@ export namespace Schemas {
      * Scope to a single scanner's observations. Defaults to every scanner you can read.
      */
     scanner_id?: string;
+    };
+
+    export type VisionRequestsListParams = {
+    /**
+     * Only requests made with this `reference`. Returns the newest 20 of the last 30 days at most.
+     * @minLength 1
+     * @maxLength 200
+     */
+    reference: string;
     };
 
     export type VisionScannersListParams = {

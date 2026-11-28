@@ -8,7 +8,8 @@ import type { CdpRole, Named, Step } from '../cards'
 import type { Definition } from '../cards/definitions'
 import type { ObservationName } from '../environment/failover'
 import { ReplicaOf, nameOf } from '../environment/identity'
-import type { QueueCounts, WriterBackends } from '../probe/cyclotron-probe'
+import type { QueueCounts, WriterActivity, WriterBackends } from '../probe/cyclotron-probe'
+import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
@@ -29,6 +30,7 @@ export type MetricSample = {
     consumerLoopErrors: number
     janitorStalled: number
     lateness: Record<string, Record<string, number>>
+    sesNotifications: Record<string, number>
 }
 
 export type MissedScrape = { role: string; replica: number; at: number }
@@ -42,17 +44,23 @@ export type QueueSample = { at: number } & (QueueCounts | { error: string })
 export type ActivitySample = { at: number } & ({ backends: WriterBackends } | { error: string })
 
 export function readActivity(
-    read: () => Promise<WriterBackends>,
+    read: () => Promise<WriterActivity>,
     now: () => number = Date.now
 ): Promise<ActivitySample> {
     const at = now()
     return read().then(
-        (backends) => ({ at: now(), backends }),
+        (answer) => answer,
         (error: unknown) => ({ at, error: error instanceof Error ? error.message : String(error) })
     )
 }
 
-export type Probed = { writer: WriterSample[]; queue: QueueSample[]; activity?: ActivitySample[] }
+export type Probed = {
+    writer: WriterSample[]
+    queue: QueueSample[]
+    activity?: ActivitySample[]
+    vacuum?: VacuumRead[]
+    vacuumSettings?: VacuumSettingsRead
+}
 
 export type DriveWindow = { startedAt: number; endedAt: number; warmedAt?: number }
 
@@ -73,8 +81,10 @@ export type MeasureEvidence = Omit<JudgeEvidence, 'janitorResets' | 'boundary'> 
         truthFrom: number
         unread?: string
         horizonAt?: number
+        horizonSeq?: number
         converged?: boolean
         unsettled?: string
+        feedbackInFlight?: number
     }
 
 export type MeasurementDefinition = Definition & {
@@ -181,6 +191,215 @@ export const deliveryLatencyMs: MeasurementDefinition = {
                   { key: 'p95', value: nearestRank(latencies, 0.95) },
                   { key: 'max', value: latencies.at(-1)! },
               ]
+    },
+}
+
+type FeedbackPost = { durationMs: number; status: number; timed: boolean }
+
+function feedbackPostsByStep({ journal, truth, drive, steps }: MeasureEvidence): [Step, FeedbackPost[]][] {
+    const units = new Set(journal.map(({ unitId }) => unitId))
+    const reached = steps.filter(
+        ({ fromMs, toMs }) => drive.startedAt + fromMs < Math.min(drive.startedAt + toMs, drive.endedAt)
+    )
+    const byStep = new Map(reached.map((step) => [step, [] as FeedbackPost[]]))
+    for (const { kind, unitId, status, detail } of truth) {
+        if (kind !== 'ses.feedback' || detail.feedback === undefined || unitId === undefined || !units.has(unitId)) {
+            continue
+        }
+        const postedAt = Date.parse(detail.feedback.postedAt)
+        const step = reached.findLast(({ fromMs }) => drive.startedAt + fromMs <= postedAt)
+        if (step !== undefined) {
+            byStep.get(step)!.push({
+                durationMs: detail.feedback.durationMs,
+                status,
+                timed: status !== 0 && detail.feedback.bodyUnread !== true,
+            })
+        }
+    }
+    return [...byStep]
+}
+
+const feedbackCompleteness = ({ converged, unsettled }: MeasureEvidence): { incomplete?: true } =>
+    converged === false || unsettled !== undefined ? { incomplete: true } : {}
+
+const truthUnread = (evidence: MeasureEvidence, unread: string): Measured[] => [
+    {
+        value: null,
+        censored: true,
+        unmeasured: `the truth could not be read (${unread})`,
+        ...feedbackCompleteness(evidence),
+    },
+]
+
+const unansweredOf = (posts: FeedbackPost[]): { censored?: true; unmeasured?: string } => {
+    const unanswered = posts.filter(({ timed }) => !timed).length
+    return unanswered === 0
+        ? {}
+        : {
+              censored: true,
+              unmeasured: `${unanswered} SES feedback post${unanswered === 1 ? '' : 's'} in this step got no status or no whole answer, so its latency leaves ${unanswered === 1 ? 'it' : 'them'} out`,
+          }
+}
+
+export const sesFeedbackMs: MeasurementDefinition = {
+    name: 'ses_feedback_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: (evidence) =>
+        evidence.unread !== undefined
+            ? truthUnread(evidence, evidence.unread)
+            : feedbackPostsByStep(evidence).flatMap(([{ scale }, posts]) => {
+                  const answered = posts
+                      .filter(({ timed }) => timed)
+                      .map(({ durationMs }) => durationMs)
+                      .sort((a, b) => a - b)
+                  return (
+                      [
+                          ['p50', 0.5],
+                          ['p99', 0.99],
+                      ] as const
+                  ).map(([percentile, share]) => ({
+                      key: `${percentile}_${scale}x`,
+                      ...feedbackCompleteness(evidence),
+                      ...(answered.length === 0
+                          ? {
+                                value: null,
+                                censored: true as const,
+                                unmeasured: 'no SES feedback post in this step got an answer',
+                            }
+                          : { value: nearestRank(answered, share), ...unansweredOf(posts) }),
+                  }))
+              }),
+}
+
+export const sesFeedbackPosts: MeasurementDefinition = {
+    name: 'ses_feedback_posts',
+    params: z.object({}).strict(),
+    unit: 'posts',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const byStep = feedbackPostsByStep(evidence)
+        const nonePosted = byStep.every(([, posts]) => posts.length === 0)
+        const noneUnmeasured =
+            evidence.feedbackInFlight === undefined
+                ? 'no SES feedback post went out in this run'
+                : 'SES feedback posts were still in flight at the final read'
+        return byStep.flatMap(([{ scale }, posts]) =>
+            [
+                { key: `posted_${scale}x`, value: posts.length },
+                {
+                    key: `errors_${scale}x`,
+                    value: posts.filter(({ status }) => status === 0 || status >= 500).length,
+                },
+                {
+                    key: `rejected_${scale}x`,
+                    value: posts.filter(({ status }) => status >= 400 && status < 500).length,
+                },
+            ].map(({ key, value }) => ({
+                key,
+                ...(nonePosted ? { value: null, censored: true as const, unmeasured: noneUnmeasured } : { value }),
+                ...feedbackCompleteness(evidence),
+            }))
+        )
+    },
+}
+
+const SES_NOTIFICATION_STAGES = ['queued', 'recorded', 'skipped', 'failed'] as const
+
+const RECORDING_ROLE = 'cdp-ses-webhooks'
+
+const QUEUEING_AND_RECORDING_ROLES: readonly string[] = ['cdp-api', RECORDING_ROLE]
+
+const feedbackAnswersOf = ({ truth }: MeasureEvidence): { status: number; answeredAt: number; seq: number }[] =>
+    truth
+        .filter(({ kind, detail }) => kind === 'ses.feedback' && detail.feedback !== undefined)
+        .map(({ status, at, seq }) => ({ status, answeredAt: Date.parse(at), seq }))
+
+const lossUnknown = (
+    evidence: MeasureEvidence,
+    failed: number,
+    lost: number,
+    consumerUncounted: boolean
+): string | undefined => {
+    const { converged, unread, unsettled, horizonAt, horizonSeq } = evidence
+    const answers = feedbackAnswersOf(evidence)
+    return converged === false
+        ? 'the run did not converge, so the consumer may still have been recording'
+        : unread !== undefined
+          ? `the truth could not be read (${unread}), so a late or unanswered SES feedback post may be missing from it`
+          : unsettled !== undefined
+            ? `the truth never settled (${unsettled}), so cdp-api may have queued notifications after the counters were read`
+            : answers.some(({ status }) => status === 0)
+              ? 'an SES feedback post got no status, so cdp-api may have queued it after the counters were read'
+              : answers.some(
+                      ({ answeredAt, seq }) =>
+                          (horizonAt !== undefined && answeredAt > horizonAt) ||
+                          (horizonSeq !== undefined && seq > horizonSeq)
+                  )
+                ? 'an SES feedback post was answered after the run converged, so the consumer may not have recorded it when the counters were read'
+                : consumerUncounted
+                  ? 'a cdp-ses-webhooks replica restarted, missed its last scrape or was never scraped, so the consumer may have recorded notifications its counters do not show'
+                  : failed > 0
+                    ? `the consumer failed ${failed} notifications and replayed their batches, so recorded may count some twice`
+                    : lost < 0
+                      ? 'recorded and skipped add up to more than queued; the counters do not show why'
+                      : undefined
+}
+
+export const sesNotificationsLost: MeasurementDefinition = {
+    name: 'ses_notifications_lost',
+    params: z.object({}).strict(),
+    unit: 'notifications',
+    measure: (evidence) => {
+        const { samples, missed, sampledFrom } = evidence
+        const replicas = [...byRole(samples).values()]
+            .flatMap(replicasOf)
+            .filter((ofReplica) => QUEUEING_AND_RECORDING_ROLES.includes(ofReplica[0].role))
+        const uncounted = (role: string): boolean =>
+            missed.some(
+                (miss) =>
+                    miss.role === role &&
+                    !replicas.some((ofReplica) => ofReplica[0].role === role && ofReplica[0].replica === miss.replica)
+            ) || replicas.some((ofReplica) => ofReplica[0].role === role && lostCpu(ofReplica, missed))
+        const incomplete = QUEUEING_AND_RECORDING_ROLES.some(uncounted) ? { incomplete: true as const } : {}
+        if (
+            !replicas.some((ofReplica) =>
+                ofReplica.some(({ sesNotifications }) => Object.keys(sesNotifications).length > 0)
+            )
+        ) {
+            return incomplete.incomplete
+                ? [
+                      {
+                          key: 'lost_floor',
+                          value: null,
+                          censored: true,
+                          unmeasured:
+                              'no replica counted an SES notification, but a replica restarted or missed a scrape, so the counters may hold some',
+                          ...incomplete,
+                      },
+                  ]
+                : []
+        }
+        const [queued, recorded, skipped, failed] = SES_NOTIFICATION_STAGES.map((stage) =>
+            increaseAcrossReplicas(replicas, ({ sesNotifications }) => sesNotifications[stage] ?? 0, sampledFrom)
+        )
+        const lost = queued - recorded - skipped
+        const unknown = lossUnknown(evidence, failed, lost, uncounted(RECORDING_ROLE))
+        return [
+            {
+                key: 'lost_floor',
+                ...(unknown === undefined
+                    ? { value: lost }
+                    : { value: null, censored: true as const, unmeasured: unknown }),
+                ...incomplete,
+            },
+            { key: 'queued', value: queued, ...incomplete },
+            { key: 'recorded', value: recorded, ...incomplete },
+            { key: 'skipped', value: skipped, ...incomplete },
+            { key: 'failed', value: failed, ...incomplete },
+        ]
     },
 }
 
@@ -1006,6 +1225,9 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
     deliveryLatencyMs,
+    sesFeedbackMs,
+    sesFeedbackPosts,
+    sesNotificationsLost,
     roleExitMs,
     leaseReclaimMs,
     resentInvocations,
@@ -1057,6 +1279,16 @@ function processedOf(text: string): Record<string, number> {
     return processed
 }
 
+function sesNotificationsOf(text: string): Record<string, number> {
+    const stages: Record<string, number> = {}
+    for (const { labels, value } of seriesOf(text, 'email_tracking_ses_queued_notifications_total')) {
+        if (labels.stage !== undefined) {
+            stages[labels.stage] = (stages[labels.stage] ?? 0) + value
+        }
+    }
+    return stages
+}
+
 function latenessOf(text: string): Record<string, Record<string, number>> {
     const lateness: Record<string, Record<string, number>> = {}
     for (const { labels, value } of seriesOf(text, 'cdp_cyclotron_job_lateness_seconds_bucket')) {
@@ -1086,6 +1318,7 @@ export function sampleOf({ role, replica }: Target, at: number, text: string): M
               consumerLoopErrors: totalOf(text, 'cdp_cyclotron_v2_consumer_loop_errors_total'),
               janitorStalled: totalOf(text, 'cdp_cyclotron_v2_janitor_stalled'),
               lateness: latenessOf(text),
+              sesNotifications: sesNotificationsOf(text),
           }
 }
 
