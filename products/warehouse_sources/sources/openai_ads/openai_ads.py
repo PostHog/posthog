@@ -395,8 +395,8 @@ def openai_ads_source(
     if config.single_object:
         params: dict[str, Any] = {}
     else:
-        # An explicit stable sort prevents page-boundary skips/duplicates while paginating the
-        # full campaign list.
+        # An explicit stable sort prevents page-boundary skips/duplicates while paginating a
+        # full list.
         params = {"limit": config.page_size, "order": "asc"}
         if config.start_time_param is not None and db_incremental_field_last_value is not None:
             params[config.start_time_param] = to_epoch(db_incremental_field_last_value)

@@ -16,6 +16,7 @@ INSIGHTS_PAGE_SIZE = 500
 # reporting is not), so each incremental run re-reads a trailing window and merge dedupes on the
 # bucket row id.
 INSIGHTS_LOOKBACK_SECONDS = 60 * 60 * 24 * 3
+AUDIT_LOGS_LOOKBACK_SECONDS = 60 * 60 * 24
 
 # Delivery metrics exposed by every insights aggregation level, requested as
 # `{aggregation_level}.{metric}` and returned as bare wire keys (impressions, clicks, ...).
@@ -174,9 +175,10 @@ OPENAI_ADS_ENDPOINTS: dict[str, OpenAIAdsEndpointConfig] = {
         path="/v1/conversions/event_settings",
         primary_keys=["id"],
     ),
-    # Change history of the account. `start_time` filters on `ts` (inclusive), so the watermark
-    # row is read again and the merge dedupes it on `id`. The `order` param pages by audit log id,
-    # and the docs do not say that id order is `ts` order, so the row order stays unknown.
+    # Change history of the account. `start_time` filters on `ts` (inclusive). The `order` param
+    # pages by audit log id, and the docs do not say that id order is `ts` order, so the row order
+    # stays unknown and each run re-reads a trailing day for entries recorded late with an older
+    # `ts`. The merge dedupes the overlap on `id`.
     "audit_logs": OpenAIAdsEndpointConfig(
         name="audit_logs",
         path="/v1/audit_logs",
@@ -188,6 +190,7 @@ OPENAI_ADS_ENDPOINTS: dict[str, OpenAIAdsEndpointConfig] = {
         page_size=AUDIT_LOGS_PAGE_SIZE,
         start_time_param="start_time",
         epoch_fields=("ts",),
+        default_incremental_lookback_seconds=AUDIT_LOGS_LOOKBACK_SECONDS,
     ),
 }
 
