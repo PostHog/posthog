@@ -156,7 +156,8 @@ Each row copies `team_id` and `created_at` from its check, so a read finds the r
 A read that narrows by engine, topic or the branded split joins them to `aeo_check_window_cover_idx`, which holds those columns.
 
 The cited URL, search, brand and keyword rows are built.
-The overview and the rankings read the cited URL and search rows; the rankings, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
+The overview and the rankings read the cited URL and search rows; the rankings, their head-to-head, the competitor suggestions and the keyword report read the brand rows; the keyword report reads the keyword rows.
+The head-to-head pairs an own brand row with a competitor row of the same check and compares their `first_position`, so it never loads the answer text.
 The reconcile after a run writes the fact rows once for checks recorded before the rows existed, and `backfill_aeo_check_facts` does the same on demand.
 Until then such a check counts no citations and no searches.
 

@@ -2044,6 +2044,126 @@ class TestAEOPromptAPI(APIBaseTest):
         assert (overview["engine"], overview["topic"]) == (query.get("engine"), query.get("topic"))
         assert (rankings["engine"], rankings["topic"]) == (query.get("engine"), query.get("topic"))
 
+    def _record_head_to_head_answers(self) -> dict[str, str]:
+        ids = self._import_prompts(
+            [
+                {"prompt": "pricing tools?", "topic": "Pricing"},
+                {"prompt": "cheap tools?", "topic": "pricing"},
+                {"prompt": "replay tools?", "topic": "Replay"},
+                {"prompt": "example or acme?", "topic": "Pricing"},
+                {"prompt": "anything?"},
+            ]
+        )
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.com", kind="competitor", status="confirmed", source="manual"
+            )
+        for prompt, engine, answer in [
+            ("pricing tools?", "claude-web-search", "Example beats Acme."),
+            ("pricing tools?", "claude-web-search", "Acme, then Example."),
+            ("cheap tools?", "exa-answer", "Example and Acme."),
+            ("replay tools?", "claude-web-search", "Acme, then Example."),
+            ("example or acme?", "claude-web-search", "Acme leads Example."),
+            ("anything?", "claude-web-search", "Example, then Acme."),
+            # Each brand is named, but never in the same answer as the other.
+            ("replay tools?", "claude-web-search", "Only Acme."),
+            ("replay tools?", "claude-web-search", "Only Example."),
+        ]:
+            self._record_check(ids[prompt], engine, minutes_ago=10, answer_text=answer)
+        # An answer that only cites the competitor has no mention order.
+        self._record_check(
+            ids["pricing tools?"],
+            "claude-web-search",
+            minutes_ago=10,
+            answer_text="Example is popular.",
+            cited_urls=["https://acme.com/pricing"],
+        )
+        self._record_check(ids["pricing tools?"], "claude-web-search", minutes_ago=10, check_failed=True)
+        self._record_check(
+            ids["pricing tools?"], "claude-web-search", minutes_ago=40 * 24 * 60, answer_text="Example beats Acme."
+        )
+
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        self.client.post(
+            f"/api/projects/{other_team.id}/aeo_prompts/bulk_import/",
+            {"prompts": [{"prompt": "pricing tools?", "topic": "Pricing"}]},
+            format="json",
+        )
+        create_own_brand(other_team, "example.com")
+        with team_scope(other_team.pk):
+            AEOBrand.objects.create(
+                team=other_team, name="Acme", domain="acme.com", kind="competitor", status="confirmed", source="manual"
+            )
+            AEOBrand.objects.create(
+                team=other_team, name="Rival", domain="rival.io", kind="competitor", status="confirmed", source="manual"
+            )
+            other_prompt = AEOPrompt.objects.get(team=other_team)
+        self._record_check(
+            str(other_prompt.id),
+            "claude-web-search",
+            minutes_ago=10,
+            answer_text="Example beats Acme.",
+            team=other_team,
+        )
+        return ids
+
+    @parameterized.expand(
+        [
+            ("every_check", {}, (6, 3), [("Pricing", 4, 2), ("Replay", 1, 0), ("", 1, 1)]),
+            ("one_engine", {"engine": "exa-answer"}, (1, 1), [("pricing", 1, 1)]),
+            ("one_topic", {"topic": "replay"}, (1, 0), [("Replay", 1, 0)]),
+            ("non_branded", {"branded": "non_branded"}, (5, 3), [("Pricing", 3, 2), ("Replay", 1, 0), ("", 1, 1)]),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_rankings_head_to_head_counts_the_answers_naming_both_brands(
+        self,
+        _name: str,
+        query: dict[str, str],
+        expected_total: tuple[int, int],
+        expected_topics: list[tuple[str, int, int]],
+    ) -> None:
+        self._record_head_to_head_answers()
+
+        rankings = self.client.get(f"{self.url}rankings/", query).json()
+
+        brands = {row["domain"]: row for row in rankings["brands"]}
+        assert set(brands) == {"example.com", "acme.com"}
+        assert brands["example.com"]["head_to_head"] is None
+        head_to_head = brands["acme.com"]["head_to_head"]
+        assert (head_to_head["shared_answers"], head_to_head["own_first"]) == expected_total
+        assert head_to_head["own_first_share"] == expected_total[1] / expected_total[0]
+        assert [
+            (row["topic"], row["shared_answers"], row["own_first"]) for row in head_to_head["topics"]
+        ] == expected_topics
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_head_to_head_prompts_list_one_topics_shared_answers_with_one_competitor(self) -> None:
+        ids = self._record_head_to_head_answers()
+
+        response = self.client.get(f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": "PRICING"})
+
+        assert response.status_code == 200, response.json()
+        body = response.json()
+        assert (body["domain"], body["name"], body["topic"]) == ("acme.com", "Acme", "PRICING")
+        assert [(row["prompt_id"], row["shared_answers"], row["own_first"]) for row in body["prompts"]] == [
+            (ids["pricing tools?"], 2, 1),
+            (ids["cheap tools?"], 1, 1),
+            (ids["example or acme?"], 1, 0),
+        ]
+        assert body["prompts"][0]["prompt"] == "pricing tools?"
+
+        narrowed = self.client.get(
+            f"{self.url}head_to_head_prompts/", {"brand": "acme.com", "topic": "Pricing", "branded": "non_branded"}
+        ).json()
+        assert [row["prompt_id"] for row in narrowed["prompts"]] == [ids["pricing tools?"], ids["cheap tools?"]]
+
+        # The own brand is no competitor, and another project's competitor is not in this catalog.
+        for brand_domain in ("example.com", "rival.io"):
+            response = self.client.get(f"{self.url}head_to_head_prompts/", {"brand": brand_domain, "topic": "Pricing"})
+            assert response.status_code == 404, brand_domain
+
     @parameterized.expand(
         [
             (
