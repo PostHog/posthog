@@ -890,6 +890,23 @@ class TestWarmableQueriesCaching(BaseTest):
 
         self.assertEqual(mock_exec.call_count, 2)
 
+    @patch("products.web_analytics.dags.cache_warming.object_storage", new_callable=_FakeObjectStorage)
+    @patch("products.web_analytics.dags.cache_warming.sync_execute")
+    def test_selection_without_a_rollout_percent_misses_the_cache(
+        self, mock_exec: MagicMock, storage: _FakeObjectStorage
+    ) -> None:
+        mock_exec.return_value = [(101, '{"kind": "WebOverviewQuery"}', 50, 50, 123, ["-7d"])]
+        get_warmable_queries_op(dagster.build_op_context())
+        ((key, blob),) = storage.store.items()
+        legacy_payload = json.loads(gzip.decompress(blob))
+        del legacy_payload["predictive_rollout_percent"]
+        legacy_payload["experiment_team_ids"] = [101]
+        storage.store[key] = gzip.compress(json.dumps(legacy_payload).encode())
+
+        get_warmable_queries_op(dagster.build_op_context())
+
+        self.assertEqual(mock_exec.call_count, 2)
+
     @patch("products.web_analytics.dags.cache_warming.object_storage")
     @patch("products.web_analytics.dags.cache_warming.sync_execute")
     def test_storage_failure_falls_back_to_scan(self, mock_exec: MagicMock, mock_storage: MagicMock) -> None:

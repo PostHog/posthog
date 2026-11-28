@@ -918,7 +918,7 @@ def queries_to_keep_fresh(
 # the selection query (new filter, different grouping) would otherwise keep replaying
 # a stale blob written by the old logic until its TTL expired. Bump the version
 # whenever the selection query changes so the new logic takes effect on deploy.
-_WARMABLE_QUERIES_STORAGE_KEY = "web_analytics/warmable_queries/v7.json.gz"
+_WARMABLE_QUERIES_STORAGE_KEY = "web_analytics/warmable_queries/v8.json.gz"
 
 
 def _read_cached_warmable_queries(
@@ -946,7 +946,7 @@ def _read_cached_warmable_queries(
             # next run rather than at the end of the TTL — otherwise the kill switch is
             # cosmetic for up to six hours.
             payload["preset_lane"],
-            payload.get("predictive_rollout_percent", 0),
+            payload["predictive_rollout_percent"],
         ) == (days, minimum_query_count, max_shapes, preset_lane, rollout_percent)
         is_fresh = time.time() - payload["generated_at"] < ttl_seconds
         if not params_match or not is_fresh:
