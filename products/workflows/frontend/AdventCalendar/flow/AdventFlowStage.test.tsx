@@ -411,6 +411,73 @@ describe('AdventFlowStage', () => {
         expect([before, whileOpening, isLocked()]).toEqual([false, true, false])
     })
 
+    it.each([
+        [
+            'Tab from the opening door ends the opening and keeps focus in its card',
+            'door',
+            false,
+            true,
+            ['door', false, 'true', 'card'],
+        ],
+        [
+            'Shift+Tab from the opening door ends the opening and keeps focus in its card',
+            'door',
+            true,
+            true,
+            ['door', false, 'true', 'card'],
+        ],
+        ['Tab with nothing focused ends the opening', 'body', false, true, ['body', false, 'true', 'card']],
+        [
+            'Tab from outside the calendar leaves the opening running',
+            'outside',
+            false,
+            true,
+            ['outside', true, null, 'outside'],
+        ],
+        ['Tab is left alone once the card is pinned', 'door', false, false, ['card', true, 'true', 'card']],
+    ])('on a phone, %s', async (_, focusFrom, shiftKey, duringOpening, expected) => {
+        jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 375, height: 700 })
+        const outside = document.body.appendChild(document.createElement('button'))
+        const focusPlace = (): string => {
+            const focused = document.activeElement
+            if (focused && card()?.contains(focused)) {
+                return 'card'
+            }
+            if (focused === door(3)) {
+                return 'door'
+            }
+            if (focused === outside) {
+                return 'outside'
+            }
+            return focused === document.body ? 'body' : 'elsewhere'
+        }
+
+        if (focusFrom === 'door') {
+            door(3)?.focus()
+        }
+        act(() => fireEvent.click(door(3) as HTMLElement))
+        if (focusFrom === 'outside') {
+            outside.focus()
+        }
+        if (!duringOpening) {
+            await advance(2600)
+        }
+        const before = focusPlace()
+        let isMoveAllowed = true
+        act(() => {
+            isMoveAllowed = fireEvent.keyDown(document.activeElement ?? window, { key: 'Tab', shiftKey })
+        })
+        await advance(100)
+        const afterKey = [before, isMoveAllowed, card()?.getAttribute('data-open') ?? null, focusPlace()]
+        await advance(2600, 100)
+        outside.remove()
+
+        const title = document.getElementById(card()?.getAttribute('aria-labelledby') ?? '')?.textContent
+        expect([afterKey, card()?.getAttribute('data-open'), title]).toEqual([expected, 'true', 'Reading'])
+    })
+
     it('shows the raffle terms and the ticket count on the card of the locked last door', async () => {
         useMocks({
             get: {
