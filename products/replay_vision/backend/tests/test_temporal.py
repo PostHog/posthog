@@ -1470,6 +1470,26 @@ class TestObservationStateActivities:
 
         assert ReplayObservationUsage.objects.filter(observation_id=observation.id).count() == 1
 
+    def test_a_retry_after_losing_the_usage_report_resends_the_same_record(self) -> None:
+        scanner = _make_scanner()
+        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
+        result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9))
+        inputs = MarkObservationSucceededInputs(
+            observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
+        )
+
+        with patch(
+            "products.replay_vision.backend.temporal.activities.observation_state.report_usage",
+            side_effect=[RuntimeError("worker lost"), None],
+        ) as report_usage:
+            with pytest.raises(RuntimeError):
+                mark_observation_succeeded_activity(inputs)
+            mark_observation_succeeded_activity(inputs)
+
+        lost, resent = (call.args[0] for call in report_usage.call_args_list)
+        assert resent == lost
+        assert [r.record_id for r in resent] == [str(observation.id)]
+
     @pytest.mark.parametrize(
         "model_output,subject_email,expected_verdict,expected_has_email",
         [
