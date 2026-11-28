@@ -604,10 +604,10 @@ tools:
         title: Complete a training run
         description: >
             Finalize a training run. The backend selects the kept iteration with the highest holdout_score. When the run
-            has a baseline iteration (baseline_of_model), the best other iteration must beat the baseline's holdout_score
-            by the promotion margin, or the baseline is selected and refreshes the champion. best_iteration_id only
-            breaks a tie at that top score and never overrides the ranking, so upload the bundle of the iteration this
-            rule selects. The backend then decides champion vs challenger via the promotion ladder
+            has a baseline iteration (baseline_of_model), the best other iteration must beat the baseline's
+            holdout_score by the promotion margin, or the baseline is selected and refreshes the champion.
+            best_iteration_id only breaks a tie at that top score and never overrides the ranking, so upload the bundle
+            of the iteration this rule selects. The backend then decides champion vs challenger via the promotion ladder
             (cold-start preliminary, anti-thrash margin for an existing champion), and persists the model. Agents cannot
             set the champion directly — promotion is server-only. Call autoresearch-models-list afterwards to see the
             resulting champion/challenger. Optionally pass model_explanation (top features and directionality) for the
@@ -691,11 +691,11 @@ tools:
             completion time to choose the champion. If this iteration was spawned from a pending steering suggestion,
             pass parent_suggestion = the suggestion's ID — that links the iteration to the suggestion for attribution
             and marks the suggestion 'acted_on'. When the pipeline has a champion, refit its recipe unchanged on this
-            run's materialization and record it with baseline_of_model = the champion's id. Completion then compares
-            the other iterations with this baseline, not with the champion's stored holdout_score. Only the current
-            champion is accepted, and only one iteration per run. Pass summary, one plain sentence for people on what
-            the experiment tried and what happened, and headline, a title of at most 60 characters in the same plain
-            words; agent_description stays your own notes.
+            run's materialization and record it with baseline_of_model = the champion's id. Completion then compares the
+            other iterations with this baseline, not with the champion's stored holdout_score. Only the current champion
+            is accepted, and only one iteration per run. Pass summary, one plain sentence for people on what the
+            experiment tried and what happened, and headline, a title of at most 60 characters in the same plain words;
+            agent_description stays your own notes.
         feature_flag: autoresearch
         response:
             include:
