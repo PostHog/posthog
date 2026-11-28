@@ -12,12 +12,12 @@ from parameterized import parameterized
 from posthog.exceptions import ClickHouseAtCapacity
 
 from products.replay_vision.backend import watch_rank_backfill
+from products.replay_vision.backend.highlight_builds import MIN_PERCENTILE, MIN_SCANNER_ROWS
 from products.replay_vision.backend.highlight_feed import PERSON_SPACING
 from products.replay_vision.backend.tests.helpers import axis_anchors
 from products.replay_vision.backend.watch_rank import (
     ANCHOR_VERSION,
     ANCHORS,
-    HIGHLIGHT_PICK_MIN_SCANNER_ROWS,
     classify,
     rank_highlight_feed_by_embedding,
 )
@@ -52,18 +52,18 @@ def _row(
 
 
 def _with_percentiles(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each row's contrast percentile within its scanner, as a stored build attaches it."""
+    """Each row's contrast percentile within its scanner, as a stored build attaches it, dropping rows below the cut."""
     by_scanner: dict[str, list[dict[str, Any]]] = {}
     for row in rows:
         if row["contrast"] is not None:
             by_scanner.setdefault(row["scanner_id"], []).append(row)
     for scanner_rows in by_scanner.values():
-        if len(scanner_rows) < HIGHLIGHT_PICK_MIN_SCANNER_ROWS:
+        if len(scanner_rows) < MIN_SCANNER_ROWS:
             continue
         scanner_rows.sort(key=lambda row: row["contrast"])
         for position, row in enumerate(scanner_rows):
             row.setdefault("watch_percentile", (position + 0.5) / len(scanner_rows))
-    return rows
+    return [row for row in rows if row.get("watch_percentile") is None or row["watch_percentile"] >= MIN_PERCENTILE]
 
 
 class TestClassify(SimpleTestCase):
@@ -109,6 +109,10 @@ class TestRankHighlightFeedByEmbedding(SimpleTestCase):
             # scanner-b is too thin for a percentile, so its top row is only filler.
             _row("b-top", 0.50, scanner="scanner-b", minutes_ago=1),
         ]
+        # Group reach counts every copy, including the ones the build cut, so the pick still names all of them.
+        for row in rows:
+            if row["watch_group_root"] == "g1":
+                row["watch_group_size"] = 4
 
         ranked = rank_highlight_feed_by_embedding(_with_percentiles(rows))
 
@@ -121,24 +125,8 @@ class TestRankHighlightFeedByEmbedding(SimpleTestCase):
         }
         picks = [entry.observation_id for entry in ranked if entry.reason["kind"] == "embedding_pick"]
         assert picks == ["dup-copy"]
-        # Collapsed copies, even those below the cutoff, must not come back as filler.
+        # A collapsed copy must not come back as filler.
         assert {"dup-root", "dup-low", "dup-chain"}.isdisjoint(entry.observation_id for entry in ranked)
-
-    def test_a_viewed_pick_still_stands_for_its_group_over_a_copy_below_the_cutoff(self) -> None:
-        rows = [
-            _row("seen-top", 0.9, viewed=True, group="g1"),
-            _row("other-top", 0.8, minutes_ago=1),
-            _row("mid-copy", 0.7, group="g1", minutes_ago=2),
-            *[_row(f"a-{index}", 0.01 * index, minutes_ago=index + 3) for index in range(7)],
-        ]
-
-        ranked = rank_highlight_feed_by_embedding(_with_percentiles(rows))
-
-        picks = {
-            str(entry.observation_id): entry.reason for entry in ranked if entry.reason["kind"] == "embedding_pick"
-        }
-        assert picks["seen-top"]["similar_count"] == 1
-        assert "mid-copy" not in {entry.observation_id for entry in ranked}
 
     def test_two_scanners_picking_one_person_land_apart_without_dropping_a_pick(self) -> None:
         rows = [

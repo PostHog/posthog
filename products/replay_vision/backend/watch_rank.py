@@ -87,10 +87,6 @@ ISSUE_CATEGORIES: tuple[WatchCategory, ...] = ("failure", "struggle", "revenue")
 # Struggle picks rated worth watching less often than failure and revenue picks in a blind rating.
 CATEGORY_WEIGHT: dict[str, float] = {"failure": 1.0, "revenue": 1.0, "struggle": 0.85}
 
-# The feed surfaces a scanner's top fifth by score, once the scanner has enough ranked rows to
-# make a percentile mean something.
-HIGHLIGHT_PICK_MIN_PERCENTILE = 0.8
-HIGHLIGHT_PICK_MIN_SCANNER_ROWS = 10
 HIGHLIGHT_PICK_SEEN_PENALTY = 0.3
 # Views this recent do not dock a pick yet, so a card the reader just opened is still there when they go back.
 HIGHLIGHT_PICK_SEEN_GRACE = timedelta(hours=1)
@@ -528,12 +524,8 @@ def rank_highlight_feed_by_embedding(rows: list[dict[str, Any]]) -> list[Highlig
         percentile = row.get("watch_percentile")
         if percentile is None or row.get("watch_category") not in ISSUE_CATEGORIES:
             continue
-        # Group before the cutoff, so members below it still count toward the group and never return as filler.
         group = row["watch_group_root"]
         group_members.setdefault(group, []).append(str(row["id"]))
-        # Only a member above the cutoff can stand for the group, so the seen penalty never disqualifies it.
-        if percentile < HIGHLIGHT_PICK_MIN_PERCENTILE:
-            continue
         score = (
             percentile
             * CATEGORY_WEIGHT[row["watch_category"]]
