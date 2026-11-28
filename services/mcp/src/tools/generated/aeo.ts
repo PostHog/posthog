@@ -537,10 +537,13 @@ const aeoPromptsList = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/`,
             query: {
                 active: params.active,
+                brand: params.brand,
                 branded: params.branded,
+                coverage: params.coverage,
                 date_from: params.date_from,
                 date_to: params.date_to,
                 engine: params.engine,
+                exclude_own_brand: params.exclude_own_brand,
                 include_archived: params.include_archived,
                 limit: params.limit,
                 needs_improvement: params.needs_improvement,

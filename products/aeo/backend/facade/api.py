@@ -60,6 +60,7 @@ from products.aeo.backend import (
     keyword_suggestions,
     keywords,
     movers,
+    prompt_coverage,
     prompt_limit,
     rankings,
     run_stats,
@@ -116,6 +117,7 @@ from products.aeo.backend.facade.contracts import (
     PromptCheck,
     PromptCheckNotFoundError,
     PromptCitation,
+    PromptCoverage,
     PromptDailyEngineStats,
     PromptEngineCheck,
     PromptEngineDomainShare,
@@ -231,12 +233,16 @@ def list_prompts(
     timezone_name: str = "UTC",
     date_from: str | None = None,
     date_to: str | None = None,
-    needs_improvement_engine: str | None = None,
+    engine: str | None = None,
+    coverage: PromptCoverage | None = None,
+    brand: str | None = None,
+    exclude_own_brand: bool = False,
 ) -> tuple[list[Prompt], int]:
     """One page of the team's prompt set and the total count, paged in SQL.
     A topic matches regardless of letter case, and a topic of "" selects the prompts that have no topic.
-    `needs_improvement` reads the answers from `date_from` to `date_to` in the team's timezone, from one engine
-    when `needs_improvement_engine` is set. Raises InvalidDateRangeError."""
+    `needs_improvement`, `coverage`, `brand` and each prompt's `brand_coverage` read the answers from `date_from`
+    to `date_to` in the team's timezone, from one engine when `engine` is set. Raises InvalidDateRangeError."""
+    window = _window(timezone_name, date_from, date_to)
     prompts = AEOPrompt.objects.for_team(team_id)
     if branded is not None:
         names_brand = branded_filter(catalog.own_domains(team_id), field="prompt")
@@ -248,7 +254,6 @@ def list_prompts(
     if active is not None:
         prompts = prompts.filter(active=active)
     if needs_improvement:
-        window = _window(timezone_name, date_from, date_to)
         # Only the current wording counts, as in citation gaps: checks before version 2 carry no version.
         answered = AEOCitationCheck.objects.for_team(team_id).filter(
             Q(prompt_version=OuterRef("current_version")) | Q(prompt_version__isnull=True, prompt__current_version=1),
@@ -258,11 +263,21 @@ def list_prompts(
             created_at__gte=window.start,
             created_at__lt=window.until,
         )
-        if needs_improvement_engine is not None:
-            answered = answered.filter(engine=needs_improvement_engine)
+        if engine is not None:
+            answered = answered.filter(engine=engine)
         prompts = prompts.filter(Exists(answered), ~Exists(answered.filter(cited=True)))
+    if coverage is not None:
+        prompts = prompts.filter(prompt_coverage.coverage_filter(team_id, window, engine=engine, coverage=coverage))
+    if brand:
+        prompts = prompts.filter(prompt_coverage.brand_filter(team_id, window, engine=engine, domain=brand))
     page = list(prompts.order_by("topic", "-rank", "created_at", "id")[offset : offset + limit])
-    return _to_prompts(team_id, page), prompts.count()
+    coverages = prompt_coverage.brand_coverage(
+        team_id, [row.id for row in page], window, engine=engine, exclude_own_brand=exclude_own_brand
+    )
+    return [
+        dataclasses.replace(prompt, brand_coverage=coverages.get(row.id))
+        for row, prompt in zip(page, _to_prompts(team_id, page), strict=True)
+    ], prompts.count()
 
 
 def _topic_label(field: str) -> Min:

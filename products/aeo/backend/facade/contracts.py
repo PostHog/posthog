@@ -118,6 +118,39 @@ class PromptEngineCheck:
     checked_at: dt.datetime
 
 
+class PromptCoverage(LabeledStrEnum):
+    """Prompts by who their answers in a window named: the own brand, a tracked competitor, both or neither."""
+
+    GAP = "gap", "Gap"
+    SHARED = "shared", "Shared"
+    OWN_ONLY = "own_only", "Own only"
+    NEITHER = "neither", "Neither"
+
+
+@frozen
+class PromptBrandMention:
+    """One tracked brand that a prompt's answers named or cited in a window."""
+
+    domain: str
+    name: str
+    is_own: bool
+    # Share (0-1) of the prompt's answers in the window that named or cited the brand.
+    share: float
+
+
+@frozen
+class PromptBrandCoverage:
+    """Who a prompt's answers named in a window, from the stored brand rows."""
+
+    answers: int
+    own_mentioned: bool
+    competitor_mentioned: bool
+    # Share (0-1) of the answers that named any tracked brand. None without answers.
+    relevancy: float | None
+    # Most named first.
+    brands: tuple[PromptBrandMention, ...]
+
+
 @frozen
 class Prompt:
     id: str
@@ -136,6 +169,8 @@ class Prompt:
     latest_checks: tuple[PromptEngineCheck, ...]
     # Whether the current text names the brand, from the target domains at read time.
     branded: bool
+    # Only the list reads it, over the window it was asked for.
+    brand_coverage: PromptBrandCoverage | None = None
 
 
 @frozen

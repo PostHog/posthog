@@ -12,6 +12,18 @@
             ],
             "description": "Only list prompts that are on (true) or off (false). Omit to list both."
         },
+        "brand": {
+            "anyOf": [
+                {
+                    "maxLength": 253,
+                    "type": "string"
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Only list prompts whose answers from date_from to date_to named or cited the catalog brand on this registrable domain, for example 'example.com'. One of the project's own domains stands for its own brand."
+        },
         "branded": {
             "anyOf": [
                 {
@@ -22,6 +34,38 @@
                 }
             ],
             "description": "Only list prompts whose current text names the brand (true) or does not (false). Omit to list both. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand."
+        },
+        "coverage": {
+            "anyOf": [
+                {
+                    "anyOf": [
+                        {
+                            "const": "gap",
+                            "type": "string"
+                        },
+                        {
+                            "const": "shared",
+                            "type": "string"
+                        },
+                        {
+                            "const": "own_only",
+                            "type": "string"
+                        },
+                        {
+                            "const": "neither",
+                            "type": "string"
+                        },
+                        {
+                            "const": null,
+                            "type": "null"
+                        }
+                    ]
+                },
+                {
+                    "type": "null"
+                }
+            ],
+            "description": "Only list prompts by who their answers from date_from to date_to named: 'gap' (a tracked competitor, never the own brand), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.\n\n* `gap` - Gap\n* `shared` - Shared\n* `own_only` - Own only\n* `neither` - Neither"
         },
         "date_from": {
             "anyOf": [
@@ -57,7 +101,12 @@
                     "type": "null"
                 }
             ],
-            "description": "With needs_improvement, only read the answers of this engine, for example 'claude-web-search'. Ignored unless needs_improvement is true."
+            "description": "Only read the answers of this engine, for example 'claude-web-search', for needs_improvement, coverage, brand and brand_coverage."
+        },
+        "exclude_own_brand": {
+            "default": false,
+            "description": "Leave the project's own brand out of each prompt's brand_coverage, so its relevancy counts competitors only.",
+            "type": "boolean"
         },
         "include_archived": {
             "default": false,

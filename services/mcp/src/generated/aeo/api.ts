@@ -443,7 +443,7 @@ export const AeoKeywordsSuggestionRetrieveParams = () => zod.object({
 })
 
 /**
- * Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, or to the prompts that need improvement, optionally from 'date_from' to 'date_to' and for one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine.
+ * Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'gap' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine and the tracked brands its answers in the window named.
  * @summary List AEO prompts
  */
 export const AeoPromptsListParams = () => zod.object({
@@ -454,12 +454,15 @@ export const AeoPromptsListParams = () => zod.object({
         ),
 })
 
+export const aeoPromptsListQueryBrandMax = 253
+
 export const aeoPromptsListQueryDateFromMax = 32
 
 export const aeoPromptsListQueryDateToMax = 32
 
 export const aeoPromptsListQueryEngineMax = 64
 
+export const aeoPromptsListQueryExcludeOwnBrandDefault = false
 export const aeoPromptsListQueryIncludeArchivedDefault = false
 export const aeoPromptsListQueryLimitMax = 1000
 
@@ -468,11 +471,30 @@ export const aeoPromptsListQueryTopicMax = 200
 
 export const AeoPromptsListQueryParams = () => zod.object({
     active: zod.boolean().nullish().describe('Only list prompts that are on (true) or off (false). Omit to list both.'),
+    brand: zod
+        .string()
+        .max(aeoPromptsListQueryBrandMax)
+        .nullish()
+        .describe(
+            "Only list prompts whose answers from date_from to date_to named or cited the catalog brand on this registrable domain, for example 'example.com'. One of the project's own domains stands for its own brand."
+        ),
     branded: zod
         .boolean()
         .nullish()
         .describe(
             "Only list prompts whose current text names the brand (true) or does not (false). Omit to list both. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand."
+        ),
+    coverage: zod
+        .union([
+            zod.literal('gap'),
+            zod.literal('shared'),
+            zod.literal('own_only'),
+            zod.literal('neither'),
+            zod.literal(null),
+        ])
+        .nullish()
+        .describe(
+            "Only list prompts by who their answers from date_from to date_to named: 'gap' (a tracked competitor, never the own brand), 'shared' (both), 'own_only' (the own brand, no competitor) or 'neither'. Prompts with no answered check in that window are left out.\n\n\* `gap` - Gap\n\* `shared` - Shared\n\* `own_only` - Own only\n\* `neither` - Neither"
         ),
     date_from: zod
         .string()
@@ -493,7 +515,13 @@ export const AeoPromptsListQueryParams = () => zod.object({
         .max(aeoPromptsListQueryEngineMax)
         .nullish()
         .describe(
-            "With needs_improvement, only read the answers of this engine, for example 'claude-web-search'. Ignored unless needs_improvement is true."
+            "Only read the answers of this engine, for example 'claude-web-search', for needs_improvement, coverage, brand and brand_coverage."
+        ),
+    exclude_own_brand: zod
+        .boolean()
+        .default(aeoPromptsListQueryExcludeOwnBrandDefault)
+        .describe(
+            "Leave the project's own brand out of each prompt's brand_coverage, so its relevancy counts competitors only."
         ),
     include_archived: zod
         .boolean()

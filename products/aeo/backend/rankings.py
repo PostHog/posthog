@@ -241,16 +241,7 @@ def get_rankings(
     ranked_domains = citations.ranked_domains()
     # Competitors a person confirmed in the brand catalog win, then the ones setup suggested; until there are any,
     # derive them from citations. Our own domains always rank as the target, even when someone labeled one a competitor.
-    confirmed = {
-        domain: name
-        for domain, name in _catalog_competitors(team_id, BrandStatus.CONFIRMED).items()
-        if domain not in targets
-    }
-    named = confirmed or {
-        domain: name
-        for domain, name in _catalog_competitors(team_id, BrandStatus.SUGGESTED).items()
-        if domain not in targets
-    }
+    named, confirmed = tracked_competitors(team_id, targets)
     catalog_ids = _catalog_brand_ids(team_id)
     # Each competitor ranks by its catalog brand, so a domain the catalog does not have yet waits for the sync.
     competitors = list(named) or _competitors(
@@ -303,7 +294,7 @@ def get_rankings(
         [domain for domain, _, _ in brands],
     )
     return PromptSetRankings(
-        competitors_confirmed=bool(confirmed),
+        competitors_confirmed=confirmed,
         days=window.days,
         window_from=window_from,
         window_to=window_to,
@@ -545,6 +536,25 @@ class _Citations:
         with connection.cursor() as cursor:
             cursor.execute(_PAGES_SQL, [*self._params, *self._params, MAX_RANKED_PAGES])
             return [_CitedPage(url=url, domain=domain, answers=count) for url, domain, count in cursor.fetchall()]
+
+
+def tracked_competitors(team_id: int, targets: set[str]) -> tuple[dict[str, str], bool]:
+    """The catalog competitors that rank, by domain with their names, and whether a person confirmed them.
+    Confirmed competitors win, then the ones setup suggested. Our own domains are never a competitor, even
+    when someone labeled one a competitor."""
+    confirmed = {
+        domain: name
+        for domain, name in _catalog_competitors(team_id, BrandStatus.CONFIRMED).items()
+        if domain not in targets
+    }
+    if confirmed:
+        return confirmed, True
+    suggested = {
+        domain: name
+        for domain, name in _catalog_competitors(team_id, BrandStatus.SUGGESTED).items()
+        if domain not in targets
+    }
+    return suggested, False
 
 
 def _catalog_competitors(team_id: int, status: BrandStatus) -> dict[str, str]:
