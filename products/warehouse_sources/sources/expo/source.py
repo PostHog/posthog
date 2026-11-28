@@ -135,6 +135,8 @@ Find the project ID by running `eas project:info`, or in the project's page on e
             ENDPOINTS,
             INCREMENTAL_FIELDS,
             names,
+            # Late errors rely on the lookback and on merge dedupe, which append does not have.
+            merge_only=("observe_errors",),
             should_sync_default=SHOULD_SYNC_DEFAULT,
             default_incremental_lookback_seconds=DEFAULT_INCREMENTAL_LOOKBACK_SECONDS,
         )

@@ -303,29 +303,6 @@ DEFAULT_INCREMENTAL_LOOKBACK_SECONDS: dict[str, int] = {"observe_errors": OBSERV
 SHOULD_SYNC_DEFAULT: dict[str, bool] = {"observe_errors": False, "observe_update_downloads": False}
 
 
-def build_query(endpoint: str) -> str:
-    config = EXPO_ENDPOINTS[endpoint]
-    if config.pagination == "cursor":
-        return _build_cursor_query(config)
-
-    collection = config.collection_path[0]
-    collection_arguments = (
-        "filter: {}, offset: $offset, limit: $limit" if endpoint == "submissions" else "offset: $offset, limit: $limit"
-    )
-    return f"""
-query PostHogExpo{collection.title()}($appId: String!, $offset: Int!, $limit: Int!) {{
-  app {{
-    byId(appId: $appId) {{
-      id
-      {collection}({collection_arguments}) {{
-{config.fields}
-      }}
-    }}
-  }}
-}}
-"""
-
-
 def _build_cursor_query(config: ExpoEndpointConfig) -> str:
     variables = "$appId: String!, $first: Int!, $after: String"
     arguments = "first: $first, after: $after"
@@ -355,6 +332,29 @@ query PostHogExpo{operation}({variables}) {{
           }}
         }}
       }}{closing}
+    }}
+  }}
+}}
+"""
+
+
+def build_query(endpoint: str) -> str:
+    config = EXPO_ENDPOINTS[endpoint]
+    if config.pagination == "cursor":
+        return _build_cursor_query(config)
+
+    collection = config.collection_path[0]
+    collection_arguments = (
+        "filter: {}, offset: $offset, limit: $limit" if endpoint == "submissions" else "offset: $offset, limit: $limit"
+    )
+    return f"""
+query PostHogExpo{collection.title()}($appId: String!, $offset: Int!, $limit: Int!) {{
+  app {{
+    byId(appId: $appId) {{
+      id
+      {collection}({collection_arguments}) {{
+{config.fields}
+      }}
     }}
   }}
 }}

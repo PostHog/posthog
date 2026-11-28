@@ -6,6 +6,7 @@ from unittest import mock
 
 import requests
 
+from products.warehouse_sources.sources.expo._config import ExpoSourceConfig
 from products.warehouse_sources.sources.expo.expo import (
     PAGE_SIZE,
     ExpoAPIError,
@@ -13,6 +14,8 @@ from products.warehouse_sources.sources.expo.expo import (
     get_rows,
     validate_credentials,
 )
+from products.warehouse_sources.sources.expo.source import ExpoSource
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
 
 _MODULE = "products.warehouse_sources.sources.expo.expo"
 
@@ -91,6 +94,10 @@ class TestExpoTransport:
 
 
 class TestExpoCursorCollections:
+    @staticmethod
+    def _driver() -> SourceDriver:
+        return SourceDriver(ExpoSource(), ExpoSourceConfig(access_token="token", project_id="app"))
+
     @pytest.mark.parametrize(
         "endpoint, path, windowed",
         [
@@ -103,76 +110,99 @@ class TestExpoCursorCollections:
     def test_it_walks_the_connection_to_the_last_page(
         self, endpoint: str, path: tuple[str, ...], windowed: bool
     ) -> None:
-        session = mock.MagicMock()
-        session.post.side_effect = [
-            _response(_connection(path, ["a", "b"], "c1")),
-            _response(_connection(path, ["c"], None)),
-        ]
-        manager = _manager()
-
-        with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            pages = list(get_rows("token", "app", endpoint, mock.MagicMock(), manager))
-
-        assert pages == [[{"id": "a"}, {"id": "b"}], [{"id": "c"}]]
-        first, second = (call.kwargs["json"]["variables"] for call in session.post.call_args_list)
-        assert first["after"] is None and second["after"] == "c1"
-        assert ("startTime" in first) is windowed
-        saved = manager.save_state.call_args_list
-        assert len(saved) == 1 and saved[0].args[0].after == "c1"
-        # The cursor is only valid for the window it was read with, so the window is saved with it.
-        assert (saved[0].args[0].start_time == first.get("startTime")) and (
-            saved[0].args[0].end_time == first.get("endTime")
+        result = self._driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json=_connection(path, ["a", "b"], "c1")),
+                ScriptedResponse(json=_connection(path, ["c"], None)),
+            ],
         )
 
+        assert result.raised is None
+        assert result.items == [[{"id": "a"}, {"id": "b"}], [{"id": "c"}]]
+        first, second = (request.json()["variables"] for request in result.requests)
+        assert first["after"] is None and second["after"] == "c1"
+        assert ("startTime" in first) is windowed
+        # The cursor is only valid for the window it was read with, so both persist before the next page.
+        assert result.committed_states == [
+            ExpoResumeConfig(after="c1", start_time=first.get("startTime"), end_time=first.get("endTime"))
+        ]
+
     @pytest.mark.parametrize(
-        "should_use_incremental_field, last_value, expected_start",
+        "inputs, expected_start, expected_sort_mode",
         [
-            (False, None, "2026-03-17T12:00:00.000Z"),
-            (True, "2026-06-13T08:30:00Z", "2026-06-13T08:30:00.000Z"),
+            ({}, "2026-03-17T12:00:00.000Z", None),
+            (
+                {"incremental_field": "timestamp", "db_incremental_field_last_value": "2026-06-13T08:30:00Z"},
+                "2026-06-13T08:30:00.000Z",
+                "asc",
+            ),
             # Observe keeps 90 days of data, so an older cursor starts at the retention limit.
-            (True, "2025-01-01T00:00:00Z", "2026-03-17T12:00:00.000Z"),
+            (
+                {"incremental_field": "timestamp", "db_incremental_field_last_value": "2025-01-01T00:00:00Z"},
+                "2026-03-17T12:00:00.000Z",
+                "asc",
+            ),
         ],
         ids=["full_refresh", "incremental", "cursor_older_than_retention"],
     )
     def test_observe_errors_read_ascending_from_the_incremental_start(
-        self, should_use_incremental_field: bool, last_value: str | None, expected_start: str
+        self, inputs: dict[str, Any], expected_start: str, expected_sort_mode: str | None
     ) -> None:
-        session = mock.MagicMock()
-        session.post.return_value = _response(_connection(("observe", "errors", "occurrences"), ["a"], None))
-
-        with time_machine.travel(_NOW, tick=False), mock.patch(f"{_MODULE}._get_session", return_value=session):
-            list(
-                get_rows(
-                    "token",
-                    "app",
-                    "observe_errors",
-                    mock.MagicMock(),
-                    _manager(),
-                    should_use_incremental_field=should_use_incremental_field,
-                    db_incremental_field_last_value=last_value,
-                )
+        with time_machine.travel(_NOW, tick=False):
+            result = self._driver().run(
+                "observe_errors",
+                [ScriptedResponse(json=_connection(("observe", "errors", "occurrences"), ["a"], None))],
+                **inputs,
             )
 
-        request = session.post.call_args.kwargs["json"]
+        assert result.raised is None
+        request = result.requests[0].json()
         assert request["variables"]["startTime"] == expected_start
         assert request["variables"]["endTime"] == "2026-06-15T12:00:00.000Z"
         # `sort_mode="asc"` relies on this sort; without it a resumed run would skip rows.
         assert "orderBy: {field: TIMESTAMP, direction: ASC}" in request["query"]
+        assert result.response is not None and result.response.sort_mode == expected_sort_mode
+
+    def test_the_cursor_persists_when_the_next_page_fails(self) -> None:
+        path = ("updatesPaginated",)
+        result = self._driver().run(
+            "updates",
+            [ScriptedResponse(json=_connection(path, ["a"], "c1")), ScriptedResponse(status=500)],
+        )
+
+        assert result.raised is not None
+        assert result.committed_states == [ExpoResumeConfig(after="c1")]
 
     def test_it_resumes_from_the_saved_cursor_and_window(self) -> None:
-        session = mock.MagicMock()
-        session.post.return_value = _response(_connection(("observe", "errors", "occurrences"), ["a"], None))
         saved = ExpoResumeConfig(after="c9", start_time="2026-06-01T00:00:00.000Z", end_time="2026-06-02T00:00:00.000Z")
 
-        with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            list(get_rows("token", "app", "observe_errors", mock.MagicMock(), _manager(saved)))
+        result = self._driver().run(
+            "observe_errors",
+            [ScriptedResponse(json=_connection(("observe", "errors", "occurrences"), ["a"], None))],
+            resume_state=saved,
+        )
 
-        variables = session.post.call_args.kwargs["json"]["variables"]
+        variables = result.requests[0].json()["variables"]
         assert (variables["after"], variables["startTime"], variables["endTime"]) == (
             "c9",
             "2026-06-01T00:00:00.000Z",
             "2026-06-02T00:00:00.000Z",
         )
+
+    def test_a_cursor_that_does_not_advance_stops_the_sync(self) -> None:
+        path = ("updatesPaginated",)
+        result = self._driver().run(
+            "updates",
+            [
+                ScriptedResponse(json=_connection(path, ["a"], "c1")),
+                ScriptedResponse(json=_connection(path, ["a"], "c1")),
+            ],
+        )
+
+        assert isinstance(result.raised, ExpoAPIError)
+        assert "same page cursor" in str(result.raised)
+        assert len(result.requests) == 2
 
 
 class TestExpoCredentials:

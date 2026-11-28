@@ -195,6 +195,8 @@ def _get_connection_rows(
         rows = [edge["node"] for edge in connection.get("edges") or [] if edge.get("node")]
         page_info = connection.get("pageInfo") or {}
         next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
+        if next_cursor is not None and next_cursor == after:
+            raise ExpoAPIError(f"{_API_ERROR_PREFIX}{config.name} returned the same page cursor twice")
 
         if next_cursor:
             resumable_source_manager.save_state(
@@ -267,6 +269,10 @@ def expo_source(
     db_incremental_field_last_value: Any = None,
 ) -> SourceResponse:
     config = EXPO_ENDPOINTS[endpoint]
+    sort_mode = config.sort_mode
+    # The ascending sort is a promise only an incremental run needs, so a full refresh makes none.
+    if sort_mode == "asc" and not should_use_incremental_field:
+        sort_mode = None
 
     return SourceResponse(
         name=endpoint,
@@ -285,5 +291,5 @@ def expo_source(
         partition_mode="datetime" if config.partition_key else None,
         partition_format="month" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,
-        sort_mode=config.sort_mode,
+        sort_mode=sort_mode,
     )
