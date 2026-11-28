@@ -2100,7 +2100,7 @@ class TestPrinter(BaseTest):
 
     @parameterized.expand(
         [
-            ("SHA256(event)", "SHA256(events.event)"),
+            ("SHA256(event)", "lower(hex(SHA256(events.event)))"),
             ("sipHash64(event)", "sipHash64(events.event)"),
             (
                 "toUnixTimestamp64Micro(timestamp)",
