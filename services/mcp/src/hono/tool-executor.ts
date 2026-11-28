@@ -11,6 +11,7 @@ import {
     type ToolResultPayload,
 } from '@/lib/build-tool-result'
 import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-knowledge-content'
+import { readClientConversation } from '@/lib/client-conversation'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
     ExecCommandError,
@@ -281,6 +282,13 @@ export class ToolExecutor {
             rawRequestMeta && typeof rawRequestMeta === 'object' && !Array.isArray(rawRequestMeta)
                 ? (rawRequestMeta as Record<string, unknown>)
                 : undefined
+        state.requestContext.clientConversation = readClientConversation(
+            {
+                userAgent: state.requestContext.clientUserAgent,
+                clientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
+            },
+            requestMeta
+        )
         const carriedContextHandle =
             hooks?.carriedContextHandle ??
             Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId)

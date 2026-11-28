@@ -371,6 +371,17 @@ describe('RequestContext', () => {
                 }
             }
         )
+
+        it('derives the session from a client conversation id over the handle and transport session', async () => {
+            const ctx = new RequestContext(fakeRedis(), env, makeProps())
+            const effective = await ctx.getEffectiveSessionUuid({
+                mcpConversationId: 'conv-1',
+                mcpSessionId: 'mcp-1',
+                clientConversation: { key: 'openai/session', id: 'v1/conv-example-0001' },
+            } as any)
+
+            expect(effective).toBe('ses_2f5d35b7108d17c807766f2f769a1e8c')
+        })
     })
 
     describe('buildClientProperties', () => {

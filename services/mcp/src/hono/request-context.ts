@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 
 import { ApiClient } from '@/api/client'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
+import { deriveSessionIdFromClientConversation } from '@/lib/client-conversation'
 import { MCP_ANALYTICS_SOURCE, MCP_SERVER_NAME, MCP_SERVER_VERSION } from '@/lib/constants'
 import { getPostHogClient } from '@/lib/posthog'
 import {
@@ -202,6 +203,9 @@ export class RequestContext {
      * server minted instead of emitting it.
      */
     async getEffectiveSessionUuid(requestContext: MCPRequestContext): Promise<string | undefined> {
+        if (requestContext.clientConversation) {
+            return deriveSessionIdFromClientConversation(requestContext.clientConversation)
+        }
         return this.getSessionUuid(resolveSessionKey(requestContext))
     }
 
