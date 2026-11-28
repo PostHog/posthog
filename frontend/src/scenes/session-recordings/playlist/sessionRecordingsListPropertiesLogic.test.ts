@@ -369,7 +369,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
                 if (failWideQuery) {
                     return [500, { detail: 'timeout' }]
                 }
-                return { results: [[...S2_BASE_ROW, 'paid']] }
+                return { results: [[...(query.includes("'s1'") ? S1_BASE_ROW : S2_BASE_ROW), 'paid']] }
             }
             return { results: [S1_BASE_ROW] }
         })
@@ -387,6 +387,12 @@ describe('sessionRecordingsListPropertiesLogic', () => {
 
         expect(issuedQueries[issuedQueries.length - 1]).toContain('$entry_utm_medium')
         expect(logic.values.recordingPropertiesById['s2']).toMatchObject({ $entry_utm_medium: 'paid' })
+
+        // the session that fell back is fetched again, rather than kept with its extra columns unread
+        await expectLogic(logic, () => {
+            logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $entry_utm_medium: 'paid' })
     })
 
     it('resolves instead of throwing when the base query fails with no pins to fall back on', async () => {
