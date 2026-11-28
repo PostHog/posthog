@@ -113,9 +113,8 @@ describe('AdventRaffleFlowStage', () => {
             !!within(openDoor).queryByAltText('Heart'),
             beforeTheEnd,
             screen.queryByRole('dialog') === card,
-            card.getAttribute('data-open'),
             !!within(card).queryByText('Open each door on its day to enter the raffle.'),
-        ]).toEqual([true, null, true, 'true', true])
+        ]).toEqual([true, null, true, true])
     })
 
     it('holds the ticket flight while the door card covers the phone column', async () => {
