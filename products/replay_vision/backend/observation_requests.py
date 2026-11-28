@@ -32,6 +32,7 @@ from products.cdp.backend.internal_events import (
     produce_internal_event,
 )
 from products.cdp.backend.workflow_step_resume import RESULT_BYTE_CAP, cap_value, emit_workflow_step_resume
+from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.error_kinds import FailureKind, IneligibleSessionKind
 from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
@@ -47,7 +48,6 @@ from products.replay_vision.backend.scanner_access import (
     recording_viewer_access,
 )
 from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner
-from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 
 logger = structlog.get_logger(__name__)
 

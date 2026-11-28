@@ -27,6 +27,7 @@ from products.replay_vision.backend.api.observation_stats import compute_observa
 from products.replay_vision.backend.api.scanners import SCANNER_QUERY_FILTER_KEYS, ReplayScannerSerializer
 from products.replay_vision.backend.billing import CREDITS_PER_DOLLAR, observation_credits_for_model
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
+from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.experiment_variants import experiment_variants_readout
 from products.replay_vision.backend.impact import compute_scanner_impact, create_affected_cohort
 from products.replay_vision.backend.models.replay_observation import (
@@ -67,7 +68,6 @@ from products.replay_vision.backend.search import (
     async_query_vector_for,
     search_observations,
 )
-from products.replay_vision.backend.temporal.metrics import record_scanner_limit_reached
 
 from ee.hogai.tool import MaxTool
 from ee.hogai.utils.untrusted import as_untrusted_data, neutralize_markup

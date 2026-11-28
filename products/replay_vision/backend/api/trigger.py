@@ -19,6 +19,14 @@ from posthog.temporal.common.search_attributes import (
     POSTHOG_TEAM_ID_KEY,
 )
 
+from products.replay_vision.backend.core.constants import (
+    APPLY_SCANNER_EXECUTION_TIMEOUT,
+    APPLY_SCANNER_WORKFLOW_NAME,
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    build_apply_scanner_workflow_id,
+)
+from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.enqueue_claims import (
     pending_enqueue_claims_for_scanner,
     pending_enqueue_claims_for_team,
@@ -32,15 +40,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.quota import BillingSyncPending, QuotaState, compute_scanner_budget, quota_state
-from products.replay_vision.backend.temporal.constants import (
-    APPLY_SCANNER_EXECUTION_TIMEOUT,
-    APPLY_SCANNER_WORKFLOW_NAME,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    build_apply_scanner_workflow_id,
-    on_demand_priority,
-)
-from products.replay_vision.backend.temporal.metrics import record_scanner_limit_reached
+from products.replay_vision.backend.temporal.constants import on_demand_priority
 from products.replay_vision.backend.temporal.types import ApplyScannerInputs
 
 logger = structlog.get_logger(__name__)

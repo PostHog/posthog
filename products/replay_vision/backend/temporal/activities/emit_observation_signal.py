@@ -6,8 +6,8 @@ import structlog
 from asgiref.sync import async_to_sync
 from temporalio import activity
 
+from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
-from products.replay_vision.backend.temporal.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import record_side_effect_failure
 from products.replay_vision.backend.temporal.scanners.base import MIN_SIGNAL_CONFIDENCE
