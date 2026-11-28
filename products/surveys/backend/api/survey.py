@@ -2131,7 +2131,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
 
         return instance
 
-    def update(self, instance: Survey, validated_data):
+    def update(self, instance: Survey, validated_data: dict[str, Any]) -> Survey:
         before_update = Survey.objects.get(pk=instance.pk)
         user = self.context["request"].user
         changes = []
@@ -2242,16 +2242,12 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             )
             changes.extend(non_foreign_table_relation_changes)
 
-            should_flag_be_active = self._should_survey_flags_be_active(instance)
-
             # Intentionally NOT gated on feature_flag:write: this only syncs the active state of
             # the survey's OWN dedicated targeting flag to the survey's running state (start/stop/
             # archive), which survey:write already controls. The flag's definition (its filters)
             # can only be set via the gated targeting_flag_filters path. Enforcement covers
             # definition writes, not this lifecycle mirror.
-            if instance.targeting_flag:
-                instance.targeting_flag.active = should_flag_be_active
-                instance.targeting_flag.save()
+            sync_survey_flags_active_state(instance)
 
             self._add_user_survey_interacted_filters(instance)
             if "conditions" in validated_data:
@@ -2347,11 +2343,8 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         instance.actions.set(existing_action_ids(project_id=self.context["project_id"], action_ids=action_ids))
         instance.save()
 
-    def _should_survey_flags_be_active(self, instance: Survey) -> bool:
-        return survey_flags_should_be_active(instance)
-
-    def _add_user_survey_interacted_filters(self, instance: Survey):
-        should_flag_be_active = self._should_survey_flags_be_active(instance)
+    def _add_user_survey_interacted_filters(self, instance: Survey) -> None:
+        should_flag_be_active = survey_flags_should_be_active(instance)
 
         survey_key = f"{instance.id}"
         if (instance.iteration_count or 0) > 0 or instance.repeats_on_schedule:
