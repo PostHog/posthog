@@ -24,7 +24,6 @@ from asgiref.sync import sync_to_async
 
 from posthog.api.embedding_worker import async_generate_embedding
 from posthog.dataclasses import frozen
-from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
@@ -33,7 +32,6 @@ from products.replay_vision.backend.highlight_builds import RankedEntry, rank_wi
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS, HighlightFeedEntry, finish_feed
 from products.replay_vision.backend.models.replay_highlight_feed import ReplayHighlightFeedEntry
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
-from products.replay_vision.backend.models.replay_observation_anchor_similarity import ReplayObservationAnchorSimilarity
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES, CATEGORY_NAMES, NewRank, record_ranks
@@ -45,7 +43,6 @@ WatchCategory = Literal["failure", "struggle", "revenue", "routine"]
 # ignores ranks written under another version until they age out of the window.
 ANCHOR_VERSION = 1
 
-# Each sentence keeps its key for good: stored similarities and a viewer's anchor choices refer to anchors by key.
 ANCHORS: dict[WatchCategory, dict[str, str]] = {
     "failure": {
         "error_message": "The user saw an error message and the action they tried failed.",
@@ -114,7 +111,6 @@ class WatchRank:
 @frozen
 class AnchorReading:
     rank: WatchRank
-    similarities: dict[str, float]
 
 
 _ANCHOR_CACHE_KEY = f"replay-vision:watch-rank-anchors:v{ANCHOR_VERSION}:{OBSERVATION_EMBEDDING_MODEL.value}"
@@ -173,29 +169,7 @@ def classify(vector: list[float] | np.ndarray, anchors: dict[WatchCategory, np.n
         category=category if contrast > 0 else "routine",
         contrast=contrast,
     )
-    similarities = {
-        key: round(float(sim), 4) for c, sims in by_category.items() for key, sim in zip(ANCHORS[c], sims, strict=True)
-    }
-    return AnchorReading(rank=rank, similarities=similarities)
-
-
-def save_anchor_similarities(team_id: int, similarities: dict[str, dict[str, float]]) -> None:
-    # A bulk insert skips the model's canonical-team rewrite, so the row carries the id reads are scoped to.
-    canonical_team_id = resolve_effective_team_id(team_id)
-    ReplayObservationAnchorSimilarity.objects.for_team(canonical_team_id, canonical=True).bulk_create(
-        [
-            ReplayObservationAnchorSimilarity(
-                observation_id=observation_id,
-                team_id=canonical_team_id,
-                anchor_version=ANCHOR_VERSION,
-                similarities=values,
-            )
-            for observation_id, values in similarities.items()
-        ],
-        update_conflicts=True,
-        unique_fields=["observation"],
-        update_fields=["anchor_version", "similarities"],
-    )
+    return AnchorReading(rank=rank)
 
 
 @frozen
@@ -227,10 +201,8 @@ async def rank_observation(request: RankRequest) -> Literal["ranked", "already_r
 
 
 def _save_rank(team_id: int, observation_id: str, reading: AnchorReading) -> bool:
-    # One transaction, so a rank row always comes with its similarities.
     rank = NewRank(contrast=reading.rank.contrast, category=reading.rank.category)
     with transaction.atomic():
-        save_anchor_similarities(team_id, {observation_id: reading.similarities})
         return record_ranks(team_id, ANCHOR_VERSION, {observation_id: rank}) > 0
 
 

@@ -44,7 +44,6 @@ from products.replay_vision.backend.watch_rank import (
     classify,
     current_ranks,
     normalize,
-    save_anchor_similarities,
 )
 
 logger = structlog.get_logger(__name__)
@@ -175,9 +174,6 @@ def backfill_team_watch_ranks(team_id: int, since: datetime, *, dry_run: bool = 
             written = _rank_scanner(list(batch), vectors, anchors)
             ranked += len(written)
             if not dry_run and written:
-                save_anchor_similarities(
-                    team_id, {observation_id: reading.similarities for observation_id, reading in written.items()}
-                )
                 # A rank the consumer wrote meanwhile, with its group, stays: an existing rank row is never replaced.
                 record_ranks(
                     team_id,

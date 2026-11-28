@@ -116,7 +116,7 @@ def update_experiment(experiment: SeededExperiment, **fields: Any) -> None:
 
 def axis_anchors() -> dict[WatchCategory, np.ndarray]:
     """Unit anchors in three dimensions: failure on x, struggle on y, revenue on -y, routine on z, one row per anchor
-    sentence so similarities come out keyed like real ones."""
+    sentence like real ones."""
     axes = {
         "failure": [1.0, 0.0, 0.0],
         "struggle": [0.0, 1.0, 0.0],

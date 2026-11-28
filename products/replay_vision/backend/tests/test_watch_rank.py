@@ -15,12 +15,7 @@ from products.replay_vision.backend import watch_rank_backfill
 from products.replay_vision.backend.highlight_builds import MIN_PERCENTILE, MIN_SCANNER_ROWS
 from products.replay_vision.backend.highlight_feed import PERSON_SPACING
 from products.replay_vision.backend.tests.helpers import axis_anchors
-from products.replay_vision.backend.watch_rank import (
-    ANCHOR_VERSION,
-    ANCHORS,
-    classify,
-    rank_highlight_feed_by_embedding,
-)
+from products.replay_vision.backend.watch_rank import ANCHOR_VERSION, classify, rank_highlight_feed_by_embedding
 from products.replay_vision.backend.watch_rank_backfill import _rank_scanner, _stored_vectors
 
 _NOW = datetime(2026, 10, 23, 12, 0, tzinfo=UTC)
@@ -80,7 +75,6 @@ class TestClassify(SimpleTestCase):
         reading = classify(vector, anchors)
         assert reading.rank.category == category
         assert (reading.rank.contrast > 0) is positive
-        assert set(reading.similarities) == {key for texts in ANCHORS.values() for key in texts}
 
 
 class TestRankHighlightFeedByEmbedding(SimpleTestCase):
