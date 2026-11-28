@@ -33,6 +33,14 @@ from products.replay_vision.backend.inline_scan import create_inline_scanner, fi
 from products.replay_vision.backend.models.replay_observation import TERMINAL_STATUSES, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.quota import BillingSyncPending, compute_scanner_budget, quota_state
+from products.replay_vision.backend.scan_trigger import (
+    WorkflowStartOutcome,
+    check_observation_quota,
+    check_scanner_quota,
+    check_team_in_flight_capacity,
+    claim_apply_scanner_slot,
+    start_apply_scanner_workflow,
+)
 from products.replay_vision.backend.scanner_config import scanner_config_error
 
 # One page of recordings. Above this the in-flight caps bind long before the batch does.
@@ -177,11 +185,6 @@ def start_observations(
     Decrementing a local counter as we start models each new in-flight row without re-querying (a
     started scan consumes exactly one slot).
     """
-    # Imported here to break the cycle: trigger reaches the temporal package, whose activities import this module.
-    from products.replay_vision.backend.api.trigger import (  # noqa: PLC0415
-        WorkflowStartOutcome,
-        start_apply_scanner_workflow,
-    )
     from products.replay_vision.backend.models.replay_observation import ObservationTrigger  # noqa: PLC0415
 
     max_starts, skip_reason = headroom.max_starts, headroom.skip_reason
@@ -308,14 +311,6 @@ def retry_observation(*, observation: ReplayObservation, user: User) -> tuple[Re
     and put back, timestamps and all, whenever the replacement run doesn't start: a retry that changes
     nothing must leave the recording exactly as it found it.
     """
-    from products.replay_vision.backend.api.trigger import (  # noqa: PLC0415
-        WorkflowStartOutcome,
-        check_observation_quota,
-        check_scanner_quota,
-        check_team_in_flight_capacity,
-        claim_apply_scanner_slot,
-        start_apply_scanner_workflow,
-    )
     from products.replay_vision.backend.models.replay_observation import (  # noqa: PLC0415
         ObservationStatus,
         ObservationTrigger,

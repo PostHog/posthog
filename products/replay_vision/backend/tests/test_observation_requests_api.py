@@ -50,8 +50,8 @@ class TestObservationRequestAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         # Started in setUp, not as class decorators, so @parameterized cases keep their argument order.
-        self.start_workflow = self._patch("products.replay_vision.backend.api.trigger.async_to_sync").return_value
-        self._patch("products.replay_vision.backend.api.trigger.sync_connect")
+        self.start_workflow = self._patch("products.replay_vision.backend.scan_trigger.async_to_sync").return_value
+        self._patch("products.replay_vision.backend.scan_trigger.sync_connect")
         self._patch("products.replay_vision.backend.api.observation_requests.posthoganalytics")
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
@@ -681,7 +681,7 @@ class TestStartWaitingRequests(APIBaseTest):
         super().setUp()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
-        for target in ("api.trigger.async_to_sync", "api.trigger.sync_connect"):
+        for target in ("scan_trigger.async_to_sync", "scan_trigger.sync_connect"):
             patcher = patch(f"products.replay_vision.backend.{target}")
             self.addCleanup(patcher.stop)
             patcher.start()

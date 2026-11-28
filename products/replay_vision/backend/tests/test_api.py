@@ -45,7 +45,6 @@ from products.replay_vision.backend.api.scanners import (
     ReplayScannerSerializer,
     ScannerScopeField,
 )
-from products.replay_vision.backend.api.trigger import WorkflowStartOutcome, start_apply_scanner_workflow
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
 from products.replay_vision.backend.core.constants import (
@@ -84,6 +83,7 @@ from products.replay_vision.backend.queries import ESTIMATE_STALE_AFTER, SAVE_ES
 from products.replay_vision.backend.queries.scanner_candidate_query import SETTLE_INTERVAL
 from products.replay_vision.backend.queries.scanner_volume_estimate import estimate_scanner_session_volume
 from products.replay_vision.backend.quota import BillingPeriod, _current_period_bounds
+from products.replay_vision.backend.scan_trigger import WorkflowStartOutcome, start_apply_scanner_workflow
 from products.replay_vision.backend.scanner_access import recording_viewer_access
 from products.replay_vision.backend.scanner_draft import DraftError, ScannerDraft
 from products.replay_vision.backend.search import ObservationMatch
@@ -3253,8 +3253,8 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         self.assertEqual(body["status_counts"]["succeeded"], 0)
 
 
-@patch("products.replay_vision.backend.api.trigger.async_to_sync")
-@patch("products.replay_vision.backend.api.trigger.sync_connect")
+@patch("products.replay_vision.backend.scan_trigger.async_to_sync")
+@patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestObserveAction(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -3369,7 +3369,7 @@ class TestObserveAction(_VisionAPITestCase):
         )
 
         with (
-            patch("products.replay_vision.backend.api.trigger.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
+            patch("products.replay_vision.backend.scan_trigger.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
             patch("products.replay_vision.backend.enqueue_claims.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 1),
         ):
             _, outcome = start_apply_scanner_workflow(
@@ -3525,7 +3525,7 @@ class TestObserveAction(_VisionAPITestCase):
         start_workflow = MagicMock()
         mock_async_to_sync.return_value = start_workflow
 
-        with patch("products.replay_vision.backend.api.trigger.try_claim_enqueue_slot", return_value=False):
+        with patch("products.replay_vision.backend.scan_trigger.try_claim_enqueue_slot", return_value=False):
             resp = self.client.post(
                 self.observe_url(str(self.scanner.id)), data={"session_id": "sess-capped"}, format="json"
             )
@@ -3542,7 +3542,7 @@ class TestObserveAction(_VisionAPITestCase):
         mock_async_to_sync.return_value = MagicMock()
 
         exhausted = MagicMock(credit_limit=500, period_end=timezone.now(), awaiting_billing_sync=False)
-        with patch("products.replay_vision.backend.api.trigger.quota_state", return_value=exhausted):
+        with patch("products.replay_vision.backend.scan_trigger.quota_state", return_value=exhausted):
             with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
                 resp = self.client.post(
                     self.observe_url(str(self.scanner.id)), data={"session_id": "sess-quota"}, format="json"
@@ -3604,8 +3604,8 @@ class TestObserveAction(_VisionAPITestCase):
         self.assertEqual(resp.status_code, 202, resp.json())
 
 
-@patch("products.replay_vision.backend.api.trigger.async_to_sync")
-@patch("products.replay_vision.backend.api.trigger.sync_connect")
+@patch("products.replay_vision.backend.scan_trigger.async_to_sync")
+@patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestBulkObserveAction(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -3836,7 +3836,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         mock_sync_connect.return_value = MagicMock()
         mock_async_to_sync.return_value = MagicMock()
         with patch(
-            "products.replay_vision.backend.api.trigger.try_claim_enqueue_slot", side_effect=[True, False]
+            "products.replay_vision.backend.scan_trigger.try_claim_enqueue_slot", side_effect=[True, False]
         ) as claim:
             resp = self.client.post(
                 self.bulk_url(str(self.scanner.id)), data={"session_ids": ["a", "b", "c"]}, format="json"
@@ -3882,8 +3882,8 @@ class TestBulkObserveAction(_VisionAPITestCase):
         self.assertEqual(too_many.status_code, 400)
 
 
-@patch("products.replay_vision.backend.api.trigger.async_to_sync")
-@patch("products.replay_vision.backend.api.trigger.sync_connect")
+@patch("products.replay_vision.backend.scan_trigger.async_to_sync")
+@patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestRetryActions(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -4018,7 +4018,7 @@ class TestRetryActions(_VisionAPITestCase):
         observation = self._create_failed("sess-quota")
 
         exhausted = MagicMock(exhausted=True, credit_limit=500, period_end=timezone.now(), awaiting_billing_sync=False)
-        with patch("products.replay_vision.backend.api.trigger.quota_state", return_value=exhausted):
+        with patch("products.replay_vision.backend.scan_trigger.quota_state", return_value=exhausted):
             resp = self.client.post(self.retry_url(str(observation.id)))
         self.assertEqual(resp.status_code, 402, resp.json())
         self.assertTrue(ReplayObservation.objects.filter(id=observation.id).exists())
@@ -4085,7 +4085,7 @@ class TestRetryActions(_VisionAPITestCase):
             observation=observation, team=self.team, is_correct=False, feedback="missed the error banner"
         )
 
-        with patch("products.replay_vision.backend.api.trigger.try_claim_enqueue_slot", return_value=False):
+        with patch("products.replay_vision.backend.scan_trigger.try_claim_enqueue_slot", return_value=False):
             resp = self.client.post(self.retry_url(str(observation.id)))
 
         self.assertEqual(resp.status_code, 429, resp.json())
@@ -5157,8 +5157,8 @@ class TestScannerCreditLimitValidation(SimpleTestCase):
             self.assertIn("credit_limit", serializer.errors)
 
 
-@patch("products.replay_vision.backend.api.trigger.async_to_sync")
-@patch("products.replay_vision.backend.api.trigger.sync_connect")
+@patch("products.replay_vision.backend.scan_trigger.async_to_sync")
+@patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestInlineScanAction(_VisionAPITestCase):
     @property
     def inline_url(self) -> str:
@@ -6109,8 +6109,8 @@ class TestObservationSignalReportsAPI(_VisionAPITestCase):
         assert response.json() == []
 
 
-@patch("products.replay_vision.backend.api.trigger.async_to_sync")
-@patch("products.replay_vision.backend.api.trigger.sync_connect")
+@patch("products.replay_vision.backend.scan_trigger.async_to_sync")
+@patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestReplayVisionProductIntent(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
