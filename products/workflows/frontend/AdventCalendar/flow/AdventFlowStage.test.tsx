@@ -411,6 +411,29 @@ describe('AdventFlowStage', () => {
         expect([before, whileOpening, isLocked()]).toEqual([false, true, false])
     })
 
+    it.each([
+        ['Tab ends the opening and keeps focus from moving', false, true],
+        ['Shift+Tab ends the opening and keeps focus from moving', true, true],
+        ['Tab is left alone once the card is pinned', false, false],
+    ])('on a phone, %s', async (_, shiftKey, duringOpening) => {
+        jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 375, height: 700 })
+
+        act(() => fireEvent.click(door(3) as HTMLElement))
+        if (!duringOpening) {
+            await advance(2600)
+        }
+        let isMoveAllowed = true
+        act(() => {
+            isMoveAllowed = fireEvent.keyDown(window, { key: 'Tab', shiftKey })
+        })
+        await advance(100)
+
+        const title = document.getElementById(card()?.getAttribute('aria-labelledby') ?? '')?.textContent
+        expect([isMoveAllowed, card()?.getAttribute('data-open'), title]).toEqual([!duringOpening, 'true', 'Reading'])
+    })
+
     it('shows the raffle terms and the ticket count on the card of the locked last door', async () => {
         useMocks({
             get: {

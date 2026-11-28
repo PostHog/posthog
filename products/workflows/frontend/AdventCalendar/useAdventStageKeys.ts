@@ -1,8 +1,13 @@
 import { useEffect } from 'react'
 
-export function useAdventEscape(isRevealing: boolean, finishReveal: () => void, dismiss: () => void): void {
+export function useAdventStageKeys(isRevealing: boolean, finishReveal: () => void, dismiss: () => void): void {
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent): void => {
+            if (event.key === 'Tab' && isRevealing) {
+                event.preventDefault()
+                finishReveal()
+                return
+            }
             if (event.key !== 'Escape') {
                 return
             }
