@@ -22,6 +22,10 @@ from parameterized import parameterized
 from stripe import ListObject
 from structlog.types import FilteringBoundLogger
 
+from products.warehouse_sources.backend.temporal.data_imports.external_data_job import (
+    Any_Source_Errors,
+    _non_retryable_error_message,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import table_from_py_list
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.fanout_telemetry import (
@@ -566,10 +570,10 @@ class TestStripeSource:
     @pytest.mark.parametrize(
         "observed_error,expected_fragment",
         [
-            # The finalization activity shows the first matching pattern's message, and matches against
-            # a message Temporal prefixes with the failing exception class. The generic "PermissionError"
-            # key therefore matches this failure too, and ordering it first left the customer Stripe's
-            # raw text, which echoes their key and account id back at them, instead of the guidance.
+            # The finalization activity matches against a message Temporal prefixes with the failing
+            # exception class, so the generic "PermissionError" key matches this failure too. The
+            # customer must still get the guidance, not Stripe's raw text, which echoes their key and
+            # account id back at them.
             (
                 "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
                 "'acct_example' (or that account does not exist). Application access may have been revoked.",
@@ -599,14 +603,11 @@ class TestStripeSource:
         ],
     )
     def test_rejection_shows_actionable_message(self, observed_error, expected_fragment):
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert expected_fragment in messages[0]
+        message = _non_retryable_error_message(
+            {**Any_Source_Errors, **self.source.get_non_retryable_errors()}, observed_error
+        )
+        assert message is not None
+        assert expected_fragment in message
 
     @pytest.mark.parametrize(
         "other_error",
