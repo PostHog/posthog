@@ -137,6 +137,8 @@ DOMAIN_REPORTS: dict[str, DomainReport] = {
 }
 
 TABLES = [*ENDPOINTS, SITE_AUDIT_HISTORY, SITE_AUDIT_ISSUE_DETAILS, *DOMAIN_REPORTS]
+# Billed per returned row, so a new source syncs these only when the user opts in.
+SHOULD_SYNC_DEFAULT = {DOMAIN_PAID_KEYWORDS: False, DOMAIN_ORGANIC_PAGES: False}
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     SITE_AUDIT_HISTORY: [
