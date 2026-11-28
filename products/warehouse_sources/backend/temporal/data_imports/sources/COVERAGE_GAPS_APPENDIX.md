@@ -10784,8 +10784,8 @@ Note: The Ads API is small - ad_account, campaigns, ad_groups, ads, insights, pl
 
 Re-audited 2026-11-19 against: <https://developers.openai.com/ads/llms.txt>
 
-- [ ] `Audit logs (GET /audit_logs)` — Change history for campaigns, ad groups and ads with actor and time, cursor paged with start_time and end_time (medium)
-- [ ] `Conversion event settings (GET /conversions/event_settings)` — Conversion definitions for the account, a lookup for conversion-optimized campaigns (medium)
+- [x] `Audit logs (GET /audit_logs)` — Change history for campaigns, ad groups and ads with actor and time, cursor paged with start_time and end_time (medium)
+- [x] `Conversion event settings (GET /conversions/event_settings)` — Conversion definitions for the account, a lookup for conversion-optimized campaigns (medium)
 
 Note (2026-11-19): Read the Ads llms.txt index plus the audit-logs, conversion-setup and custom-audiences pages as .md. Audit logs accept Ads API-key auth only, not OAuth tokens. Custom audiences have no list endpoint in the docs, only get by id, so they cannot be synced as a table. Left out: pixel and API key creation, files, bulk API, delta and hotel feeds.
 
