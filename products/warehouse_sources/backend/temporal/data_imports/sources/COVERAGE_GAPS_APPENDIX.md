@@ -5510,14 +5510,14 @@ Note: Tiny API - the documented endpoints are symbols, latest, historical, conve
 
 ## Expo (EAS) — **thin**
 
-Today (2): `builds`, `submissions`
+Today (6): `builds`, `observe_errors`, `observe_update_downloads`, `submissions`, `updates`, `workflow_runs`
 
 Diffed against: <https://raw.githubusercontent.com/expo/eas-cli/main/packages/eas-cli/src/graphql/generated.ts>
 
-- [ ] `Updates (GraphQL app.byId.updatesPaginated)` — analyze published application updates, rollouts, platforms, and release frequency beyond native builds (high)
-- [ ] `Workflow runs and jobs (GraphQL app.byId.workflowRunsPaginated, WorkflowRun.jobs)` — analyze automation success, failures, execution time, and individual job results (high)
-- [ ] `Observe error occurrences (GraphQL app.byId.observe.errors.occurrences)` — measure application errors and connect failures to deployed versions and devices (high)
-- [ ] `EAS Update download activity (GraphQL app.byId.observe.easUpdates.list)` — measure update adoption and download activity beyond publication counts (high)
+- [x] `Updates (GraphQL app.byId.updatesPaginated)` — analyze published application updates, rollouts, platforms, and release frequency beyond native builds (high) — added as `updates`
+- [x] `Workflow runs and jobs (GraphQL app.byId.workflowRunsPaginated, WorkflowRun.jobs)` — analyze automation success, failures, execution time, and individual job results (high) — added as `workflow_runs`, with each run's jobs in a nested `jobs` column
+- [x] `Observe error occurrences (GraphQL app.byId.observe.errors.occurrences)` — measure application errors and connect failures to deployed versions and devices (high) — added as `observe_errors` (incremental on `timestamp`)
+- [x] `EAS Update download activity (GraphQL app.byId.observe.easUpdates.list)` — measure update adoption and download activity beyond publication counts (high) — added as `observe_update_downloads` (totals over the 90-day Observe retention window)
 - [ ] `Update channels (GraphQL app.byId.channelsPaginated)` — connect build updateChannel IDs to branch mappings and release destinations (medium)
 - [ ] `Update branches (GraphQL app.byId.branchesPaginated)` — analyze release streams and the relationships between branches, channels, and updates (medium)
 - [ ] `Usage metrics (GraphQL app.byId.usageMetrics.metricsForServiceMetric)` — measure EAS service consumption and attribute usage to projects and billing periods (medium)
