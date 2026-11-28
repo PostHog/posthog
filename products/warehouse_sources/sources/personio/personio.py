@@ -285,6 +285,8 @@ def personio_source(
             resume_hook=save_fanout_checkpoint,
             initial_paginator_state=resume.fanout_state if resume else None,
         )
+        if config.row_map is not None:
+            resource = cast(Resource, resource).add_map(config.row_map)
         items = lambda: resource
     elif config.monthly_windows or config.query_variants:
         segmented = _segmented_resource(endpoint, config, auth, team_id, job_id, resumable_source_manager, resume)
