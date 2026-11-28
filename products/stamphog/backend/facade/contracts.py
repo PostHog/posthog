@@ -360,6 +360,10 @@ class ReviewRequestRefusedError(Exception):
         self.message = message
 
 
+class BroadcastChannelRequiredError(Exception):
+    """Broadcast would be on with no Slack channel to post to."""
+
+
 class RepoAlreadyClaimedError(Exception):
     """Another team already owns this repository under this GitHub installation."""
 

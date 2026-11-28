@@ -29,7 +29,7 @@ from posthog.models.activity_logging.activity_log import (
 from posthog.models.signals import model_activity_signal, mutable_receiver
 from posthog.models.team import Team
 
-from products.stamphog.backend.models import StamphogRepoConfig
+from products.stamphog.backend.models import StamphogProjectSettings, StamphogRepoConfig
 
 if TYPE_CHECKING:
     from posthog.models.user import User
@@ -113,6 +113,51 @@ def handle_stamphog_repo_config_change(
         team_id = instance.team_id
         item_id = instance.id
         write_db = router.db_for_write(StamphogRepoConfig)
+
+        def _write_row() -> None:
+            log_activity(
+                organization_id=_organization_id_for_team(team_id),
+                team_id=team_id,
+                user=user,
+                was_impersonated=was_impersonated,
+                item_id=item_id,
+                scope=scope,
+                activity=activity,
+                detail=detail,
+                using=write_db,
+            )
+
+        _log_after_product_commit(_write_row, write_db=write_db, team_id=team_id, item_id=str(item_id))
+    except Exception as e:
+        logger.warning("stamphog_activity_log_failed", team_id=instance.team_id, item_id=str(instance.id), exception=e)
+        capture_exception(e)
+        if settings.TEST:
+            raise
+
+
+@mutable_receiver(model_activity_signal, sender=StamphogProjectSettings)
+def handle_stamphog_project_settings_change(
+    sender: type[StamphogProjectSettings],
+    scope: AuditableScope,
+    before_update: StamphogProjectSettings | None,
+    after_update: StamphogProjectSettings | None,
+    activity: str,
+    user: "User | None",
+    was_impersonated: bool = False,
+    **kwargs: Any,
+) -> None:
+    instance = after_update or before_update
+    if instance is None:
+        return
+    # Same rule as the repo config receiver: the row is already written, so an error must not escape.
+    try:
+        changes = changes_between(scope, previous=before_update, current=after_update)
+        if activity == "updated" and not changes:
+            return
+        detail = Detail(changes=changes, name="Project settings")
+        team_id = instance.team_id
+        item_id = instance.id
+        write_db = router.db_for_write(StamphogProjectSettings)
 
         def _write_row() -> None:
             log_activity(

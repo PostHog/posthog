@@ -684,6 +684,23 @@ class TestProjectSettingsAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         assert response.status_code == expected_status, response.content
         saved = self.client.get(self.url).json()
         assert saved["broadcast_enabled"] is (expected_status == status.HTTP_200_OK)
+        assert ActivityLog.objects.filter(scope="StamphogProjectSettings", team_id=self.team.id).exists() is (
+            expected_status == status.HTTP_200_OK
+        )
+
+    def test_a_save_that_leaves_broadcast_without_a_channel_is_refused_on_the_stored_row(self) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        StamphogProjectSettings.objects.for_team(self.team.id).create(
+            team_id=self.team.id, broadcast_enabled=True, broadcast_slack_channel_id="C0123456789"
+        )
+        # A lagging replica, or a concurrent save, hands the serializer a snapshot where Broadcast is off.
+        stale = contracts.ProjectSettingsDTO(team_id=self.team.id, broadcast_slack_channel_id="C0123456789")
+        with patch(f"{_VIEWS}.facade_api.get_project_settings", return_value=stale):
+            response = self.client.patch(self.url, {"broadcast_slack_channel_id": ""}, format="json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert self.client.get(self.url).json()["broadcast_slack_channel_id"] == "C0123456789"
 
 
 class TestReviewRequestSerializerValidation(SimpleTestCase):

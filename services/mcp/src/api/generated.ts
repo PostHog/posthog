@@ -140676,6 +140676,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -140804,6 +140805,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',
@@ -140918,6 +140920,7 @@ export namespace Schemas {
      * * `SandboxEnvironment` - SandboxEnvironment
      * * `SandboxCustomImage` - SandboxCustomImage
      * * `StamphogRepoConfig` - StamphogRepoConfig
+     * * `StamphogProjectSettings` - StamphogProjectSettings
      * * `ReviewRepository` - ReviewRepository
      * * `ReviewProjectSettings` - ReviewProjectSettings
      * * `ReviewInstallationClaim` - ReviewInstallationClaim
@@ -141034,6 +141037,7 @@ export namespace Schemas {
       SandboxEnvironment: 'SandboxEnvironment',
       SandboxCustomImage: 'SandboxCustomImage',
       StamphogRepoConfig: 'StamphogRepoConfig',
+      StamphogProjectSettings: 'StamphogProjectSettings',
       ReviewRepository: 'ReviewRepository',
       ReviewProjectSettings: 'ReviewProjectSettings',
       ReviewInstallationClaim: 'ReviewInstallationClaim',

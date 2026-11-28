@@ -13,6 +13,7 @@ from django.db.models import Q
 
 from posthog.dataclasses import frozen
 
+from ..facade.contracts import BroadcastChannelRequiredError
 from ..models import StamphogProjectSettings, StamphogRepoConfig
 
 
@@ -38,7 +39,10 @@ def save_project_settings(
     broadcast_slack_channel_id: str | None,
     broadcast_slack_channel_name: str | None,
 ) -> StamphogProjectSettings:
-    """Change the given fields of the project's settings, creating the row on the first save. None keeps a value."""
+    """Change the given fields of the project's settings, creating the row on the first save. None keeps a value.
+
+    Raises ``BroadcastChannelRequiredError`` when the saved row would turn Broadcast on with no channel.
+    """
     changes = {
         "broadcast_enabled": broadcast_enabled,
         "broadcast_slack_channel_id": broadcast_slack_channel_id,
@@ -55,6 +59,9 @@ def save_project_settings(
         for name, value in changes.items():
             if value is not None:
                 setattr(row, name, value)
+        # Checked on the locked row, because the serializer judged a snapshot that a concurrent save can change.
+        if row.broadcast_enabled and not row.broadcast_slack_channel_id:
+            raise BroadcastChannelRequiredError()
         row.save()
     return row
 

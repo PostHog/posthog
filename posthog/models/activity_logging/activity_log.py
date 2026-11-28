@@ -163,6 +163,7 @@ ActivityScope = Literal[
     "SandboxEnvironment",
     "SandboxCustomImage",
     "StamphogRepoConfig",
+    "StamphogProjectSettings",
     "ReviewRepository",
     "ReviewProjectSettings",
     "ReviewInstallationClaim",

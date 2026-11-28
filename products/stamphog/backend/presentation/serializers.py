@@ -116,7 +116,9 @@ PROJECT_BROADCAST_CHANNEL_ID_HELP = (
 # The characters of a Slack channel name. The name goes into Slack and GitHub markdown replies, so nothing in it
 # may form a mention, a link or other markup there.
 _SLACK_CHANNEL_NAME = re.compile(r"[\w-]{1,80}")
-_CHANNEL_REQUIRED = "Set a Slack channel before you turn this on. Requests for people to review are posted there."
+BROADCAST_CHANNEL_REQUIRED = (
+    "Set a Slack channel before you turn this on. Requests for people to review are posted there."
+)
 
 
 def _clean_channel_name(value: str) -> str:
@@ -1216,7 +1218,7 @@ class CodeReviewApprovalRepositoryWriteSerializer(serializers.Serializer):
             "broadcast_slack_channel_id", self.current.broadcast_slack_channel_id if self.current else ""
         )
         if enabled and not channel_id:
-            raise serializers.ValidationError({"broadcast_slack_channel_id": _CHANNEL_REQUIRED})
+            raise serializers.ValidationError({"broadcast_slack_channel_id": BROADCAST_CHANNEL_REQUIRED})
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         attrs = super().validate(attrs)
@@ -1277,7 +1279,7 @@ class CodeReviewApprovalProjectSettingsWriteSerializer(serializers.Serializer):
             "broadcast_slack_channel_id", self.current.broadcast_slack_channel_id if self.current else ""
         )
         if enabled and not channel_id:
-            raise serializers.ValidationError({"broadcast_slack_channel_id": _CHANNEL_REQUIRED})
+            raise serializers.ValidationError({"broadcast_slack_channel_id": BROADCAST_CHANNEL_REQUIRED})
         return attrs
 
 

@@ -54,6 +54,7 @@ from ..facade.github import (
 )
 from ..facade.tasks import create_trigger_label
 from .serializers import (
+    BROADCAST_CHANNEL_REQUIRED,
     CodeReviewApprovalAddRepositorySerializer,
     CodeReviewApprovalAvailableRepositoriesQuerySerializer,
     CodeReviewApprovalAvailableRepositoriesSerializer,
@@ -298,7 +299,10 @@ class StamphogProjectSettingsViewSet(_StamphogTeamScopedViewSet, viewsets.Generi
         serializer.is_valid(raise_exception=True)
         if serializer.validated_data:
             self._require_review_level(request, "manager")
-        settings = facade_api.update_project_settings(self.canonical_team_id, **serializer.validated_data)
+        try:
+            settings = facade_api.update_project_settings(self.canonical_team_id, **serializer.validated_data)
+        except contracts.BroadcastChannelRequiredError:
+            raise ValidationError({"broadcast_slack_channel_id": BROADCAST_CHANNEL_REQUIRED})
         return Response(self.get_serializer(settings).data)
 
 

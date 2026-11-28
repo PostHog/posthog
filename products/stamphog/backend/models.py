@@ -110,7 +110,7 @@ class StamphogRepoConfig(ModelActivityMixin, ProductTeamModel):
         return self.repository
 
 
-class StamphogProjectSettings(ProductTeamModel):
+class StamphogProjectSettings(ModelActivityMixin, ProductTeamModel):
     """Stamphog settings that apply to every repository of a project. At most one row per project."""
 
     id = models.UUIDField(primary_key=True, default=uuid7, editable=False)
