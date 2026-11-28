@@ -1,9 +1,9 @@
 """
 Write the llm-gateway organization entry for every team, or for the teams given.
 
-The gateway's org-wallet admission reads the entry for every billed team, so a team without one can't
-spend. Billing status changes and team creation keep entries current, and this covers the teams that
-existed before them.
+The gateway reads the entry to find the organization whose wallet pays for a team's calls. Without an
+entry, it charges the team's own balance. Billing status changes and team creation keep entries current,
+and this covers the teams that existed before them.
 
 Usage:
     python manage.py warm_llm_gateway_org_cache
