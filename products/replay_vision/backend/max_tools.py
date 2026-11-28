@@ -926,10 +926,9 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
             except BillingSyncPending:
                 return _billing_sync_pending("Nothing started")
             if scan.scanner is None:
-                return (
-                    "Nothing started: this project's monthly Replay Vision credits are used up.",
-                    {"error": "quota_exhausted"},
-                )
+                # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
+                results = scan.results + missing_results
+                return _scan_summary(0, results, []), {"error": "nothing_started", "results": results}
             scanner, started, scanned = scan.scanner, scan.started, scan.results
         results = scanned + missing_results
         summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))

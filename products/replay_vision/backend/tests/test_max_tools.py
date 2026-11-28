@@ -833,6 +833,24 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
+    async def test_an_inline_scan_at_the_in_flight_cap_says_so_instead_of_blaming_credits(self):
+        with (
+            self._only_found("found"),
+            patch("products.replay_vision.backend.scanning.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
+        ):
+            content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], prompt="p?")
+
+        assert {r["session_id"]: r["scan_outcome"] for r in artifact["results"]} == {
+            "found": "skipped_limit",
+            "gone": "no_recording",
+        }
+        assert "skipped: too many scans already running." in content
+        assert "1 recording(s) could not be found" in content
+        assert "credit" not in content
+        assert not await sync_to_async(ReplayScanner.all_origins.filter(origin="inline").exists)()
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
     async def test_a_batch_with_no_recordings_starts_nothing_and_mints_no_scanner(self):
         start = MagicMock()
         with (
