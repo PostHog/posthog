@@ -599,6 +599,12 @@ function isResumeRun(run: { state?: unknown }): boolean {
 /** Bytes of the latest turns a chat reads first; older turns load in pages of `HISTORY_PAGE_BYTES`. */
 const HISTORY_TAIL_BYTES = 1_000_000
 const HISTORY_PAGE_BYTES = 2_000_000
+/**
+ * The agent saves its log in batches, so a turn can complete on the stream before the log holds it. The read that
+ * addresses the turn's live messages waits this long before its first retry, and doubles the wait for each next one.
+ */
+export const LIVE_MESSAGE_ADDRESS_RETRY_MS = 1_000
+const LIVE_MESSAGE_ADDRESS_RETRIES = 4
 /** Wait after the latest turns render before the next older page preloads, so it never competes with the open. */
 const OLDER_HISTORY_PRELOAD_DELAY_MS = 1_500
 /** Backoff after an older page fails to load, doubled per failure, and the failures before loading stops. */
@@ -2692,6 +2698,7 @@ export interface runStreamLogicValues {
     latestTurnTraceId: string | null
     log: RunLog
     logBootstrapLoading: boolean
+    logAddressVersion: number
     logRuns: RunLogStart[]
     olderHistoryState: OlderHistoryState
     pagedHistory: boolean
@@ -3004,6 +3011,9 @@ export interface runStreamLogicActions {
     setLogRuns: (runs: RunLogStart[]) => {
         runs: RunLogStart[]
     }
+    logAddressesAdded: () => {
+        value: true
+    }
     setOlderHistoryState: (state: OlderHistoryState) => {
         state: OlderHistoryState
     }
@@ -3069,7 +3079,8 @@ export interface runStreamLogicMeta {
             isBootstrapResumeRun: boolean,
             pendingRunMessage: PendingRunMessage | null,
             bootstrappedTaskId: string | null,
-            logRuns: RunLogStart[]
+            logRuns: RunLogStart[],
+            logAddressVersion: number
         ) => FoldedThread
         errorTraceIds: (threadItems: ThreadItem[]) => Map<string, string>
         turnSuggestionsMuted: (
@@ -3189,6 +3200,7 @@ export const runStreamLogic = kea<runStreamLogicType>([
         setOlderHistoryState: (state: OlderHistoryState) => ({ state }),
         setHistoryTurnBase: (base: number) => ({ base }),
         setLogRuns: (runs: RunLogStart[]) => ({ runs }),
+        logAddressesAdded: true,
         loadOlderHistory: true,
         setStreamHasEnded: (ended: boolean) => ({ ended }),
         recoveryProgress: (phase: RecoveryPhase, attempt: number, maxAttempts: number) => ({
@@ -3410,6 +3422,13 @@ export const runStreamLogic = kea<runStreamLogicType>([
                         ? state
                         : runs,
                 reset: () => [],
+            },
+        ],
+        logAddressVersion: [
+            0,
+            {
+                logAddressesAdded: (version) => version + 1,
+                reset: () => 0,
             },
         ],
         olderHistoryState: [
@@ -3862,15 +3881,26 @@ export const runStreamLogic = kea<runStreamLogicType>([
          * Memoized on `log` identity, so it recomputes only when a frame is actually appended.
          */
         foldedThread: [
-            (s) => [s.log, s.isBootstrapResumeRun, s.pendingRunMessage, s.bootstrappedTaskId, s.logRuns],
+            (s) => [
+                s.log,
+                s.isBootstrapResumeRun,
+                s.pendingRunMessage,
+                s.bootstrappedTaskId,
+                s.logRuns,
+                s.logAddressVersion,
+            ],
             (
                 log: RunLog,
                 isResumeRun: boolean,
                 pendingMessage: PendingRunMessage | null,
                 taskId: string | null,
-                logRuns: RunLogStart[]
+                logRuns: RunLogStart[],
+                logAddressVersion: number
             ): FoldedThread => {
-                const previousCheckpoint: FoldCheckpoint | null = cache.foldCheckpoint ?? null
+                // Entries already folded can gain a full-log index later, which only a fold from the start reads.
+                const previousCheckpoint: FoldCheckpoint | null =
+                    cache.foldLogAddressVersion === logAddressVersion ? (cache.foldCheckpoint ?? null) : null
+                cache.foldLogAddressVersion = logAddressVersion
                 const { folded, checkpoint } = foldLogFromCheckpoint(
                     log.entries,
                     { isResumeRun, pendingMessage, taskId, logRuns },
@@ -4601,6 +4631,82 @@ export const runStreamLogic = kea<runStreamLogicType>([
             }
             actions.setContextUsage(fold(values.contextUsage))
         }
+        const addressLiveMessages = (session: RunStreamRecovery, attempt = 0): void => {
+            const unaddressed = values.log.entries.filter(
+                ({ entry, source }) =>
+                    source === 'live' &&
+                    !!entry.event_id &&
+                    !logIndexes.has(entry) &&
+                    persistedHumanText(entry) !== null
+            )
+            if (unaddressed.length === 0) {
+                return
+            }
+            const controller = new AbortController()
+            cache.disposables.add(() => () => controller.abort(), 'live-message-addresses', {
+                pauseOnPageHidden: false,
+            })
+            const retry = (): void => {
+                if (
+                    attempt >= LIVE_MESSAGE_ADDRESS_RETRIES ||
+                    cache.activeRun !== session ||
+                    unaddressed.every(({ entry }) => logIndexes.has(entry))
+                ) {
+                    return
+                }
+                cache.disposables.add(
+                    () => {
+                        const timer = setTimeout(
+                            () => addressLiveMessages(session, attempt + 1),
+                            LIVE_MESSAGE_ADDRESS_RETRY_MS * 2 ** attempt
+                        )
+                        return () => clearTimeout(timer)
+                    },
+                    'live-message-addresses',
+                    { pauseOnPageHidden: false }
+                )
+            }
+            readHistory(session, controller.signal, cache.historyEnd as number | undefined).then(
+                (page) => {
+                    if (controller.signal.aborted || cache.activeRun !== session) {
+                        return
+                    }
+                    const saved = new Map<string, number>()
+                    for (const entry of normalizeHistory(
+                        page.entries,
+                        session.runId,
+                        values.isBootstrapResumeRun,
+                        page.preamble,
+                        undefined,
+                        page.offset
+                    )) {
+                        const index = logIndexes.get(entry)
+                        if (entry.event_id && index !== undefined) {
+                            saved.set(entry.event_id, index)
+                        }
+                    }
+                    let addressed = false
+                    for (const { entry } of unaddressed) {
+                        const index = saved.get(entry.event_id as string)
+                        const run = index === undefined ? undefined : page.runs.findLast(({ start }) => start <= index)
+                        if (index !== undefined && run && run.runId === entry.source_run_id) {
+                            logIndexes.set(entry, index)
+                            addressed = true
+                        }
+                    }
+                    if (addressed) {
+                        actions.setLogRuns(page.runs)
+                        actions.logAddressesAdded()
+                    }
+                    retry()
+                },
+                () => {
+                    if (!controller.signal.aborted) {
+                        retry()
+                    }
+                }
+            )
+        }
         const ingestFrame = (entry: StoredLogEntry, source: FrameSource): void => {
             const notification = entry?.notification
             if (!notification) {
@@ -4715,6 +4821,10 @@ export const runStreamLogic = kea<runStreamLogicType>([
                     actions.emitTurnCompleteEvent({ streamKey: props.streamKey })
                 }
                 actions.markTurnComplete(isReplay)
+                const session = cache.activeRun as RunStreamRecovery | undefined
+                if (!isReplay && !cache.rebuildingHistory && session) {
+                    addressLiveMessages(session)
+                }
                 return
             }
             if (method === '_posthog/progress') {

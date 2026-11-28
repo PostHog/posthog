@@ -37,6 +37,7 @@ import {
     foldLogFromCheckpoint,
     foldLogToThread,
     type HistoryPage,
+    LIVE_MESSAGE_ADDRESS_RETRY_MS,
     mapHttpStatusToStreamError,
     MAX_CUMULATIVE_RECONNECT_ATTEMPTS,
     MAX_HISTORY_FETCH_ATTEMPTS,
@@ -3701,10 +3702,22 @@ describe('runStreamLogic', () => {
             ])
         })
 
-        it('addresses a message streamed from the live tail once the finished run is read again', async () => {
-            const sent = notification('_posthog/user_message', { content: 'Live question' })
-            const done = notification('_posthog/turn_complete', {})
-            const started = notification('_posthog/run_started', { runId: 'run-1' })
+        it.each([
+            ['the finished run is read again', true, false],
+            ['its turn completes while the run stays live', false, false],
+            ['its turn completes after a send from this tab echoes as a chunk', false, true],
+        ])('addresses a message streamed from the live tail once %s', async (_case, runEnds, sentHere) => {
+            const sent = {
+                ...(sentHere
+                    ? sessionUpdate({
+                          sessionUpdate: 'user_message_chunk',
+                          content: { type: 'text', text: 'Live question' },
+                      })
+                    : notification('_posthog/user_message', { content: 'Live question' })),
+                event_id: 'boot-2',
+            }
+            const done = { ...notification('_posthog/turn_complete', {}), event_id: 'boot-3' }
+            const started = { ...notification('_posthog/run_started', { runId: 'run-1' }), event_id: 'boot-1' }
             const read = (entries: StoredLogEntry[]): HistoryPage => ({
                 entries,
                 offset: 0,
@@ -3720,15 +3733,27 @@ describe('runStreamLogic', () => {
                     .filter((item) => item.type === 'human_message')
                     .map(({ text, logAddress }) => [text, logAddress])
             const getLogPage = jest.spyOn(api.tasks.runs, 'getLogPage').mockResolvedValue(read([started]))
-            logic.actions.bootstrapRun({ taskId: 'task-1', runId: 'run-1' })
+            logic.actions.bootstrapRun({ taskId: 'task-1', runId: 'run-1', pagedHistory: sentHere })
             await flushPromises()
+            if (sentHere) {
+                logic.actions.pushHumanMessage('Live question')
+            }
             await MockStream.latest().emitMessage(sent, '100-0')
             expect(humans()).toEqual([['Live question', undefined]])
 
-            getLogPage.mockResolvedValue(read([started, sent, done]))
-            await MockStream.latest().emitMessage(done, '101-0')
-            await MockStream.latest().emitStreamEnd()
-            await flushPromises()
+            getLogPage.mockResolvedValueOnce(read([started])).mockResolvedValue(read([started, sent, done]))
+            jest.useFakeTimers()
+            try {
+                await MockStream.latest().emitMessage(done, '101-0')
+                // The thread renders on every frame, so it is already folded when the addresses arrive.
+                expect(humans()).toEqual([['Live question', undefined]])
+                if (runEnds) {
+                    await MockStream.latest().emitStreamEnd()
+                }
+                await jest.advanceTimersByTimeAsync(LIVE_MESSAGE_ADDRESS_RETRY_MS)
+            } finally {
+                jest.useRealTimers()
+            }
 
             expect(humans()).toEqual([['Live question', { runId: 'run-1', index: 1 }]])
         })
