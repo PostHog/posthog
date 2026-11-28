@@ -15,11 +15,10 @@ class NorthflankEndpointConfig:
     # Whether the endpoint is queried once per project (fan-out) rather than once globally.
     fan_out_over_projects: bool = False
     primary_keys: list[str] = field(default_factory=lambda: ["id"])
-    # Stable creation-time field for datetime partitioning. Inventory objects other than volumes
-    # expose no timestamps, so they ship unpartitioned.
+    # Stable creation-time field for datetime partitioning. Objects without one ship unpartitioned.
     partition_key: Optional[str] = None
-    # Project-scoped endpoint to fan out over a second time (e.g. a job's runs). The path then also
-    # carries a `{parent_id}` placeholder, filled from each parent row's `id`.
+    # Endpoint to fan out over (e.g. a job's runs, or the nodes of an account-level cluster). The
+    # path then also carries a `{parent_id}` placeholder, filled from each parent row's `id`.
     parent: Optional[str] = None
     # Column the parent id is injected under on child rows.
     parent_id_key: Optional[str] = None
