@@ -9,7 +9,7 @@ import { adventCalendarLogic } from '../adventCalendarLogic'
 import { ADVENT_LAST_DAY } from '../adventContent'
 import { AdventDoor, AdventPoint } from '../adventGraph'
 import { adventPaletteStyle } from '../adventPalette'
-import { useAdventStageKeys } from '../useAdventStageKeys'
+import { useAdventEscape } from '../useAdventEscape'
 import { useAdventStageSize } from '../useAdventStageSize'
 import { AdventFlowCard } from './AdventFlowCard'
 import { AdventFlowEdges } from './AdventFlowEdges'
@@ -81,7 +81,7 @@ export function AdventFlowStage({
         clearSelection()
         hover.clearHover()
     }, [clearSelection, hover])
-    useAdventStageKeys(!!revealingDoor, finishReveal, dismiss)
+    useAdventEscape(!!revealingDoor, finishReveal, dismiss)
     useAdventFlowWake(ref)
 
     const view: AdventFlowView = {
