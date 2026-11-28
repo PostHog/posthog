@@ -184,7 +184,7 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                         const newestTimestamp = sessions.map((x) => x.end_time).sort(chronological)[sessions.length - 1]
 
                         let response
-                        let readExtraProperties = extraSessionProperties
+                        let readExtraColumns = true
                         try {
                             response = await api.queryHogQL(
                                 buildPropertiesQuery(
@@ -212,8 +212,8 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                             if (e instanceof ApiError && e.status === 400) {
                                 actions.markExtraPropertiesUnqueryable(extraSessionProperties)
                             } else {
-                                // leave them unset, so the next load of these sessions asks for them again
-                                readExtraProperties = []
+                                // keep what is cached and leave the rest unset, so the next load asks for them again
+                                readExtraColumns = false
                             }
                         }
                         const loadTimeMs = performance.now() - startTime
@@ -226,9 +226,13 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                             BASE_PROPERTIES.forEach((property, index) => {
                                 properties[property] = row[index + 1]
                             })
-                            readExtraProperties.forEach((property, index) => {
-                                properties[property] =
-                                    row[BASE_PROPERTIES.length + 1 + index] ?? cachedProperties?.[property] ?? null
+                            extraSessionProperties.forEach((property, index) => {
+                                const value = readExtraColumns
+                                    ? (row[BASE_PROPERTIES.length + 1 + index] ?? cachedProperties?.[property] ?? null)
+                                    : cachedProperties?.[property]
+                                if (value !== undefined) {
+                                    properties[property] = value
+                                }
                             })
                             return { id: row[0], properties }
                         })

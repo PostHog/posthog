@@ -369,15 +369,26 @@ describe('sessionRecordingsListPropertiesLogic', () => {
                 if (failWideQuery) {
                     return [500, { detail: 'timeout' }]
                 }
-                return { results: [[...(query.includes("'s1'") ? S1_BASE_ROW : S2_BASE_ROW), 'paid']] }
+                return { results: [[...(query.includes("'s1'") ? S1_BASE_ROW : S2_BASE_ROW), 'Paid Search', 'paid']] }
+            }
+            if (query.includes('$channel_type')) {
+                return { results: [[...S1_BASE_ROW, 'Paid Search']] }
             }
             return { results: [S1_BASE_ROW] }
         })
-        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_medium'])
-
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type'])
         await expectLogic(logic, () => {
             logic.actions.loadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type', '$entry_utm_medium'])
+        await expectLogic(logic, () => {
+            logic.actions.loadPropertiesForSessions([mockSessons[0]])
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+        // the fallback keeps what was already loaded and leaves the unread column unset
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $channel_type: 'Paid Search' })
+        expect(logic.values.recordingPropertiesById['s1']).not.toHaveProperty('$entry_utm_medium')
 
         // a 5xx does not mark the pin set unqueryable — the next batch retries the wide query
         failWideQuery = false
