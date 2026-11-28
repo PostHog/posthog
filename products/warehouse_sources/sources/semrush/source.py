@@ -19,7 +19,11 @@ from products.warehouse_sources.sources.sdk import (
 )
 from products.warehouse_sources.sources.semrush._config import SemrushSourceConfig
 from products.warehouse_sources.sources.semrush.canonical_descriptions import CANONICAL_DESCRIPTIONS
-from products.warehouse_sources.sources.semrush.semrush import semrush_source, validate_credentials
+from products.warehouse_sources.sources.semrush.semrush import (
+    DOMAIN_REPORT_ROW_ERROR,
+    semrush_source,
+    validate_credentials,
+)
 from products.warehouse_sources.sources.semrush.settings import (
     ACCESS_ERROR,
     API_DOCS_URL,
@@ -57,6 +61,8 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
             REQUEST_ERROR: REQUEST_ERROR,
             DATABASE_ACCESS_ERROR: DATABASE_ACCESS_ERROR,
             DOMAIN_REPORT_ERROR: DOMAIN_REPORT_ERROR,
+            # The whole report is already billed when a row has the wrong shape, and a retry gets the same shape.
+            DOMAIN_REPORT_ROW_ERROR: DOMAIN_REPORT_ROW_ERROR,
             DOMAIN_ERROR: DOMAIN_ERROR,
             "401 Client Error": AUTH_ERROR,
             "403 Client Error": ACCESS_ERROR,
