@@ -17,7 +17,6 @@ from uuid import UUID
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 
 from posthog.api.embedding_worker import emit_embedding_request
 from posthog.kafka_client.client import ProduceResult
@@ -32,7 +31,6 @@ from products.replay_vision.backend.embeddings import (
 from products.replay_vision.backend.observation_formatting import flatten_markdown
 from products.replay_vision.backend.tags import slugify_tag
 from products.replay_vision.backend.temporal.constants import KAFKA_DELIVERY_TIMEOUT_S
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput
 from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.temporal.scanners.scorer import ScorerOutput
@@ -108,12 +106,6 @@ async def _emit_embeddings(
     await sync_to_async(emit_all, thread_sensitive=False)()
 
 
-@activity.defn
-@track_activity(side_effect="embed")
-async def embed_observation_activity(inputs: EmbedObservationInputs) -> None:
-    return await embed_observation(inputs)
-
-
 async def embed_observation(inputs: EmbedObservationInputs) -> None:
     """Emit an embedding for the observation's explanation text when it is non-empty."""
     metadata = {
@@ -130,6 +122,3 @@ async def embed_observation(inputs: EmbedObservationInputs) -> None:
         metadata=metadata,
         renderings=_renderings_for(inputs.model_output),
     )
-
-
-__all__ = ["embed_observation_activity"]

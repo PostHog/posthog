@@ -4,11 +4,9 @@ from uuid import UUID
 
 import structlog
 from asgiref.sync import async_to_sync
-from temporalio import activity
 
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.temporal.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.metrics import record_side_effect_failure
 from products.replay_vision.backend.temporal.scanners.base import MIN_SIGNAL_CONFIDENCE
 from products.replay_vision.backend.temporal.state import load_scanner_llm_inputs
@@ -132,12 +130,6 @@ def _emit_observation_signals(
         record_side_effect_failure("signal")
         logger.exception("replay_vision.signal_emission_failed", observation_id=str(inputs.observation_id))
         return []
-
-
-@activity.defn
-@track_activity(side_effect="signal")
-def emit_observation_signal_summaries_activity(inputs: EmitObservationSignalInputs) -> list[EmittedSignal]:
-    return emit_observation_signal_summaries(inputs, heartbeat=activity.heartbeat)
 
 
 def emit_observation_signal_summaries(

@@ -5,7 +5,6 @@ import asyncio
 
 import structlog
 from asgiref.sync import sync_to_async
-from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
 from posthog.session_recordings.models.session_recording import SessionRecording
@@ -13,7 +12,6 @@ from posthog.session_recordings.recordings.errors import RecordingApiConfigurati
 from posthog.session_recordings.recordings.recording_api_client import recording_api_client
 from posthog.session_recordings.session_recording_v2_service import RecordingBlock, list_blocks_async
 
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.network_capture import NetworkCollector, SessionNetworkPayload
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
@@ -45,12 +43,6 @@ _READ_BUDGET_SECONDS = 60.0
 # on 2026-09-17 the median recording averaged 368 KiB per block, the 95th percentile 2 MiB, and the worst
 # 37 MiB. Four of those decompressed together would threaten the worker's memory limit.
 _MAX_BATCH_COMPRESSED_BYTES = 16 * 1024 * 1024
-
-
-@activity.defn
-@track_activity()
-async def fetch_session_network_activity(inputs: FetchSessionNetworkInputs) -> None:
-    return await fetch_session_network(inputs)
 
 
 async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
