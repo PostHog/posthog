@@ -2,6 +2,7 @@ import json
 from uuid import UUID, uuid4
 
 from django.db import transaction
+from django.db.models import Q
 from django.shortcuts import get_object_or_404
 
 import requests
@@ -22,26 +23,32 @@ from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
 def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID) -> dict[str, JsonValue]:
     topic = get_object_or_404(Topic.objects.for_team(team_id), pk=topic_id, owner_id=owner_id, deleted=False)
     item = next((item for item in topic.state.get("tasks", []) if item["id"] == str(item_id)), None)
-    if item is None:
-        raise NotFound()
-    jobs = list(topic.board_runs.filter(item_id=item_id).order_by("id"))
+    if item is not None:
+        jobs = [(job.run_id, job.task_id) for job in topic.board_runs.filter(item_id=item_id).order_by("id")]
+        brief = item.get("instructions") or item["title"]
+    else:
+        turns = list(topic.turns.filter(Q(message_id=item_id) | Q(target_message_id=item_id)).order_by("id"))
+        if not turns or topic.conversation_id is None:
+            raise NotFound()
+        jobs = [(turn.run_id, topic.conversation_id) for turn in turns]
+        brief = turns[0].text
     seen_tasks = set()
     attempts = []
     status = ""
-    for job in jobs:
-        run = api.get_task_run(job.run_id, team_id)
-        if run is None or run.task_id != job.task_id or run.created_by_id != owner_id:
+    for run_id, task_id in jobs:
+        run = api.get_task_run(run_id, team_id)
+        if run is None or run.task_id != task_id or run.created_by_id != owner_id:
             continue
         if not run.is_terminal:
-            api.mark_task_run_stream_watched(job.run_id, job.task_id, team_id)
-        events = api.read_task_run_history(job.run_id, job.task_id, team_id, max_bytes=None, include_ancestors=False)
+            api.mark_task_run_stream_watched(run_id, task_id, team_id)
+        events = api.read_task_run_history(run_id, task_id, team_id, max_bytes=None, include_ancestors=False)
         output = run.output if isinstance(run.output, dict) else {}
         attempts.append(
             {
                 "id": str(run.id),
                 "started_at": run.created_at.isoformat() if run.created_at else None,
                 "finished_at": run.completed_at.isoformat() if run.completed_at else None,
-                "initial": job.task_id not in seen_tasks,
+                "initial": task_id not in seen_tasks,
                 "logs": api.thread_view_of_log_content(
                     "\n".join(
                         json.dumps(event)
@@ -62,10 +69,10 @@ def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID
                 "status": run.status,
             }
         )
-        seen_tasks.add(job.task_id)
-        if job == jobs[-1]:
+        seen_tasks.add(task_id)
+        if run_id == jobs[-1][0]:
             status = run.status
-    return {"status": status, "brief": item.get("instructions") or item["title"], "attempts": attempts}
+    return {"status": status, "brief": brief, "attempts": attempts}
 
 
 @transaction.atomic

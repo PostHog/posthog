@@ -551,8 +551,7 @@ impl Desktop {
                     "This page is no longer in your workspace.",
                 ));
         };
-        let head = self
-            .header_row(cx)
+        let head = ui::row()
             // The same toolbar height and rule as the conversation panel's
             // session header, so both bottom borders share one line.
             .h(px(meep_ui::design::current().toolbar))

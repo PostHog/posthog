@@ -18,6 +18,7 @@ pub(super) struct TopicChatContent {
     has_running_tasks: bool,
     has_task_cards: bool,
     pending_replies: Arc<HashSet<usize>>,
+    reply_tasks: Arc<Vec<Option<super::mcp_app::ReplyLink>>>,
 }
 
 struct TopicChatViewport {
@@ -2911,11 +2912,20 @@ impl Desktop {
         let mut messages = vec![];
         let mut thread_rows = BTreeMap::new();
         let mut pending_replies = Vec::new();
+        let mut reply_links = std::collections::HashMap::new();
         for t in &state.threads {
             if !t.is_topic_chat() {
                 continue;
             }
             thread_rows.insert(t.id, messages.len());
+            let session_link = t
+                .messages
+                .iter()
+                .rfind(|m| m.reply_target() == Some(Source::User))
+                .map(|ask| super::mcp_app::ReplyLink {
+                    task: TaskId(t.id.0),
+                    ask: ask.text.clone(),
+                });
             for m in &t.messages {
                 // Meep's own lines (setup, a to-do it picked up) are notes, not the person.
                 if m.producer == meep_topic::Producer::System {
@@ -3032,6 +3042,9 @@ impl Desktop {
                     text,
                 } = o
                 {
+                    if let Some(link) = &session_link {
+                        reply_links.insert(messages.len(), link.clone());
+                    }
                     messages.push(AgentMessage {
                         role: "assistant".into(),
                         agent_name: String::new(),
@@ -3093,6 +3106,10 @@ impl Desktop {
             *index = sorted_rows[*index];
         }
         messages.sort_by_key(|m| m.created_at);
+        let mut reply_tasks = vec![None; messages.len()];
+        for (original, link) in reply_links {
+            reply_tasks[sorted_rows[original]] = Some(link);
+        }
         let linked = chat_linked_tasks(state, &thread_rows, messages.len());
         let receipts = std::sync::Arc::new(chat_receipts(state, &messages));
         let answering = Self::chat_answer_in_progress(state).map(|t| t.id);
@@ -3126,6 +3143,7 @@ impl Desktop {
                     .collect(),
             ),
             session: std::sync::Arc::new(session),
+            reply_tasks: Arc::new(reply_tasks),
             has_task_cards: linked.iter().any(|tasks| !tasks.is_empty()),
             has_running_tasks: linked
                 .iter()
@@ -3178,6 +3196,10 @@ impl Desktop {
                     w,
                     cx,
                 ));
+                if !content.pending_replies.contains(&index) {
+                    let visuals = self.reply_visuals(id, &content.reply_tasks[index], cx);
+                    row = row.child(self.chat_visual_group(&key, visuals, cx));
+                }
                 if !linked[index].is_empty() {
                     row = row.child(self.chat_task_group(id, &linked[index], cx));
                 }
@@ -3407,6 +3429,7 @@ impl Desktop {
         let selecting = gpui_kit::base::TextSelection::has_selection(w, cx);
         let count = if selecting { 1 } else { session.messages.len() };
         let pending_replies = content.pending_replies.clone();
+        let reply_tasks = content.reply_tasks.clone();
         let (list_state, selection_rows, anchor, pinned) = {
             let mut cached = self.chat_list.borrow_mut();
             let cache = cached.get_or_insert_with(|| super::desktop::TopicChatList {
@@ -3639,6 +3662,12 @@ impl Desktop {
                                             .inset_0(),
                                         ),
                                     );
+                                    if !pending_replies.contains(&index) {
+                                        let visuals =
+                                            s.reply_visuals(topic, &reply_tasks[index], cx);
+                                        transcript = transcript
+                                            .child(s.chat_visual_group(&key, visuals, cx));
+                                    }
                                     if !linked[index].is_empty() {
                                         transcript = transcript.child(s.chat_task_group(
                                             topic,
@@ -3668,6 +3697,11 @@ impl Desktop {
                                         w,
                                         cx,
                                     ))
+                                    .when(!pending_replies.contains(&index), |el| {
+                                        let visuals =
+                                            s.reply_visuals(topic, &reply_tasks[index], cx);
+                                        el.child(s.chat_visual_group(&key, visuals, cx).mt(px(10.)))
+                                    })
                                     .children(
                                         receipts
                                             .get(index)

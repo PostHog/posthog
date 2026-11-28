@@ -465,19 +465,38 @@ impl Render for DragLabel {
 }
 
 impl Desktop {
-    /// A page header with a back control when navigation history is available.
-    pub(super) fn header_row(&self, cx: &Context<Self>) -> Div {
-        ui::row().when(!self.back.is_empty(), |row| {
-            row.child(
-                ui::icon_button("back", Glyph::ArrowLeft, "Back").on_click(cx.listener(
-                    |s, _, w, cx| {
-                        if let Some(p) = s.back.pop() {
-                            s.navigate(p, w, cx);
-                        }
-                    },
-                )),
+    pub(super) fn go_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.back.pop() {
+            self.forward.push(self.page.clone());
+            self.navigate(page, w, cx);
+        }
+    }
+    pub(super) fn go_forward(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(page) = self.forward.pop() {
+            self.back.push(self.page.clone());
+            self.navigate(page, w, cx);
+        }
+    }
+    fn history_buttons(&self, cx: &Context<Self>) -> Div {
+        use meep_shell::titlebar;
+        div()
+            .absolute()
+            .top(px(meep_shell::TRAFFIC_LIGHT_CENTER - titlebar::BUTTON / 2.))
+            .left(px(titlebar::TOGGLE_LEFT + 2. * (titlebar::BUTTON + 4.)))
+            .flex()
+            .gap(px(2.))
+            .child(
+                titlebar::button("history-back", Glyph::ArrowLeft, "Back")
+                    .disabled(self.back.is_empty())
+                    .tooltip(shortcuts::GO_BACK.hint("Back"))
+                    .on_click(cx.listener(|s, _, w, cx| s.go_back(w, cx))),
             )
-        })
+            .child(
+                titlebar::button("history-forward", Glyph::ArrowRight, "Forward")
+                    .disabled(self.forward.is_empty())
+                    .tooltip(shortcuts::GO_FORWARD.hint("Forward"))
+                    .on_click(cx.listener(|s, _, w, cx| s.go_forward(w, cx))),
+            )
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.renaming_section.is_some() {
@@ -542,11 +561,8 @@ impl Desktop {
             _ if shortcuts::TOGGLE_SIDEBAR.matches(k) && self.page != Page::Settings => {
                 self.sidebar_hidden = !self.sidebar_hidden;
             }
-            _ if shortcuts::GO_BACK.matches(k) => {
-                if let Some(p) = self.back.pop() {
-                    self.navigate(p, w, cx)
-                }
-            }
+            _ if shortcuts::GO_BACK.matches(k) => self.go_back(w, cx),
+            _ if shortcuts::GO_FORWARD.matches(k) => self.go_forward(w, cx),
             (false, "escape") => {
                 if matches!(self.page, Page::View(_))
                     && (self.views.settings || self.views.panel)
@@ -2054,6 +2070,7 @@ impl Desktop {
                                             Ok(()) => {
                                                 s.reload();
                                                 s.back.retain(|entry| entry != &page);
+                                                s.forward.retain(|entry| entry != &page);
                                                 if s.page == page {
                                                     s.navigate(Page::Topic(id, Tab::Routines, None), w, cx);
                                                 }
@@ -2440,6 +2457,7 @@ impl Desktop {
                                 s.mcp = super::mcp_settings::McpSettings::new(w, cx);
                                 s.error = None;
                                 s.back.clear();
+                                s.forward.clear();
                                 s.navigate(Page::Needs, w, cx);
                                 if let Err(e) = r {
                                     s.fail(e)
@@ -2870,6 +2888,9 @@ impl Render for Desktop {
                     .children(view_panel)
                     .children(overview_pane),
             )
+            .when_some(self.visual_overlay(w, cx), |root, modal| {
+                root.child(deferred(modal).with_priority(2))
+            })
             .when_some(toast, |root, toast| {
                 // Each new message rises into place once.
                 let arrived = ui::motion::arrival(
@@ -2891,14 +2912,16 @@ impl Render for Desktop {
                 ))
             })
             .when(can_toggle, |root| {
-                root.child(self.needs_button(cx)).child(
-                    meep_shell::sidebar_toggle(sidebar_visible).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            s.sidebar_hidden = !s.sidebar_hidden;
-                            cx.notify()
-                        },
-                    )),
-                )
+                root.child(self.needs_button(cx))
+                    .child(self.history_buttons(cx))
+                    .child(
+                        meep_shell::sidebar_toggle(sidebar_visible).on_click(cx.listener(
+                            |s, _, _, cx| {
+                                s.sidebar_hidden = !s.sidebar_hidden;
+                                cx.notify()
+                            },
+                        )),
+                    )
             })
             .when_some(sheet_shown, |el, sh| {
                 el.child(

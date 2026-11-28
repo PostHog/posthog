@@ -201,6 +201,8 @@ pub(super) struct RoutineActivity {
 }
 
 pub(super) struct Desktop {
+    pub visual: Option<super::mcp_app::VisualModal>,
+    pub chat_visuals: super::mcp_app::ReplyVisuals,
     pub views: super::views::ViewWorkspace,
     pub github: super::github::Github,
     pub mcp: super::mcp_settings::McpSettings,
@@ -224,6 +226,7 @@ pub(super) struct Desktop {
     pub layout: Layout,
     pub page: Page,
     pub back: Vec<Page>,
+    pub forward: Vec<Page>,
     pub focus: FocusHandle,
     pub sheet: Option<Sheet>,
     pub menu: bool,
@@ -610,6 +613,8 @@ impl Desktop {
         })
         .detach();
         let mut s = Self {
+            visual: None,
+            chat_visuals: Default::default(),
             backend,
             rt,
             identity: None,
@@ -624,6 +629,7 @@ impl Desktop {
             layout: Layout::default(),
             page: Page::Needs,
             back: vec![],
+            forward: vec![],
             focus,
             sheet: None,
             menu: false,
@@ -1110,6 +1116,7 @@ impl Desktop {
     pub(super) fn go(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
         if self.page != page {
             self.back.push(self.page.clone());
+            self.forward.clear();
         }
         self.navigate(page, w, cx)
     }

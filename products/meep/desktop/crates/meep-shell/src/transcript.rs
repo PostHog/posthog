@@ -326,6 +326,13 @@ pub trait TranscriptHost: Sized + 'static {
             .collect();
         let anchor = |a: &AgentApproval| a.block_index.unwrap_or(usize::MAX);
         let anchored = |i: usize| approvals.iter().any(|a| anchor(a) == i);
+        let hidden: HashSet<usize> = message
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| crate::visuals::visual_result(b).is_some())
+            .map(|(i, _)| i)
+            .collect();
         let mut grouped_until = 0;
         let mut group_open = true;
         for (block_index, block) in message.blocks.iter().enumerate() {
@@ -343,6 +350,9 @@ pub trait TranscriptHost: Sized + 'static {
                     .count();
                 grouped_until = block_index + count;
                 group_open = true;
+                let count = (block_index..grouped_until)
+                    .filter(|i| !hidden.contains(i))
+                    .count();
                 if count >= 2 {
                     let group_key = format!("activity-{message_key}-{block_index}");
                     group_open = self.expanded().contains(&group_key);
@@ -385,7 +395,7 @@ pub trait TranscriptHost: Sized + 'static {
                     );
                 }
             }
-            if block_index < grouped_until && !group_open {
+            if (block_index < grouped_until && !group_open) || hidden.contains(&block_index) {
                 continue;
             }
             let key = format!("{message_key}-{block_index}");

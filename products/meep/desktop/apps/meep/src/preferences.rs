@@ -198,6 +198,7 @@ impl Desktop {
                 ("Show or hide the overview", OVERVIEW.label()),
                 ("Open settings", SETTINGS.label()),
                 ("Go back", GO_BACK.label()),
+                ("Go forward", GO_FORWARD.label()),
             ]))
             .child(section("Navigation", "", None, false))
             .child(rows(&[

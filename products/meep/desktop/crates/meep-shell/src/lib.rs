@@ -6,6 +6,7 @@ pub mod chat;
 pub mod composer;
 pub mod puppet;
 pub mod transcript;
+pub mod visuals;
 const MUTED: u32 = ui::SECONDARY;
 const LINE: u32 = ui::RULE;
 fn text(s: impl Into<SharedString>) -> Div {

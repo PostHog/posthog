@@ -144,6 +144,14 @@ impl AccessToken for Account {
             });
         let read = async {
             let client = meep_posthog::mcp::McpClient::new(endpoint, Some(self.project))?;
+            if let Some(uri) = params["resource"].as_str() {
+                let html = client
+                    .initialize(&token)
+                    .await?
+                    .read_ui_resource(uri)
+                    .await?;
+                return Ok(serde_json::Value::String(html));
+            }
             meep_posthog::mcp::view::read_source(
                 client,
                 origin,

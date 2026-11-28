@@ -148,6 +148,22 @@ impl McpSession {
         serde_json::from_value(value).context("invalid MCP tool result")
     }
 
+    /// Read the HTML of an MCP App, which a tool result names by its `ui://` address.
+    pub async fn read_ui_resource(&mut self, uri: &str) -> Result<String> {
+        ensure!(uri.starts_with("ui://"), "Only ui:// resources can be read");
+        let result = self
+            .request("resources/read", json!({ "uri": uri }))
+            .await
+            .with_context(|| format!("reading MCP resource {uri}"))?;
+        result["contents"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find_map(|c| c["text"].as_str())
+            .map(str::to_owned)
+            .context("MCP resource has no HTML text")
+    }
+
     async fn post(&self, message: Value) -> Result<Response> {
         let mut req = self
             .client

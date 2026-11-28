@@ -9,6 +9,7 @@ mod file_explorer;
 mod files;
 mod folds;
 mod github;
+mod mcp_app;
 mod mcp_settings;
 mod navigation;
 mod overview;
