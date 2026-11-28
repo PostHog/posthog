@@ -45,8 +45,7 @@ HOBBY_MEMORY_FLOOR_MIB = 2000
 HOBBY_NODE_IMAGE_MAX_AGE_DAYS = 14
 HOBBY_NODE_IMAGE_NAME = "posthog-node"
 
-# Services the smoke test needs running. `docker ps` lists only running containers, so the
-# per-container health check cannot tell when one of these never started.
+# check_container_health sees only containers that docker ps lists, so it misses a service that never started.
 HOBBY_REQUIRED_SERVICES = (
     "proxy",
     "web",
@@ -61,11 +60,8 @@ HOBBY_REQUIRED_SERVICES = (
     "ingestion-error-tracking",
     "cymbal",
 )
-# Node services that run the GeoIP transformation. Each must open the MMDB that deploy-hobby
-# downloads to ./share, or it logs a warning and writes events without $geoip_* properties.
 HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-general", "ingestion-error-tracking")
-# Opens the MMDB the way GeoIPService does, from the image's working directory, and looks up a
-# public IP. A missing mount or an unreadable file exits non-zero.
+# GeoIPService resolves the default '../share' path from the image's /code working directory.
 HOBBY_MMDB_CHECK_SCRIPT = (
     "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"
     "const path = process.env.MMDB_FILE_LOCATION || '../share/GeoLite2-City.mmdb';"
