@@ -159,6 +159,8 @@ NORTHFLANK_ENDPOINTS: dict[str, NorthflankEndpointConfig] = {
         parent="services",
         parent_id_key="serviceId",
         include_parent=_service_runs_containers,
+        # Preview environments create and delete services, so a listed service can be gone by now.
+        not_found_is_empty=True,
         # Containers carry no id. The name is the Kubernetes pod name, unique within the project.
         primary_keys=["projectId", "serviceId", "name"],
     ),
@@ -169,6 +171,8 @@ NORTHFLANK_ENDPOINTS: dict[str, NorthflankEndpointConfig] = {
         fan_out_over_projects=True,
         parent="preview_blueprints",
         parent_id_key="previewBlueprintId",
+        # A blueprint deleted after the blueprint list was read has no previews to list.
+        not_found_is_empty=True,
         primary_keys=["projectId", "previewBlueprintId", "id"],
         partition_key="createdAt",
     ),

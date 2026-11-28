@@ -10448,9 +10448,9 @@ Diffed against: <https://northflank.com/docs/sitemap.xml>
 - [x] `GET /v1/projects/{projectId}/workflows/{workflowId}/runs` — workflow execution history, the release automation audit trail (medium)
 - [x] `GET /v1/projects/{projectId}/pipelines` — pipeline definitions that services and release flows belong to - the missing grouping dimension (medium)
 - [x] `GET /v1/projects/{projectId}/pipelines/{pipelineId}/release-flows/{id}/runs` — release flow run history: what shipped, when, and whether it succeeded (medium)
-- [x] `GET /v1/projects/{projectId}/preview-environments` — preview environment inventory and lifetimes, a major driver of ephemeral spend (medium)
+- [x] `GET /v1/projects/{projectId}/preview-environments` — preview environment inventory and lifetimes, a major driver of ephemeral spend (medium). Built from `GET /v1/projects/{projectId}/preview-blueprints/{id}/previews` and `GET /v1/projects/{projectId}/pipelines/{id}/preview-envs/previews`; the audited path does not exist.
 - [x] `GET /v1/tags` — lookup table resolving the tag ids attached to projects, services and addons (medium)
-- [x] `GET /v1/clusters and /v1/clusters/{id}/nodes` — BYOC cluster and node inventory - the infrastructure dimension services are scheduled onto (medium)
+- [x] `GET /v1/clusters and /v1/clusters/{id}/nodes` — BYOC cluster and node inventory - the infrastructure dimension services are scheduled onto (medium). Built from `GET /v1/cloud-providers/clusters` and `GET /v1/cloud-providers/clusters/{clusterId}/nodes`; the audited paths do not exist.
 - [x] `GET /v1/projects/{projectId}/services/{serviceId}/containers` — running container instances per service, the replica-level detail behind service state (low)
 
 Note: Northflank publishes no OpenAPI document (api.northflank.com/v1/openapi.json 404s); enumerated the ~170 API reference pages from the docs sitemap and spot-verified the actual HTTP paths on list-service-builds, get-job-runs, list-plans and list-usage. PostHog syncs the five top-level resource inventories but none of the run/build/usage history that makes them analytically useful.
