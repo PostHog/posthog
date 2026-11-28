@@ -2081,8 +2081,6 @@ class TestPrinter(BaseTest):
             ("toInt64OrDefault(event, 3)", "toIntOrDefault(event, 3)"),
             ("toInt64OrDefault(event)", "toIntOrDefault(event)"),
             ("parseDateTimeBestEffortOrNull(event)", "parseDateTimeBestEffort(event)"),
-            ("parseDateTime64BestEffort(event)", "parseDateTimeBestEffort(event)"),
-            ("parseDateTime64BestEffortOrNull(event)", "parseDateTimeBestEffort(event)"),
             ("toDateTimeOrNull(event)", "toDateTime(event)"),
             ("toDateOrNull(timestamp)", "toDate(timestamp)"),
             ("toTimezone(timestamp, 'UTC')", "toTimeZone(timestamp, 'UTC')"),
@@ -2101,14 +2099,10 @@ class TestPrinter(BaseTest):
     @parameterized.expand(
         [
             ("SHA256(event)", "lower(hex(SHA256(events.event)))"),
-            ("sipHash64(event)", "sipHash64(events.event)"),
             (
                 "toUnixTimestamp64Micro(timestamp)",
                 "toUnixTimestamp64Micro(toTimeZone(events.timestamp, %(hogql_val_0)s))",
             ),
-            ("toIntervalMillisecond(5)", "toIntervalMillisecond(5)"),
-            ("topKIf(3)(event, 1)", "topKIf(3)(events.event, 1)"),
-            ("groupArrayArray([event])", "groupArrayArray([events.event])"),
         ]
     )
     def test_clickhouse_functions_print(self, expr: str, expected: str) -> None:

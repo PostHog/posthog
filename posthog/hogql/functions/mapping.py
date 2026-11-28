@@ -9,7 +9,7 @@ from posthog.hogql.language_mappings import LANGUAGE_CODES, LANGUAGE_NAMES
 from .aggregations import HOGQL_AGGREGATIONS
 from .clickhouse.arithmetic import ARITHMETIC_FUNCTIONS
 from .clickhouse.arrays import ARRAYS_FUNCTIONS
-from .clickhouse.conversions import CONVERSION_FUNCTIONS, NUMERIC_CONVERSION_ALIASES
+from .clickhouse.conversions import CONVERSION_FUNCTIONS
 from .clickhouse.datetime import DATETIME_AND_INTERVAL_FUNCTIONS
 from .clickhouse.geo import GEO_FUNCTIONS
 from .clickhouse.json import JSON_FUNCTIONS
@@ -277,10 +277,17 @@ HOGQL_CLICKHOUSE_FUNCTIONS.update(UDFS)
 # ClickHouse spellings of HogQL functions that behave the same. The resolver renames each one before anything else
 # reads the name, so dialect printers and transforms only ever see the HogQL name.
 FUNCTION_ALIASES: dict[str, str] = {
-    **NUMERIC_CONVERSION_ALIASES,
+    # ClickHouse names for the HogQL casts of the same width. The resolver renames them before anything reads the name.
+    # Narrower widths stay unsupported because an alias would hide their overflow.
+    "toInt64": "toInt",
+    "toInt64OrNull": "toInt",
+    "toIntOrNull": "toInt",
+    "toInt64OrZero": "toIntOrZero",
+    "toInt64OrDefault": "toIntOrDefault",
+    "toFloat64": "toFloat",
+    "toFloat64OrZero": "toFloatOrZero",
+    "toFloat64OrDefault": "toFloatOrDefault",
     "parseDateTimeBestEffortOrNull": "parseDateTimeBestEffort",
-    "parseDateTime64BestEffort": "parseDateTimeBestEffort",
-    "parseDateTime64BestEffortOrNull": "parseDateTimeBestEffort",
     "toDateTimeOrNull": "toDateTime",
     "toDateOrNull": "toDate",
     "toTimezone": "toTimeZone",

@@ -12,14 +12,13 @@ from posthog.hogql.query import execute_hogql_query
 SPELLING_CASES: list[tuple[str, object]] = [
     ("SHA256('x')", "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881"),
     ("sipHash64('x')", 6982149393400456965),
+    ("sipHash64('x', 'y') != sipHash64('x')", 1),
     ("toUnixTimestamp64Micro(toDateTime64('2026-01-01 00:00:00', 6, 'UTC'))", 1767225600000000),
     ("toUnixTimestamp64Milli(toDateTime64('2026-01-01 00:00:00', 3, 'UTC') + toIntervalMillisecond(5))", 1767225600005),
     ("arraySort(topKIf(5)(number, number > 0))", [1, 2]),
     ("arraySort(groupArrayArray([number]))", [0, 1, 2]),
     ("toUnixTimestamp(parseDateTimeBestEffortOrNull(concat('2026-01-02 ', '03:04:05'), 'UTC'))", 1767323045),
     ("isNull(parseDateTimeBestEffortOrNull(concat('not a ', 'date')))", 1),
-    ("isNull(parseDateTime64BestEffortOrNull(concat('not a ', 'date')))", 1),
-    ("isNull(parseDateTime64BestEffort(concat('not a ', 'date')))", 1),
     ("isNull(toDateTimeOrNull(concat('not a ', 'date')))", 1),
     ("isNull(toDateOrNull('not a date'))", 1),
     ("toDateOrNull(toDateTime('2026-01-02 03:04:05', 'UTC'))", datetime.date(2026, 1, 2)),
@@ -46,6 +45,7 @@ class TestClickHouseSpellings(BaseTest):
             ("toUInt8(1)",),
             ("toInt32OrZero('1')",),
             ("quantileExactIf(0.5)(number, number > 0)",),
+            ("parseDateTime64BestEffort('2026-01-02 03:04:05.123', 3)",),
         ]
     )
     def test_deliberately_excluded_spellings_stay_unsupported(self, expression: str) -> None:
