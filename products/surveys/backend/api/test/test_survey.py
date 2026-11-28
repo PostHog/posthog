@@ -53,6 +53,7 @@ from products.surveys.backend.api.survey import (
     get_surveys_response,
     nh3_clean_with_allow_list,
     normalize_survey_appearance,
+    sync_survey_flags_active_state,
 )
 from products.surveys.backend.facade.api import existing_survey_ids
 from products.surveys.backend.models import MAX_ITERATION_COUNT, Survey, SurveyResponseArchive
@@ -8314,6 +8315,23 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.assertTrue(internal_flag.active)
         self.assertEqual(self.survey.start_date, original_start)
         self.assertTrue(response.json()["internal_targeting_flag"]["active"])
+
+    def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-stale", created_by=self.user, active=False
+        )
+        self.survey.start_date = datetime(2024, 1, 1, tzinfo=UTC)
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+        survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
+        edited_filters = {"groups": [{"properties": [], "rollout_percentage": 50}]}
+        FeatureFlag.objects.filter(id=targeting_flag.id).update(filters=edited_filters)
+
+        sync_survey_flags_active_state(survey)
+
+        targeting_flag.refresh_from_db()
+        self.assertTrue(targeting_flag.active)
+        self.assertEqual(targeting_flag.filters, edited_filters)
 
 
 class TestSurveyFlagWritesUnderApprovalPolicies(APIBaseTest):

@@ -498,12 +498,13 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
 
 
 def sync_survey_flags_active_state(survey: "Survey") -> None:
-    # Mirrors only the active state of the survey's own flags. Their filters stay unchanged.
     should_be_active = survey_flags_should_be_active(survey)
     for flag in (survey.targeting_flag, survey.internal_targeting_flag):
         if flag is not None and flag.active != should_be_active:
             flag.active = should_be_active
-            flag.save()
+            # The flags may have loaded before a concurrent targeting edit committed, so writing
+            # every field would put their stale filters back.
+            flag.save(update_fields=["active", "updated_at"])
 
 
 @extend_schema_field(
