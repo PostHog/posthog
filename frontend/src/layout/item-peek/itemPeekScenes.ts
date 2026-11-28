@@ -8,6 +8,8 @@ export interface ItemPeekSceneConfig {
     paramsToProps?: (params: SceneParams) => Record<string, any>
     /** Peeks a route with a fixed segment after its id, for an item that lives under another, such as a source's schema. */
     nestedRoutes?: boolean
+    /** Narrows which of the scene's routes peek, for a scene whose routes also cover lists and tabs. */
+    peeks?: (params: Record<string, string>) => boolean
 }
 
 // A scene here renders through its own export, so its logic must be keyed by its props, never by the URL.
@@ -42,6 +44,10 @@ export const ITEM_PEEK_SCENES: Record<string, ItemPeekSceneConfig> = {
     Group: {},
     Heatmap: {},
     HogFunction: {},
+    Inbox: {
+        load: () => import('products/signals/frontend/inbox/InboxItemPeek'),
+        peeks: (params) => !!params.reportId || !!params.skillName,
+    },
     Insight: {
         load: () => import('products/product_analytics/frontend/insights/insightScene/InsightItemPeek'),
     },

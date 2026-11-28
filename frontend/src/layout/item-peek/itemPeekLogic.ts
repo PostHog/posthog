@@ -19,10 +19,6 @@ export interface ItemPeekLoadedScene {
     scene: SceneExport<any>
 }
 
-/** Links inside the scene, or inside the drawer itself, peek. The navigation and the menus keep navigating. */
-// pinned: the drawer's `data-attr` doubles as this selector, so renaming it stops links inside the drawer from peeking.
-const PEEK_SURFACES_SELECTOR = '#main-content, [data-attr="item-peek-drawer"]'
-
 async function importPeekScene(sceneId: string): Promise<SceneExport<any> | null> {
     const config = ITEM_PEEK_SCENES[sceneId]
     const load = config?.load ?? appScenes[sceneId]
@@ -207,7 +203,7 @@ export const itemPeekLogic = kea<itemPeekLogicType>([
         cache.disposables.add(
             () =>
                 registerLinkPeekHandler((href, element) => {
-                    if (!values.featureFlags[FEATURE_FLAGS.ITEM_PEEK] || !element.closest(PEEK_SURFACES_SELECTOR)) {
+                    if (!values.featureFlags[FEATURE_FLAGS.ITEM_PEEK]) {
                         return false
                     }
                     const target = resolveItemPeek(href)

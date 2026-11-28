@@ -56,7 +56,12 @@ export function resolveItemPeek(href: string): ItemPeekTarget | null {
             continue
         }
         const config = ITEM_PEEK_SCENES[sceneId]
-        if (!config || Object.values(params).includes('new') || (namesTaskOnItem(pattern) && !config.nestedRoutes)) {
+        if (
+            !config ||
+            Object.values(params).includes('new') ||
+            (namesTaskOnItem(pattern) && !config.nestedRoutes) ||
+            (config.peeks && !config.peeks(params))
+        ) {
             return null
         }
         return { href, path, sceneId, sceneParams: { params, searchParams, hashParams } }
