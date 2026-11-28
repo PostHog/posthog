@@ -86,6 +86,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
     FindScannerCandidatesOutput,
     SweepScannerInputs,
     SweepScannerTickOutput,
+    watermark_advance,
 )
 from products.replay_vision.backend.tests.helpers import (
     create_experiment,
@@ -1084,6 +1085,28 @@ class TestAdvanceScannerWatermarkActivity:
         scanner.refresh_from_db()
         assert scanner.last_swept_at == new_watermark
         assert scanner.last_seen_session_id == "last-id"
+
+    @parameterized.expand([("re_enabled_mid_tick", True), ("untouched", False)])
+    def test_advance_applies_only_from_the_watermark_the_tick_started_at(self, _name: str, re_enabled: bool) -> None:
+        scanner = _make_scanner(last_swept_at=timezone.now() - dt.timedelta(hours=6))
+        swept_through = scanner.last_swept_at + dt.timedelta(hours=1)
+        with _patched_queries() as (MockQuery, _):
+            MockQuery.return_value.settle_cutoff = swept_through
+            found = find_scanner_candidates(FindScannerCandidatesInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+        if re_enabled:
+            scanner.refresh_from_db()
+            scanner.enabled = False
+            scanner.save()
+            scanner.enabled = True
+            scanner.save()
+        reset_to = ReplayScanner.objects.get(pk=scanner.pk).last_swept_at
+
+        advance = watermark_advance(scanner.id, found)
+        assert advance is not None
+        advance_scanner_watermark_activity(advance)
+
+        scanner.refresh_from_db()
+        assert scanner.last_swept_at == (reset_to if re_enabled else swept_through)
 
     def test_a_full_save_does_not_clobber_metered_spend(self) -> None:
         # The API saves the whole row on edit. A PATCH landing while the meter writes would restore
