@@ -1,17 +1,25 @@
 import dataclasses
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any, Optional
 
 import requests
 import structlog
 from structlog.types import FilteringBoundLogger
 
-from products.warehouse_sources.sources.expo.settings import EXPO_ENDPOINTS, build_query
+from products.warehouse_sources.sources.expo.settings import (
+    EXPO_ENDPOINTS,
+    OBSERVE_RETENTION,
+    ExpoEndpointConfig,
+    build_query,
+)
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
+    format_datetime,
     make_tracked_session,
     redact_literal_values,
+    resolve_incremental_start,
 )
 
 EXPO_GRAPHQL_URL = "https://api.expo.dev/graphql"
@@ -25,6 +33,11 @@ _REJECTED_TOKEN_HINT = "Create a new one at expo.dev under Access tokens."
 # `get_non_retryable_errors` in source.py matches sync errors that start with this prefix.
 _API_ERROR_PREFIX = "Expo API error: "
 PROJECT_NOT_FOUND_ERROR = f"{_API_ERROR_PREFIX}Expo project not found or inaccessible"
+OBSERVE_NOT_IN_PLAN_ERROR = f"{_API_ERROR_PREFIX}Expo Observe is not available on this account's plan"
+# Error codes Expo sets in `extensions.errorCode` when the account's plan does not include Observe.
+_OBSERVE_PLAN_GATE_ERROR_CODES = frozenset(
+    {"EAS_OBSERVE_PLAN_UPGRADE_REQUIRED", "EAS_OBSERVE_FEATURE_NOT_AVAILABLE_IN_FREE_TIER"}
+)
 _MAX_ERROR_DETAIL_CHARS = 200
 
 logger = structlog.get_logger(__name__)
@@ -36,7 +49,12 @@ class ExpoAPIError(Exception):
 
 @dataclasses.dataclass(frozen=True)
 class ExpoResumeConfig:
-    offset: int
+    offset: int = 0
+    # Relay cursor of the next page, for the cursor collections.
+    after: Optional[str] = None
+    # A cursor is only valid for the time window it was read with, so a resume reuses the window.
+    start_time: Optional[str] = None
+    end_time: Optional[str] = None
 
 
 def _get_session(access_token: str) -> requests.Session:
@@ -58,6 +76,8 @@ def _run_query(session: requests.Session, query: str, variables: Optional[dict[s
     errors = payload.get("errors")
     if errors:
         message = "; ".join(str(error.get("message", error)) for error in errors)
+        if any((error.get("extensions") or {}).get("errorCode") in _OBSERVE_PLAN_GATE_ERROR_CODES for error in errors):
+            raise ExpoAPIError(f"{OBSERVE_NOT_IN_PLAN_ERROR}: {message}")
         raise ExpoAPIError(f"{_API_ERROR_PREFIX}{message}")
     return payload.get("data") or {}
 
@@ -118,16 +138,104 @@ def validate_credentials(access_token: str, project_id: str) -> tuple[bool, Opti
     return True, None
 
 
+def _app(data: dict[str, Any]) -> dict[str, Any]:
+    app = (data.get("app") or {}).get("byId")
+    if app is None:
+        raise ExpoAPIError(PROJECT_NOT_FOUND_ERROR)
+    return app
+
+
+def _time_window(
+    resume_config: Optional[ExpoResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+) -> tuple[str, str]:
+    if resume_config is not None and resume_config.start_time and resume_config.end_time:
+        return resume_config.start_time, resume_config.end_time
+
+    now = datetime.now(UTC)
+    start = resolve_incremental_start(
+        should_use_incremental_field,
+        db_incremental_field_last_value,
+        default=OBSERVE_RETENTION,
+        floor=now - OBSERVE_RETENTION,
+        now=now,
+    )
+    return format_datetime(start, "iso_z_millis"), format_datetime(now, "iso_z_millis")
+
+
+def _get_connection_rows(
+    session: requests.Session,
+    project_id: str,
+    config: ExpoEndpointConfig,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[ExpoResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Any,
+) -> Iterator[list[dict[str, Any]]]:
+    query = build_query(config.name)
+    resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    after = resume_config.after if resume_config is not None else None
+    if after is not None:
+        logger.debug(f"Expo: resuming {config.name} from a saved cursor")
+
+    variables: dict[str, Any] = {"appId": project_id, "first": PAGE_SIZE}
+    start_time = end_time = None
+    if config.time_window:
+        start_time, end_time = _time_window(
+            resume_config, should_use_incremental_field, db_incremental_field_last_value
+        )
+        variables.update(startTime=start_time, endTime=end_time)
+
+    while True:
+        connection = _app(_run_query(session, query, {**variables, "after": after}))
+        for field in config.collection_path:
+            connection = connection.get(field) or {}
+
+        rows = [edge["node"] for edge in connection.get("edges") or [] if edge.get("node")]
+        page_info = connection.get("pageInfo") or {}
+        next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
+
+        if next_cursor:
+            resumable_source_manager.save_state(
+                ExpoResumeConfig(after=next_cursor, start_time=start_time, end_time=end_time)
+            )
+        if rows:
+            yield rows
+        elif next_cursor:
+            resumable_source_manager.safe_point()
+
+        if not next_cursor:
+            break
+        after = next_cursor
+
+
 def get_rows(
     access_token: str,
     project_id: str,
     endpoint: str,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[ExpoResumeConfig],
+    should_use_incremental_field: bool = False,
+    db_incremental_field_last_value: Any = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = EXPO_ENDPOINTS[endpoint]
     session = _get_session(access_token)
+
+    if config.pagination == "cursor":
+        yield from _get_connection_rows(
+            session,
+            project_id,
+            config,
+            logger,
+            resumable_source_manager,
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+        )
+        return
+
     query = build_query(endpoint)
+    collection = config.collection_path[0]
 
     resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     offset = resume_config.offset if resume_config is not None else 0
@@ -136,10 +244,7 @@ def get_rows(
 
     while True:
         data = _run_query(session, query, {"appId": project_id, "offset": offset, "limit": PAGE_SIZE})
-        app = (data.get("app") or {}).get("byId")
-        if app is None:
-            raise ExpoAPIError(PROJECT_NOT_FOUND_ERROR)
-        items = app.get(config.collection) or []
+        items = _app(data).get(collection) or []
 
         if items:
             yield items
@@ -158,6 +263,8 @@ def expo_source(
     endpoint: str,
     logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[ExpoResumeConfig],
+    should_use_incremental_field: bool = False,
+    db_incremental_field_last_value: Any = None,
 ) -> SourceResponse:
     config = EXPO_ENDPOINTS[endpoint]
 
@@ -169,13 +276,14 @@ def expo_source(
             endpoint=endpoint,
             logger=logger,
             resumable_source_manager=resumable_source_manager,
+            should_use_incremental_field=should_use_incremental_field,
+            db_incremental_field_last_value=db_incremental_field_last_value,
         ),
-        primary_keys=[config.primary_key],
+        primary_keys=list(config.primary_keys),
         partition_count=1,
         partition_size=1,
         partition_mode="datetime" if config.partition_key else None,
         partition_format="month" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,
-        # EAS returns these collections newest first and offers no sort argument.
-        sort_mode="desc",
+        sort_mode=config.sort_mode,
     )
