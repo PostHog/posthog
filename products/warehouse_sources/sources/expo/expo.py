@@ -17,6 +17,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     format_datetime,
+    frozen,
     make_tracked_session,
     redact_literal_values,
     resolve_incremental_start,
@@ -147,13 +148,19 @@ def _app(data: dict[str, Any]) -> dict[str, Any]:
     return app
 
 
+@frozen
+class ObserveWindow:
+    start_time: str
+    end_time: str
+
+
 def _time_window(
     resume_config: Optional[ExpoResumeConfig],
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
-) -> tuple[str, str]:
+) -> ObserveWindow:
     if resume_config is not None and resume_config.start_time and resume_config.end_time:
-        return resume_config.start_time, resume_config.end_time
+        return ObserveWindow(start_time=resume_config.start_time, end_time=resume_config.end_time)
 
     now = datetime.now(UTC)
     start = resolve_incremental_start(
@@ -163,7 +170,9 @@ def _time_window(
         floor=now - OBSERVE_RETENTION,
         now=now,
     )
-    return format_datetime(start, "iso_z_millis"), format_datetime(now, "iso_z_millis")
+    return ObserveWindow(
+        start_time=format_datetime(start, "iso_z_millis"), end_time=format_datetime(now, "iso_z_millis")
+    )
 
 
 def _get_connection_rows(
@@ -182,12 +191,10 @@ def _get_connection_rows(
         logger.debug(f"Expo: resuming {config.name} from a saved cursor")
 
     variables: dict[str, Any] = {"appId": project_id, "first": PAGE_SIZE}
-    start_time = end_time = None
+    window: Optional[ObserveWindow] = None
     if config.time_window:
-        start_time, end_time = _time_window(
-            resume_config, should_use_incremental_field, db_incremental_field_last_value
-        )
-        variables.update(startTime=start_time, endTime=end_time)
+        window = _time_window(resume_config, should_use_incremental_field, db_incremental_field_last_value)
+        variables.update(startTime=window.start_time, endTime=window.end_time)
 
     seen_cursors: set[str] = set()
     while True:
@@ -197,15 +204,22 @@ def _get_connection_rows(
 
         rows = [edge["node"] for edge in connection.get("edges") or [] if edge.get("node")]
         page_info = connection.get("pageInfo") or {}
-        next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
+        end_cursor = page_info.get("endCursor")
+        next_cursor = end_cursor if page_info.get("hasNextPage") else None
         if next_cursor is not None:
             if next_cursor in seen_cursors:
                 raise ExpoAPIError(f"{REPEATED_CURSOR_ERROR} for {config.name}")
             seen_cursors.add(next_cursor)
 
-        if next_cursor:
+        # The last page is staged too, so a resume after its rows are written asks for the page after
+        # it and reads nothing again.
+        if end_cursor and end_cursor != after:
             resumable_source_manager.save_state(
-                ExpoResumeConfig(after=next_cursor, start_time=start_time, end_time=end_time)
+                ExpoResumeConfig(
+                    after=end_cursor,
+                    start_time=window.start_time if window else None,
+                    end_time=window.end_time if window else None,
+                )
             )
         if rows:
             yield rows

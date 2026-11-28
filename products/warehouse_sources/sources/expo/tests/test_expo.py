@@ -41,9 +41,14 @@ def _rows(collection: str, count: int) -> dict[str, Any]:
     return {"data": {"app": {"byId": {"id": "app", collection: [{"id": str(i)} for i in range(count)]}}}}
 
 
-def _connection(path: tuple[str, ...], ids: list[str], end_cursor: str | None) -> dict[str, Any]:
+def _connection(
+    path: tuple[str, ...], ids: list[str], end_cursor: str | None, has_next_page: bool | None = None
+) -> dict[str, Any]:
     node: dict[str, Any] = {
-        "pageInfo": {"hasNextPage": end_cursor is not None, "endCursor": end_cursor},
+        "pageInfo": {
+            "hasNextPage": end_cursor is not None if has_next_page is None else has_next_page,
+            "endCursor": end_cursor,
+        },
         "edges": [{"cursor": f"cur-{i}", "node": {"id": i}} for i in ids],
     }
     for field in reversed(path):
@@ -115,7 +120,7 @@ class TestExpoCursorCollections:
             endpoint,
             [
                 ScriptedResponse(json=_connection(path, ["a", "b"], "c1")),
-                ScriptedResponse(json=_connection(path, ["c"], None)),
+                ScriptedResponse(json=_connection(path, ["c"], "c2", has_next_page=False)),
             ],
         )
 
@@ -124,9 +129,11 @@ class TestExpoCursorCollections:
         first, second = (request.json()["variables"] for request in result.requests)
         assert first["after"] is None and second["after"] == "c1"
         assert ("startTime" in first) is windowed
-        # The cursor is only valid for the window it was read with, so both persist before the next page.
+        # The cursor is only valid for the window it was read with, so both persist with each page. The
+        # last page's cursor persists too, so a resume after it does not read that page again.
         assert result.committed_states == [
-            ExpoResumeConfig(after="c1", start_time=first.get("startTime"), end_time=first.get("endTime"))
+            ExpoResumeConfig(after=cursor, start_time=first.get("startTime"), end_time=first.get("endTime"))
+            for cursor in ("c1", "c2")
         ]
 
     @pytest.mark.parametrize(
