@@ -91,11 +91,10 @@
 
 .AdventTicketFlight__arc {
     display: block;
-    animation: AdventTicketFlight__y 820ms linear both;
+    animation: AdventTicketFlight__y 820ms ease-in-out both;
 
     .AdventTicketIcon {
         display: block;
-        filter: drop-shadow(0 0 8px var(--advent-gold));
         transform: translate(-50%, -50%);
     }
 }
@@ -113,12 +112,10 @@
 @keyframes AdventTicketFlight__y {
     0% {
         transform: translateY(var(--advent-fly-dy)) scale(1);
-        animation-timing-function: cubic-bezier(0.2, 0.6, 0.4, 1);
     }
 
     40% {
         transform: translateY(var(--advent-fly-peak)) scale(0.9);
-        animation-timing-function: cubic-bezier(0.6, 0, 0.8, 0.4);
     }
 
     100% {
