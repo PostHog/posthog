@@ -144,7 +144,10 @@ def set_rank(
     record_ranks(
         observation.team_id, anchor_version, {str(observation.id): NewRank(contrast=contrast, category=category)}
     )
-    ranks.filter(observation_id=observation.id).update(feed_group_id=group, search_theme_id=theme)
+    # The rank time comes from the test clock, not Postgres `now()`, so it agrees with the `as_of` a feed load reads.
+    ranks.filter(observation_id=observation.id).update(
+        feed_group_id=group, search_theme_id=theme, ranked_at=timezone.now()
+    )
 
 
 class _VisionAPITestCase(APIBaseTest):

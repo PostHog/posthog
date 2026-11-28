@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import time_machine
@@ -35,6 +35,8 @@ from products.replay_vision.backend.tests.helpers import (
 )
 from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 
+_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
+
 
 class TestHighlightFeedQueryValidation(SimpleTestCase):
     @parameterized.expand(
@@ -69,6 +71,7 @@ class TestHighlightFeedQueryValidation(SimpleTestCase):
         assert serializer.validated_data["categories"] == expected
 
 
+@time_machine.travel(_FROZEN_TIME, tick=False)
 class TestHighlightFeedAPI(_VisionAPITestCase):
     @property
     def feed_url(self) -> str:
@@ -201,7 +204,8 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
             self._ranked_observation(scanner, f"row-{index}", 120 + index, "failure", 0.9 - index / 20)
         first = self.client.get(self.feed_url, {"limit": "20"}).json()
         # A row that tops the scanner lands, and a later build ranks it.
-        self._ranked_observation(scanner, "late-top", 60, "failure", 1.0)
+        with time_machine.travel(timezone.now() + timedelta(seconds=1), tick=False):
+            self._ranked_observation(scanner, "late-top", 60, "failure", 1.0)
         later = timezone.now() + timedelta(minutes=1)
         with time_machine.travel(later, tick=False):
             build_highlight_feed(self.team.id, ANCHOR_VERSION)
@@ -346,20 +350,21 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
 
         picks, as_of = load_picks()
         assert picks == ["s-0", "s-1"]
-        for _ in range(2):
-            # The same load reporting twice, as a tab hidden and shown again does, counts once.
-            resp = self.client.post(
-                f"{self.scanners_url}highlight_feed_impressions/",
-                {"feed_load_id": str(load), "observation_ids": [str(rows["s-0"].id), str(foreign.id)]},
-                format="json",
-            )
-            assert resp.status_code == 204, resp.content
-        assert ReplayObservationFeedImpression.objects.for_team(self.team.id).get().shown_count == 1
-        assert not ReplayObservationFeedImpression.objects.for_team(other_team.id).exists()
+        with time_machine.travel(timezone.now() + timedelta(seconds=1), tick=False):
+            for _ in range(2):
+                # The same load reporting twice, as a tab hidden and shown again does, counts once.
+                resp = self.client.post(
+                    f"{self.scanners_url}highlight_feed_impressions/",
+                    {"feed_load_id": str(load), "observation_ids": [str(rows["s-0"].id), str(foreign.id)]},
+                    format="json",
+                )
+                assert resp.status_code == 204, resp.content
+            assert ReplayObservationFeedImpression.objects.for_team(self.team.id).get().shown_count == 1
+            assert not ReplayObservationFeedImpression.objects.for_team(other_team.id).exists()
 
-        # A later page of the same load ranks as of its first page, before the impression.
-        assert load_picks(as_of=as_of)[0] == ["s-0", "s-1"]
-        assert load_picks()[0] == ["s-1", "s-0"]
+            # A later page of the same load ranks as of its first page, before the impression.
+            assert load_picks(as_of=as_of)[0] == ["s-0", "s-1"]
+            assert load_picks()[0] == ["s-1", "s-0"]
 
     def test_going_back_to_the_feed_twice_keeps_an_opened_pick_until_the_seen_grace_ends(self) -> None:
         scanner = self._create_scanner(name="m")

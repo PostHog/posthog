@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import time_machine
 from posthog.test.base import ClickhouseTestMixin
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from django.utils import timezone
 from parameterized import parameterized
 
 from posthog.constants import AvailableFeature
+from posthog.dataclasses import frozen
 from posthog.models import Organization, PersonalAPIKey, Team, User
 from posthog.models.utils import generate_random_token_personal, hash_key_value, uuid7
 from posthog.session_recordings.queries.test.session_replay_sql import produce_replay_summary
@@ -39,7 +41,16 @@ from products.replay_vision.backend.tests.helpers import (
     snapshot_for as _snapshot_for,
 )
 
+_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
+
+@frozen
+class _MonthSpend:
+    credits: int
+    observations: int
+
+
+@time_machine.travel(_FROZEN_TIME, tick=False)
 class TestScannerEstimatePersistence(_VisionAPITestCase):
     def _create_payload(self, **overrides: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -335,6 +346,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         edit_body = self.client.post(self.estimate_url, data={"scanner_id": str(a.id)}, format="json").json()
         self.assertEqual(edit_body["other_enabled_scanners_monthly_credits"], 250 * 15)
 
+    @time_machine.travel(_FROZEN_TIME, tick=False)
     def test_estimate_reports_active_backfill_commitment(self) -> None:
         # The editor replaces the fleet total with `others + this scanner`, which drops the backfill credits the
         # quota snapshot carries. Without this field the forecast understates period-end spend while one runs.
@@ -381,6 +393,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         self.assertEqual(resp.json()["attr"], "scanner_id")
 
 
+@time_machine.travel(_FROZEN_TIME, tick=False)
 class TestScannerSpend(_VisionAPITestCase):
     def _succeeded_observation(
         self, scanner: ReplayScanner, session_id: str, created_at=None, credits: int | None = None
@@ -407,9 +420,10 @@ class TestScannerSpend(_VisionAPITestCase):
         )
         return observation
 
-    def _spend_by_name(self, response_json: dict) -> dict[str, tuple[int, int]]:
+    def _spend_by_name(self, response_json: dict) -> dict[str, _MonthSpend]:
         return {
-            row["name"]: (row["credits_this_month"], row["observations_this_month"]) for row in response_json["results"]
+            row["name"]: _MonthSpend(credits=row["credits_this_month"], observations=row["observations_this_month"])
+            for row in response_json["results"]
         }
 
     def test_spend_sums_current_period_receipts(self) -> None:
@@ -432,8 +446,8 @@ class TestScannerSpend(_VisionAPITestCase):
         resp = self.client.get(self.scanners_url)
         self.assertEqual(resp.status_code, 200, resp.json())
         spend = self._spend_by_name(resp.json())
-        self.assertEqual(spend["spender"], (3 * cost + 7, 3))
-        self.assertEqual(spend["idle"], (0, 0))
+        self.assertEqual(spend["spender"], _MonthSpend(credits=3 * cost + 7, observations=3))
+        self.assertEqual(spend["idle"], _MonthSpend(credits=0, observations=0))
 
     def test_order_by_credits_matches_displayed_values(self) -> None:
         low = self._create_scanner(name="low")

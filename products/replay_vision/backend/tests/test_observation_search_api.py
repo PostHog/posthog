@@ -1,5 +1,6 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 
+import time_machine
 from unittest.mock import ANY, MagicMock, patch
 
 from django.core.cache import cache
@@ -30,7 +31,10 @@ from products.replay_vision.backend.tests.helpers import (
     snapshot_for as _snapshot_for,
 )
 
+_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
+
+@time_machine.travel(_FROZEN_TIME, tick=False)
 class TestObservationSearchAction(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()

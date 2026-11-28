@@ -1,5 +1,7 @@
+from datetime import UTC, datetime
 from typing import Any
 
+import time_machine
 from unittest.mock import MagicMock, patch
 
 from django.utils import timezone
@@ -36,7 +38,10 @@ from products.replay_vision.backend.tests.helpers import (
     unsynced_allowance,
 )
 
+_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
+
+@time_machine.travel(_FROZEN_TIME, tick=False)
 @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
 @patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestObserveAction(_VisionAPITestCase):
@@ -666,6 +671,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         self.assertEqual(too_many.status_code, 400)
 
 
+@time_machine.travel(_FROZEN_TIME, tick=False)
 @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
 @patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestRetryActions(_VisionAPITestCase):
