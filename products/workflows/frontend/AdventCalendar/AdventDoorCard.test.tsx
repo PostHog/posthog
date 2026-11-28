@@ -3,6 +3,7 @@ import { expectLogic } from 'kea-test-utils'
 
 import { userLogic } from 'scenes/userLogic'
 
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { adventCalendarLogic } from './adventCalendarLogic'
@@ -21,9 +22,15 @@ describe('AdventDoorCard', () => {
         jest.useRealTimers()
     })
 
-    it('lays out a locked door card the same in the top and bottom rows, with the weekday and date on single lines, and keeps the date and a translatable ticket count on the present', () => {
+    it('lays out a locked door card the same in the top and bottom rows, with the weekday and date on single lines, and keeps the date and a translatable ticket count on the present', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: [] },
+            },
+        })
         const logic = adventCalendarLogic()
         logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
         const noop = (): void => {}
         const cardOf = (day: number): HTMLElement => {
             const door = logic.values.graph.doors.find((candidate) => candidate.day === day)!
