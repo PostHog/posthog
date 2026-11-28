@@ -1,20 +1,19 @@
 import { Fragment, ReactNode } from 'react'
 
-import { HrefPin } from './sidebar/hrefPins'
-import { SidebarRowEnter } from './sidebar/SidebarRowEnter'
+import { SidebarPinnedList } from './sidebar/SidebarPinnedList'
 import { SidebarSection } from './sidebar/SidebarSection'
 
 export type TodayPinnedRecentSection = 'pinned' | 'recents'
 
-export function TodayPinnedRecentSections<P extends HrefPin<string>, R extends { href: string }>({
+export function TodayPinnedRecentSections<P extends { key: string }, R extends { href: string }>({
     pins,
     recents,
     renderPin,
     renderRecent,
     isSectionOpen,
     onToggleSection,
+    searching,
     dataAttrPrefix,
-    pinsFooter,
     recentsFooter,
 }: {
     pins: P[]
@@ -23,8 +22,8 @@ export function TodayPinnedRecentSections<P extends HrefPin<string>, R extends {
     renderRecent: (recent: R) => JSX.Element
     isSectionOpen: (section: TodayPinnedRecentSection) => boolean
     onToggleSection: (section: TodayPinnedRecentSection) => void
+    searching: boolean
     dataAttrPrefix: string
-    pinsFooter?: ReactNode
     recentsFooter?: ReactNode
 }): JSX.Element {
     return (
@@ -39,12 +38,7 @@ export function TodayPinnedRecentSections<P extends HrefPin<string>, R extends {
                     divider
                     dataAttr={`${dataAttrPrefix}-section-pinned`}
                 >
-                    {pins.map((pin) => (
-                        <SidebarRowEnter key={pin.key} pinKey={pin.key}>
-                            {renderPin(pin)}
-                        </SidebarRowEnter>
-                    ))}
-                    {pinsFooter}
+                    <SidebarPinnedList pane={dataAttrPrefix} pins={pins} searching={searching} renderPin={renderPin} />
                 </SidebarSection>
             )}
             {recents.length > 0 && (

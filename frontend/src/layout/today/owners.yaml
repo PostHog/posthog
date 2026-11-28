@@ -15,4 +15,5 @@ rules:
           - '/todayHome.ts'
           - '/todayRailLayout.test.ts'
           - '/todaySeenLogic.test.ts'
+          - '/sidebar/sidebarPinnedPageLogic.test.ts'
       owners: platform-ux

@@ -1,8 +1,7 @@
 import { useActions, useValues } from 'kea'
 
-import { AutocompleteItem, Button } from '@posthog/quill'
-
 import { SidebarSearchList } from '~/layout/today/sidebar/SidebarSearchList'
+import { SidebarShowMoreRow } from '~/layout/today/sidebar/SidebarShowMoreRow'
 import { TodayPaneProduct } from '~/layout/today/todayPaneProducts'
 import { TodayPinnedRecentSections } from '~/layout/today/TodayPinnedRecentSections'
 import { TodayRecentRow } from '~/layout/today/TodayRecentRow'
@@ -11,35 +10,6 @@ import { TodayPaneProductRow } from '../TodayPaneProductRow'
 import { todayHomeLogic } from './todayHomeLogic'
 import { HomeObjectRow } from './todayHomeObjects'
 
-/** A list option, so the arrow keys reach it from the search field like the rows, and Enter shows more. */
-function ShowMoreRow({
-    onClick,
-    loading = false,
-    dataAttr,
-}: {
-    onClick: () => void
-    loading?: boolean
-    dataAttr: string
-}): JSX.Element {
-    return (
-        <AutocompleteItem
-            value={`more:${dataAttr}`}
-            onClick={onClick}
-            data-attr={dataAttr}
-            render={
-                <Button
-                    size="sm"
-                    left
-                    loading={loading}
-                    className="w-full text-muted-foreground hover:text-foreground data-highlighted:border-transparent data-highlighted:bg-fill-hover data-highlighted:text-foreground data-highlighted:ring-0"
-                />
-            }
-        >
-            Show more
-        </AutocompleteItem>
-    )
-}
-
 export function TodayHomeSidebar(): JSX.Element {
     const {
         matching,
@@ -47,13 +17,14 @@ export function TodayHomeSidebar(): JSX.Element {
         activePath,
         noMatches,
         searchQuery,
-        shownPinnedRows,
+        isSearching,
+        matchingPinnedRows,
         shownRecentRows,
-        hasMore,
+        hasMoreRecents,
         recentsPageLoading,
         isSectionOpen,
     } = useValues(todayHomeLogic)
-    const { setSearchQuery, toggleSection, showMore } = useActions(todayHomeLogic)
+    const { setSearchQuery, toggleSection, showMoreRecents } = useActions(todayHomeLogic)
 
     const renderProduct = (product: TodayPaneProduct, dataAttr: string): JSX.Element => (
         <TodayPaneProductRow
@@ -90,22 +61,18 @@ export function TodayHomeSidebar(): JSX.Element {
                     <div className="px-2 py-1 text-sm text-muted-foreground">Nothing in Home matches your search.</div>
                 )}
                 <TodayPinnedRecentSections
-                    pins={shownPinnedRows}
+                    pins={matchingPinnedRows}
                     recents={shownRecentRows}
                     renderPin={(row) => renderObject(row, 'home-sidebar-pinned')}
                     renderRecent={(row) => renderObject(row, 'home-sidebar-recent')}
                     isSectionOpen={isSectionOpen}
                     onToggleSection={toggleSection}
+                    searching={isSearching}
                     dataAttrPrefix="home"
-                    pinsFooter={
-                        hasMore.pinned && (
-                            <ShowMoreRow onClick={() => showMore('pinned')} dataAttr="home-sidebar-pinned-more" />
-                        )
-                    }
                     recentsFooter={
-                        hasMore.recents && (
-                            <ShowMoreRow
-                                onClick={() => showMore('recents')}
+                        hasMoreRecents && (
+                            <SidebarShowMoreRow
+                                onClick={showMoreRecents}
                                 loading={recentsPageLoading}
                                 dataAttr="home-sidebar-recent-more"
                             />

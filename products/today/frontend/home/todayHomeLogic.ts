@@ -57,7 +57,7 @@ export interface todayHomeLogicValues {
     activePath: string
     activeRow: string | null
     collapsedSections: TodayHomeSection[]
-    hasMore: Record<TodayHomeSection, boolean>
+    hasMoreRecents: boolean
     isSearching: boolean
     isSectionOpen: (section: TodayHomeSection) => boolean
     matching: TodayPaneProduct[]
@@ -69,8 +69,7 @@ export interface todayHomeLogicValues {
     recentsPage: HomeRecentsPage
     recentsPageLoading: boolean
     searchQuery: string
-    shownCounts: Record<TodayHomeSection, number>
-    shownPinnedRows: HomeObjectRow[]
+    shownRecentsCount: number
     shownRecentRows: HomeObjectRow[]
 }
 
@@ -107,8 +106,8 @@ export interface todayHomeLogicActions {
     setSearchQuery: (searchQuery: string) => {
         searchQuery: string
     }
-    showMore: (section: TodayHomeSection) => {
-        section: TodayHomeSection
+    showMoreRecents: () => {
+        value: true
     }
     toggleSection: (section: TodayHomeSection) => {
         section: TodayHomeSection
@@ -129,23 +128,16 @@ export interface todayHomeLogicMeta {
             pinnedRows: HomeObjectRow[],
             searchQuery: string
         ) => HomeObjectRow[]
-        shownPinnedRows: (
-            matchingPinnedRows: HomeObjectRow[],
-            shownCounts: Record<TodayHomeSection, number>,
-            isSearching: boolean
-        ) => HomeObjectRow[]
         shownRecentRows: (
             matchingRecentRows: HomeObjectRow[],
-            shownCounts: Record<TodayHomeSection, number>,
+            shownRecentsCount: number,
             isSearching: boolean
         ) => HomeObjectRow[]
-        hasMore: (
-            matchingPinnedRows: HomeObjectRow[],
-            shownPinnedRows: HomeObjectRow[],
+        hasMoreRecents: (
             matchingRecentRows: HomeObjectRow[],
             shownRecentRows: HomeObjectRow[],
             recentsPage: HomeRecentsPage
-        ) => Record<TodayHomeSection, boolean>
+        ) => boolean
         noMatches: (
             isSearching: boolean,
             matching: TodayPaneProduct[],
@@ -186,7 +178,7 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
     actions({
         setSearchQuery: (searchQuery: string) => ({ searchQuery }),
         toggleSection: (section: TodayHomeSection) => ({ section }),
-        showMore: (section: TodayHomeSection) => ({ section }),
+        showMoreRecents: true,
     }),
     loaders(({ values }) => ({
         recentsPage: [
@@ -195,7 +187,7 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
                 loadRecents: async () => {
                     try {
                         // Pinned records drop out of Recents, so ask for enough to still fill the shown count.
-                        return await loadRecentsPage(values.shownCounts.recents + values.pinnedRows.length)
+                        return await loadRecentsPage(values.shownRecentsCount + values.pinnedRows.length)
                     } catch {
                         return values.recentsPage
                     }
@@ -205,10 +197,7 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
     })),
     reducers({
         searchQuery: ['', { setSearchQuery: (_, { searchQuery }) => searchQuery }],
-        shownCounts: [
-            { pinned: HOME_LIST_PAGE_SIZE, recents: HOME_LIST_PAGE_SIZE } as Record<TodayHomeSection, number>,
-            { showMore: (state, { section }) => ({ ...state, [section]: state[section] + HOME_LIST_PAGE_SIZE }) },
-        ],
+        shownRecentsCount: [HOME_LIST_PAGE_SIZE, { showMoreRecents: (state) => state + HOME_LIST_PAGE_SIZE }],
         collapsedSections: [
             [] as TodayHomeSection[],
             TODAY_USER_PERSIST_OPTIONS,
@@ -229,13 +218,9 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
                 matchingProducts(products, searchQuery),
         ],
         isSearching: [(s) => [s.searchQuery], (searchQuery: string): boolean => searchQuery.trim() !== ''],
-        /** Newest pin first, so a record pinned just now shows above "Show more" instead of behind it. */
         pinnedRows: [
             (s) => [s.shortcutData],
-            (shortcutData: FileSystemEntry[]): HomeObjectRow[] =>
-                homeObjectRows(
-                    [...shortcutData].sort((a, b) => (b.created_at ?? '').localeCompare(a.created_at ?? ''))
-                ),
+            (shortcutData: FileSystemEntry[]): HomeObjectRow[] => homeObjectRows(shortcutData),
         ],
         matchingPinnedRows: [
             (s) => [s.pinnedRows, s.searchQuery],
@@ -256,34 +241,24 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
                 ).filter((row) => !pinnedHrefs.has(row.href) && matchesPaneQuery(row.name, searchQuery))
             },
         ],
-        shownPinnedRows: [
-            (s) => [s.matchingPinnedRows, s.shownCounts, s.isSearching],
-            (rows: HomeObjectRow[], shownCounts: Record<TodayHomeSection, number>, isSearching: boolean) =>
-                isSearching ? rows : rows.slice(0, shownCounts.pinned),
-        ],
         /** The newest records, sorted by name, so a click on a row never moves it. */
         shownRecentRows: [
-            (s) => [s.matchingRecentRows, s.shownCounts, s.isSearching],
-            (rows: HomeObjectRow[], shownCounts: Record<TodayHomeSection, number>, isSearching: boolean) =>
+            (s) => [s.matchingRecentRows, s.shownRecentsCount, s.isSearching],
+            (rows: HomeObjectRow[], shownRecentsCount: number, isSearching: boolean) =>
                 newestByName(
                     rows,
                     (row) => row.name,
                     (row) => row.href,
-                    isSearching ? rows.length : shownCounts.recents
+                    isSearching ? rows.length : shownRecentsCount
                 ),
         ],
-        hasMore: [
-            (s) => [s.matchingPinnedRows, s.shownPinnedRows, s.matchingRecentRows, s.shownRecentRows, s.recentsPage],
+        hasMoreRecents: [
+            (s) => [s.matchingRecentRows, s.shownRecentRows, s.recentsPage],
             (
-                matchingPinnedRows: HomeObjectRow[],
-                shownPinnedRows: HomeObjectRow[],
                 matchingRecentRows: HomeObjectRow[],
                 shownRecentRows: HomeObjectRow[],
                 recentsPage: HomeRecentsPage
-            ): Record<TodayHomeSection, boolean> => ({
-                pinned: shownPinnedRows.length < matchingPinnedRows.length,
-                recents: shownRecentRows.length < matchingRecentRows.length || recentsPage.hasNext,
-            }),
+            ): boolean => shownRecentRows.length < matchingRecentRows.length || recentsPage.hasNext,
         ],
         noMatches: [
             (s) => [s.isSearching, s.matching, s.matchingPinnedRows, s.matchingRecentRows],
@@ -321,12 +296,10 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
                 open: !values.collapsedSections.includes(section),
             })
         },
-        showMore: ({ section }) => {
+        showMoreRecents: () => {
             // pinned: analytics event name and properties. Renaming them breaks the insights built on them.
-            posthog.capture('home sidebar show more', { section, shown_count: values.shownCounts[section] })
-            if (section === 'recents') {
-                actions.loadRecents()
-            }
+            posthog.capture('home sidebar show more', { section: 'recents', shown_count: values.shownRecentsCount })
+            actions.loadRecents()
         },
         // A pin moves a record out of Recents, so Recents asks again to stay full.
         loadShortcutsSuccess: () => {

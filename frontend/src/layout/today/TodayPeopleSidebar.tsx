@@ -76,6 +76,7 @@ export function TodayPeopleSidebar(): JSX.Element {
                     )}
                     isSectionOpen={isSectionOpen}
                     onToggleSection={toggleSection}
+                    searching={isSearching}
                     dataAttrPrefix="people"
                 />
                 {rowSections.map((section) => (
