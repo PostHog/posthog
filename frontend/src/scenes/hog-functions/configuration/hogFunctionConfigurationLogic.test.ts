@@ -8,6 +8,7 @@ import { lemonToast } from '@posthog/lemon-ui'
 import api from 'lib/api'
 import { ApiError } from 'lib/api-error'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { FlagEvaluationsModeEnumApi } from '~/generated/core/api.schemas'
 import { performQuery } from '~/queries/query'
@@ -708,6 +709,55 @@ describe('hogFunctionConfigurationLogic', () => {
                 ],
             })
             expect(logic.values.baseEventsQuery?.fixedProperties).toEqual([logic.values.matchingFilters])
+        })
+    })
+
+    describe('prefilling a new destination from a configuration link', () => {
+        const PAGE_VIEWED_SCHEMA = [{ key: 'eventType', type: 'string' as const, label: 'Event type', required: true }]
+        const SIGNED_UP_SCHEMA = [{ key: 'signupSource', type: 'string' as const, label: 'Source', required: true }]
+
+        beforeEach(() => {
+            initKeaTests()
+            mockApi.create.mockResolvedValue(HOG_FUNCTION)
+            mockGetTemplate.mockResolvedValue({
+                ...HOG_TEMPLATE,
+                mapping_templates: [
+                    { name: 'Page Viewed', include_by_default: true, inputs_schema: PAGE_VIEWED_SCHEMA },
+                    { name: 'Signed Up', include_by_default: true, inputs_schema: SIGNED_UP_SCHEMA },
+                ],
+            })
+        })
+
+        it('saves link mappings without an inputs_schema with the matching template schema and the link inputs', async () => {
+            router.actions.push(urls.hogFunctionNew('template-webhook'), undefined, {
+                configuration: {
+                    inputs: { url: { value: 'https://example.com/hook' } },
+                    mappings: [
+                        { name: 'Trial started', inputs: { eventType: { value: 'Lead' } } },
+                        { name: 'page viewed', inputs: { eventType: { value: 'ViewContent' } } },
+                    ],
+                },
+            })
+            logic = hogFunctionConfigurationLogic({ templateId: 'template-webhook' })
+            logic.mount()
+            await expectLogic(logic).toDispatchActions(['loadTemplateSuccess'])
+
+            await expectLogic(logic, () => {
+                logic.actions.submitConfiguration()
+            }).toDispatchActions(['submitConfigurationSuccess'])
+
+            expect(mockApi.create.mock.calls[0][0].mappings).toEqual([
+                {
+                    name: 'Trial started',
+                    inputs_schema: PAGE_VIEWED_SCHEMA,
+                    inputs: { eventType: { value: 'Lead', templating: 'hog' } },
+                },
+                {
+                    name: 'page viewed',
+                    inputs_schema: PAGE_VIEWED_SCHEMA,
+                    inputs: { eventType: { value: 'ViewContent', templating: 'hog' } },
+                },
+            ])
         })
     })
 

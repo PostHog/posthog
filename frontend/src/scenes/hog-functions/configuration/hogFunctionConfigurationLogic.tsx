@@ -293,6 +293,26 @@ export const templateToConfiguration = (template: HogFunctionTemplateType): HogF
     }
 }
 
+// A #configuration= link can carry mappings without an inputs_schema. Without a schema, sanitizeInputs drops
+// the mapping inputs and the API refuses the save, so take the schema of the template mapping with the same
+// name, or else of the default mapping at the same position that the link mapping replaces.
+function withTemplateMappingSchemas(
+    mappings: HogFunctionMappingType[],
+    mappingTemplates: HogFunctionMappingTemplateType[],
+    defaultMappings: HogFunctionMappingType[]
+): HogFunctionMappingType[] {
+    return mappings.map((mapping, index) => {
+        if (mapping.inputs_schema) {
+            return mapping
+        }
+        const name = mapping.name?.toLowerCase()
+        const source =
+            mappingTemplates.find((mappingTemplate) => mappingTemplate.name.toLowerCase() === name) ??
+            defaultMappings[index]
+        return source?.inputs_schema ? { ...mapping, inputs_schema: source.inputs_schema } : mapping
+    })
+}
+
 export function convertToHogFunctionInvocationGlobals(
     event: EventType,
     person: PersonType
@@ -2191,6 +2211,13 @@ export const hogFunctionConfigurationLogic = kea<hogFunctionConfigurationLogicTy
             const config: HogFunctionConfigurationType = {
                 ...baseConfig,
                 ...cache.configFromUrl,
+            }
+            if (Array.isArray(cache.configFromUrl?.mappings)) {
+                config.mappings = withTemplateMappingSchemas(
+                    cache.configFromUrl.mappings,
+                    values.template?.mapping_templates ?? [],
+                    baseConfig.mappings ?? []
+                )
             }
 
             const paramsFromUrl = cache.paramsFromUrl ?? {}
