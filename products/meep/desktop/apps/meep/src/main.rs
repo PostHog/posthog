@@ -5,6 +5,7 @@ mod brand;
 mod demo_driver;
 mod desktop;
 mod details;
+mod file_explorer;
 mod files;
 mod folds;
 mod github;

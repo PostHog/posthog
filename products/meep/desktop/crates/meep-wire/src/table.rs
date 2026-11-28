@@ -46,45 +46,53 @@ pub fn read(path: &str, bytes: &[u8]) -> Result<Table> {
         return Ok(Table { columns, rows });
     }
     let data: Value = serde_json::from_slice(bytes)?;
-    if let (Some(cols), Some(rows)) = (data["columns"].as_array(), data["rows"].as_array()) {
-        return Ok(Table {
-            columns: cols.iter().map(text).collect(),
-            rows: rows
-                .iter()
-                .take(201)
-                .map(|r| {
-                    let row = r.as_array().context("Expected a row of cells")?;
-                    ensure!(
-                        row.len() <= cols.len(),
-                        "A row has more cells than the table has columns."
-                    );
-                    let mut cells: Vec<_> = row.iter().map(text).collect();
-                    cells.resize(cols.len(), String::new());
-                    Ok(cells)
-                })
-                .collect::<Result<_>>()?,
-        });
+    Table::try_from(&data)
+}
+
+impl TryFrom<&Value> for Table {
+    type Error = anyhow::Error;
+
+    fn try_from(data: &Value) -> Result<Self> {
+        if let (Some(cols), Some(rows)) = (data["columns"].as_array(), data["rows"].as_array()) {
+            return Ok(Table {
+                columns: cols.iter().map(text).collect(),
+                rows: rows
+                    .iter()
+                    .take(201)
+                    .map(|r| {
+                        let row = r.as_array().context("Expected a row of cells")?;
+                        ensure!(
+                            row.len() <= cols.len(),
+                            "A row has more cells than the table has columns."
+                        );
+                        let mut cells: Vec<_> = row.iter().map(text).collect();
+                        cells.resize(cols.len(), String::new());
+                        Ok(cells)
+                    })
+                    .collect::<Result<_>>()?,
+            });
+        }
+        let objects = data
+            .as_array()
+            .or_else(|| data["results"].as_array())
+            .context("This JSON file contains no table. Open it in Files to read it.")?;
+        ensure!(
+            objects.iter().take(201).all(Value::is_object),
+            "Expected a table of records"
+        );
+        let columns: Vec<_> = objects
+            .iter()
+            .take(201)
+            .filter_map(Value::as_object)
+            .flat_map(|r| r.keys().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let rows = objects
+            .iter()
+            .take(201)
+            .map(|row| columns.iter().map(|col| text(&row[col])).collect())
+            .collect();
+        Ok(Table { columns, rows })
     }
-    let objects = data
-        .as_array()
-        .or_else(|| data["results"].as_array())
-        .context("This JSON file contains no table. Open it in Files to read it.")?;
-    ensure!(
-        objects.iter().take(201).all(Value::is_object),
-        "Expected a table of records"
-    );
-    let columns: Vec<_> = objects
-        .iter()
-        .take(201)
-        .filter_map(Value::as_object)
-        .flat_map(|r| r.keys().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
-    let rows = objects
-        .iter()
-        .take(201)
-        .map(|row| columns.iter().map(|col| text(&row[col])).collect())
-        .collect();
-    Ok(Table { columns, rows })
 }

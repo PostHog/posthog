@@ -1,11 +1,7 @@
 use super::*;
-pub(super) use meep_wire::table::{extension, read};
+use meep_wire::table::Table;
 
-pub(super) fn render(path: &str, bytes: &[u8]) -> Div {
-    let table = match read(path, bytes) {
-        Ok(t) => t,
-        Err(e) => return ui::caption(e.to_string()),
-    };
+pub(super) fn render(table: &Table) -> Div {
     let shown = &table.rows[..table.rows.len().min(200)];
     let widths: Vec<f32> = table
         .columns
@@ -21,13 +17,13 @@ pub(super) fn render(path: &str, bytes: &[u8]) -> Div {
         })
         .collect();
     let min_width = px(widths.iter().sum());
-    let row = |cells: Vec<String>, header: bool| {
+    let row = |cells: &[String], header: bool| {
         ui::row()
             .gap_0()
             .min_w(min_width)
             .border_b_1()
             .border_color(ui::ink(18))
-            .children(cells.into_iter().zip(&widths).map(|(s, w)| {
+            .children(cells.iter().cloned().zip(&widths).map(|(s, w)| {
                 let cell = if header {
                     ui::caption(s).font_weight(FontWeight::MEDIUM)
                 } else {
@@ -41,30 +37,19 @@ pub(super) fn render(path: &str, bytes: &[u8]) -> Div {
                     .py(px(7.))
             }))
     };
-    let n = table.rows.len();
     let grid = ui::column()
         .gap_0()
         .min_w(min_width)
-        .child(row(table.columns, true))
-        .children(
-            table
-                .rows
-                .into_iter()
-                .take(200)
-                .map(|cells| row(cells, false)),
-        );
-    ui::column()
-        .child(div().id("table-grid").overflow_x_scroll().child(grid))
-        .when(n > 200, |e| {
-            e.child(ui::caption("Showing the first 200 rows."))
-        })
+        .child(row(&table.columns, true))
+        .children(shown.iter().map(|cells| row(cells, false)));
+    ui::column().child(div().id("table-grid").overflow_x_scroll().child(grid))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::read;
     use anyhow::Result;
     use core::prelude::v1::test;
+    use meep_wire::table::read;
     #[test]
     fn quoted_csv_keeps_commas_and_newlines_inside_cells() -> Result<()> {
         let table = read("results.csv", b"Name,Note\nRail,\"One, two\nand three\"\n")?;

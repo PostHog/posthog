@@ -641,7 +641,12 @@ impl Desktop {
         self.topic_pane_width(w) < px(STACK_BELOW)
     }
 
-    pub(super) fn data_page(&self, state: &TopicState, cx: &Context<Self>) -> Div {
+    pub(super) fn data_page(
+        &self,
+        state: &TopicState,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let id = state.topic.id;
         let entries = self.file_entries(state);
         if entries.is_empty() {
@@ -664,7 +669,7 @@ impl Desktop {
             };
         }
         match self.shown_file(state) {
-            Some(chosen) => self.file_body(state, &chosen, cx).w_full(),
+            Some(chosen) => self.file_body(state, &chosen, w, cx).w_full(),
             None => self
                 .file_tree(state, &entries, "", cx)
                 .w_full()
@@ -673,18 +678,24 @@ impl Desktop {
         }
     }
 
-    fn file_body(&self, state: &TopicState, chosen: &str, cx: &Context<Self>) -> Div {
+    fn file_body(
+        &self,
+        state: &TopicState,
+        chosen: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         match self.file_entries(state).get(chosen) {
-            Some(Entry::Artifact(a)) => self.artifact_view(chosen, a, cx),
-            _ => self.topic_file_view(state, chosen, cx),
+            Some(Entry::Artifact(a)) => self.artifact_view(chosen, a, w, cx),
+            _ => self.topic_file_view(state, chosen, w, cx),
         }
     }
 
     pub(super) fn files_split(
         &self,
         state: &TopicState,
-        w: &Window,
-        cx: &Context<Self>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Option<Div> {
         if self.files_stacked(w) {
             return None;
@@ -720,22 +731,48 @@ impl Desktop {
                         .pt(px(super::details::PAGE_TOP))
                         .pb(px(12.))
                         .child(self.review_links(state, Tab::Files, cx))
-                        .child(self.file_body(state, &chosen, cx).w_full()),
+                        .child(self.file_body(state, &chosen, w, cx).w_full()),
                 ),
         )
     }
 
-    fn topic_file_view(&self, state: &TopicState, chosen: &str, cx: &Context<Self>) -> Div {
+    fn topic_file_view(
+        &self,
+        state: &TopicState,
+        chosen: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         match self.client().cached_file(state.topic.id, chosen) {
-            Ok(Some(f)) => super::previews::render(chosen, &f.bytes, cx),
+            Ok(Some(f)) => {
+                use std::hash::{DefaultHasher, Hash, Hasher};
+                let mut version = DefaultHasher::new();
+                f.revision.hash(&mut version);
+                if f.revision == 0 {
+                    f.bytes.hash(&mut version);
+                }
+                super::previews::render(
+                    chosen,
+                    &f.bytes,
+                    format!("{}-{chosen}-{}", state.topic.id, version.finish()),
+                    w,
+                    cx,
+                )
+            }
             _ => div(),
         }
     }
 
-    fn artifact_view(&self, chosen: &str, a: &TaskArtifact, cx: &Context<Self>) -> Div {
+    fn artifact_view(
+        &self,
+        chosen: &str,
+        a: &TaskArtifact,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         match &self.artifact_open {
             Some((key, Ok(bytes))) if *key == a.cache_key() => {
-                super::previews::render(chosen, bytes, cx)
+                super::previews::render(chosen, bytes, key.clone(), w, cx)
             }
             Some((key, Err(e))) if *key == a.cache_key() && !e.is_empty() => ui::caption(e.clone()),
             _ => ui::caption("Fetching from PostHog…"),

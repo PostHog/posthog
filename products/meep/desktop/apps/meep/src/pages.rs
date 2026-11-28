@@ -1171,7 +1171,7 @@ impl Desktop {
                                     Tab::Chat | Tab::Inbox => self.inbox(state, w, cx),
                                     Tab::Needs => self.topic_needs(state, cx),
                                     Tab::Tasks => self.tasks_page(state, w, cx),
-                                    Tab::Files => self.data_page(state, cx),
+                                    Tab::Files => self.data_page(state, w, cx),
                                     Tab::Routines => self.routines(state, w, cx),
                                     Tab::Mission | Tab::Facts | Tab::Sources | Tab::Rules => {
                                         self.context_page(state, tab, w, cx)

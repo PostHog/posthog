@@ -1,13 +1,13 @@
-use super::tables::extension;
 use super::*;
 use meep_ui::gpui_kit::component::{Disableable, Icon};
+use meep_wire::table::extension;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    Table,
+    Structured,
     Markdown,
     Code(&'static str),
     Image(ImageFormat),
@@ -19,7 +19,7 @@ enum Kind {
 
 fn kind(path: &str) -> Kind {
     match extension(path).as_str() {
-        "csv" | "tsv" | "json" => Kind::Table,
+        "csv" | "tsv" | "json" | "jsonl" | "ndjson" | "yaml" | "yml" => Kind::Structured,
         "md" | "markdown" | "mdx" => Kind::Markdown,
         "png" => Kind::Image(ImageFormat::Png),
         "jpg" | "jpeg" => Kind::Image(ImageFormat::Jpeg),
@@ -44,7 +44,6 @@ fn kind(path: &str) -> Kind {
         "cpp" | "cc" | "hpp" => Kind::Code("cpp"),
         "sql" => Kind::Code("sql"),
         "sh" | "bash" | "zsh" => Kind::Code("bash"),
-        "yaml" | "yml" => Kind::Code("yaml"),
         "toml" => Kind::Code("toml"),
         "html" | "htm" => Kind::Code("html"),
         "css" => Kind::Code("css"),
@@ -55,7 +54,7 @@ fn kind(path: &str) -> Kind {
 
 pub(super) fn glyph(path: &str) -> Glyph {
     match kind(path) {
-        Kind::Table => Glyph::Table2,
+        Kind::Structured => Glyph::Table2,
         Kind::Code(_) => Glyph::FileCode,
         Kind::Image(_) => Glyph::Image,
         Kind::Video => Glyph::Video,
@@ -64,12 +63,22 @@ pub(super) fn glyph(path: &str) -> Glyph {
     }
 }
 
-pub(super) fn render(path: &str, bytes: &[u8], cx: &Context<Desktop>) -> Div {
+pub(super) fn render(
+    path: &str,
+    bytes: &[u8],
+    key: String,
+    w: &mut Window,
+    cx: &mut Context<Desktop>,
+) -> Div {
     match kind(path) {
-        Kind::Table if super::tables::read(path, bytes).is_ok() => {
-            super::tables::render(path, bytes)
-        }
-        Kind::Table => text_view(path, bytes, "json", cx),
+        Kind::Structured => match std::str::from_utf8(bytes) {
+            Ok(source) => div().w_full().child(w.use_keyed_state(
+                SharedString::from(format!("structured-file-{key}")),
+                cx,
+                |_, _| super::file_explorer::Explorer::new(path, source),
+            )),
+            Err(_) => handoff(path, bytes, cx),
+        },
         Kind::Markdown => match std::str::from_utf8(bytes) {
             Ok(text) => div()
                 .w_full()
@@ -97,11 +106,39 @@ pub(super) fn render(path: &str, bytes: &[u8], cx: &Context<Desktop>) -> Div {
     }
 }
 
+pub(super) fn routine_report(value: &serde_json::Value) -> Option<String> {
+    let blocks = value["content"].as_array()?;
+    if blocks.is_empty()
+        || !blocks
+            .iter()
+            .all(|block| block["type"] == "text" && block["text"].is_string())
+    {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for block in blocks {
+        let text = block["text"].as_str().unwrap_or_default();
+        if let Ok(data) = serde_json::from_str::<serde_json::Value>(text) {
+            parts.push(format!(
+                "```json\n{}\n```",
+                serde_json::to_string_pretty(&data).unwrap_or_default()
+            ));
+        } else {
+            parts.push(text.to_owned());
+        }
+    }
+    Some(parts.join("\n\n").chars().take(200_000).collect())
+}
+
 fn text_view(path: &str, bytes: &[u8], lang: &str, cx: &Context<Desktop>) -> Div {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return handoff(path, bytes, cx);
     };
     let text: String = text.chars().take(80_000).collect();
+    code_block(path, &text, lang)
+}
+
+pub(super) fn code_block(path: &str, text: &str, lang: &str) -> Div {
     let longest = text.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.max(2) + 1);
     div()
