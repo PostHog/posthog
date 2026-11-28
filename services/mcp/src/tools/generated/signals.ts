@@ -1834,6 +1834,9 @@ const scoutConfigCreate = (): ToolBase<ReturnType<typeof ScoutConfigCreateSchema
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
         }
+        if (params.max_messages_per_day !== undefined) {
+            body['max_messages_per_day'] = params.max_messages_per_day
+        }
         if (params.lifecycle_locked !== undefined) {
             body['lifecycle_locked'] = params.lifecycle_locked
         }
@@ -3232,6 +3235,42 @@ const scoutScratchpadSearch = (): ToolBase<
     },
 })
 
+const ScoutSendMessageSchema = () => {
+    const SignalsScoutSendMessageBody = orvalSchemas.SignalsScoutSendMessageBody()
+    const SignalsScoutSendMessageParams = orvalSchemas.SignalsScoutSendMessageParams()
+    return SignalsScoutSendMessageParams.omit({ project_id: true }).extend(SignalsScoutSendMessageBody.shape)
+}
+
+const scoutSendMessage = (): ToolBase<ReturnType<typeof ScoutSendMessageSchema>, Schemas.SendScoutMessageResponse> => ({
+    name: 'scout-send-message',
+    schema: ScoutSendMessageSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ScoutSendMessageSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.route !== undefined) {
+            body['route'] = params.route
+        }
+        if (params.report_id !== undefined) {
+            body['report_id'] = params.report_id
+        }
+        if (params.title !== undefined) {
+            body['title'] = params.title
+        }
+        if (params.body !== undefined) {
+            body['body'] = params.body
+        }
+        if (params.dedupe_key !== undefined) {
+            body['dedupe_key'] = params.dedupe_key
+        }
+        const result = await context.api.request<Schemas.SendScoutMessageResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/scout/runs/${encodeURIComponent(String(params.run_id))}/send_message/`,
+            body,
+        })
+        return result
+    },
+})
+
 const ScoutTrialArchiveSchema = () => {
     const SignalsScoutConfigTrialComparisonArchiveBody = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveBody()
     const SignalsScoutConfigTrialComparisonArchiveParams = orvalSchemas.SignalsScoutConfigTrialComparisonArchiveParams()
@@ -3605,6 +3644,9 @@ const signalsScoutConfigCreate = (): ToolBase<
         }
         if (params.max_report_actions_per_day !== undefined) {
             body['max_report_actions_per_day'] = params.max_report_actions_per_day
+        }
+        if (params.max_messages_per_day !== undefined) {
+            body['max_messages_per_day'] = params.max_messages_per_day
         }
         if (params.lifecycle_locked !== undefined) {
             body['lifecycle_locked'] = params.lifecycle_locked
@@ -4427,6 +4469,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'scout-scratchpad-forget': scoutScratchpadForget,
     'scout-scratchpad-remember': scoutScratchpadRemember,
     'scout-scratchpad-search': scoutScratchpadSearch,
+    'scout-send-message': scoutSendMessage,
     'scout-trial-archive': scoutTrialArchive,
     'scout-trial-create': scoutTrialCreate,
     'scout-trial-get': scoutTrialGet,
