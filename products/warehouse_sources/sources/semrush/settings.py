@@ -43,6 +43,8 @@ ISSUE_DETAILS_PAGE_SIZE = 100
 
 DOMAIN_ORGANIC_KEYWORDS = "domain_organic_keywords"
 DOMAIN_ORGANIC_COMPETITORS = "domain_organic_competitors"
+DOMAIN_PAID_KEYWORDS = "domain_paid_keywords"
+DOMAIN_ORGANIC_PAGES = "domain_organic_pages"
 DEFAULT_DATABASE = "us"
 # Domain reports cost API units per returned line, so a sync reads the top rows only.
 DOMAIN_REPORT_ROW_LIMIT = 10_000
@@ -82,6 +84,55 @@ DOMAIN_REPORTS: dict[str, DomainReport] = {
             {"code": "Ad", "name": "adwords_keywords", "kind": "int"},
         ],
         "primary_keys": ["domain", "database", "competitor_domain"],
+    },
+    DOMAIN_PAID_KEYWORDS: {
+        "type": "domain_adwords",
+        "sort": "tr_desc",
+        "columns": [
+            {"code": "Ph", "name": "keyword", "kind": "str"},
+            {"code": "Po", "name": "position", "kind": "int"},
+            {"code": "Pp", "name": "previous_position", "kind": "int"},
+            {"code": "Pd", "name": "position_difference", "kind": "int"},
+            {"code": "Ab", "name": "ads_block", "kind": "str"},
+            {"code": "Nq", "name": "search_volume", "kind": "int"},
+            {"code": "Cp", "name": "cpc", "kind": "float"},
+            {"code": "Tg", "name": "traffic", "kind": "int"},
+            {"code": "Tr", "name": "traffic_percent", "kind": "float"},
+            {"code": "Tc", "name": "traffic_cost", "kind": "float"},
+            {"code": "Co", "name": "competition", "kind": "float"},
+            {"code": "Nr", "name": "number_of_results", "kind": "int"},
+            {"code": "Td", "name": "trends", "kind": "str"},
+            {"code": "Tt", "name": "ad_title", "kind": "str"},
+            {"code": "Ds", "name": "ad_description", "kind": "str"},
+            {"code": "Vu", "name": "visible_url", "kind": "str"},
+            {"code": "Ur", "name": "url", "kind": "str"},
+            {"code": "Un", "name": "ad_id", "kind": "str"},
+            {"code": "Ts", "name": "timestamp", "kind": "int"},
+        ],
+        "primary_keys": ["domain", "database", "keyword", "url"],
+    },
+    DOMAIN_ORGANIC_PAGES: {
+        "type": "domain_organic_unique",
+        "sort": "tr_desc",
+        "columns": [
+            {"code": "Ur", "name": "url", "kind": "str"},
+            {"code": "Pc", "name": "number_of_keywords", "kind": "int"},
+            {"code": "Tg", "name": "traffic", "kind": "int"},
+            {"code": "Tr", "name": "traffic_percent", "kind": "float"},
+            {"code": "Ipu", "name": "unknown_intent_positions", "kind": "int"},
+            {"code": "Ip0", "name": "commercial_intent_positions", "kind": "int"},
+            {"code": "Ip1", "name": "informational_intent_positions", "kind": "int"},
+            {"code": "Ip2", "name": "navigational_intent_positions", "kind": "int"},
+            {"code": "Ip3", "name": "transactional_intent_positions", "kind": "int"},
+            {"code": "Itu", "name": "unknown_intent_traffic", "kind": "int"},
+            {"code": "It0", "name": "commercial_intent_traffic", "kind": "int"},
+            {"code": "It1", "name": "informational_intent_traffic", "kind": "int"},
+            {"code": "It2", "name": "navigational_intent_traffic", "kind": "int"},
+            {"code": "It3", "name": "transactional_intent_traffic", "kind": "int"},
+            {"code": "Sr", "name": "serp_features_positions", "kind": "int"},
+            {"code": "St", "name": "serp_features_traffic", "kind": "int"},
+        ],
+        "primary_keys": ["domain", "database", "url"],
     },
 }
 

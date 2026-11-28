@@ -109,8 +109,8 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
                 "Syncs use your account's API units: 100 units per table request. Retries can use more units. "
                 "Connection validation also uses 100 units. "
                 "Site audit history costs 10,000 units per audit snapshot, and incremental syncs fetch only new snapshots. "
-                "Domain organic reports cost 10 units (keywords) or 40 units (competitors) per row, "
-                "and each sync reads up to 10,000 rows."
+                "Domain reports cost 10 units (organic keywords and pages), 20 units (paid keywords) "
+                "or 40 units (organic competitors) per row, and each sync reads up to 10,000 rows."
             ),
             iconPath="/static/services/semrush.png",
             fields=cast(
@@ -134,7 +134,7 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
                     ),
                     SourceFieldInputConfig(
                         name="domain",
-                        label="Domain for organic reports",
+                        label="Domain for search reports",
                         type=SourceFieldInputConfigType.TEXT,
                         required=False,
                         placeholder="example.com",
@@ -144,7 +144,7 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
                     ),
                     SourceFieldInputConfig(
                         name="database",
-                        label="Regional database for organic reports",
+                        label="Regional database for search reports",
                         type=SourceFieldInputConfigType.TEXT,
                         required=False,
                         placeholder="us",
