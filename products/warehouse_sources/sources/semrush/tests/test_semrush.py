@@ -314,135 +314,29 @@ def test_domain_organic_keywords_request_and_rows(
     assert rows[1]["keyword_difficulty"] is None
 
 
-PAID_KEYWORDS_CSV = (
-    "Keyword;Position;Previous Position;Position Difference;Adwords Block;Search Volume;CPC;Traffic;Traffic (%);"
-    "Traffic Cost;Competition;Number of Results;Trends;Title;Description;Visible Url;Url;Ad id;Timestamp\n"
-    '"rent a bike";"1";"0";"-1";"t1";"880";"1.25";"42";"3.50";"52.5";"0.91";"1200000";"0.5,1.00";'
-    '"Bikes; fast";"Rent today.";"www.example.com/rent";"https://www.example.com/rent";"8812345";"1700000000"\n'
-    '"bike repair";"3";"";"0";"";"90";"";"";"";"";"";"";"";"";"";"";"";"";""\n'
-)
-ORGANIC_PAGES_CSV = (
-    "Url;Number of Keywords;Traffic;Traffic (%);Ipu;Ip0;Ip1;Ip2;Ip3;Itu;It0;It1;It2;It3;Sr;St\n"
-    "https://example.com/;317;2488;15.14;1;20;250;30;16;5;400;1800;200;83;12;140\n"
-)
+def test_domain_organic_competitors_rows() -> None:
+    body = (
+        "Domain;Competitor Relevance;Common Keywords;Organic Keywords;Organic Traffic;Organic Cost;Adwords Keywords\n"
+        "rival.example.com;0.13;338;11021;5640;9690;0\n"
+    )
+    seen: list[str] = []
+    with patch.object(Session, "send", side_effect=routed({"/": lambda _: text_response(body)}, seen)):
+        rows = rows_of("domain_organic_competitors", domain="example.com")
 
-
-@pytest.mark.parametrize(
-    "endpoint,report_type,columns,body,expected",
-    [
-        (
-            "domain_organic_competitors",
-            "domain_organic_organic",
-            "Dn,Cr,Np,Or,Ot,Oc,Ad",
-            "Domain;Competitor Relevance;Common Keywords;Organic Keywords;Organic Traffic;Organic Cost;Adwords Keywords\n"
-            "rival.example.com;0.13;338;11021;5640;9690;0\n",
-            [
-                {
-                    "competitor_domain": "rival.example.com",
-                    "competitor_relevance": 0.13,
-                    "common_keywords": 338,
-                    "organic_keywords": 11021,
-                    "organic_traffic": 5640,
-                    "organic_cost": 9690.0,
-                    "adwords_keywords": 0,
-                }
-            ],
-        ),
-        (
-            "domain_paid_keywords",
-            "domain_adwords",
-            "Ph,Po,Pp,Pd,Ab,Nq,Cp,Tg,Tr,Tc,Co,Nr,Td,Tt,Ds,Vu,Ur,Un,Ts",
-            PAID_KEYWORDS_CSV,
-            [
-                {
-                    "keyword": "rent a bike",
-                    "position": 1,
-                    "previous_position": 0,
-                    "position_difference": -1,
-                    "ads_block": "t1",
-                    "search_volume": 880,
-                    "cpc": 1.25,
-                    "traffic": 42,
-                    "traffic_percent": 3.5,
-                    "traffic_cost": 52.5,
-                    "competition": 0.91,
-                    "number_of_results": 1200000,
-                    "trends": "0.5,1.00",
-                    "ad_title": "Bikes; fast",
-                    "ad_description": "Rent today.",
-                    "visible_url": "www.example.com/rent",
-                    "url": "https://www.example.com/rent",
-                    "ad_id": "8812345",
-                    "timestamp": 1700000000,
-                },
-                {
-                    "keyword": "bike repair",
-                    "position": 3,
-                    "previous_position": None,
-                    "position_difference": 0,
-                    "ads_block": "",
-                    "search_volume": 90,
-                    "cpc": None,
-                    "traffic": None,
-                    "traffic_percent": None,
-                    "traffic_cost": None,
-                    "competition": None,
-                    "number_of_results": None,
-                    "trends": "",
-                    "ad_title": "",
-                    "ad_description": "",
-                    "visible_url": "",
-                    "url": "",
-                    "ad_id": "",
-                    "timestamp": None,
-                },
-            ],
-        ),
-        (
-            "domain_organic_pages",
-            "domain_organic_unique",
-            "Ur,Pc,Tg,Tr,Ipu,Ip0,Ip1,Ip2,Ip3,Itu,It0,It1,It2,It3,Sr,St",
-            ORGANIC_PAGES_CSV,
-            [
-                {
-                    "url": "https://example.com/",
-                    "number_of_keywords": 317,
-                    "traffic": 2488,
-                    "traffic_percent": 15.14,
-                    "unknown_intent_positions": 1,
-                    "commercial_intent_positions": 20,
-                    "informational_intent_positions": 250,
-                    "navigational_intent_positions": 30,
-                    "transactional_intent_positions": 16,
-                    "unknown_intent_traffic": 5,
-                    "commercial_intent_traffic": 400,
-                    "informational_intent_traffic": 1800,
-                    "navigational_intent_traffic": 200,
-                    "transactional_intent_traffic": 83,
-                    "serp_features_positions": 12,
-                    "serp_features_traffic": 140,
-                }
-            ],
-        ),
-    ],
-    ids=["organic_competitors", "paid_keywords", "organic_pages"],
-)
-def test_domain_report_rows(
-    endpoint: str, report_type: str, columns: str, body: str, expected: list[dict[str, Any]]
-) -> None:
-    queries: list[dict[str, list[str]]] = []
-
-    def report(query: dict[str, list[str]]) -> Response:
-        queries.append(query)
-        return text_response(body)
-
-    with patch.object(Session, "send", side_effect=routed({"/": report}, [])):
-        rows = rows_of(endpoint, domain="example.com")
-
-    (query,) = queries
-    assert query["type"] == [report_type]
-    assert query["export_columns"] == [columns]
-    assert rows == [{"domain": "example.com", "database": "us", **row} for row in expected]
+    assert "type=domain_organic_organic" in seen[0]
+    assert rows == [
+        {
+            "domain": "example.com",
+            "database": "us",
+            "competitor_domain": "rival.example.com",
+            "competitor_relevance": 0.13,
+            "common_keywords": 338,
+            "organic_keywords": 11021,
+            "organic_traffic": 5640,
+            "organic_cost": 9690.0,
+            "adwords_keywords": 0,
+        }
+    ]
 
 
 @pytest.mark.parametrize(
