@@ -7,6 +7,8 @@ OPENAI_ADS_BASE_URL = "https://api.ads.openai.com"
 
 # Entity list endpoints (campaigns, ad groups, ads) allow up to 500 per page.
 LIST_PAGE_SIZE = 500
+# The audit log list allows up to 100 per page.
+AUDIT_LOGS_PAGE_SIZE = 100
 # Insights allow up to 2000 per page; 500 keeps individual pages modest.
 INSIGHTS_PAGE_SIZE = 500
 
@@ -60,10 +62,15 @@ class OpenAIAdsEndpointConfig:
     partition_key: Optional[str] = None
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     # Only True where the API has a genuine server-side time filter: the insights endpoints'
-    # `time_ranges[]`. Entity lists expose created_at/updated_at on rows but no date filter
-    # param, so they are full-refresh only.
+    # `time_ranges[]` and the audit log's `start_time`. Entity lists expose created_at/updated_at
+    # on rows but no date filter param, so they are full-refresh only.
     supports_incremental: bool = False
-    sort_mode: SortMode = "asc"
+    sort_mode: Optional[SortMode] = "asc"
+    page_size: int = LIST_PAGE_SIZE
+    # List endpoints only: the query param that takes the incremental watermark as Unix seconds.
+    start_time_param: Optional[str] = None
+    # Row fields the API sends as Unix seconds and the source converts to timestamps.
+    epoch_fields: tuple[str, ...] = ()
     # Insights-only: the `aggregation_level` picking the row entity, and the `fields[]`
     # projection requested for that level.
     aggregation_level: Optional[str] = None
@@ -160,6 +167,27 @@ OPENAI_ADS_ENDPOINTS: dict[str, OpenAIAdsEndpointConfig] = {
         ("id", "name"),
         segment="product",
         segment_metadata=("feed_id", "item_id", "title", "brand", "seller_name", "price", "availability"),
+    ),
+    # Conversion definitions. The objects have no creation timestamp to partition on.
+    "conversion_event_settings": OpenAIAdsEndpointConfig(
+        name="conversion_event_settings",
+        path="/v1/conversions/event_settings",
+        primary_keys=["id"],
+    ),
+    # Change history of the account. `start_time` filters on `ts` (inclusive), so the watermark
+    # row is read again and the merge dedupes it on `id`. The `order` param pages by audit log id,
+    # and the docs do not say that id order is `ts` order, so the row order stays unknown.
+    "audit_logs": OpenAIAdsEndpointConfig(
+        name="audit_logs",
+        path="/v1/audit_logs",
+        primary_keys=["id"],
+        partition_key="ts",
+        incremental_fields=[_datetime_incremental_field("ts")],
+        supports_incremental=True,
+        sort_mode=None,
+        page_size=AUDIT_LOGS_PAGE_SIZE,
+        start_time_param="start_time",
+        epoch_fields=("ts",),
     ),
 }
 

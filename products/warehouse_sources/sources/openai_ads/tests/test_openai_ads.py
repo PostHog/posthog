@@ -101,6 +101,67 @@ class TestFanOut:
         }
 
 
+class TestListEndpoints:
+    @parameterized.expand(
+        [
+            ("campaigns", "campaigns", "/v1/campaigns", "500"),
+            ("conversion_event_settings", "conversion_event_settings", "/v1/conversions/event_settings", "500"),
+            ("audit_logs", "audit_logs", "/v1/audit_logs", "100"),
+        ]
+    )
+    def test_walks_every_page_with_the_endpoint_page_size(
+        self, _name: str, endpoint: str, path: str, limit: str
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _page([{"id": "row_1"}], has_more=True, last_id="row_1"),
+                _page([{"id": "row_2"}], has_more=False, last_id="row_2"),
+            ],
+        )
+
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["row_1", "row_2"]
+        assert result.paths == [path, path]
+        assert result.params("limit") == [limit, limit]
+        assert result.params("order") == ["asc", "asc"]
+        assert result.params("after") == [None, "row_1"]
+
+
+class TestAuditLogs:
+    @parameterized.expand(
+        [
+            ("full_refresh", None, None),
+            ("incremental", datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC), "1772366400"),
+            ("incremental_iso_string", "2026-03-01T12:00:00.900000+00:00", "1772366400"),
+        ]
+    )
+    def test_watermark_becomes_start_time_and_ts_becomes_a_timestamp(
+        self, _name: str, watermark: Any, expected_start_time: str | None
+    ) -> None:
+        result = _driver().run(
+            "audit_logs",
+            [
+                _page(
+                    [
+                        {"id": "alog_1", "obj_type": "Campaign", "ts": 1772409600},
+                        {"id": "alog_2", "obj_type": "Ad", "ts": None},
+                    ],
+                    has_more=False,
+                )
+            ],
+            db_incremental_field_last_value=watermark,
+            should_use_incremental_field=watermark is not None,
+        )
+
+        assert result.raised is None
+        assert result.params("start_time") == [expected_start_time]
+        assert [(row["id"], row["ts"]) for row in result.rows] == [
+            ("alog_1", datetime(2026, 3, 2, tzinfo=UTC)),
+            ("alog_2", None),
+        ]
+
+
 class TestAdAccount:
     def test_account_object_syncs_as_one_row(self) -> None:
         account = {
