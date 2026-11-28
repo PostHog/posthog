@@ -1,7 +1,7 @@
 import './AdventFlowStage.scss'
 
 import { useActions, useValues } from 'kea'
-import { CSSProperties, Fragment, MouseEvent, ReactNode, useCallback, useEffect, useMemo, useRef } from 'react'
+import { CSSProperties, Fragment, MouseEvent, ReactNode, useCallback, useEffect, useMemo } from 'react'
 
 import { cn } from 'lib/utils/css-classes'
 
@@ -74,57 +74,36 @@ export function AdventFlowStage({
     const { fit, track, rectOnStage } = useAdventFlowViewport(stage, layout, today)
     const { zoom, box } = fit
     const isRows = orientation === 'rows'
-    const isOwnScroll = useRef(false)
-    const showNode = (nodeId: string): void => {
-        const node = layout.nodes.find((candidate) => candidate.id === nodeId)
-        if (!isRows && node && track.current) {
-            const before = track.current.scrollTop
-            track.current.scrollTop = (node.tile.y + node.tile.height) * zoom - stage.height * SHOWN_NODE_AT
-            isOwnScroll.current = track.current.scrollTop !== before
-        }
-    }
-    const showOpenedDoor = (): void => {
-        const node = layout.nodes.find((candidate) => !!revealingDoor && candidate.door?.id === revealingDoor.id)
-        if (node) {
-            const { y, height } = rectOnStage(node.tile)
-            if (y < 0 || y + height > stage.height) {
-                showNode(node.id)
-            }
-        }
-    }
-    const showOpenedDoorRef = useRef(showOpenedDoor)
-    showOpenedDoorRef.current = showOpenedDoor
-    const endOpening = useCallback((): void => {
-        showOpenedDoorRef.current()
-        finishReveal()
-    }, [finishReveal])
-    useOpening(revealingDoor, !!renderLastDoor, endOpening)
+    useOpening(revealingDoor, !!renderLastDoor, finishReveal)
 
     const hover = useAdventFlowHover()
     const dismiss = useCallback((): void => {
         clearSelection()
         hover.clearHover()
     }, [clearSelection, hover])
-    useAdventEscape(!!revealingDoor, endOpening, dismiss)
+    useAdventEscape(!!revealingDoor, finishReveal, dismiss)
     useAdventFlowWake(ref)
 
     const view: AdventFlowView = {
         toStage: ({ x, y }) => rectOnStage({ x, y, width: 0, height: 0 }),
-        showNode,
+        showNode: (nodeId) => {
+            const node = layout.nodes.find((candidate) => candidate.id === nodeId)
+            if (!isRows && node && track.current) {
+                track.current.scrollTop = (node.tile.y + node.tile.height) * zoom - stage.height * SHOWN_NODE_AT
+            }
+        },
     }
     const onTrackClick = (event: MouseEvent): void => {
         if (!(event.target as Element).closest('button')) {
             if (revealingDoor) {
-                endOpening()
+                finishReveal()
             } else {
                 dismiss()
             }
         }
     }
     const onColumnScroll = (): void => {
-        if (isOwnScroll.current) {
-            isOwnScroll.current = false
-        } else if (!revealingDoor && hover.card.current?.doorId) {
+        if (!revealingDoor && hover.card.current?.doorId) {
             dismiss()
         }
     }
@@ -134,7 +113,7 @@ export function AdventFlowStage({
         today,
         isSelected: node.door?.id === selectedDoorId,
         isOpening: !!revealingDoor && node.door?.id === revealingDoor.id,
-        onOpened: endOpening,
+        onOpened: finishReveal,
         onActivate: revealingDoor ? ignoreClick : activateDoor,
         onEnter: hover.onEnter,
         onLeave: hover.onLeave,
@@ -152,7 +131,11 @@ export function AdventFlowStage({
                 <>
                     <div
                         ref={track}
-                        className={cn('AdventFlowStage__track', !isRows && 'AdventFlowStage__track--column')}
+                        className={cn(
+                            'AdventFlowStage__track',
+                            !isRows && 'AdventFlowStage__track--column',
+                            !isRows && !!revealingDoor && 'AdventFlowStage__track--opening'
+                        )}
                         onScroll={isRows ? undefined : onColumnScroll}
                         onClick={onTrackClick}
                     >
