@@ -3,7 +3,7 @@ from uuid import UUID
 
 from django.db import models
 
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied
@@ -13,11 +13,15 @@ from rest_framework.response import Response
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.oauth_provenance import get_oauth_access_token, is_sandbox_oauth_request
+from posthog.permissions import scopes_caller_lacks
 
+from products.mcp_store.backend.facade.api import workflow_connector_catalog
+from products.mcp_store.backend.facade.run_scope_hooks import run_installation_allowlist
 from products.meep.backend.facade import api
 from products.meep.backend.presentation.scout_access import canonical_scout_access, show_scouts
 from products.signals.backend.facade.source_scouts import cron_schedule_error
 from products.tasks.backend.facade import agent_run_starts, contracts
+from products.workflows.backend.facade.api import can_edit_workflows
 
 
 class MeepScoutCreateSerializer(serializers.Serializer):
@@ -196,13 +200,51 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return self.get_paginated_response(MeepTopicSerializer(page, many=True).data)
         return Response(MeepTopicSerializer(topics, many=True).data)
 
-    @extend_schema(responses=MeepTopicDetailsSerializer)
+    @extend_schema(
+        responses=MeepTopicDetailsSerializer,
+        parameters=[
+            OpenApiParameter("result_path", str, description="Read a routine result file from this topic."),
+            OpenApiParameter("offset", int, description="Character offset in the requested routine result."),
+            OpenApiParameter(
+                "workflow_server_id",
+                UUID,
+                description="Include this workflow server's tools, argument schemas and workflow approval states.",
+            ),
+        ],
+    )
     def retrieve(self, request: Request, pk: UUID, **kwargs: Any) -> Response:
         topic = api.read_topic(self.team_id, request.user.pk, pk, self._conversation(request))
         detail = dict(MeepTopicSerializer(topic).data)
         detail["context"] = api.topic_context(
             self.team_id, request.user.pk, pk, self._conversation(request), include_scouts=show_scouts(self)
         )
+        path = request.query_params.get("result_path")
+        token = get_oauth_access_token(request)
+        task_id = getattr(token, "sandbox_task_id", None)
+        token_id = getattr(token, "id", None)
+        if (
+            not path
+            and not scopes_caller_lacks(request, ["project:read", "hog_flow:read"])
+            and can_edit_workflows(team_id=self.team_id, user_id=request.user.pk)
+            and (task_id is None or token_id is None or run_installation_allowlist(task_id, str(token_id)) is None)
+        ):
+            server = request.query_params.get("workflow_server_id")
+            selected = serializers.UUIDField().run_validation(server) if server else None
+            detail["context"]["workflow_mcp"] = workflow_connector_catalog(self.team_id, selected)
+        if path:
+            if not path.startswith("Routine results/"):
+                raise serializers.ValidationError("Choose a routine result from this topic.")
+            offset = serializers.IntegerField(min_value=0).run_validation(request.query_params.get("offset", 0))
+            try:
+                text = api.read_file(self.team_id, request.user.pk, topic.id, path, None).contents.decode()
+            except UnicodeDecodeError:
+                raise serializers.ValidationError("Open this binary result from the topic’s files.")
+            end = offset + 16000
+            detail["context"]["routine_result"] = {
+                "path": path,
+                "text": text[offset:end],
+                "next_offset": end if end < len(text) else None,
+            }
         return Response(detail)
 
     def create(self, request: Request, **kwargs: Any) -> Response:

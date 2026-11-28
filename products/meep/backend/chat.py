@@ -91,7 +91,10 @@ def start_turn(
             validated_data={
                 **({"model": topic.chat_model} if topic.chat_model else {}),
                 "resume_from_run_id": str(resume_id),
-                "pending_user_message": prompt,
+                "pending_user_message": (
+                    f"{agent_instructions()}\n\nYour private topic in project {topic.team_id} is {topic.pk}."
+                    f"\n\n{prompt}"
+                ),
                 "mode": "background",
             },
         )

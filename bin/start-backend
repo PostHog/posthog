@@ -40,6 +40,9 @@ python ${DEBUG:+ -m debugpy --listen 127.0.0.1:5678} -m granian \
     --reload-paths ./posthog \
     --reload-paths ./ee \
     --reload-paths ./products \
+    --reload-ignore-dirs target \
+    --reload-ignore-dirs .local \
+    --reload-ignore-dirs .scratch \
     --reload-paths ./frontend/src/products.json \
     --host $HOST_BIND \
     --log-level debug \

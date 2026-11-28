@@ -22,6 +22,7 @@ from products.meep.backend.models import (
     ChatTurn,
     CommandReceipt,
     DeletionReceipt,
+    FileRevision,
     Topic,
     ViewJob,
     ViewReceipt,
@@ -244,6 +245,17 @@ def topic_context(
     topic = read_topic(team_id, owner_id, topic_id, conversation)
     state = topic_snapshot(team_id, owner_id, topic_id, include_scouts)["state"]
     context = {k: state["topic"][k] for k in ("goals", "facts", "rules", "context_sources")}
+    context["routines"] = [
+        {key: routine[key] for key in ("id", "name", "backend", "external_id", "trigger")}
+        for routine in state["topic"].get("routines", [])
+    ]
+    result_files = FileRevision.objects.filter(
+        topic_id=topic.id, path__startswith="Routine results/", competing_with=None
+    )
+    deleted = state.get("deleted_files", {})
+    context["routine_results"] = list(
+        result_files.exclude(path__in=deleted).order_by("-id").values_list("path", flat=True)[:64]
+    )
     context["scouts"] = state.get("scouts", [])
     if conversation and conversation == topic.conversation_id:
         context["github"] = repository_catalog(owner_id)

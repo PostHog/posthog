@@ -119,7 +119,8 @@ const meepTopicList = (): ToolBase<ReturnType<typeof MeepTopicListSchema>, Schem
 
 const MeepTopicGetSchema = () => {
     const MeepTopicsRetrieveParams = orvalSchemas.MeepTopicsRetrieveParams()
-    return MeepTopicsRetrieveParams.omit({ project_id: true })
+    const MeepTopicsRetrieveQueryParams = orvalSchemas.MeepTopicsRetrieveQueryParams()
+    return MeepTopicsRetrieveParams.omit({ project_id: true }).extend(MeepTopicsRetrieveQueryParams.shape)
 }
 
 const meepTopicGet = (): ToolBase<ReturnType<typeof MeepTopicGetSchema>, Schemas.MeepTopicDetails> => ({
@@ -130,6 +131,11 @@ const meepTopicGet = (): ToolBase<ReturnType<typeof MeepTopicGetSchema>, Schemas
         const result = await context.api.request<Schemas.MeepTopicDetails>({
             method: 'GET',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/meep/topics/${encodeURIComponent(String(params.id))}/`,
+            query: {
+                offset: params.offset,
+                result_path: params.result_path,
+                workflow_server_id: params.workflow_server_id,
+            },
         })
         return result
     },

@@ -152350,6 +152350,21 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type MeepTopicsRetrieveParams = {
+    /**
+     * Character offset in the requested routine result.
+     */
+    offset?: number;
+    /**
+     * Read a routine result file from this topic.
+     */
+    result_path?: string;
+    /**
+     * Include this workflow server's tools, argument schemas and workflow approval states.
+     */
+    workflow_server_id?: string;
+    };
+
     export type MessagingEmailsStatusRetrieveParams = {
     /**
      * The `idempotency_key` the send was made with, when you don't have its `message_id`, for example after a lost response.

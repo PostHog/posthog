@@ -41,6 +41,7 @@ def bind_topic_routine(
         topic.pk,
         {"kind": "SetRoutine", "routine": routine},
     )
+    workflows.enable_step_results(team_id=canonical_team.pk, workflow_id=workflow_id, owner_id=user.pk)
     return {"id": routine["id"], "name": name, "trigger": trigger, "workflow_id": str(workflow_id)}
 
 
@@ -62,11 +63,13 @@ def routine_details(*, team_id: int, owner_id: int, topic_id: UUID, routine: str
         summary = workflows.get_workflow_summary(team_id=team_id, workflow_id=binding["external_id"])
     except workflows.WorkflowNotFound:
         raise NotFound("Workflow not found in this project.")
+    workflows.enable_step_results(team_id=team_id, workflow_id=UUID(binding["external_id"]), owner_id=owner_id)
     graph = [
         RoutineStep(id=a.id, kind=a.kind, name=a.name, detail=a.description)
         for a in workflows.get_workflow_actions(team_id=team_id, workflow_id=binding["external_id"])
     ]
     return RoutineDetails(
+        manual_run_allowed=summary.trigger_type in {"manual", "schedule"},
         enabled=summary.status == "active",
         name=summary.name or binding["name"],
         trigger=binding["trigger"],

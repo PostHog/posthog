@@ -42,7 +42,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import (
     static_cohort_ids,
 )
 from products.workflows.backend.models.hog_flow_batch_job import HogFlowBatchJob
-from products.workflows.backend.services import email_utm_defaults
+from products.workflows.backend.services import email_utm_defaults, step_results
 from products.workflows.backend.services.batch_jobs import create_batch_job
 from products.workflows.backend.services.default_email_sender import (
     clear_default_email_sender,
@@ -183,7 +183,7 @@ def get_workflow_opt_out_category_ids(*, team_id: int, workflow_id: UUID) -> set
     return opt_out_category_ids(actions)
 
 
-def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
+def can_edit_workflows(*, team_id: int, user_id: int | None, workflow_id: UUID | None = None) -> bool:
     """Whether the user is active, still in the team's organization, and may edit its workflows."""
     user = User.objects.filter(id=user_id, is_active=True).first() if user_id else None
     team = Team.objects.get(id=team_id)
@@ -194,7 +194,15 @@ def can_edit_workflows(*, team_id: int, user_id: int | None) -> bool:
     ):
         return False
     access = UserAccessControl(user=user, team=team)
+    if workflow_id is not None:
+        flow = HogFlow.objects.filter(team_id=team_id, pk=workflow_id).first()
+        return flow is not None and access.has_project_access and access.check_access_level_for_object(flow, "editor")
     return access.has_project_access and access.check_access_level_for_resource("hog_flow", "editor")
+
+
+def enable_step_results(*, team_id: int, workflow_id: UUID, owner_id: int) -> None:
+    if can_edit_workflows(team_id=team_id, user_id=owner_id, workflow_id=workflow_id):
+        step_results.enable_step_results(team_id=team_id, workflow_id=workflow_id)
 
 
 def workflow_exists(*, team_id: int, workflow_id: UUID) -> bool:
@@ -313,10 +321,14 @@ def get_workflow_view_access(
 
 
 def get_workflow_summary(*, team_id: int, workflow_id: str) -> WorkflowSummary:
-    row = HogFlow.objects.filter(team_id=team_id, id=workflow_id).values("id", "name", "status").first()
+    row = (
+        HogFlow.objects.filter(team_id=team_id, id=workflow_id).values("id", "name", "status", "trigger__type").first()
+    )
     if row is None:
         raise WorkflowNotFound()
-    return WorkflowSummary(id=str(row["id"]), name=row["name"] or "", status=row["status"])
+    return WorkflowSummary(
+        id=str(row["id"]), name=row["name"] or "", status=row["status"], trigger_type=row["trigger__type"]
+    )
 
 
 def get_workflow_actions(*, team_id: int, workflow_id: str) -> list[WorkflowAction]:

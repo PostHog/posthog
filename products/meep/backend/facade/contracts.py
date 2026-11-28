@@ -32,6 +32,7 @@ class RoutineStep:
 
 @frozen
 class RoutineDetails:
+    manual_run_allowed: bool
     enabled: bool
     name: str
     trigger: str

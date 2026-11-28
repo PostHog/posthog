@@ -212,6 +212,10 @@ def _seed_grants_from_existing_agents(
     )
 
 
+def find_built_in_agent(team_id: int, agent_key: BuiltInAgentKey) -> MCPServiceAccount | None:
+    return MCPServiceAccount.objects.for_team(team_id).filter(handle=_SPEC_BY_KEY[agent_key].handle).first()
+
+
 def get_built_in_agent(team_id: int, agent_key: str) -> MCPServiceAccount | None:
     spec = next((candidate for candidate in BUILT_IN_AGENTS if candidate.key == agent_key), None)
     if spec is None:

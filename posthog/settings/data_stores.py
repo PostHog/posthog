@@ -670,6 +670,14 @@ TASKS_CREATE_JWT_SECRETS = get_list(
 # Signs the tokens a workflow's "Run scout" action calls back with. Its own key rather than
 # TASKS_CREATE_JWT_SECRETS — see products/workflows/backend/service_jwt.py for why. The dev/test
 # value must match the plugin server's minting default.
+WORKFLOW_STEP_RESULT_JWT_SECRETS = get_list(
+    get_from_env("WORKFLOW_STEP_RESULT_JWT_SECRET", "local-dev-workflow-step-result-jwt" if DEBUG or TEST else "")
+)
+
+WORKFLOW_MCP_TOOL_JWT_SECRETS = get_list(
+    get_from_env("WORKFLOW_MCP_TOOL_JWT_SECRET", "local-dev-workflow-mcp-tool-jwt" if DEBUG or TEST else "")
+)
+
 WORKFLOW_SCOUT_RUN_JWT_SECRETS = get_list(
     get_from_env("WORKFLOW_SCOUT_RUN_JWT_SECRET", "local-dev-workflow-scout-run-jwt" if DEBUG or TEST else "")
 )

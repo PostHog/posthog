@@ -25,6 +25,7 @@ import type {
     MeepTopicApi,
     MeepTopicDetailsApi,
     MeepTopicsListParams,
+    MeepTopicsRetrieveParams,
     PaginatedMeepTopicListApi,
 } from './api.schemas'
 
@@ -89,16 +90,29 @@ export const meepTopicsCreate = async (
     })
 }
 
-export const getMeepTopicsRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/meep/topics/${id}/`
+export const getMeepTopicsRetrieveUrl = (projectId: string, id: string, params?: MeepTopicsRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/meep/topics/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/meep/topics/${id}/`
 }
 
 export const meepTopicsRetrieve = async (
     projectId: string,
     id: string,
+    params?: MeepTopicsRetrieveParams,
     options?: RequestInit
 ): Promise<MeepTopicDetailsApi> => {
-    return apiMutator<MeepTopicDetailsApi>(getMeepTopicsRetrieveUrl(projectId, id), {
+    return apiMutator<MeepTopicDetailsApi>(getMeepTopicsRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })

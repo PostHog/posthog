@@ -17,6 +17,7 @@ from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 import structlog
+from pydantic import JsonValue
 
 from posthog.models.user import User
 from posthog.models.user_integration import UserIntegration, slack_link_fits, slack_link_for
@@ -26,6 +27,7 @@ from products.mcp_store.backend.agents import (
     built_in_agent_key_for_task_origin,
     create_gateway_agent_token,
     credential_owner_eligible,
+    find_built_in_agent,
     get_built_in_agent,
     is_builtin_agent_enforcement_enabled,
 )
@@ -62,6 +64,7 @@ from products.mcp_store.backend.models import (
     MCPServerTemplate,
     MCPServiceAccount,
     MCPServiceAccountServerAccess,
+    TeamMCPGatewayConfig,
 )
 from products.mcp_store.backend.policy import (
     GatewayCaller,
@@ -1139,3 +1142,77 @@ def member_server_hosts(team_id: int, user_id: int) -> list[str]:
         .values_list("url", flat=True)
     )
     return sorted({host for url in urls if (host := _installation_host(url))})
+
+
+def workflow_connector_catalog(team_id: int, selected_server: uuid.UUID | None = None) -> dict[str, JsonValue]:
+    catalog = MCPServerTemplate.available_for_team(team_id).order_by("name").values_list("name", "url")
+    enabled_by_url = dict(MCPGatewayServer.objects.for_team(team_id).values_list("url", "is_team_enabled"))
+    default_enabled = (
+        TeamMCPGatewayConfig.objects.for_team(team_id).values_list("default_servers_enabled", flat=True).first()
+    )
+    result: dict[str, Any] = {"store": [], "disabled_in_store": [], "servers": []}
+    for name, url in catalog:
+        key = "store" if enabled_by_url.get(url, default_enabled is not False) else "disabled_in_store"
+        result[key].append(name)
+    if not is_builtin_agent_enforcement_enabled(team_id):
+        result["unavailable"] = "Workflow MCP access is disabled for this project."
+        return result
+    account = find_built_in_agent(team_id, "workflow")
+    if account is None:
+        return result
+    if account.status != "active":
+        result["unavailable"] = "The workflow agent is inactive."
+        return result
+    mounts = _mounts_for_agent_run(team_id, account, None)
+    counts = Counter(access.gateway_server_id for access, _ in mounts.mounts)
+    caller = GatewayCaller(kind="agent", service_account_id=str(account.id))
+    servers: dict[uuid.UUID, dict[str, Any]] = {}
+    for access, installation in mounts.mounts:
+        server = access.gateway_server
+        entry: dict[str, Any] = {"name": server.name, "gateway_server_id": str(server.id)}
+        servers[server.id] = entry
+        if counts[server.id] > 1:
+            entry["status"] = "multiple_grants"
+            continue
+        entry["status"] = "shared_with_workflows"
+        if server.id == selected_server:
+            policy = PolicyContext(team_id=team_id, caller=caller, gateway_server=server, installation=installation)
+            entry["tools"] = [
+                {
+                    "name": tool.tool_name,
+                    "input_schema": tool.input_schema,
+                    "status": resolve_call_decision(tool, policy, caller_owns_installation=False)[1] or "approved",
+                }
+                for tool in installation.tools.filter(removed_at__isnull=True).order_by("tool_name")
+            ]
+    result["servers"] = list(servers.values()) + [
+        {"name": row.name, "gateway_server_id": row.id, "status": row.reason} for row in mounts.unmounted
+    ]
+    return result
+
+
+def call_workflow_tool(
+    team_id: int, server_id: uuid.UUID, name: str, arguments: dict[str, JsonValue]
+) -> dict[str, JsonValue]:
+    account = find_built_in_agent(team_id, "workflow")
+    if account is None or account.status != "active" or not is_builtin_agent_enforcement_enabled(team_id):
+        raise ToolCallError("The workflow agent has no MCP gateway access.")
+    grants = _mounts_for_agent_run(team_id, account, None, [str(server_id)]).mounts
+    if len(grants) != 1:
+        raise ToolCallError("Share one connection for this server with the workflow agent.")
+    access, installation = grants[0]
+    caller = GatewayCaller(kind="agent", service_account_id=str(account.id))
+    context = PolicyContext(
+        team_id=team_id, caller=caller, gateway_server=access.gateway_server, installation=installation
+    )
+    tool = installation.tools.filter(tool_name=name, removed_at__isnull=True).first()
+    if tool is None:
+        raise ToolCallError("Unknown tool on the selected connection.")
+    decision, reason = resolve_call_decision(tool, context, caller_owns_installation=False)
+    refusal = borrowed_refusal_detail(installation, borrowed=True)
+    record_tool_call_audit(
+        installation, access.gateway_server, caller, account.handle, name, "blocked" if refusal else decision
+    )
+    if refusal or reason:
+        raise ToolCallError(refusal or f"Workflow tool access: {reason}")
+    return call_upstream_tool(installation, name, arguments, borrowed=True)

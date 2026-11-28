@@ -221,3 +221,18 @@ export type MeepTopicsListParams = {
      */
     offset?: number
 }
+
+export type MeepTopicsRetrieveParams = {
+    /**
+     * Character offset in the requested routine result.
+     */
+    offset?: number
+    /**
+     * Read a routine result file from this topic.
+     */
+    result_path?: string
+    /**
+     * Include this workflow server's tools, argument schemas and workflow approval states.
+     */
+    workflow_server_id?: string
+}

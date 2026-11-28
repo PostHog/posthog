@@ -28,6 +28,7 @@ from products.mcp_store.backend.facade.api import (
     slack_mcp_installation_id,
     slack_mcp_user_scopes,
     team_tools_not_connected,
+    workflow_connector_catalog,
 )
 from products.mcp_store.backend.facade.contracts import (
     ActiveInstallation,
@@ -773,6 +774,30 @@ class TestGetInstallationsForSandbox(BaseTest):
             task_agent_key="support",
             credential_owner_id=credential_owner_id,
         )
+
+    def test_workflow_discovery_only_describes_tools_on_a_project_grant(self) -> None:
+        account = get_built_in_agent(self.team.id, "workflow")
+        assert account is not None
+        server = self._create_gateway_server(name="Calendar", url="https://calendar.example.com/mcp")
+        MCPServerTemplate.objects.create(name=server.name, url=server.url, is_active=True)
+        installation = self._create_installation(gateway_server=server, url=server.url)
+        grant = self._grant(account, server, user=self.user, installation=installation)
+        installation.tools.create(tool_name="book", input_schema={"type": "object"}, last_seen_at=timezone.now())
+
+        catalog = workflow_connector_catalog(self.team.id, server.id)
+        assert server.name in catalog["store"]
+        assert catalog["servers"] == []
+        grant.scope = "team"
+        grant.save(update_fields=["scope"])
+        [shared] = workflow_connector_catalog(self.team.id, server.id)["servers"]
+        assert shared["gateway_server_id"] == str(server.id)
+        assert shared["tools"] == [{"name": "book", "input_schema": {"type": "object"}, "status": "needs_approval"}]
+
+        server.is_team_enabled = False
+        server.save(update_fields=["is_team_enabled"])
+        blocked = workflow_connector_catalog(self.team.id, server.id)
+        assert server.name not in blocked["store"]
+        assert server.name in blocked["disabled_in_store"]
 
     def test_agent_run_mounts_its_owners_grants_plus_teammates_team_shares(self) -> None:
         account = self._support_agent()

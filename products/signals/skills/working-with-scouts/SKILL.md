@@ -16,6 +16,8 @@ metadata:
 
 # Working with Signals scouts
 
+In a Meep topic, use `meep-scout-create` for a requested recurring investigation so its reports return to that topic. For a repeatable lookup or scheduled delivery, use the linked routine flow in `working-with-meep`.
+
 A **scout** is a scheduled agent that wakes on its own interval, looks at one PostHog project, and either writes a finding into the Signals inbox as a **report** or closes out empty.
 Think of the fleet as a team of junior analysts you've hired to watch things for you: they work unattended, they hold a high evidence bar, and — critically — **they get better the more you work with them**.
 Every dismissal reason you write, every note you leave, every report you act on feeds back into what they do next.

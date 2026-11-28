@@ -30,6 +30,15 @@ export const MeepTopicsRetrieveParams = () => zod.object({
         ),
 })
 
+export const MeepTopicsRetrieveQueryParams = () => zod.object({
+    offset: zod.number().optional().describe('Character offset in the requested routine result.'),
+    result_path: zod.string().optional().describe('Read a routine result file from this topic.'),
+    workflow_server_id: zod
+        .string()
+        .optional()
+        .describe("Include this workflow server's tools, argument schemas and workflow approval states."),
+})
+
 export const MeepTopicsAddContextParams = () => zod.object({
     id: zod.string(),
     project_id: zod

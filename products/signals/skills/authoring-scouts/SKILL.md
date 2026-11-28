@@ -19,6 +19,8 @@ metadata:
 
 # Authoring Signals scouts
 
+In a Meep topic, use `meep-scout-create` for a requested recurring investigation so its reports return to that topic. For a repeatable lookup or scheduled delivery, use the linked routine flow in `working-with-meep`.
+
 A **scout** is a scheduled agent that wakes on its own interval, looks at one PostHog project, decides what's genuinely worth surfacing, and writes it into the Signals inbox as a **report** — or closes out empty, which is a real outcome.
 PostHog ships a fleet of **canonical scouts** (a cross-product generalist plus per-surface specialists).
 This skill helps you and your agent **adapt those canonical scouts to a specific project**, or **author new scouts from scratch** for a use case the fleet doesn't cover.

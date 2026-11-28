@@ -1,3 +1,4 @@
+import json
 from datetime import timedelta
 from uuid import uuid4
 
@@ -13,12 +14,14 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.temporal.oauth import ARRAY_APP_CLIENT_ID_DEV
 
 from products.meep.backend.models import BoardRun, ChatTurn, Topic
+from products.meep.backend.routine_results import publish_step_result
 from products.meep.backend.scouts import _open_reports
 from products.meep.backend.task_profiles import MEEP, MEEP_MCP_SCOPES
 from products.signals.backend.models import SignalReport, SignalScoutConfig, SignalScoutRun
 from products.tasks.backend.facade import api
 from products.tasks.backend.models import TaskRun
-from products.workflows.backend.facade.contracts import WorkflowAction
+from products.workflows.backend.facade.contracts import WorkflowAction, WorkflowSummary
+from products.workflows.backend.models import HogFlow
 
 
 class TestTopicScouts(APIBaseTest):
@@ -114,6 +117,19 @@ class TestTopicScouts(APIBaseTest):
             == 403
         )
 
+    def test_step_result_is_readable_by_the_bound_topic_after_a_retry(self):
+        flow = HogFlow.objects.create(team=self.team, created_by=self.user, actions=[{"id": "read", "name": "Read"}])
+        body = {"workflow_id": str(flow.pk), "name": "Read", "trigger": "Manual"}
+        assert self.agent.post(self.url + "routines/", body, format="json").status_code == 200
+        key = f"{uuid4()}:read:2"
+        for _ in range(2):
+            publish_step_result(team_id=self.team.pk, workflow_id=flow.pk, dispatch_key=key, value={"count": 0})
+        context = self.agent.get(self.url).json()["context"]
+        [path] = context["routine_results"]
+        output = self.agent.get(self.url, {"result_path": path}).json()["context"]["routine_result"]
+        assert json.loads(output["text"]) == {"count": 0}
+        assert output["next_offset"] is None
+
     def test_agent_links_a_workflow_as_a_topic_routine_once(self):
         workflow_id = uuid4()
         body = {"workflow_id": str(workflow_id), "name": "Daily report", "trigger": "Every day at 09:00 UTC"}
@@ -134,10 +150,15 @@ class TestTopicScouts(APIBaseTest):
         assert [(b["backend"], b["external_id"], b["name"]) for b in bindings] == [
             ("posthog", str(workflow_id), "Daily report")
         ]
+        [routine] = self.agent.get(self.url).json()["context"]["routines"]
+        assert routine["external_id"] == str(workflow_id)
+        assert "enabled" not in routine
         with (
             patch(
                 "products.meep.backend.routines.workflows.get_workflow_summary",
-                return_value=type("S", (), {"status": "draft", "name": "Daily report"})(),
+                return_value=WorkflowSummary(
+                    id=str(workflow_id), status="draft", name="Daily report", trigger_type="schedule"
+                ),
             ),
             patch(
                 "products.meep.backend.routines.workflows.get_workflow_actions",
@@ -149,6 +170,7 @@ class TestTopicScouts(APIBaseTest):
             )
         assert shown.status_code == 200, shown.content
         assert (shown.json()["enabled"], shown.json()["name"]) == (False, "Daily report")
+        assert shown.json()["manual_run_allowed"] is True
         assert [g["name"] for g in shown.json()["graph"]] == ["Trigger"]
 
     def test_scout_finding_opens_one_inbox_report_however_often_it_is_delivered(self):

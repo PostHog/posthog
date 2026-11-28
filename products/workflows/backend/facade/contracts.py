@@ -6,6 +6,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, Literal, NotRequired, Protocol, TypedDict
 from uuid import UUID
 
+from pydantic import JsonValue
+
 from posthog.dataclasses import frozen
 
 from products.workflows.backend.facade.enums import (
@@ -52,6 +54,7 @@ class WorkflowSummary:
     id: str
     name: str
     status: str
+    trigger_type: str | None = None
 
 
 @frozen
@@ -1540,3 +1543,10 @@ class AdventCalendarQuestionResult:
     day: AdventCalendarDay
     answer: AdventCalendarOption | None
     shares: tuple[AdventCalendarShare, ...]
+
+
+@frozen
+class StepCall:
+    payload: dict[str, JsonValue]
+    status: int = 200
+    receipt_id: int | None = None

@@ -3,6 +3,18 @@
     "properties": {
         "id": {
             "type": "string"
+        },
+        "offset": {
+            "description": "Character offset in the requested routine result.",
+            "type": "number"
+        },
+        "result_path": {
+            "description": "Read a routine result file from this topic.",
+            "type": "string"
+        },
+        "workflow_server_id": {
+            "description": "Include this workflow server's tools, argument schemas and workflow approval states.",
+            "type": "string"
         }
     },
     "required": ["id"],

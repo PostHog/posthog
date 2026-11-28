@@ -64,6 +64,7 @@ import {
     shouldSkipAction,
     trackE2eLag,
 } from './hogflow-utils'
+import { publishStepResult } from './publish-step-result'
 
 export const MAX_ACTION_STEPS_HARD_LIMIT = 1000
 
@@ -751,7 +752,21 @@ export class HogFlowExecutorService {
         })
         result.finished = false // Typically we are never finished unless we error or exit
 
+        const recordResults = invocation.hogFlow.record_step_results && !options?.hogExecutorOptions?.isTest
+        const saveResult = async (action: HogFlowAction, value: unknown): Promise<void> => {
+            try {
+                await publishStepResult(invocation, action, value)
+            } catch {
+                this.logAction(result, action, 'warn', 'Could not save the step result.')
+            }
+        }
         try {
+            if (recordResults && !invocation.state.currentAction) {
+                const trigger = invocation.hogFlow.actions.find((action) => action.type === 'trigger')
+                if (trigger) {
+                    await saveResult(trigger, { accepted: true })
+                }
+            }
             const currentAction = ensureCurrentAction(invocation)
 
             if (await shouldSkipAction(invocation, currentAction)) {
@@ -813,6 +828,9 @@ export class HogFlowExecutorService {
                     throw handlerResult.error instanceof Error ? handlerResult.error : new Error(handlerResult.error)
                 }
 
+                if (recordResults && !handlerResult.skipped && (handlerResult.finished || handlerResult.nextAction)) {
+                    await saveResult(currentAction, handlerResult.result)
+                }
                 if (handlerResult.finished) {
                     result.finished = true
                     result.skipped = handlerResult.skipped

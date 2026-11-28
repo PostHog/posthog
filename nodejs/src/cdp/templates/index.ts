@@ -36,6 +36,7 @@ import { template as posthogTagAccountTemplate } from './_destinations/posthog_c
 import { template as posthogUpdateAccountPropertyTemplate } from './_destinations/posthog_customer_analytics/posthog-update-account-property.template'
 import { template as posthogUpdateAccountRelationshipsTemplate } from './_destinations/posthog_customer_analytics/posthog-update-account-relationships.template'
 import { template as posthogUpdateAccountTemplate } from './_destinations/posthog_customer_analytics/posthog-update-account.template'
+import { template as callMcpToolTemplate } from './_destinations/posthog_mcp/call-mcp-tool.template'
 import { template as posthogReplayVisionTemplate } from './_destinations/posthog_replay_vision/posthog-replay-vision.template'
 import { template as posthogRunScoutTemplate } from './_destinations/posthog_signals/posthog-run-scout.template'
 import { template as posthogShowSurveyTemplate } from './_destinations/posthog_surveys/posthog-show-survey.template'
@@ -115,6 +116,7 @@ export const HOG_FUNCTION_TEMPLATES_DESTINATIONS: HogFunctionTemplate[] = [
     posthogSendTicketMessageTemplate,
     posthogUpdateTicketTemplate,
     posthogCreateTaskTemplate,
+    callMcpToolTemplate,
     posthogRunScoutTemplate,
     posthogShowSurveyTemplate,
     posthogClassifyTemplate,

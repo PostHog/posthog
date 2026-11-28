@@ -352,6 +352,8 @@ export type CdpConfig = ClickhouseConfig & {
     // Scoped JWT keys signing the workflow engine's run-scout calls to Django. Its own key, not
     // TASKS_CREATE_JWT_SECRET — see products/workflows/backend/service_jwt.py. Same
     // comma-separated rotation and fail-closed-when-empty semantics.
+    WORKFLOW_STEP_RESULT_JWT_SECRET: string
+    WORKFLOW_MCP_TOOL_JWT_SECRET: string
     WORKFLOW_SCOUT_RUN_JWT_SECRET: string
     // Scoped JWT keys signing the workflow engine's classify calls to Django. Its own key, for the same reason.
     WORKFLOW_CLASSIFY_JWT_SECRET: string
@@ -644,6 +646,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         TASKS_CREATE_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-tasks-create-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
+        WORKFLOW_STEP_RESULT_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-step-result-jwt' : '',
+        WORKFLOW_MCP_TOOL_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-mcp-tool-jwt' : '',
         WORKFLOW_SCOUT_RUN_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-scout-run-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOW_CLASSIFY_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflow-classify-jwt' : '',

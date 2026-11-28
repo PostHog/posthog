@@ -15,6 +15,7 @@ describe('incoming webhook template', () => {
     it('should invoke the function', async () => {
         const response = await tester.invoke(
             {
+                method: null,
                 event: '{request.body.eventName}',
                 distinct_id: 'hardcoded',
                 properties: {

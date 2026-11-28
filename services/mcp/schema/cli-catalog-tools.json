@@ -38851,7 +38851,23 @@
             "path": "/api/projects/{project_id}/meep/topics/{id}/",
             "pathParams": ["id"],
             "fallbacks": [],
-            "query": null,
+            "query": [
+                {
+                    "param": "offset",
+                    "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "result_path",
+                    "key": "result_path",
+                    "csv": false
+                },
+                {
+                    "param": "workflow_server_id",
+                    "key": "workflow_server_id",
+                    "csv": false
+                }
+            ],
             "body": null,
             "injectBody": {},
             "softDelete": null,

@@ -43,6 +43,8 @@ class PosthogJwtAudience(Enum):
     AGENT_EGRESS_REGISTRY = "posthog:agent_egress_registry"
     AGENT_EGRESS_CREDENTIALS = "posthog:agent_egress_credentials"
     CUSTOMER_TASKS_CREATE = "posthog:customer-tasks:create"
+    WORKFLOW_STEP_RESULT = "posthog:workflows:step_result"
+    WORKFLOW_MCP_TOOL = "posthog:workflows:mcp_tool"
     WORKFLOW_SCOUT_RUN = "posthog:workflows:scout_run"
     WORKFLOW_CLASSIFY = "posthog:workflows:classify"
     WORKFLOW_VISION_REQUEST = "posthog:workflows:vision_request"

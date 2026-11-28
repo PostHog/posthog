@@ -67,6 +67,14 @@ const AI_TASK_ACTION_NODE: CreateActionType = {
     output_variable: { key: 'task', result_path: null, label: 'Task' },
 }
 
+const MCP_TOOL_ACTION_NODE: CreateActionType = {
+    type: 'function',
+    name: 'Call MCP tool',
+    description: 'Call one tool on a connected MCP server with these arguments.',
+    config: { template_id: 'template-posthog-call-mcp-tool', inputs: {} },
+    output_variable: { key: 'tool_result_id', result_path: 'result_id', label: 'Saved result ID' },
+}
+
 const RUN_SCOUT_ACTION_NODE: CreateActionType = {
     type: 'function',
     name: 'Run scout',
@@ -230,6 +238,7 @@ function aiSteps({ featureFlags, currentTeam }: StepCatalogContext): CreateActio
     const mainEnvironment = isMainEnvironment(currentTeam)
     return [
         AI_TASK_ACTION_NODE,
+        ...(mainEnvironment ? [MCP_TOOL_ACTION_NODE] : []),
         ...(mainEnvironment ? [RUN_SCOUT_ACTION_NODE] : []),
         ...(featureFlags[FEATURE_FLAGS.WORKFLOW_CLASSIFY_ACTION] ? [CLASSIFY_ACTION_NODE] : []),
         ...(mainEnvironment ? [REPLAY_VISION_ACTION_NODE] : []),
@@ -287,6 +296,7 @@ const ALL_CATALOG_STEPS: CreateActionType[] = [
     ...ALWAYS_LISTED_STEPS,
     PUSH_NOTIFICATION_ACTION_NODE,
     AI_TASK_ACTION_NODE,
+    MCP_TOOL_ACTION_NODE,
     RUN_SCOUT_ACTION_NODE,
     CLASSIFY_ACTION_NODE,
     REPLAY_VISION_ACTION_NODE,

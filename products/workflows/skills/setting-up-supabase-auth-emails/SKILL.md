@@ -40,7 +40,7 @@ To disconnect, the user turns the hook off in Supabase first, then clicks **Disc
 
 ## When a hook call fails
 
-The user sees these in Supabase, in the app's error or under **Logs** > **Auth**. With the Supabase MCP, find the failed call yourself with its `query_logs` tool before you ask the user. That tool reads Supabase's logs. PostHog's `query-logs` tool can't see them.
+The user sees these in Supabase, in the app's error or under **Logs** > **Auth**. Inspect the connected Supabase MCP server for a tool that reads auth logs. If available, use its published arguments to find the failed call. If the connection or permission is missing, ask whether the person wants to connect Supabase or share the error from **Logs** > **Auth**.
 
 | What Supabase shows                                        | Cause                                                                                                                                                  | Fix                                                                                               |
 | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |

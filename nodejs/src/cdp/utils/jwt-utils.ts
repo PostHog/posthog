@@ -18,6 +18,8 @@ export enum PosthogJwtAudience {
     WORKFLOWS_SCHEDULED_RUNS = 'posthog:workflows:scheduled_runs',
     CUSTOMER_TASKS_CREATE = 'posthog:customer-tasks:create',
     TASKS_CREATE = 'posthog:tasks:create',
+    WORKFLOW_STEP_RESULT = 'posthog:workflows:step_result',
+    WORKFLOW_MCP_TOOL = 'posthog:workflows:mcp_tool',
     WORKFLOW_SCOUT_RUN = 'posthog:workflows:scout_run',
     WORKFLOW_CLASSIFY = 'posthog:workflows:classify',
     // Must match PosthogJwtAudience.WORKFLOW_VISION_REQUEST in posthog/jwt.py exactly.

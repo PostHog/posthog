@@ -14,6 +14,8 @@ A Loop is a workflow tagged `origin_product: "loops"` with one shape: a trigger,
 
 Build it in this order: `workflows-create` as a draft, `workflows-test-run` step by step, `workflows-schedule-create` for schedule loops, then `workflows-enable` once the user signs off. For anything not covered here (patching a draft, publishing a live workflow, reading logs), use the `building-workflows` skill.
 
+In a Meep topic, a repeatable tool call belongs in a linked topic routine. Use `working-with-meep` to build and bind it. Choose a Loop when the person wants an agent to do the work on each run.
+
 ## The graph
 
 Replace only the values in angle brackets. Leave out the `notify` step and its edges when the user does not want a notification.
@@ -37,7 +39,7 @@ Replace only the values in angle brackets. Leave out the `notify` step and its e
         "inputs": {
           "prompt": { "value": "<task prompt>" },
           "repository": { "value": ["<owner/name>"] },
-          "connectors": { "value": ["<mcp connection id>"] },
+          "connectors": { "value": ["<gateway server id>"] },
           "skills": { "value": ["<skill name>"] },
           "posthog_mcp_scopes": { "value": "read_only" },
           "non_failure_status_codes": { "value": [409] }
@@ -69,7 +71,7 @@ A template renders the raw value into the instruction part of the prompt, before
 Include the other inputs only when the loop needs them:
 
 - `repository`: a list of the `owner/name` repositories the user gives you, when the task works in code. At most 10. The task gets no repository access without it. Never one from memory. Check each is reachable first: `integrations-list` for GitHub, then `integrations-github-repos-retrieve` for that exact name.
-- `connectors`: ids from `mcp-connections-list`. Only connections shared with everyone in the project are accepted.
+- `connectors`: gateway server IDs (`gateway_server_id` on `mcp-connections-list`) for servers granted to the Workflows agent for the whole project. A personal installation alone is insufficient.
 - `skills`: exact names from `skill-list`, at most 10.
 - `posthog_mcp_scopes`: `read_only` by default. Use `full` only when the user asks for the task to change things in PostHog.
 - `channel`: the space the loop belongs to, as `<space id>|<space name>`. Set it only when the app tells you which space the loop is being created in, never from a name the user types. Each run then shows up in that space's feed, and the loop is listed under that space.

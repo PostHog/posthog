@@ -59,6 +59,7 @@ INTERNAL_FUNCTIONS = frozenset(
         "postHogGetAccount",
         "postHogOptOutOfMessages",
         "postHogReplayVisionScan",
+        "postHogCallMcpTool",
         "postHogRunScout",
         "postHogSetAccountProperties",
         "postHogUpdateAccount",

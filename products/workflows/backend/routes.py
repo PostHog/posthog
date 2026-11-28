@@ -17,6 +17,7 @@ from products.workflows.backend.presentation.views import (
     workflow_data_suggestions,
     workflow_email_sandbox,
     workflow_imports,
+    workflow_mcp_calls,
     workflow_message_opt_outs,
     workflow_scout_runs,
     workflow_sending_rules,
@@ -67,6 +68,12 @@ def register_routes(routers: RouterRegistry) -> None:
     )
     routers.projects.register(
         r"workflow_setup", workflow_setup.WorkflowSetupViewSet, "project_workflow_setup", ["team_id"]
+    )
+    routers.projects.register(
+        r"workflow_step_results",
+        workflow_mcp_calls.WorkflowStepResultViewSet,
+        "project_workflow_step_results",
+        ["team_id"],
     )
     routers.projects.register(
         r"workflow_scout_runs",
