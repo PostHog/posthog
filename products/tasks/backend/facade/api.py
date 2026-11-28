@@ -162,6 +162,7 @@ from products.tasks.backend.logic.message_edit import (
     history_segments,
     is_agent_command,
     log_cut_from_state,
+    message_start,
     position_from_end,
     removed_message_count,
     removed_turns_change_project,
@@ -11108,7 +11109,7 @@ def edit_task_run_message(
         team_id,
         user_id,
         validated_data=validated_data,
-        edit_cut=LogCut(run_id=message_run_id, index=index),
+        edit_cut=LogCut(run_id=message_run_id, index=message_start(address.kept_entries[0], index)),
         carried_artifacts=carried_artifacts,
     )
     if result is None:

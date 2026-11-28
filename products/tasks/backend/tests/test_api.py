@@ -12647,6 +12647,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             ("hands_back_the_idle_warm_run", "warm_run"),
             ("ends_the_live_run_between_turns", "live_run"),
             ("a_compaction_after_the_message_keeps_it_editable", "compacted"),
+            ("cuts_at_the_prompt_request_that_sent_the_message", "prompted"),
         ]
     )
     @patch("products.tasks.backend.facade.cancellation._interrupt_agent_turn")
@@ -12667,8 +12668,15 @@ class TestTaskRunAPI(BaseTaskAPITest):
         if case == "live_run":
             TaskRun.objects.filter(id=latest.id).update(status=TaskRun.Status.IN_PROGRESS)
             stopped = latest
+        message_index = 1
+        if case == "prompted":
+            prompt = [{"type": "text", "text": "show signups"}]
+            logs[first.log_url].insert(
+                1, json.dumps({"notification": {"method": "session/prompt", "id": 2, "params": {"prompt": prompt}}})
+            )
+            message_index = 2
 
-        response = self._post_edit(task, latest, first, 1, "show signups")
+        response = self._post_edit(task, latest, first, message_index, "show signups")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK, response.json())
         successor = TaskRun.objects.get(id=response.json()["run"]["id"])

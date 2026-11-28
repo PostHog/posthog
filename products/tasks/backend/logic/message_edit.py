@@ -381,6 +381,40 @@ def edited_message_at(entries: Sequence[str], index: int) -> EditedMessage | Non
     return EditedMessage(text=human.text, context=context, mode=mode, artifacts=_attached_artifacts(entries[index:]))
 
 
+def _prompt_text(notification: Mapping[str, Any]) -> str:
+    prompt = _params(notification).get("prompt")
+    if not isinstance(prompt, list):
+        return ""
+    return "".join(
+        block["text"]
+        for block in prompt
+        if isinstance(block, dict) and isinstance(block.get("text"), str) and not _is_hidden(block)
+    )
+
+
+def message_start(entries: Sequence[str], index: int) -> int:
+    """Where an edit at ``index`` of one run's log entries cuts: at the `session/prompt` request that sent the user
+    message to the agent, when one comes after the previous turn, else at ``index``.
+
+    The request carries the message text, so a cut at the message itself would keep that text in the history.
+    """
+    message = edited_message_at(entries, index)
+    if message is None:
+        return index
+    for position in range(index - 1, -1, -1):
+        notification = _notification(entries[position])
+        method = notification.get("method")
+        if method == "session/prompt":
+            return position if _prompt_text(notification).rstrip().endswith(message.text) else index
+        if (
+            _is_user_entry(notification)
+            or method == "_posthog/turn_complete"
+            or _session_update(notification).get("sessionUpdate") in ("agent_message", "agent_message_chunk")
+        ):
+            return index
+    return index
+
+
 def edited_message_content(message: EditedMessage, text: str) -> str:
     """The new message to send in place of ``message``, with the context blocks the original carried."""
     return f"{message.context}\n\n{text}" if message.context else text

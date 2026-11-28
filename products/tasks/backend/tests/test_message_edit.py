@@ -13,6 +13,7 @@ from products.tasks.backend.logic.message_edit import (
     edited_message_content,
     history_segments,
     is_agent_command,
+    message_start,
     position_from_end,
     removed_message_count,
     removed_turns_change_project,
@@ -27,6 +28,20 @@ def _user_message(content: object) -> str:
 
 def _session_update(update: dict) -> str:
     return json.dumps({"notification": {"method": "session/update", "params": {"update": update}}})
+
+
+def _prompt(text: str) -> str:
+    return json.dumps(
+        {"notification": {"method": "session/prompt", "id": 2, "params": {"prompt": [{"type": "text", "text": text}]}}}
+    )
+
+
+def _echo(text: str) -> str:
+    return _session_update({"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": text}})
+
+
+def _console() -> str:
+    return json.dumps({"notification": {"method": "_posthog/console", "params": {"level": "info", "message": "x"}}})
 
 
 CONTEXT = "<posthog_untrusted_context>\ninsight abc\n</posthog_untrusted_context>"
@@ -62,6 +77,30 @@ class TestHistorySegments(SimpleTestCase):
         segments = history_segments(runs)
 
         self.assertEqual([(runs.index(segment.run), segment.end) for segment in segments], expected)
+
+
+class TestMessageStart(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("cuts_at_the_prompt_that_sent_the_message", [_console(), _prompt("hello"), _echo("hello")], 2, 1),
+            (
+                "cuts_at_the_prompt_across_progress_entries",
+                [_prompt(f"{CONTEXT}\n\nhello"), _console(), _echo("hello")],
+                2,
+                0,
+            ),
+            ("keeps_a_prompt_for_another_message", [_prompt("earlier"), _echo("hello")], 1, 1),
+            (
+                "stops_at_the_previous_turn",
+                [_prompt("hello"), _echo("hello"), _session_update({"sessionUpdate": "agent_message"}), _echo("hello")],
+                3,
+                3,
+            ),
+            ("no_prompt_cuts_at_the_message", [_user_message("hello")], 0, 0),
+        ]
+    )
+    def test_message_start(self, _name: str, entries: list[str], index: int, expected: int) -> None:
+        self.assertEqual(message_start(entries, index), expected)
 
 
 class TestEditedMessageAt(SimpleTestCase):
