@@ -18,8 +18,12 @@ from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for, update_experiment
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import (
+    _VisionAPITestCase,
+    create_experiment,
+    snapshot_for,
+    update_experiment,
+)
 
 
 class _AccessControlTestCase(_VisionAPITestCase):
