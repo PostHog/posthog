@@ -35,6 +35,7 @@ _API_ERROR_PREFIX = "Expo API error: "
 PROJECT_NOT_FOUND_ERROR = f"{_API_ERROR_PREFIX}Expo project not found or inaccessible"
 OBSERVE_NOT_IN_PLAN_ERROR = f"{_API_ERROR_PREFIX}Expo Observe is not available on this account's plan"
 # Error codes Expo sets in `extensions.errorCode` when the account's plan does not include Observe.
+# eas-cli matches the same codes in `src/observe/planGating.ts`.
 _OBSERVE_PLAN_GATE_ERROR_CODES = frozenset(
     {"EAS_OBSERVE_PLAN_UPGRADE_REQUIRED", "EAS_OBSERVE_FEATURE_NOT_AVAILABLE_IN_FREE_TIER"}
 )
@@ -187,6 +188,7 @@ def _get_connection_rows(
         )
         variables.update(startTime=start_time, endTime=end_time)
 
+    seen_cursors: set[str] = set()
     while True:
         connection = _app(_run_query(session, query, {**variables, "after": after}))
         for field in config.collection_path:
@@ -195,8 +197,10 @@ def _get_connection_rows(
         rows = [edge["node"] for edge in connection.get("edges") or [] if edge.get("node")]
         page_info = connection.get("pageInfo") or {}
         next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
-        if next_cursor is not None and next_cursor == after:
-            raise ExpoAPIError(f"{_API_ERROR_PREFIX}{config.name} returned the same page cursor twice")
+        if next_cursor is not None:
+            if next_cursor in seen_cursors:
+                raise ExpoAPIError(f"{_API_ERROR_PREFIX}{config.name} returned the same page cursor twice")
+            seen_cursors.add(next_cursor)
 
         if next_cursor:
             resumable_source_manager.save_state(

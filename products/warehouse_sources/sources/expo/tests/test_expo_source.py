@@ -48,19 +48,8 @@ class TestExpoSourceClass:
             ),
             ({"data": {"app": {"byId": None}}}, "eas project:info"),
             ({"errors": [{"message": "Entity not authorized"}]}, "token's account"),
-            (
-                {
-                    "errors": [
-                        {
-                            "message": "Upgrade your plan to use this feature.",
-                            "extensions": {"errorCode": "EAS_OBSERVE_PLAN_UPGRADE_REQUIRED"},
-                        }
-                    ]
-                },
-                "does not include Expo Observe",
-            ),
         ],
-        ids=["unknown_project_id", "project_returns_null", "project_not_authorized", "observe_not_in_plan"],
+        ids=["unknown_project_id", "project_returns_null", "project_not_authorized"],
     )
     def test_a_project_config_error_is_non_retryable(
         self, payload: dict[str, Any], expected_message_fragment: str

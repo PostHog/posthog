@@ -213,8 +213,8 @@ OBSERVE_ERRORS_LOOKBACK_SECONDS = int(timedelta(days=3).total_seconds())
 @frozen
 class ExpoEndpointConfig:
     name: str
-    # Field on `app.byId` that holds the collection, also the key the rows come back under.
-    # Observe collections sit deeper, so their path has more than one field.
+    # Fields under `app.byId` that lead to the collection. An offset collection is a list of rows. A
+    # cursor collection is a Relay connection, with the rows under `edges[].node`.
     collection_path: tuple[str, ...]
     fields: str
     # `offset` collections return a list of rows. `cursor` collections return a Relay connection.

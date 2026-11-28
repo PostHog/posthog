@@ -8,6 +8,7 @@ import requests
 
 from products.warehouse_sources.sources.expo._config import ExpoSourceConfig
 from products.warehouse_sources.sources.expo.expo import (
+    OBSERVE_NOT_IN_PLAN_ERROR,
     PAGE_SIZE,
     ExpoAPIError,
     ExpoResumeConfig,
@@ -190,19 +191,41 @@ class TestExpoCursorCollections:
             "2026-06-02T00:00:00.000Z",
         )
 
-    def test_a_cursor_that_does_not_advance_stops_the_sync(self) -> None:
+    @pytest.mark.parametrize(
+        "cursors",
+        [["c1", "c1"], ["c1", "c2", "c1"]],
+        ids=["repeated_at_once", "cycle"],
+    )
+    def test_a_cursor_that_does_not_advance_stops_the_sync(self, cursors: list[str]) -> None:
         path = ("updatesPaginated",)
         result = self._driver().run(
             "updates",
-            [
-                ScriptedResponse(json=_connection(path, ["a"], "c1")),
-                ScriptedResponse(json=_connection(path, ["a"], "c1")),
-            ],
+            [ScriptedResponse(json=_connection(path, ["a"], cursor)) for cursor in cursors],
         )
 
         assert isinstance(result.raised, ExpoAPIError)
         assert "same page cursor" in str(result.raised)
-        assert len(result.requests) == 2
+        assert len(result.requests) == len(cursors)
+
+    def test_an_observe_plan_gate_error_names_the_plan(self) -> None:
+        result = self._driver().run(
+            "observe_errors",
+            [
+                ScriptedResponse(
+                    json={
+                        "errors": [
+                            {
+                                "message": "Upgrade your plan to use this feature.",
+                                "extensions": {"errorCode": "EAS_OBSERVE_PLAN_UPGRADE_REQUIRED"},
+                            }
+                        ]
+                    }
+                )
+            ],
+        )
+
+        assert isinstance(result.raised, ExpoAPIError)
+        assert str(result.raised).startswith(OBSERVE_NOT_IN_PLAN_ERROR)
 
 
 class TestExpoCredentials:
