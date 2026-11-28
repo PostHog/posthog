@@ -561,11 +561,11 @@ fn topic_icon_survives_replication_and_legacy_snapshots_keep_their_default() {
     let mut legacy = serde_json::to_value(&state).unwrap();
     legacy["topic"].as_object_mut().unwrap().remove("icon");
     let legacy: TopicState = serde_json::from_value(legacy).unwrap();
-    assert_eq!(legacy.topic.display_icon().hedgehog, "wizard-1");
+    assert_eq!(legacy.topic.display_icon().hedgehog, "classic");
     assert_ne!(legacy.topic.display_icon().hedgehog, default.hedgehog);
 
     let icon = TopicIcon {
-        hedgehog: "banana".into(),
+        hedgehog: "pirate".into(),
         color: "plum".into(),
     };
     let command = Envelope {

@@ -1016,8 +1016,12 @@ impl Desktop {
                     .gap(px(10.))
                     .cursor_pointer()
                     .child(
-                        super::topic_icon::small_sidebar_tile(&state.topic.display_icon(), 20.)
-                            .ml(px(-2.)),
+                        super::topic_icon::small_sidebar_tile(
+                            SharedString::from(format!("needs-icon-{}", state.topic.id)),
+                            &state.topic.display_icon(),
+                            20.,
+                        )
+                        .ml(px(-2.)),
                     )
                     .child(
                         div()

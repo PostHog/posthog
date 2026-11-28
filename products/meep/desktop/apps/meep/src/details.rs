@@ -3220,7 +3220,7 @@ impl Desktop {
                         .pt(px(8.))
                         .child(super::topic_icon::bob(
                             "topic-chat-hello",
-                            super::topic_icon::tile(&state.topic.display_icon(), 56.).mb(px(10.)),
+                            super::topic_icon::tile("chat-empty-icon", &state.topic.display_icon(), 56.).mb(px(10.)),
                             cx.reduce_motion(),
                         ))
                         .child(

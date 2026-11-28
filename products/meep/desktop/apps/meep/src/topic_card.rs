@@ -287,7 +287,7 @@ impl Desktop {
                 .text_size(px(11.))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(ui::theme::color(ui::SECONDARY)))
-                .children(icon.map(|i| super::topic_icon::small_sidebar_tile(i, 14.)))
+                .children(icon.map(|i| super::topic_icon::small_sidebar_tile("card-icon", i, 14.)))
                 .child(div().min_w_0().truncate().child(text))
         };
         let row = |key: String,

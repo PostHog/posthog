@@ -106,7 +106,7 @@ impl ViewWorkspace {
     pub fn new(w: &mut Window, cx: &mut Context<Desktop>) -> Self {
         let prompt = cx.new(|cx| TextareaState::new(w, cx).auto_grow(2, 7));
         prompt.update(cx, |e, cx| e.set_submit_on_enter(true, cx));
-        let emoji_query = cx.new(|cx| InputState::new(w, cx).placeholder("Find an emoji"));
+        let emoji_query = cx.new(|cx| InputState::new(w, cx).placeholder("Search icons"));
         cx.subscribe(&emoji_query, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         cx.subscribe(&prompt, |_, _, _: &InputEvent, cx| cx.notify())
@@ -561,7 +561,12 @@ impl Desktop {
             .gap(px(8.))
             .border_b_1()
             .border_color(rgb(ui::theme::color(ui::RULE)))
-            .child(meep_shell::icons::window(&v.icon, &v.color, 24.))
+            .child(super::topic_icon::view_tile(
+                "view-toolbar-icon",
+                &v.icon,
+                &v.color,
+                24.,
+            ))
             .child(
                 div()
                     .flex_1()
@@ -937,30 +942,27 @@ impl Desktop {
     fn view_settings(&self, v: &View, cx: &Context<Self>) -> Stateful<Div> {
         let id = v.id;
         let (emoji, color) = &self.views.tile;
-        let catalog = meep_render::emoji::catalog();
-        let q = self.views.emoji_query.read(cx).value();
-        let choices = if q.trim().is_empty() {
-            [
-                "✨", "🚀", "📊", "🗂️", "📌", "📅", "🌿", "📝", "💡", "🔭", "🧭", "🎯",
-            ]
-            .into_iter()
+        let q = self
+            .views
+            .emoji_query
+            .read(cx)
+            .value()
+            .trim()
+            .to_lowercase();
+        let chosen_prop = super::topic_icon::view_prop(emoji);
+        let choices = super::topic_icon::VIEW_PROPS
+            .iter()
+            .map(|(name, _)| *name)
+            .filter(|name| q.is_empty() || name.replace('-', " ").contains(q.as_str()))
             .map(str::to_owned)
-            .collect::<Vec<_>>()
-        } else {
-            catalog
-                .search(q.as_ref())
-                .iter()
-                .take(24)
-                .map(|i| catalog.entries[*i].emoji.to_owned())
-                .collect()
-        };
+            .collect::<Vec<_>>();
         // Colors and emoji share one grid: same cell, same gap, same left edge.
         const CELL: f32 = 34.;
         const GAP: f32 = 6.;
         let mut tiles = ui::row().flex_wrap().gap(px(GAP));
         let accent = rgb(ui::theme::color(ui::theme::DEFAULT[10]));
         for (i, icon) in choices.into_iter().enumerate() {
-            let chosen = icon == *emoji;
+            let chosen = icon == chosen_prop;
             tiles = tiles.child(
                 div()
                     .id(("emoji", i))
@@ -976,7 +978,12 @@ impl Desktop {
                         gpui::transparent_black().into()
                     })
                     .cursor_pointer()
-                    .child(meep_shell::icons::icon(&icon, color, 28.))
+                    .child(super::topic_icon::view_tile(
+                        SharedString::from(format!("view-pick-{icon}")),
+                        &icon,
+                        color,
+                        28.,
+                    ))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         s.views.tile.0 = icon.clone();
                         cx.notify()
@@ -1047,7 +1054,12 @@ impl Desktop {
                     .child(
                         ui::row()
                             .gap(px(10.))
-                            .child(meep_shell::icons::window(emoji, color, 44.))
+                            .child(super::topic_icon::view_tile(
+                                "view-settings-icon",
+                                emoji,
+                                color,
+                                44.,
+                            ))
                             .child(
                                 div().flex_1().child(
                                     Input::new(&self.views.emoji_query).prefix(

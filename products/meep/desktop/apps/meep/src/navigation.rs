@@ -74,7 +74,12 @@ fn view_tile(v: &meep_wire::views::View) -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(meep_shell::icons::window(&v.icon, &v.color, TOPIC_TILE))
+        .child(super::topic_icon::view_tile(
+            SharedString::from(format!("view-row-{}", v.id)),
+            &v.icon,
+            &v.color,
+            TOPIC_TILE,
+        ))
 }
 
 fn view_row_text(v: &meep_wire::views::View, group: &SharedString) -> Div {
@@ -757,7 +762,10 @@ impl Desktop {
                 div()
                     .relative()
                     .flex_none()
-                    .child(super::topic_icon::sidebar_tile(&s.topic.display_icon()))
+                    .child(super::topic_icon::sidebar_tile(
+                        SharedString::from(format!("row-icon-{tid}")),
+                        &s.topic.display_icon(),
+                    ))
                     .when(
                         problem || cnt > 0 || super::desktop::topic_working(s),
                         |tile| {
@@ -1368,7 +1376,13 @@ impl Desktop {
                     .rounded(px(TOPIC_ROW_RADIUS))
                     .relative()
                     .group(gname.clone())
-                    .child(super::topic_icon::sidebar_tile(&s.topic.display_icon()).opacity(0.7))
+                    .child(
+                        super::topic_icon::sidebar_tile(
+                            SharedString::from(format!("archived-icon-{tid}")),
+                            &s.topic.display_icon(),
+                        )
+                        .opacity(0.7),
+                    )
                     .child(topic_row_text(s, &self.topic_previews[&tid], &gname).opacity(0.7))
                     .child(
                         div()
@@ -1760,6 +1774,7 @@ impl Desktop {
                                 .find(|s| s.topic.id == *id)
                                 .map(|s| {
                                     super::topic_icon::small_sidebar_tile(
+                                        SharedString::from(format!("search-icon-{id}")),
                                         &s.topic.display_icon(),
                                         SEARCH_ICON,
                                     )
@@ -1770,7 +1785,14 @@ impl Desktop {
                                 .rows
                                 .iter()
                                 .find(|v| v.id == *id)
-                                .map(|v| meep_shell::icons::window(&v.icon, &v.color, SEARCH_ICON))
+                                .map(|v| {
+                                    super::topic_icon::view_tile(
+                                        SharedString::from(format!("view-search-{}", v.id)),
+                                        &v.icon,
+                                        &v.color,
+                                        SEARCH_ICON,
+                                    )
+                                })
                                 .unwrap_or_else(|| ui::nav::glyph(Glyph::LayoutDashboard, false)),
                             Page::Topic(_, Tab::Tasks, _) => ui::nav::glyph(Glyph::Circle, false),
                             Page::Topic(_, Tab::Inbox, _) => {
@@ -1900,7 +1922,11 @@ impl Desktop {
                         ui::row()
                             .gap(px(12.))
                             .items_center()
-                            .child(super::topic_icon::small_sidebar_tile(&icon, 36.))
+                            .child(super::topic_icon::small_sidebar_tile(
+                                "rename-icon",
+                                &icon,
+                                36.,
+                            ))
                             .child(
                                 div()
                                     .text_size(px(15.))
@@ -1949,7 +1975,7 @@ impl Desktop {
                 let state = topic(id)?;
                 let name = state.topic.name.clone();
                 confirm_dialog(
-                    super::topic_icon::small_sidebar_tile(&state.topic.display_icon(), 48.),
+                    super::topic_icon::small_sidebar_tile("delete-icon", &state.topic.display_icon(), 48.),
                     format!("Delete “{name}”?"),
                     "Its inbox, tasks, facts, files and routines are deleted on every device. This can’t be undone.",
                 )

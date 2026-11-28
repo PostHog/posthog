@@ -8,6 +8,36 @@ macro_rules! hedgehogs {
     };
 }
 const ART: &[(&str, &str, &str, &[u8])] = include!("../../../crates/meep-topic/src/hedgehogs.in");
+macro_rules! maxes {
+    ($($slug:literal => $label:literal, $terms:literal;)*) => {
+        &[$((
+            $slug,
+            $label,
+            $terms,
+            [
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, ".png")).as_slice(),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, "-glance.png")).as_slice(),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, "-blink.png")).as_slice(),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, "-left.png")).as_slice(),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, "-up.png")).as_slice(),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, "-down.png")).as_slice(),
+                include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/max/", $slug, "-cross.png")).as_slice(),
+            ],
+        )),*]
+    };
+}
+type MaxArt = (
+    &'static str,
+    &'static str,
+    &'static str,
+    [&'static [u8]; FRAMES],
+);
+const MAX: &[MaxArt] = {
+    macro_rules! hedgehogs {
+        ($($t:tt)*) => { maxes!($($t)*) };
+    }
+    include!("../../../crates/meep-topic/src/max.in")
+};
 const COLUMNS: usize = 8;
 const CELL: f32 = 34.;
 const GAP: f32 = 6.;
@@ -130,61 +160,190 @@ pub(super) fn bob(id: impl Into<ElementId>, el: Div, reduced: bool) -> AnyElemen
     .into_any_element()
 }
 
-static SIDEBAR_SPRITES: LazyLock<BTreeMap<&str, Arc<Image>>> = LazyLock::new(|| {
-    [
-        (
-            "wizard-1",
-            include_bytes!("../assets/topic-icons/sidebar/wizard-1.png").as_slice(),
-        ),
-        (
-            "pinata",
-            include_bytes!("../assets/topic-icons/sidebar/pinata.png").as_slice(),
-        ),
-        (
-            "coffee-cup",
-            include_bytes!("../assets/topic-icons/sidebar/coffee-cup.png").as_slice(),
-        ),
-    ]
-    .into_iter()
-    .map(|(slug, png)| {
-        (
-            slug,
-            Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec())),
-        )
-    })
-    .collect()
+static MAX_FRAMES: LazyLock<BTreeMap<&str, [Arc<Image>; FRAMES]>> = LazyLock::new(|| {
+    MAX.iter()
+        .map(|(slug, _, _, frames)| {
+            (
+                *slug,
+                frames.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))),
+            )
+        })
+        .collect()
 });
 
-pub(super) fn sidebar_tile(icon: &TopicIcon) -> Div {
-    icon_tile(icon, 34., 24., SIDEBAR_SPRITES.get(icon.hedgehog.as_str()))
+fn max_frames(slug: &str) -> [Arc<Image>; FRAMES] {
+    MAX_FRAMES.get(slug).cloned().unwrap_or_else(|| {
+        let index = slug
+            .bytes()
+            .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+        MAX_FRAMES[MAX[index % MAX.len()].0].clone()
+    })
 }
 
-pub(super) fn small_sidebar_tile(icon: &TopicIcon, size: f32) -> Div {
-    icon_tile(
-        icon,
-        size,
-        size * 24. / 34.,
-        SIDEBAR_SPRITES.get(icon.hedgehog.as_str()),
-    )
+const FRAMES: usize = 7;
+const REST: usize = 0;
+const RIGHT: usize = 1;
+const BLINK: usize = 2;
+const LEFT: usize = 3;
+const UP: usize = 4;
+const DOWN: usize = 5;
+const CROSS: usize = 6;
+const PAUSE_MS: u32 = 1400;
+
+const SEQUENCES: [&[(u32, usize)]; 10] = [
+    &[(120, REST), (260, BLINK), (900, REST)],
+    &[
+        (100, REST),
+        (220, BLINK),
+        (360, REST),
+        (480, BLINK),
+        (1000, REST),
+    ],
+    &[
+        (120, REST),
+        (950, RIGHT),
+        (1100, REST),
+        (1240, BLINK),
+        (1700, REST),
+    ],
+    &[
+        (120, REST),
+        (950, LEFT),
+        (1100, REST),
+        (1240, BLINK),
+        (1700, REST),
+    ],
+    &[
+        (120, REST),
+        (900, UP),
+        (1050, REST),
+        (1180, BLINK),
+        (1600, REST),
+    ],
+    &[(150, REST), (800, DOWN), (1500, UP), (1800, REST)],
+    &[
+        (120, REST),
+        (650, LEFT),
+        (1200, RIGHT),
+        (1400, REST),
+        (1520, BLINK),
+        (1900, REST),
+    ],
+    &[
+        (200, REST),
+        (950, CROSS),
+        (1080, REST),
+        (1210, BLINK),
+        (1700, REST),
+    ],
+    &[(150, REST), (700, BLINK), (1300, REST)],
+    &[
+        (100, REST),
+        (1500, LEFT),
+        (1620, REST),
+        (1760, BLINK),
+        (2100, REST),
+    ],
+];
+
+fn pick_sequence(previous: Option<usize>, salt: u64) -> usize {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as u64);
+    let roll = (nanos ^ salt.wrapping_mul(0x9e37_79b9_7f4a_7c15)) as usize;
+    match previous {
+        Some(prev) => (prev + 1 + roll % (SEQUENCES.len() - 1)) % SEQUENCES.len(),
+        None => roll % SEQUENCES.len(),
+    }
 }
 
-pub(super) fn tile(icon: &TopicIcon, size: f32) -> Div {
-    icon_tile(icon, size, size * 0.76, None)
+#[derive(Default)]
+struct Hover {
+    on: bool,
+    round: u32,
+    sequence: Option<usize>,
 }
 
-fn icon_tile(icon: &TopicIcon, size: f32, art_size: f32, sprite: Option<&Arc<Image>>) -> Div {
-    let image = sprite
-        .or_else(|| IMAGES.get(icon.hedgehog.as_str()))
-        .unwrap_or(&IMAGES["wizard-1"]);
-    let (_, background) = meep_shell::icons::inks(&icon.color);
-    meep_shell::icons::disc(
-        size,
-        background,
-        img(image.clone())
+#[derive(IntoElement)]
+pub(super) struct MaxIcon {
+    id: ElementId,
+    frames: [Arc<Image>; FRAMES],
+    size: f32,
+}
+
+impl RenderOnce for MaxIcon {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover = w.use_keyed_state(self.id.clone(), cx, |_, _| Hover::default());
+        let (on, round, sequence) = {
+            let h = hover.read(cx);
+            (h.on, h.round, h.sequence.unwrap_or(0))
+        };
+        let reduced = cx.reduce_motion();
+        let size = self.size;
+        let salt = self.frames.as_ptr().addr() as u64;
+        let frame = |image: &Arc<Image>| {
+            img(image.clone())
+                .absolute()
+                .left_0()
+                .top_0()
+                .size(px(size))
+                .object_fit(ObjectFit::Contain)
+        };
+        let mut stage = div()
+            .id(self.id.clone())
+            .relative()
             .flex_none()
-            .size(px(art_size))
-            .object_fit(ObjectFit::Contain),
-    )
+            .size(px(size))
+            .on_hover(move |hovered: &bool, _, cx| {
+                hover.update(cx, |h, cx| {
+                    if *hovered && !h.on {
+                        h.round += 1;
+                        h.sequence = Some(pick_sequence(h.sequence, salt ^ u64::from(h.round)));
+                    }
+                    h.on = *hovered;
+                    cx.notify();
+                })
+            })
+            .child(frame(&self.frames[REST]));
+        if on && !reduced {
+            let steps = SEQUENCES[sequence];
+            let length = steps.last().map_or(1000, |(end, _)| *end) + PAUSE_MS;
+            for n in 1..FRAMES {
+                if !steps.iter().any(|(_, f)| *f == n) {
+                    continue;
+                }
+                stage = stage.child(frame(&self.frames[n]).opacity(0.).with_animation(
+                    ElementId::Name(format!("{:?}-hover-{round}-{n}", self.id).into()),
+                    Animation::new(std::time::Duration::from_millis(length.into())).repeat(),
+                    move |el, t| {
+                        let ms = (t * length as f32) as u32;
+                        let shown = steps
+                            .iter()
+                            .find(|(end, _)| ms <= *end)
+                            .map_or(REST, |(_, f)| *f);
+                        el.opacity(if shown == n { 1. } else { 0. })
+                    },
+                ));
+            }
+        }
+        stage
+    }
+}
+
+pub(super) fn sidebar_tile(id: impl Into<ElementId>, icon: &TopicIcon) -> Div {
+    tile(id, icon, 34.)
+}
+
+pub(super) fn small_sidebar_tile(id: impl Into<ElementId>, icon: &TopicIcon, size: f32) -> Div {
+    tile(id, icon, size)
+}
+
+pub(super) fn tile(id: impl Into<ElementId>, icon: &TopicIcon, size: f32) -> Div {
+    div().flex_none().size(px(size)).child(MaxIcon {
+        id: id.into(),
+        frames: max_frames(&icon.hedgehog),
+        size,
+    })
 }
 
 pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) -> Popover {
@@ -198,7 +357,7 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
                 .size(px(28.))
                 .accessibility_label("Change topic icon")
                 .tooltip("Change topic icon")
-                .child(tile(icon, 20.)),
+                .child(tile("topic-icon-trigger", icon, 20.)),
         )
         .content(move |_, w, cx| {
             let Some(desktop) = owner.upgrade() else {
@@ -216,18 +375,14 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
             let id = topic.id;
             let icon = topic.display_icon();
             let search = w.use_keyed_state("topic-hedgehog-search", cx, |w, cx| {
-                InputState::new(w, cx).placeholder("Search hedgehogs")
+                InputState::new(w, cx).placeholder("Search")
             });
             let query = search_terms(&search.read(cx).value());
-            let results: Vec<_> = ART
+            let results: Vec<_> = MAX
                 .iter()
                 .filter(|(slug, label, aliases, _)| matches_search(slug, label, aliases, &query))
                 .collect();
-            let choice = |value: &'static str,
-                          label: &'static str,
-                          image: Div,
-                          selected: bool,
-                          is_color: bool| {
+            let choice = |value: &'static str, label: &'static str, image: Div, selected: bool| {
                 let owner = owner.clone();
                 Button::new(value)
                     .ghost()
@@ -245,7 +400,6 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
                             .items_center()
                             .justify_center()
                             .rounded(px(10.))
-                            .when(is_color, |cell| cell.rounded_full())
                             .when(selected, |cell| {
                                 cell.border_2().border_color(rgb(ui::theme::color(ui::INK)))
                             })
@@ -256,13 +410,8 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
                             if let Some(topic) = s.states.iter().find(|state| state.topic.id == id)
                             {
                                 let mut icon = topic.topic.display_icon();
-                                let field = if is_color {
-                                    &mut icon.color
-                                } else {
-                                    &mut icon.hedgehog
-                                };
-                                if field != value {
-                                    *field = value.into();
+                                if icon.hedgehog != value {
+                                    icon.hedgehog = value.into();
                                     s.issue(id, Command::SetTopicIcon { icon });
                                     cx.notify();
                                 }
@@ -282,37 +431,22 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
                         choice(
                             slug,
                             label,
-                            tile(&preview, 28.),
+                            tile(SharedString::from(format!("pick-{slug}")), &preview, 28.),
                             slug == icon.hedgehog,
-                            false,
                         )
                     },
                 )));
             }
             if results.is_empty() {
-                hogs = hogs.child(ui::caption("No hedgehogs match your search.").py(px(8.)));
+                hogs = hogs.child(ui::caption("Nothing matches your search.").py(px(8.)));
             }
-            let colors = ui::row().gap(px(6.)).children(
-                TopicIcon::COLORS
-                    .into_iter()
-                    .zip(["Blue", "Orange", "Green", "Pink", "Yellow", "Lime", "Clay"])
-                    .map(|(color, label)| {
-                        let swatch = div()
-                            .size(px(22.))
-                            .rounded_full()
-                            .bg(rgb(meep_shell::icons::inks(color).1));
-                        choice(color, label, swatch, color == icon.color, true)
-                    }),
-            );
             div().child(
                 ui::column()
                     .w(px(COLUMNS as f32 * CELL + (COLUMNS - 1) as f32 * GAP))
                     .gap(px(8.))
-                    .child(ui::caption("Background color"))
-                    .child(colors)
                     .child(
                         Input::new(&search)
-                            .aria_label("Search hedgehogs")
+                            .aria_label("Search topic icons")
                             .prefix(Icon::new(Glyph::Search).size(px(14.)))
                             .cleanable(true),
                     )
@@ -349,4 +483,675 @@ mod tests {
         assert!(matching_slugs("can watering").contains(&"gardener-1"));
         assert!(matching_slugs("skeleton watering").is_empty());
     }
+}
+
+pub(super) const VIEW_PROPS: &[(&str, &[u8])] = &[
+    (
+        "anchor",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/anchor.png"
+        )),
+    ),
+    (
+        "balloon",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/balloon.png"
+        )),
+    ),
+    (
+        "bell",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/bell.png"
+        )),
+    ),
+    (
+        "book",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/book.png"
+        )),
+    ),
+    (
+        "bug",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/bug.png"
+        )),
+    ),
+    (
+        "calendar",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/calendar.png"
+        )),
+    ),
+    (
+        "camera",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/camera.png"
+        )),
+    ),
+    (
+        "chart",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/chart.png"
+        )),
+    ),
+    (
+        "chat-bubble",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/chat-bubble.png"
+        )),
+    ),
+    (
+        "clock",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/clock.png"
+        )),
+    ),
+    (
+        "cloud",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/cloud.png"
+        )),
+    ),
+    (
+        "coffee",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/coffee.png"
+        )),
+    ),
+    (
+        "coin",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/coin.png"
+        )),
+    ),
+    (
+        "compass",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/compass.png"
+        )),
+    ),
+    (
+        "credit-card",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/credit-card.png"
+        )),
+    ),
+    (
+        "crown",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/crown.png"
+        )),
+    ),
+    (
+        "dice",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/dice.png"
+        )),
+    ),
+    (
+        "envelope",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/envelope.png"
+        )),
+    ),
+    (
+        "film",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/film.png"
+        )),
+    ),
+    (
+        "fire",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/fire.png"
+        )),
+    ),
+    (
+        "flag",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/flag.png"
+        )),
+    ),
+    (
+        "flask",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/flask.png"
+        )),
+    ),
+    (
+        "gear",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/gear.png"
+        )),
+    ),
+    (
+        "gift",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/gift.png"
+        )),
+    ),
+    (
+        "globe",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/globe.png"
+        )),
+    ),
+    (
+        "headphones",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/headphones.png"
+        )),
+    ),
+    (
+        "heart",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/heart.png"
+        )),
+    ),
+    (
+        "hourglass",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/hourglass.png"
+        )),
+    ),
+    (
+        "house",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/house.png"
+        )),
+    ),
+    (
+        "key",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/key.png"
+        )),
+    ),
+    (
+        "laptop",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/laptop.png"
+        )),
+    ),
+    (
+        "leaf",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/leaf.png"
+        )),
+    ),
+    (
+        "lightbulb",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/lightbulb.png"
+        )),
+    ),
+    (
+        "lightning",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/lightning.png"
+        )),
+    ),
+    (
+        "lock",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/lock.png"
+        )),
+    ),
+    (
+        "magnifier",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/magnifier.png"
+        )),
+    ),
+    (
+        "map",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/map.png"
+        )),
+    ),
+    (
+        "megaphone",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/megaphone.png"
+        )),
+    ),
+    (
+        "microphone",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/microphone.png"
+        )),
+    ),
+    (
+        "moon",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/moon.png"
+        )),
+    ),
+    (
+        "music-note",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/music-note.png"
+        )),
+    ),
+    (
+        "paintbrush",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/paintbrush.png"
+        )),
+    ),
+    (
+        "paper-plane",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/paper-plane.png"
+        )),
+    ),
+    (
+        "pencil",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/pencil.png"
+        )),
+    ),
+    (
+        "phone",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/phone.png"
+        )),
+    ),
+    (
+        "piggy-bank",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/piggy-bank.png"
+        )),
+    ),
+    (
+        "puzzle",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/puzzle.png"
+        )),
+    ),
+    (
+        "rocket",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/rocket.png"
+        )),
+    ),
+    (
+        "rocket-ship-launch",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/rocket-ship-launch.png"
+        )),
+    ),
+    (
+        "seedling",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/seedling.png"
+        )),
+    ),
+    (
+        "shield",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/shield.png"
+        )),
+    ),
+    (
+        "shopping-bag",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/shopping-bag.png"
+        )),
+    ),
+    (
+        "star",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/star.png"
+        )),
+    ),
+    (
+        "sun",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/sun.png"
+        )),
+    ),
+    (
+        "target",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/target.png"
+        )),
+    ),
+    (
+        "trophy",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/trophy.png"
+        )),
+    ),
+    (
+        "umbrella",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/umbrella.png"
+        )),
+    ),
+    (
+        "user",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/user.png"
+        )),
+    ),
+    (
+        "users",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/users.png"
+        )),
+    ),
+    (
+        "wrench",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/props/wrench.png"
+        )),
+    ),
+];
+
+const VIEW_TILES: &[(&str, &[u8])] = &[
+    (
+        "blue",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/tiles/blue.png"
+        )),
+    ),
+    (
+        "pink",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/tiles/pink.png"
+        )),
+    ),
+    (
+        "mint",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/tiles/mint.png"
+        )),
+    ),
+    (
+        "butter",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/tiles/butter.png"
+        )),
+    ),
+    (
+        "peach",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/tiles/peach.png"
+        )),
+    ),
+    (
+        "lilac",
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/assets/felt/tiles/lilac.png"
+        )),
+    ),
+];
+
+const VIEW_EMOJI: &[(&str, &str)] = &[
+    ("✨", "star"),
+    ("⭐", "star"),
+    ("🚀", "rocket"),
+    ("📊", "chart"),
+    ("📈", "chart"),
+    ("📉", "chart"),
+    ("🗂️", "book"),
+    ("📚", "book"),
+    ("📖", "book"),
+    ("📌", "flag"),
+    ("🚩", "flag"),
+    ("📅", "calendar"),
+    ("🗓️", "calendar"),
+    ("🌿", "leaf"),
+    ("🍃", "leaf"),
+    ("🌱", "seedling"),
+    ("📝", "pencil"),
+    ("✏️", "pencil"),
+    ("💡", "lightbulb"),
+    ("🔭", "magnifier"),
+    ("🔍", "magnifier"),
+    ("🔎", "magnifier"),
+    ("🧭", "compass"),
+    ("🎯", "target"),
+    ("🐛", "bug"),
+    ("🐞", "bug"),
+    ("💰", "coin"),
+    ("🪙", "coin"),
+    ("🐷", "piggy-bank"),
+    ("🔒", "lock"),
+    ("🔐", "lock"),
+    ("🔑", "key"),
+    ("⚙️", "gear"),
+    ("🔧", "wrench"),
+    ("🛠️", "wrench"),
+    ("🏠", "house"),
+    ("🛒", "shopping-bag"),
+    ("🛍️", "shopping-bag"),
+    ("💳", "credit-card"),
+    ("❤️", "heart"),
+    ("🔔", "bell"),
+    ("⏰", "clock"),
+    ("🕐", "clock"),
+    ("⏳", "hourglass"),
+    ("🎨", "paintbrush"),
+    ("📷", "camera"),
+    ("🎬", "film"),
+    ("🎵", "music-note"),
+    ("🎧", "headphones"),
+    ("🎤", "microphone"),
+    ("📞", "phone"),
+    ("📱", "phone"),
+    ("💬", "chat-bubble"),
+    ("👥", "users"),
+    ("👤", "user"),
+    ("☁️", "cloud"),
+    ("☀️", "sun"),
+    ("🌙", "moon"),
+    ("⚡", "lightning"),
+    ("🔥", "fire"),
+    ("☂️", "umbrella"),
+    ("⚓", "anchor"),
+    ("🧪", "flask"),
+    ("🎲", "dice"),
+    ("👑", "crown"),
+    ("🎈", "balloon"),
+    ("🏆", "trophy"),
+    ("🛡️", "shield"),
+    ("🧩", "puzzle"),
+    ("🌍", "globe"),
+    ("🌎", "globe"),
+    ("🎁", "gift"),
+    ("✉️", "envelope"),
+    ("📧", "envelope"),
+    ("📣", "megaphone"),
+    ("📢", "megaphone"),
+    ("💻", "laptop"),
+    ("☕", "coffee"),
+    ("🗺️", "map"),
+    ("✈️", "paper-plane"),
+];
+
+static VIEW_PROP_IMAGES: LazyLock<BTreeMap<&str, Arc<Image>>> = LazyLock::new(|| {
+    VIEW_PROPS
+        .iter()
+        .map(|(n, b)| {
+            (
+                *n,
+                Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec())),
+            )
+        })
+        .collect()
+});
+
+static VIEW_TILE_IMAGES: LazyLock<BTreeMap<&str, Arc<Image>>> = LazyLock::new(|| {
+    VIEW_TILES
+        .iter()
+        .map(|(n, b)| {
+            (
+                *n,
+                Arc::new(Image::from_bytes(ImageFormat::Png, b.to_vec())),
+            )
+        })
+        .collect()
+});
+
+pub(super) fn view_prop(icon: &str) -> &'static str {
+    if let Some((name, _)) = VIEW_PROPS.iter().find(|(name, _)| *name == icon) {
+        return name;
+    }
+    if let Some((_, name)) = VIEW_EMOJI.iter().find(|(emoji, _)| *emoji == icon) {
+        return name;
+    }
+    let index = icon
+        .bytes()
+        .fold(0usize, |h, b| h.wrapping_mul(31).wrapping_add(b.into()));
+    VIEW_PROPS[index % VIEW_PROPS.len()].0
+}
+
+fn view_tile_color(color: &str) -> &'static str {
+    match color {
+        "orange" => "peach",
+        "teal" | "moss" => "mint",
+        "plum" => "lilac",
+        "mustard" => "butter",
+        "brick" => "pink",
+        _ => "blue",
+    }
+}
+
+#[derive(IntoElement)]
+pub(super) struct FeltView {
+    id: ElementId,
+    tile: Arc<Image>,
+    prop: Arc<Image>,
+    size: f32,
+}
+
+impl RenderOnce for FeltView {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let hover = w.use_keyed_state(self.id.clone(), cx, |_, _| Hover::default());
+        let (on, round) = {
+            let h = hover.read(cx);
+            (h.on, h.round)
+        };
+        let reduced = cx.reduce_motion();
+        let size = self.size;
+        let prop = img(self.prop.clone())
+            .absolute()
+            .left(px(size * 0.22))
+            .top(px(size * 0.32))
+            .size(px(size * 0.56))
+            .object_fit(ObjectFit::Contain);
+        let prop = if on && !reduced {
+            prop.with_animation(
+                ElementId::Name(format!("{:?}-lift-{round}", self.id).into()),
+                Animation::new(std::time::Duration::from_millis(700)),
+                move |el, t| {
+                    el.top(px(
+                        size * 0.32 - (t * std::f32::consts::PI).sin() * size * 0.05
+                    ))
+                },
+            )
+            .into_any_element()
+        } else {
+            prop.into_any_element()
+        };
+        div()
+            .id(self.id.clone())
+            .relative()
+            .flex_none()
+            .size(px(size))
+            .on_hover(move |hovered: &bool, _, cx| {
+                hover.update(cx, |h, cx| {
+                    if *hovered && !h.on {
+                        h.round += 1;
+                    }
+                    h.on = *hovered;
+                    cx.notify();
+                })
+            })
+            .child(
+                img(self.tile.clone())
+                    .absolute()
+                    .left_0()
+                    .top_0()
+                    .size(px(size))
+                    .object_fit(ObjectFit::Contain),
+            )
+            .child(prop)
+    }
+}
+
+pub(super) fn view_tile(id: impl Into<ElementId>, icon: &str, color: &str, size: f32) -> Div {
+    div().flex_none().size(px(size)).child(FeltView {
+        id: id.into(),
+        tile: VIEW_TILE_IMAGES[view_tile_color(color)].clone(),
+        prop: VIEW_PROP_IMAGES[view_prop(icon)].clone(),
+        size,
+    })
 }

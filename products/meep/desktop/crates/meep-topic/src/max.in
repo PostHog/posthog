@@ -1,0 +1,26 @@
+hedgehogs! {
+    "classic" => "Classic", "max, hedgehog, plain, default";
+    "lawyer" => "Lawyer", "suit, bowler hat, court, legal, law";
+    "sunglasses" => "Sunglasses", "cool, shades, sun";
+    "red-eyes" => "Red eyes", "alarm, error, incident, glowing";
+    "dinosaur" => "Dinosaur", "dino, legacy, old, hood";
+    "bigfoot" => "Bigfoot", "fur, yeti, mystery, hairy";
+    "glasses" => "Glasses", "reading, research, nerd, study";
+    "blushing" => "Blushing", "shy, embarrassed, cheeks";
+    "astronaut" => "Astronaut", "space, launch, rocket, helmet";
+    "chef" => "Chef", "cook, cooking, kitchen, recipe, food";
+    "wizard" => "Wizard", "magic, spell, hat, sorcerer";
+    "pirate" => "Pirate", "eye patch, bandana, treasure";
+    "construction" => "Construction", "hard hat, build, work, infrastructure";
+    "headphones" => "Headphones", "music, audio, focus, listen";
+    "beanie" => "Beanie", "winter, knit, hat, cold";
+    "crown" => "Crown", "king, queen, royal, vip";
+    "party" => "Party", "celebrate, launch, confetti, birthday";
+    "sleepy" => "Sleepy", "night, nightcap, tired, idle";
+    "cowboy" => "Cowboy", "western, hat, ranch";
+    "viking" => "Viking", "helmet, horns, battle";
+    "scuba" => "Scuba", "diving, deep dive, snorkel, sea";
+    "graduate" => "Graduate", "school, learning, onboarding, mortarboard";
+    "scientist" => "Scientist", "lab, experiment, goggles, science";
+    "painter" => "Painter", "art, design, beret, paint";
+}

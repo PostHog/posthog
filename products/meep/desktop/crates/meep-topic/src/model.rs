@@ -54,7 +54,7 @@ macro_rules! hedgehogs {
         &[$($slug),*]
     };
 }
-const HEDGEHOGS: &[&str] = include!("hedgehogs.in");
+const HEDGEHOGS: &[&str] = include!("max.in");
 // Keep the first 16 in order for snapshots written before icons were stored.
 const LEGACY_HEDGEHOG_COUNT: usize = 16;
 
