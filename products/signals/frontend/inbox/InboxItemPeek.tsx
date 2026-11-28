@@ -1,9 +1,12 @@
+import { useValues } from 'kea'
 import { useEffect, useState } from 'react'
 
 import { LemonBanner } from '@posthog/lemon-ui'
 
-import api from 'lib/api'
+import { projectLogic } from 'scenes/projectLogic'
 import { SceneExport } from 'scenes/sceneTypes'
+
+import { signalsReportsRetrieve } from 'products/signals/frontend/generated/api'
 
 import { ScoutDetailView } from './components/config/scouts/ScoutDetailView'
 import { ReportDetail, ReportDetailSkeleton } from './components/detail/ReportDetail'
@@ -17,19 +20,19 @@ interface InboxItemPeekProps {
 function ReportPeek({ reportId }: { reportId: string }): JSX.Element {
     const [report, setReport] = useState<SignalReport | null>(null)
     const [failed, setFailed] = useState(false)
+    const { currentProjectId } = useValues(projectLogic)
 
     useEffect(() => {
         let cancelled = false
         setReport(null)
         setFailed(false)
-        api.signalReports
-            .get(reportId)
-            .then((loaded) => !cancelled && setReport(loaded))
+        signalsReportsRetrieve(String(currentProjectId), reportId)
+            .then((loaded) => !cancelled && setReport(loaded as unknown as SignalReport))
             .catch(() => !cancelled && setFailed(true))
         return () => {
             cancelled = true
         }
-    }, [reportId])
+    }, [currentProjectId, reportId])
 
     if (failed) {
         return <LemonBanner type="error">This report could not be loaded.</LemonBanner>
