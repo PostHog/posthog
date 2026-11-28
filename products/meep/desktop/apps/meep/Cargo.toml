@@ -25,7 +25,7 @@ dirs = "6"
 mime_guess = "2"
 meep-client = { path = "../../crates/meep-client" }
 meep-connections = { path = "../../crates/meep-connections" }
-meep-posthog = { path = "../../crates/meep-posthog", features = ["oauth"] }
+meep-posthog = { path = "../../crates/meep-posthog", features = ["oauth", "workflows"] }
 meep-protocol = { path = "../../crates/meep-protocol" }
 meep-render = { path = "../../crates/meep-render", default-features = false, features = ["ui"] }
 meep-shell = { path = "../../crates/meep-shell" }
@@ -38,7 +38,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde-saphyr = { version = "1.3", default-features = false, features = ["deserialize"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v5", "serde"] }
 sha2 = "0.10"
 tempfile = "3"
 

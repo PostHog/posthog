@@ -19,6 +19,9 @@ use std::{
 /// Keychain service for this app's credentials.
 const KEYCHAIN: &str = "Meep";
 const SCOPES: &[&str] = &[
+    "hog_flow:read",
+    "hog_flow:write",
+    "person:read",
     "meep:read",
     "inbox:read",
     "signal_scout:read",
@@ -191,6 +194,8 @@ impl Backend {
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Credentials {
+    #[serde(default)]
+    scopes: Vec<String>,
     pub(super) identity: Identity,
     user: uuid::Uuid,
     pub(super) client_id: String,
@@ -270,6 +275,7 @@ pub(super) async fn authorize(
         .await?;
     let user = posthog_user(&http, origin, token).await?;
     Ok(Credentials {
+        scopes: SCOPES.iter().map(|scope| (*scope).to_owned()).collect(),
         identity: Identity {
             email: user.email,
             label: project.name,

@@ -79,6 +79,31 @@ pub(super) struct TopicChatList {
     pub selection_rows: Vec<std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>>,
 }
 
+pub(super) fn failure_text(e: &anyhow::Error) -> Option<String> {
+    let transport = e
+        .chain()
+        .find_map(|c| c.downcast_ref::<meep_client::TransportError>());
+    match transport {
+        Some(meep_client::TransportError::Unavailable(_)) => None,
+        Some(meep_client::TransportError::Unauthorized) => {
+            Some("This Mac needs to sign in to PostHog again.".into())
+        }
+        Some(meep_client::TransportError::Api { message, .. }) if !message.is_empty() => {
+            Some(message.clone())
+        }
+        Some(meep_client::TransportError::Protocol(_)) => {
+            Some("The Meep server sent something this version of Meep can't read.".into())
+        }
+        // The outermost context is the sentence written for people.
+        _ => Some(e.to_string()),
+    }
+}
+
+pub(super) enum WorkflowLoad {
+    Loading(std::time::Instant),
+    Failed(String),
+}
+
 pub(super) struct PendingTurn {
     pub message: meep_protocol::sessions::AgentMessage,
     pub after_messages: usize,
@@ -163,6 +188,18 @@ impl SettingsPage {
         }
     }
 }
+#[derive(Default)]
+pub(super) struct RoutineActivity {
+    pub switching: bool,
+    pub dispatching: bool,
+    pub retry_key: Option<Uuid>,
+    pub receipt: Option<meep_posthog::workflows::Receipt>,
+    pub reading: bool,
+    pub last_read: Option<std::time::Instant>,
+    pub history: Option<Vec<meep_posthog::workflows::InvocationDetails>>,
+    pub history_error: Option<String>,
+}
+
 pub(super) struct Desktop {
     pub views: super::views::ViewWorkspace,
     pub github: super::github::Github,
@@ -245,6 +282,9 @@ pub(super) struct Desktop {
     pub routine_template: Option<String>,
     /// Template being created, so the composer shows progress.
     pub creating_template: Option<String>,
+    pub run_disclosures: std::collections::HashMap<String, bool>,
+    pub routine_activity: std::collections::HashMap<Uuid, RoutineActivity>,
+    pub workflow_loads: std::collections::HashMap<(TopicId, String), WorkflowLoad>,
     pub skipped: bool,
     pub done: bool,
     pub adding: bool,
@@ -410,6 +450,18 @@ impl Desktop {
                     .await;
                 if this
                     .update_in(cx, |s, w, cx| {
+                        if let Page::Topic(id, _, Some(Detail::Routine(key))) = &s.page
+                            && let Some(flow) = s
+                                .states
+                                .iter()
+                                .find(|state| state.topic.id == *id)
+                                .and_then(|state| {
+                                    state.topic.routines.iter().find(|r| &r.binding.id == key)
+                                })
+                                .and_then(|r| r.binding.external_id.parse().ok())
+                        {
+                            s.refresh_routine_activity(*id, flow, w, cx);
+                        }
                         let Some((topic, task)) = s.chat_task() else {
                             return;
                         };
@@ -616,6 +668,9 @@ impl Desktop {
             new_routine: false,
             routine_template: None,
             creating_template: None,
+            run_disclosures: Default::default(),
+            routine_activity: Default::default(),
+            workflow_loads: Default::default(),
             skipped: false,
             done: false,
             adding: false,
@@ -841,24 +896,9 @@ impl Desktop {
     /// Report a failure to the person. A server that is briefly unreachable is
     /// not news: the sidebar already says offline and work resumes on its own.
     pub(super) fn fail(&mut self, e: impl Into<anyhow::Error>) {
-        let e: anyhow::Error = e.into();
-        let transport = e
-            .chain()
-            .find_map(|c| c.downcast_ref::<meep_client::TransportError>());
-        self.error = match transport {
-            Some(meep_client::TransportError::Unavailable(_)) => return,
-            Some(meep_client::TransportError::Unauthorized) => {
-                Some("This Mac needs to sign in to PostHog again.".into())
-            }
-            Some(meep_client::TransportError::Api { message, .. }) if !message.is_empty() => {
-                Some(message.clone())
-            }
-            Some(meep_client::TransportError::Protocol(_)) => {
-                Some("The Meep server sent something this version of Meep can't read.".into())
-            }
-            // The outermost context is the sentence written for people.
-            _ => Some(e.to_string()),
-        };
+        if let Some(text) = failure_text(&e.into()) {
+            self.error = Some(text);
+        }
     }
     /// Open the topic's chat with a started sentence, ready to finish and send.
     pub(super) fn ask_in_chat(&mut self, start: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -1354,7 +1394,7 @@ impl Desktop {
                         self.issue(id, Command::MarkSeen { thread });
                     }
                 }
-                Some(Detail::Routine(ref key)) => self.fetch_workflow(id, key.clone(), None, w, cx),
+                Some(Detail::Routine(ref key)) => self.fetch_workflow(id, key.clone(), w, cx),
                 Some(Detail::Task(task)) => self.begin_task_chat(id, task, w, cx),
                 Some(Detail::File(ref path)) if tab == Tab::Files && self.is_artifact(id, path) => {
                     self.files = true;

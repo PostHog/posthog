@@ -621,6 +621,137 @@ fn routine_panel(head: Div) -> Div {
         .max_w(px(820.))
         .child(head)
 }
+pub(super) const SLOW_WORKFLOW_LOAD: std::time::Duration = std::time::Duration::from_secs(8);
+
+fn stat_strip() -> Div {
+    ui::row()
+        .flex_wrap()
+        .rounded(px(10.))
+        .border_1()
+        .border_color(ui::ink(0x0f))
+}
+
+fn stat_cell(value: Div, label: &'static str, first: bool) -> Div {
+    ui::column()
+        .flex_1()
+        .min_w(px(96.))
+        .gap(px(2.))
+        .px(px(14.))
+        .py(px(10.))
+        .when(!first, |c| c.border_l_1().border_color(ui::ink(0x0f)))
+        .child(
+            value
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD),
+        )
+        .child(ui::caption(label))
+}
+
+fn placeholder(width: f32, height: f32) -> Div {
+    div()
+        .w(px(width))
+        .max_w_full()
+        .h(px(height))
+        .flex_none()
+        .rounded(px(height / 2.))
+        .bg(ui::ink(0x0d))
+}
+
+pub(super) fn workflow_loading(
+    last_run: Option<chrono::DateTime<Utc>>,
+    slow: bool,
+    reduced: bool,
+) -> [Div; 3] {
+    let unknown = |label, first| stat_cell(div().child(placeholder(34., 10.)), label, first);
+    let stats = stat_strip()
+        .child(unknown("Runs this week", true))
+        .child(unknown("Success rate", false))
+        .child(unknown("Failed", false))
+        .child(stat_cell(
+            div().child(
+                last_run
+                    .map(|t| ago(Utc::now() - t))
+                    .unwrap_or_else(|| "Never".into()),
+            ),
+            "Last run",
+            false,
+        ));
+    let status = ui::row()
+        .h(px(28.))
+        .gap(px(8.))
+        .when(!reduced, |row| {
+            row.child(
+                meep_ui::gpui_kit::component::spinner::Spinner::new()
+                    .with_size(px(13.))
+                    .color(rgb(ui::theme::color(ui::TERTIARY)).into()),
+            )
+        })
+        .child(ui::caption(if slow {
+            "Still waiting for PostHog…"
+        } else {
+            "Loading the workflow from PostHog…"
+        }));
+    let mut flow = ui::column().gap_0().child(status);
+    for width in [148., 112., 176.] {
+        flow = flow.child(
+            ui::row()
+                .h(px(34.))
+                .gap(px(10.))
+                .child(
+                    div()
+                        .size(px(28.))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(ui::ink(0x12)),
+                )
+                .child(placeholder(width, 10.)),
+        );
+    }
+    let mut runs = ui::column().gap_0();
+    for width in [220., 168., 196.] {
+        runs = runs.child(
+            ui::row()
+                .items_start()
+                .gap(px(10.))
+                .py(px(10.))
+                .border_b_1()
+                .border_color(ui::ink(0x0d))
+                .child(placeholder(7., 7.).mt(px(2.)))
+                .child(
+                    ui::column()
+                        .gap(px(6.))
+                        .child(placeholder(width, 10.))
+                        .child(placeholder(96., 8.)),
+                ),
+        );
+    }
+    [
+        stats,
+        routine_section("Flow", flow),
+        routine_section("Recent runs", runs),
+    ]
+}
+
+pub(super) fn workflow_unavailable(reason: &str, retry: impl IntoElement) -> Div {
+    ui::column()
+        .gap(px(10.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(10.))
+        .bg(rgb(warning()).opacity(0.07))
+        .child(
+            div()
+                .font_weight(FontWeight::MEDIUM)
+                .child("Couldn't load the workflow from PostHog"),
+        )
+        .child(ui::caption(reason.to_owned()).whitespace_normal())
+        .child(ui::row().child(retry))
+}
+
 fn routine_section(title: &'static str, body: impl IntoElement) -> Div {
     ui::column()
         .child(
@@ -643,11 +774,12 @@ fn trigger_text(details: Option<&meep_wire::WorkflowDetails>, r: &RoutineInfo) -
         Some(t) => t.to_owned(),
     }
 }
-fn run_label(status: &str) -> &'static str {
+pub(super) fn run_label(status: &str) -> &'static str {
     match status.to_ascii_lowercase().as_str() {
         "success" | "completed" | "succeeded" => "Completed",
         "failed" | "error" => "Failed",
         "running" => "Running",
+        "canceled" | "cancelled" => "Canceled",
         "queued" | "scheduled" => "Queued",
         _ => "Unknown",
     }
@@ -656,11 +788,12 @@ fn run_label(status: &str) -> &'static str {
 pub(super) fn warning() -> u32 {
     ui::theme::color(0xc2610c)
 }
-fn run_color(status: &str) -> u32 {
+pub(super) fn run_color(status: &str) -> u32 {
     match run_label(status) {
         "Completed" => ui::theme::color(ui::POSITIVE),
         "Failed" => warning(),
-        _ => 0xb0b0b0,
+        "Running" => ui::theme::get(10),
+        _ => ui::theme::color(ui::SECONDARY),
     }
 }
 const ATTENTION_HEADING_HEIGHT: f32 = 30.;
@@ -1935,25 +2068,38 @@ impl Desktop {
         &mut self,
         id: TopicId,
         key: String,
-        enabled: Option<bool>,
         w: &Window,
         cx: &mut Context<Self>,
     ) {
         let c = self.client().clone();
-        if let Some(enabled) = enabled {
-            if let Err(e) = c.set_workflow_enabled(id, &key, enabled) {
-                self.fail(e);
-            }
-            cx.notify();
+        let load = (id, key.clone());
+        if matches!(
+            self.workflow_loads.get(&load),
+            Some(WorkflowLoad::Loading(_))
+        ) {
             return;
         }
+        self.workflow_loads.insert(
+            load.clone(),
+            WorkflowLoad::Loading(std::time::Instant::now()),
+        );
+        cx.spawn_in(w, async move |this, cx| {
+            cx.background_executor().timer(SLOW_WORKFLOW_LOAD).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
         self.job(
             async move { c.refresh_workflow(id, &key).await },
             w,
             cx,
-            |s, r, _, _| {
-                if let Err(e) = r {
-                    s.fail(e)
+            move |s, r, _, _| match r {
+                Ok(()) => {
+                    s.workflow_loads.remove(&load);
+                }
+                Err(e) => {
+                    let reason = failure_text(&e)
+                        .unwrap_or_else(|| "Meep can't reach PostHog right now.".into());
+                    s.workflow_loads.insert(load, WorkflowLoad::Failed(reason));
                 }
             },
         )
@@ -2209,6 +2355,63 @@ impl Desktop {
             tools,
         )
     }
+    pub(super) fn refresh_routine_activity(
+        &mut self,
+        id: TopicId,
+        flow: Uuid,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let activity = self.routine_activity.entry(flow).or_default();
+        let active = activity.receipt.is_some()
+            || activity
+                .history
+                .iter()
+                .flatten()
+                .any(|row| row.invocation.status == "running");
+        if activity.reading
+            || (!active
+                && activity
+                    .last_read
+                    .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(30)))
+        {
+            return;
+        }
+        activity.reading = true;
+        let backend = self.backend.clone();
+        self.job(
+            async move {
+                let (history, files) = tokio::join!(
+                    backend.routine_history(flow),
+                    backend.client.refresh_files(id)
+                );
+                files?;
+                history
+            },
+            w,
+            cx,
+            move |s, result, _, _| {
+                let activity = s.routine_activity.entry(flow).or_default();
+                activity.reading = false;
+                activity.last_read = Some(std::time::Instant::now());
+                match result {
+                    Ok(history) => {
+                        if activity.receipt.as_ref().is_some_and(|r| {
+                            history
+                                .iter()
+                                .any(|h| h.invocation.invocation_id == r.invocation_id)
+                        }) {
+                            activity.receipt = None;
+                        }
+                        activity.history = Some(history);
+                        activity.history_error = None;
+                    }
+                    Err(error) => activity.history_error = Some(error.to_string()),
+                }
+            },
+        );
+    }
+
     fn routine_flow(&self, id: TopicId, r: &RoutineInfo, cx: &Context<Self>) -> Div {
         let key = r.binding.id.clone();
         let awaiting = self
@@ -2217,8 +2420,11 @@ impl Desktop {
             .find(|s| s.topic.id == id)
             .and_then(|s| activation_request(s, &key));
         let details = self.client().cached_workflow(id, &key).ok().flatten();
+        let load = self.workflow_loads.get(&(id, key.clone()));
+        let unloaded = details.is_none() && load.is_none();
         let source_only = details.as_ref().and_then(|d| d.manual_run_allowed) == Some(false);
-        let run = key.clone();
+        let flow = r.binding.external_id.parse::<Uuid>().ok();
+        let activity = flow.and_then(|flow| self.routine_activity.get(&flow));
         // One switch says whether it runs; Run now tries it once either way the
         // workflow allows. Both sit with the title they act on.
         let mut actions = ui::row().flex_wrap().items_center().min_w_0().gap(px(8.));
@@ -2229,27 +2435,83 @@ impl Desktop {
                     Switch::new("enable-routine")
                         .small()
                         .accessibility_label(format!("Turn {} on", r.binding.name))
+                        .disabled(flow.is_none() || activity.is_some_and(|a| a.switching))
                         .checked(d.enabled)
                         .color(rgb(ui::theme::color(ui::INK)))
                         .on_change(cx.listener(move |s, on: &bool, w, cx| {
-                            s.fetch_workflow(id, toggle.clone(), Some(*on), w, cx)
+                            let Some(flow) = flow else { return };
+                            let activity = s.routine_activity.entry(flow).or_default();
+                            if activity.switching {
+                                return;
+                            }
+                            activity.switching = true;
+                            let on = *on;
+                            let backend = s.backend.clone();
+                            let key = toggle.clone();
+                            s.job(
+                                async move { backend.switch_routine(flow, on).await },
+                                w,
+                                cx,
+                                move |s, result, w, cx| {
+                                    s.routine_activity.entry(flow).or_default().switching = false;
+                                    if let Err(e) = result {
+                                        s.fail(e);
+                                    }
+                                    s.fetch_workflow(id, key, w, cx);
+                                },
+                            );
+                            cx.notify();
                         })),
                 ),
             );
         }
         actions = actions.child(
-            control("run-now", "Run now", false, cx, move |s, _, _| {
-                s.issue(
-                    id,
-                    Command::StartRoutine {
-                        routine: run.clone(),
-                        variables: Default::default(),
-                    },
-                );
-            })
+            control(
+                "run-now",
+                if activity.is_some_and(|a| a.dispatching) {
+                    "Starting…"
+                } else {
+                    "Run now"
+                },
+                false,
+                cx,
+                move |s, w, cx| {
+                    let Some(flow) = flow else { return };
+                    let activity = s.routine_activity.entry(flow).or_default();
+                    if activity.dispatching {
+                        return;
+                    }
+                    let key = *activity.retry_key.get_or_insert_with(Uuid::new_v4);
+                    activity.dispatching = true;
+                    let backend = s.backend.clone();
+                    s.job(
+                        async move { backend.start_routine(flow, key).await },
+                        w,
+                        cx,
+                        move |s, result, w, cx| {
+                            let activity = s.routine_activity.entry(flow).or_default();
+                            activity.dispatching = false;
+                            match result {
+                                Ok(receipt) => {
+                                    activity.receipt = Some(receipt);
+                                    activity.retry_key = None;
+                                    s.refresh_routine_activity(id, flow, w, cx);
+                                }
+                                Err(e) => s.fail(e),
+                            }
+                        },
+                    );
+                    cx.notify();
+                },
+            )
             .icon(Glyph::Play)
             .when_some(
-                if source_only {
+                if details.is_none()
+                    || flow.is_none()
+                    || activity.is_some_and(|a| a.dispatching || a.switching)
+                {
+                    Some("Waiting for the workflow.")
+                } else if source_only {
                     Some("This routine runs only from its trigger.")
                 } else if r.uncertain_manual_run.is_some() {
                     Some("The last manual run may still be going.")
@@ -2263,17 +2525,27 @@ impl Desktop {
                 |b, why| b.disabled(true).tooltip(why),
             ),
         );
+        if let Some(status) = activity.and_then(|a| {
+            a.receipt.as_ref().map(|r| r.status.as_str()).or_else(|| {
+                a.history
+                    .as_ref()?
+                    .first()
+                    .map(|r| r.invocation.status.as_str())
+            })
+        }) {
+            actions = actions.child(ui::caption(format!("Latest run · {}", run_label(status))));
+        }
         if source_only {
             actions = actions.child(ui::caption("Runs when a watched source changes."));
         }
-        if details.is_none() && r.binding.backend == "posthog" {
+        if unloaded && r.binding.backend == "posthog" {
             let load = key.clone();
             actions = actions.child(control(
                 "load-workflow",
                 "Load workflow details",
                 false,
                 cx,
-                move |s, w, cx| s.fetch_workflow(id, load.clone(), None, w, cx),
+                move |s, w, cx| s.fetch_workflow(id, load.clone(), w, cx),
             ));
         }
         // The bar above names the routine and when it runs. Here: its controls
@@ -2284,7 +2556,7 @@ impl Desktop {
             .flex_wrap()
             .gap(px(12.))
             .child(actions)
-            .when(details.is_none(), |row| {
+            .when(unloaded, |row| {
                 row.child(
                     div()
                         .flex_none()
@@ -2345,37 +2617,99 @@ impl Desktop {
         } else {
             head
         };
+        let retry = |label: &'static str| {
+            let again = key.clone();
+            control("retry-workflow", label, false, cx, move |s, w, cx| {
+                s.fetch_workflow(id, again.clone(), w, cx)
+            })
+        };
         let Some(d) = details else {
-            return ui::column()
-                .gap(px(18.))
-                .child(head)
-                .child(ui::caption("Loading the workflow from PostHog…"));
+            return match load {
+                Some(WorkflowLoad::Loading(since)) => {
+                    routine_panel(head).children(workflow_loading(
+                        r.last_run,
+                        since.elapsed() >= SLOW_WORKFLOW_LOAD,
+                        cx.reduce_motion(),
+                    ))
+                }
+                Some(WorkflowLoad::Failed(reason)) => {
+                    routine_panel(head).child(workflow_unavailable(reason, retry("Try again")))
+                }
+                None => routine_panel(head),
+            };
         };
-        // Last seven days, flow-wide, as one ruled strip.
+        let head = match load {
+            Some(WorkflowLoad::Failed(reason)) => head.child(
+                ui::row()
+                    .w_full()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        ui::caption(format!(
+                            "Couldn't refresh from PostHog, so this is the last saved copy. {reason}"
+                        ))
+                        .flex_1()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .text_color(rgb(warning())),
+                    )
+                    .child(retry("Try again")),
+            ),
+            _ => head,
+        };
         let stat = |value: String, label: &'static str, first: bool| {
-            ui::column()
-                .flex_1()
-                .min_w(px(96.))
-                .gap(px(2.))
-                .px(px(14.))
-                .py(px(10.))
-                .when(!first, |c| c.border_l_1().border_color(ui::ink(0x0f)))
-                .child(
-                    div()
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(value),
-                )
-                .child(ui::caption(label))
+            stat_cell(div().child(value), label, first)
         };
-        let week = d.week.unwrap_or_default();
+        let recent = activity.and_then(|a| a.history.as_deref());
+        let cutoff = Utc::now() - chrono::Duration::days(7);
+        let observed = recent.map(|rows| {
+            rows.iter()
+                .filter(|row| {
+                    row.started_at
+                        .or(row.scheduled_at)
+                        .is_some_and(|at| at >= cutoff)
+                })
+                .count()
+        });
+        let complete = recent.is_some_and(|rows| {
+            rows.len() < 10
+                || rows
+                    .last()
+                    .and_then(|row| row.started_at.or(row.scheduled_at))
+                    .is_some_and(|at| at < cutoff)
+        });
+        let week = d
+            .week
+            .or_else(|| {
+                complete.then(|| {
+                    let mut counts = meep_wire::StepCounts::default();
+                    for row in recent.into_iter().flatten().filter(|r| {
+                        r.started_at
+                            .or(r.scheduled_at)
+                            .is_some_and(|at| at >= cutoff)
+                    }) {
+                        match run_label(&row.invocation.status) {
+                            "Completed" => counts.succeeded += 1,
+                            "Failed" => counts.failed += 1,
+                            _ => {}
+                        }
+                    }
+                    counts
+                })
+            })
+            .unwrap_or_default();
         let total = week.succeeded + week.failed;
-        let stats = ui::row()
-            .flex_wrap()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(ui::ink(0x0f))
-            .child(stat(total.to_string(), "Runs this week", true))
+        let stats = stat_strip()
+            .child(stat(
+                match (d.week, observed) {
+                    (Some(_), _) => total.to_string(),
+                    (_, Some(n)) if complete => n.to_string(),
+                    (_, Some(n)) => format!("{n}+"),
+                    _ => "–".into(),
+                },
+                "Runs this week",
+                true,
+            ))
             .child(stat(
                 if total == 0 {
                     "–".into()
@@ -2399,8 +2733,13 @@ impl Desktop {
             )
             .child(stat(
                 r.last_run
+                    .max(
+                        recent
+                            .and_then(|rows| rows.first())
+                            .and_then(|row| row.started_at.or(row.scheduled_at)),
+                    )
                     .map(|t| super::pages::ago(Utc::now() - t))
-                    .unwrap_or_else(|| "Never".into()),
+                    .unwrap_or_else(|| if recent.is_some() { "Never" } else { "–" }.into()),
                 "Last run",
                 false,
             ));
@@ -2699,47 +3038,100 @@ impl Desktop {
         }
         // Recent runs.
         let mut runs = ui::column().gap_0();
-        for run in d.run_history.iter().take(6) {
-            let (label, color) = (run_label(&run.status), run_color(&run.status));
-            runs = runs.child(
-                ui::row()
-                    .items_start()
-                    .gap(px(10.))
-                    .py(px(9.))
-                    .border_b_1()
-                    .border_color(ui::ink(0x0d))
-                    .child(
-                        div()
-                            .mt(px(5.))
-                            .size(px(7.))
-                            .rounded_full()
-                            .flex_none()
-                            .bg(rgb(color)),
-                    )
-                    .child(
-                        ui::column()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(1.))
-                            .child(
-                                div().child(run.result.clone().unwrap_or_else(|| label.to_owned())),
+        if let Some(error) = activity.and_then(|a| a.history_error.as_ref()) {
+            runs = runs.child(ui::caption(format!(
+                "Couldn’t refresh recent runs. {error}"
+            )));
+        }
+        if let Some(receipt) = activity.and_then(|a| a.receipt.as_ref()) {
+            runs = runs.child(ui::caption(format!(
+                "Run requested · {}",
+                run_label(&receipt.status)
+            )));
+        }
+        let history = activity.and_then(|a| a.history.as_ref()).map(|rows| {
+            rows.iter()
+                .map(|row| meep_wire::WorkflowRun {
+                    at: row.started_at.or(row.scheduled_at),
+                    status: row.invocation.status.clone(),
+                    result: row.error_message.clone().filter(|text| !text.is_empty()),
+                    duration_ms: row.invocation.duration_ms,
+                })
+                .collect::<Vec<_>>()
+        });
+        let history = history.as_deref().unwrap_or(&d.run_history);
+        let files = self.client().cached_files(id).unwrap_or_default();
+        for (index, run) in history.iter().take(6).enumerate() {
+            let invocation = recent
+                .and_then(|rows| rows.get(index))
+                .map(|row| row.invocation.invocation_id);
+            let workflow = &r.binding.external_id;
+            let run_id = invocation.map(|id| id.to_string()).unwrap_or_else(|| {
+                let occurrence = history[..index]
+                    .iter()
+                    .filter(|other| other.at == run.at)
+                    .count();
+                format!("snapshot-{:?}-{occurrence}", run.at)
+            });
+            let key = format!("routine-run-{workflow}-{run_id}");
+            let open = self
+                .run_disclosures
+                .get(&key)
+                .copied()
+                .unwrap_or(index == 0);
+            let toggle_key = key.clone();
+            let toggle = ui::nav::button(SharedString::from(key.clone()), false, cx).on_click(
+                cx.listener(move |s, _, _, cx| {
+                    s.run_disclosures.insert(toggle_key.clone(), !open);
+                    s.folds.toggled(toggle_key.clone(), !open, cx);
+                    cx.notify();
+                }),
+            );
+            let entry = ui::column()
+                .gap_0()
+                .py(px(6.))
+                .child(super::run_history::run_header(run, open, toggle))
+                .children(self.folds.reveal(&key, open, cx, || {
+                    super::run_history::run_body(
+                        run,
+                        workflow,
+                        invocation,
+                        &d.graph,
+                        &files,
+                        |path| {
+                            ui::nav::button(
+                                SharedString::from(format!("step-result-{path}")),
+                                false,
+                                cx,
                             )
-                            .child(ui::caption(format!(
-                                "{label}{}{}",
-                                run.at
-                                    .map(|t| format!(
-                                        " · {}",
-                                        t.with_timezone(&chrono::Local).format("%b %e, %H:%M")
-                                    ))
-                                    .unwrap_or_default(),
-                                run.duration_ms
-                                    .map(|ms| format!(" · {:.1}s", ms as f64 / 1000.))
-                                    .unwrap_or_default()
-                            ))),
-                    ),
+                            .on_click(cx.listener(
+                                move |s, _, w, cx| {
+                                    s.go(
+                                        Page::Topic(
+                                            id,
+                                            Tab::Files,
+                                            Some(Detail::File(path.clone())),
+                                        ),
+                                        w,
+                                        cx,
+                                    )
+                                },
+                            ))
+                        },
+                    )
+                    .into_any_element()
+                }));
+            runs = runs.child(
+                entry
+                    .when(index == 0, |el| el.pt_0())
+                    .when(index > 0, |el| el.border_t_1().border_color(ui::ink(0x11))),
             );
         }
-        if d.run_history.is_empty() {
+        if history.is_empty()
+            && activity.is_some_and(|a| {
+                a.history.is_some() && a.receipt.is_none() && a.history_error.is_none()
+            })
+        {
             runs = runs.child(ui::caption("No runs yet."));
         }
         routine_panel(head)
@@ -2748,7 +3140,7 @@ impl Desktop {
             .when(!r.observations.is_empty(), |c| {
                 c.child(routine_section("Recent events", events(r)))
             })
-            .child(routine_section("Recent runs", runs))
+            .child(routine_section("Recent runs", runs).gap_0())
     }
 }
 

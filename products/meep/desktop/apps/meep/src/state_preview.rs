@@ -7,6 +7,9 @@ pub(super) enum Scene {
     Reply,
     View,
     Error,
+    RoutineLoading,
+    RoutineSlow,
+    RoutineFailed,
 }
 
 impl Host {
@@ -37,6 +40,39 @@ impl Host {
                         .child(meep_shell::transcript::pending_reply()),
                 )
                 .into_any_element(),
+            Scene::RoutineLoading | Scene::RoutineSlow | Scene::RoutineFailed => {
+                let head = ui::column().gap(px(6.)).child(
+                    div()
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("Workshop reading list"),
+                );
+                let head = head.child(ui::caption("Manual"));
+                let head = ui::column().child(head).child(
+                    ui::row()
+                        .pt(px(12.))
+                        .child(ui::button("run-now", "Run now")),
+                );
+                let last_run = Some(chrono::Utc::now() - chrono::Duration::hours(3));
+                let mut panel = ui::column().gap(px(22.)).w(px(720.)).child(head);
+                panel = match self.preview {
+                    Scene::RoutineFailed => panel.child(pages::workflow_unavailable(
+                        "Meep can't reach PostHog right now.",
+                        ui::button("retry-workflow", "Try again"),
+                    )),
+                    scene => panel.children(pages::workflow_loading(
+                        last_run,
+                        scene == Scene::RoutineSlow,
+                        cx.reduce_motion(),
+                    )),
+                };
+                ui::column()
+                    .size_full()
+                    .items_center()
+                    .pt(px(48.))
+                    .child(panel)
+                    .into_any_element()
+            }
         };
         let mut buttons = ui::row().justify_center().gap(px(6.)).py(px(12.));
         for (scene, label) in [
@@ -44,6 +80,9 @@ impl Host {
             (Scene::Reply, "Chat reply"),
             (Scene::View, "Building a view"),
             (Scene::Error, "Connection error"),
+            (Scene::RoutineLoading, "Routine loading"),
+            (Scene::RoutineSlow, "Routine still waiting"),
+            (Scene::RoutineFailed, "Routine error"),
         ] {
             let button = if scene == self.preview {
                 ui::primary_button(label, label)

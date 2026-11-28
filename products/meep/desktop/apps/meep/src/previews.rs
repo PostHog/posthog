@@ -70,6 +70,16 @@ pub(super) fn render(
     w: &mut Window,
     cx: &mut Context<Desktop>,
 ) -> Div {
+    if kind(path) != Kind::Structured
+        && path.starts_with("Routine results/")
+        && let Ok(value) = serde_json::from_slice(bytes)
+        && let Some(report) = routine_report(&value)
+    {
+        return div().w_full().child(meep_shell::transcript::chat_markdown(
+            SharedString::from(format!("tool-result-{path}")),
+            report,
+        ));
+    }
     match kind(path) {
         Kind::Structured => match std::str::from_utf8(bytes) {
             Ok(source) => div().w_full().child(w.use_keyed_state(

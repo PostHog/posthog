@@ -15,6 +15,7 @@ mod overview;
 mod pages;
 mod preferences;
 mod previews;
+mod run_history;
 mod scroll_motion;
 mod shortcuts;
 mod sidebar;

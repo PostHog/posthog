@@ -26,8 +26,15 @@ pub(super) async fn connect(root: PathBuf, region: Region) -> Result<Backend> {
     let digest = Sha256::digest(root.canonicalize()?.as_os_str().as_encoded_bytes());
     let key = format!("posthog-{}-{digest:x}", region.key());
     let saved = KeychainSecrets::new(KEYCHAIN).get(&key, "session")?;
-    let credentials: Credentials = if let Some(value) = saved {
-        serde_json::from_str(&value)?
+    let credentials: Credentials = if let Some(session) = saved
+        .as_deref()
+        .map(serde_json::from_str::<Credentials>)
+        .transpose()?
+        && SCOPES
+            .iter()
+            .all(|scope| session.scopes.iter().any(|granted| granted == scope))
+    {
+        session
     } else {
         let value = authorize_direct(&root, region).await?;
         KeychainSecrets::new(KEYCHAIN).set(&key, "session", &serde_json::to_string(&value)?)?;
@@ -241,6 +248,53 @@ pub(crate) struct GithubAccount {
 }
 
 impl Backend {
+    fn workflow(&self, flow: uuid::Uuid) -> Result<meep_posthog::workflows::BoundWorkflow> {
+        meep_posthog::workflows::BoundWorkflow::new(
+            self.account.region.origin(),
+            self.account.project,
+            flow,
+        )
+    }
+
+    pub(crate) async fn start_routine(
+        &self,
+        flow: uuid::Uuid,
+        key: uuid::Uuid,
+    ) -> Result<meep_posthog::workflows::Receipt> {
+        self.workflow(flow)?
+            .start(
+                &self.account.access_token().await?,
+                key,
+                &Default::default(),
+            )
+            .await
+    }
+
+    pub(crate) async fn routine_history(
+        &self,
+        flow: uuid::Uuid,
+    ) -> Result<Vec<meep_posthog::workflows::InvocationDetails>> {
+        self.workflow(flow)?
+            .recent_details(&self.account.access_token().await?, 10)
+            .await
+    }
+
+    pub(crate) async fn switch_routine(&self, flow: uuid::Uuid, enabled: bool) -> Result<()> {
+        let endpoint = meep_posthog::api::ProjectEndpoint::new(
+            self.account.region.origin(),
+            self.account.project,
+            "hog_flows",
+        )?;
+        let _: serde_json::Value = endpoint
+            .patch(
+                &self.account.access_token().await?,
+                &format!("{flow}/"),
+                serde_json::json!({"status": if enabled { "active" } else { "archived" }}),
+            )
+            .await?;
+        Ok(())
+    }
+
     pub(crate) async fn github_account(&self, include_repositories: bool) -> Result<GithubAccount> {
         #[derive(Deserialize)]
         struct Rows<T> {
