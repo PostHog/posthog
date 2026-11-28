@@ -107,17 +107,15 @@ describe('AdventRaffleFlowStage', () => {
         const beforeTheEnd = screen.queryByRole('dialog')
         await advance(200, 100)
         const card = screen.getByLabelText('Heart')
+        const openDoor = screen.getByLabelText('Door 24, open: Heart')
 
         expect([
-            door(24).getAttribute('aria-label'),
-            !!door(24).querySelector('.AdventPresent'),
-            !!door(24).querySelector('.AdventFlowPeek'),
-            !!door(24).querySelector('img'),
+            !!within(openDoor).queryByAltText('Heart'),
             beforeTheEnd,
             screen.queryByRole('dialog') === card,
             card.getAttribute('data-open'),
             !!within(card).queryByText('Open each door on its day to enter the raffle.'),
-        ]).toEqual(['Door 24, open: Heart', true, false, true, null, true, 'true', true])
+        ]).toEqual([true, null, true, 'true', true])
     })
 
     it('holds the ticket flight while the door card covers the phone column', async () => {

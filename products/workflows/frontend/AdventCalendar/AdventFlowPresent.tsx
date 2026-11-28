@@ -26,7 +26,7 @@ function OpenPresent({ reward, isOpening }: { reward?: AdventReward | null; isOp
                         className="AdventFlowPresent__hoggy"
                         style={{ width: HOGGY_HEIGHT * reward.image.aspectRatio, height: HOGGY_HEIGHT }}
                     >
-                        <AdventRewardArt reward={reward} className="size-full" />
+                        <AdventRewardArt reward={reward} className="size-full" isTitled />
                     </span>
                 )}
             </span>
