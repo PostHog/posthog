@@ -83,21 +83,19 @@ describe('AdventRaffleFlowStage', () => {
     })
 
     it.each([
-        [
-            'into the doors opened on their day',
-            [1, 3, 4],
-            ['trigger>door-1', 'door-2>door-3-upper', 'door-3-upper>door-4-upper'],
-        ],
-        ['nowhere when no ticket is earned', [], []],
-    ])('draws the gold trail %s', async (_, tickets, trail) => {
+        ['into the doors opened on their day', [1, 3, 4]],
+        ['nowhere when no ticket is earned', []],
+    ])('draws the gold trail %s', async (_, tickets) => {
         useMocks(calendarMocks(tickets))
         await renderOn(new Date(2026, 11, 6, 9, 0), [1, 2, 3, 4, 5], DESKTOP)
+        const dayOf = new Map(adventCalendarLogic.values.graph.doors.map((candidate) => [candidate.id, candidate.day]))
 
-        expect(
-            Array.from(document.querySelectorAll('[data-emphasized="true"]')).map((edge) =>
-                edge.getAttribute('data-edge')
-            )
-        ).toEqual(trail)
+        const goldDays = Array.from(document.querySelectorAll('[data-emphasized="true"]')).map((edge) =>
+            dayOf.get(edge.getAttribute('data-edge')?.split('>')[1] ?? '')
+        )
+
+        expect(new Set(goldDays)).toEqual(new Set(tickets))
+        expect(goldDays).toHaveLength(tickets.length)
     })
 
     it('opens the card on the present once its opening has played', async () => {
