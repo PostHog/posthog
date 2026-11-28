@@ -557,6 +557,9 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
+            # An API v2 money management table rejects a full access secret key, raised mid-sync as
+            # stripe.PermissionError with no class name in its message.
+            "Request req_abc123: Full access secret keys aren't allowed for this API. Create a new key with limited access permissions instead. See https://docs.stripe.com/keys/restricted-api-keys for more information.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
@@ -612,6 +615,23 @@ class TestStripeSource:
         assert messages
         assert messages[0] is not None
         assert "secret or restricted API key" in messages[0]
+
+    def test_v2_full_access_key_rejection_has_actionable_message(self):
+        # The finalizer matches the class-prefixed message, which the "PermissionError" catch-all also
+        # matches. Stripe's own text doesn't say that only the API v2 tables need a restricted key.
+        observed_error = (
+            "PermissionError: Request req_abc123: Full access secret keys aren't allowed for this API. "
+            "Create a new key with limited access permissions instead."
+        )
+        messages = [
+            message
+            for pattern, message in self.source.get_non_retryable_errors().items()
+            if error_message_matches(observed_error, [pattern])
+        ]
+        assert messages
+        assert messages[0] is not None
+        assert "restricted API key" in messages[0]
+        assert "OutboundPayment" in messages[0]
 
     @pytest.mark.parametrize(
         "other_error",
