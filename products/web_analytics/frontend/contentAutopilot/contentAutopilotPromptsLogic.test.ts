@@ -13,13 +13,14 @@ import {
     aeoPromptsBulkSetTopic,
     aeoPromptsList,
     aeoPromptsPartialUpdate,
+    aeoPromptsRankings,
     aeoPromptsTopics,
     aeoSetupContext,
 } from '../generated/api'
 import type { AEOPromptApi, AEOSetupContextApi } from '../generated/api.schemas'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
 import { PROMPTS_PAGE_SIZE, contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
-import { EXAMPLE_PROMPT_TOPICS, EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
+import { EXAMPLE_PROMPT_SET_RANKINGS, EXAMPLE_PROMPT_TOPICS, EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
 
 jest.mock('../generated/api', () => ({
     aeoPromptsList: jest.fn(),
@@ -27,6 +28,7 @@ jest.mock('../generated/api', () => ({
     aeoPromptsPartialUpdate: jest.fn(),
     aeoPromptsBulkImport: jest.fn(),
     aeoPromptsBulkSetTopic: jest.fn(),
+    aeoPromptsRankings: jest.fn(),
     aeoSetupContext: jest.fn(),
 }))
 
@@ -38,6 +40,7 @@ const mockPromptsPartialUpdate = jest.mocked(aeoPromptsPartialUpdate)
 const mockPromptsBulkImport = jest.mocked(aeoPromptsBulkImport)
 const mockPromptsBulkSetTopic = jest.mocked(aeoPromptsBulkSetTopic)
 const mockSetupContext = jest.mocked(aeoSetupContext)
+const mockPromptsRankings = jest.mocked(aeoPromptsRankings)
 
 const setupContext = (activePrompts: number, maxActivePrompts: number): AEOSetupContextApi => ({
     websites: [],
@@ -67,31 +70,32 @@ describe('contentAutopilotPromptsLogic', () => {
         mockPromptsList.mockResolvedValue({ count: 120, next: null, previous: null, results: EXAMPLE_PROMPTS })
         mockPromptsTopics.mockResolvedValue(EXAMPLE_PROMPT_TOPICS)
         mockSetupContext.mockResolvedValue(setupContext(3, 100))
+        mockPromptsRankings.mockResolvedValue(EXAMPLE_PROMPT_SET_RANKINGS)
     })
 
     afterEach(() => {
         logic?.unmount()
     })
 
-    it('resets to the first page and sends the filters when a shared filter, archived or needs improvement changes', async () => {
+    it('resets to the first page and sends the filters when a shared filter, archived or a list filter changes', async () => {
         logic = contentAutopilotPromptsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
         const filters = contentAutopilotFiltersLogic
+        const base = { limit: PROMPTS_PAGE_SIZE, date_from: '-30d' }
 
         logic.actions.setPromptsPage(3)
         await expectLogic(logic).toFinishAllListeners()
         expect(mockPromptsList).toHaveBeenLastCalledWith(String(MOCK_DEFAULT_TEAM.id), {
-            limit: PROMPTS_PAGE_SIZE,
+            ...base,
             offset: 2 * PROMPTS_PAGE_SIZE,
-            topic: undefined,
             branded: false,
         })
 
         filters.actions.setTopic('', 'prompts')
         await expectLogic(logic).toFinishAllListeners().toMatchValues({ promptsPage: 1 })
         expect(mockPromptsList).toHaveBeenLastCalledWith(String(MOCK_DEFAULT_TEAM.id), {
-            limit: PROMPTS_PAGE_SIZE,
+            ...base,
             offset: 0,
             topic: '',
             branded: false,
@@ -102,23 +106,23 @@ describe('contentAutopilotPromptsLogic', () => {
         filters.actions.setBrandedSegment('all', 'prompts')
         await expectLogic(logic).toFinishAllListeners().toMatchValues({ promptsPage: 1 })
         expect(mockPromptsList).toHaveBeenLastCalledWith(String(MOCK_DEFAULT_TEAM.id), {
-            limit: PROMPTS_PAGE_SIZE,
+            ...base,
             offset: 0,
             topic: '',
             include_archived: true,
-            branded: undefined,
         })
 
-        // The date range and the engine only narrow the needs improvement view.
+        // The window and the engine narrow the answers each row's brands and relevancy read, with or without a filter.
         filters.actions.setDates('-7d', null, 'prompts')
         filters.actions.setEngine('exa-answer', 'prompts')
         await expectLogic(logic).toFinishAllListeners()
         expect(mockPromptsList).toHaveBeenLastCalledWith(String(MOCK_DEFAULT_TEAM.id), {
-            limit: PROMPTS_PAGE_SIZE,
+            ...base,
             offset: 0,
             topic: '',
             include_archived: true,
-            branded: undefined,
+            date_from: '-7d',
+            engine: 'exa-answer',
         })
 
         logic.actions.setPromptsPage(2)
@@ -127,15 +131,61 @@ describe('contentAutopilotPromptsLogic', () => {
             .toFinishAllListeners()
             .toMatchValues({ promptsPage: 1, promptEngines: ['exa-answer'] })
         expect(mockPromptsList).toHaveBeenLastCalledWith(String(MOCK_DEFAULT_TEAM.id), {
-            limit: PROMPTS_PAGE_SIZE,
+            ...base,
             offset: 0,
             topic: '',
             include_archived: true,
-            branded: undefined,
             needs_improvement: true,
             date_from: '-7d',
             engine: 'exa-answer',
         })
+
+        logic.actions.setPromptsPage(2)
+        logic.actions.setCoverage('gap')
+        logic.actions.setPromptsPage(2)
+        logic.actions.setBrandFilter('rival.example.org')
+        logic.actions.setExcludeOwnBrand(true)
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ promptsPage: 1 })
+        expect(mockPromptsList).toHaveBeenLastCalledWith(String(MOCK_DEFAULT_TEAM.id), {
+            ...base,
+            offset: 0,
+            topic: '',
+            include_archived: true,
+            needs_improvement: true,
+            date_from: '-7d',
+            engine: 'exa-answer',
+            coverage: 'gap',
+            brand: 'rival.example.org',
+            exclude_own_brand: true,
+        })
+    })
+
+    it('offers the ranked brands to filter on, and drops a filter on the own brand once it is excluded', async () => {
+        logic = contentAutopilotPromptsLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.brandOptions.map((option) => [option.domain, option.isOwn])).toEqual([
+            ['example.com', true],
+            ['flagship.example.io', false],
+            ['metrics.example.net', false],
+            ['rival.example.org', false],
+        ])
+
+        logic.actions.setBrandFilter('example.com')
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setExcludeOwnBrand(true)
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ brandFilter: null })
+        expect(logic.values.brandOptions.map((option) => option.domain)).not.toContain('example.com')
+        expect(mockPromptsList).toHaveBeenLastCalledWith(
+            String(MOCK_DEFAULT_TEAM.id),
+            expect.objectContaining({ brand: undefined, exclude_own_brand: true })
+        )
+
+        // A competitor filter stays, because it is still one of the options.
+        logic.actions.setBrandFilter('rival.example.org')
+        logic.actions.setExcludeOwnBrand(false)
+        logic.actions.setExcludeOwnBrand(true)
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ brandFilter: 'rival.example.org' })
     })
 
     it.each([

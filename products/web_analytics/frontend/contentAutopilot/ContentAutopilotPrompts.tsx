@@ -13,8 +13,10 @@ import {
     EmptyDescription,
     EmptyHeader,
     EmptyTitle,
+    DropdownMenuSeparator,
     FilterClearItem,
     FilterMenuTrigger,
+    FilterRadioSubMenu,
     FilterSubMenu,
     Text,
     Tooltip,
@@ -30,22 +32,25 @@ import type { AEOPromptApi } from 'products/web_analytics/frontend/generated/api
 
 import { AiVisibilityBanner } from './AiVisibilityBanner'
 import { AiVisibilityCard } from './AiVisibilityCard'
-import { promptsTabFilters } from './aiVisibilityFilters'
+import { AI_VISIBILITY_TAB_FILTERS } from './aiVisibilityFilters'
 import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { AiVisibilityTable } from './AiVisibilityTable'
 import { AiVisibilityTag } from './AiVisibilityTag'
 import { aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
 import { ContentAutopilotCheckResult } from './ContentAutopilotCheckResult'
 import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
+import { ContentAutopilotFavicon } from './ContentAutopilotFavicon'
 import { ContentAutopilotFilterBar } from './ContentAutopilotFilterBar'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
 import { ContentAutopilotMentionResultTag } from './ContentAutopilotMentionResultTag'
 import { ContentAutopilotPromptActiveSwitch } from './ContentAutopilotPromptActiveSwitch'
+import { ContentAutopilotPromptBrands } from './ContentAutopilotPromptBrands'
 import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabled'
-import { PROMPTS_PAGE_SIZE, contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
+import { PROMPTS_PAGE_SIZE, type PromptCoverage, contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { ContentAutopilotPromptsSelectionBar } from './ContentAutopilotPromptsSelectionBar'
 import { ContentAutopilotPromptsSetTopicDialog } from './ContentAutopilotPromptsSetTopicDialog'
 import { ContentAutopilotPromptSuggestButton } from './ContentAutopilotPromptSuggestButton'
+import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
 import { engineLabel, isNoSearchEngine, promptSearches } from './utils'
 
 const MutedCell = ({ children }: { children: React.ReactNode }): JSX.Element => (
@@ -178,15 +183,28 @@ const PromptLimitChip = (): JSX.Element | null => {
 
 type PromptsView = 'all' | 'needs-improvement'
 
+const ALL = 'all'
+
+const COVERAGE_OPTIONS: { value: PromptCoverage | typeof ALL; label: string }[] = [
+    { value: ALL, label: 'All prompts' },
+    { value: 'gap', label: 'Gaps: a competitor, not you' },
+    { value: 'shared', label: 'You and a competitor' },
+    { value: 'own_only', label: 'Only you' },
+    { value: 'neither', label: 'No tracked brand' },
+]
+
 /** The list's own filters. The date, engine, topic and branded filters sit in the shared filter bar beside it. */
 const PromptsFilterMenu = (): JSX.Element => {
-    const { needsImprovement, showArchived } = useValues(contentAutopilotPromptsLogic)
-    const { setNeedsImprovement, setShowArchived } = useActions(contentAutopilotPromptsLogic)
+    const { needsImprovement, showArchived, coverage, brandFilter, brandOptions, excludeOwnBrand } =
+        useValues(contentAutopilotPromptsLogic)
+    const { setNeedsImprovement, setShowArchived, setCoverage, setBrandFilter, setExcludeOwnBrand } =
+        useActions(contentAutopilotPromptsLogic)
     const view: PromptsView = needsImprovement ? 'needs-improvement' : 'all'
+    const active = needsImprovement || showArchived || coverage !== null || brandFilter !== null || excludeOwnBrand
 
     return (
         <DropdownMenu>
-            <FilterMenuTrigger active={needsImprovement || showArchived} dataAttr="content-autopilot-prompts-filter" />
+            <FilterMenuTrigger active={active} dataAttr="content-autopilot-prompts-filter" />
             <DropdownMenuContent align="start" className="min-w-64">
                 <FilterSubMenu
                     label="Show"
@@ -207,6 +225,40 @@ const PromptsFilterMenu = (): JSX.Element => {
                         </DropdownMenuRadioItem>
                     </DropdownMenuRadioGroup>
                 </FilterSubMenu>
+                <FilterRadioSubMenu
+                    label="Coverage"
+                    options={COVERAGE_OPTIONS}
+                    value={coverage ?? ALL}
+                    defaultValue={ALL}
+                    onChange={(next) => setCoverage(next === ALL ? null : next)}
+                    dataAttr="content-autopilot-prompts-coverage"
+                    optionDataAttr="content-autopilot-prompts-coverage-option"
+                />
+                <FilterRadioSubMenu
+                    label="Brand"
+                    options={[
+                        { value: ALL, label: 'Any brand' },
+                        ...brandOptions.map((option) => ({
+                            value: option.domain,
+                            label: option.isOwn ? `${option.name} (you)` : option.name,
+                            icon: <ContentAutopilotFavicon domain={option.domain} />,
+                        })),
+                    ]}
+                    value={brandFilter ?? ALL}
+                    defaultValue={ALL}
+                    onChange={(next) => setBrandFilter(next === ALL ? null : next)}
+                    dataAttr="content-autopilot-prompts-brand"
+                    optionDataAttr="content-autopilot-prompts-brand-option"
+                />
+                <DropdownMenuSeparator />
+                <DropdownMenuCheckboxItem
+                    checked={excludeOwnBrand}
+                    closeOnClick={false}
+                    onCheckedChange={(checked) => setExcludeOwnBrand(checked)}
+                    data-attr="content-autopilot-prompts-exclude-own-brand"
+                >
+                    Exclude own brand
+                </DropdownMenuCheckboxItem>
                 <DropdownMenuCheckboxItem
                     checked={showArchived}
                     closeOnClick={false}
@@ -216,13 +268,22 @@ const PromptsFilterMenu = (): JSX.Element => {
                     Show archived
                 </DropdownMenuCheckboxItem>
                 <FilterClearItem
-                    active={needsImprovement || showArchived}
+                    active={active}
                     onClear={() => {
                         if (needsImprovement) {
                             setNeedsImprovement(false)
                         }
                         if (showArchived) {
                             setShowArchived(false)
+                        }
+                        if (coverage !== null) {
+                            setCoverage(null)
+                        }
+                        if (brandFilter !== null) {
+                            setBrandFilter(null)
+                        }
+                        if (excludeOwnBrand) {
+                            setExcludeOwnBrand(false)
                         }
                     }}
                     dataAttr="content-autopilot-prompts-filters-clear"
@@ -233,9 +294,18 @@ const PromptsFilterMenu = (): JSX.Element => {
 }
 
 export const ContentAutopilotPrompts = (): JSX.Element => {
-    const { prompts, promptsLoading, promptsError, promptsPage, promptEngines, showArchived, needsImprovement } =
-        useValues(contentAutopilotPromptsLogic)
-    const { loadAeoPrompts, setNeedsImprovement, setPromptsPage, setShowArchived } =
+    const {
+        prompts,
+        promptsLoading,
+        promptsError,
+        promptsPage,
+        promptEngines,
+        showArchived,
+        needsImprovement,
+        coverage,
+        brandFilter,
+    } = useValues(contentAutopilotPromptsLogic)
+    const { loadAeoPrompts, setNeedsImprovement, setPromptsPage, setShowArchived, setCoverage, setBrandFilter } =
         useActions(contentAutopilotPromptsLogic)
     // The topic list counts every prompt that is not archived, so an empty one means the project has no prompts yet.
     const { promptTopics, promptTopicsError } = useValues(aiVisibilityTopicsLogic)
@@ -250,8 +320,15 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
     const firstRun = prompts !== null && count === 0 && !showArchived && promptTopics?.length === 0
     // With no prompts on the page, the topics decide between the first-run state and no matches, so wait for them.
     const waitingForTopics = prompts !== null && count === 0 && promptTopics === null && !promptTopicsError
-    const narrowed = needsImprovement || showArchived || filters.topic !== null
+    const narrowed =
+        needsImprovement || showArchived || filters.topic !== null || coverage !== null || brandFilter !== null
     const clearFilters = (): void => {
+        if (coverage !== null) {
+            setCoverage(null)
+        }
+        if (brandFilter !== null) {
+            setBrandFilter(null)
+        }
         if (needsImprovement) {
             setNeedsImprovement(false)
         }
@@ -268,7 +345,7 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
             <div className="flex flex-wrap items-center gap-2">
                 <ContentAutopilotFilterBar
                     tab="prompts"
-                    filters={promptsTabFilters(needsImprovement)}
+                    filters={AI_VISIBILITY_TAB_FILTERS.prompts}
                     showFreshness={false}
                 />
                 <PromptsFilterMenu />
@@ -401,6 +478,22 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
                                     ) : (
                                         <MutedCell>No topic</MutedCell>
                                     ),
+                            },
+                            {
+                                title: 'Brands',
+                                tooltip: 'The tracked brands the answers in the date range named, most named first.',
+                                key: 'brands',
+                                render: (_, { brand_coverage }) => (
+                                    <ContentAutopilotPromptBrands brands={brand_coverage?.brands ?? []} />
+                                ),
+                            },
+                            {
+                                title: 'Relevancy',
+                                tooltip: 'The share of the answers in the date range that named any tracked brand.',
+                                key: 'relevancy',
+                                render: (_, { brand_coverage }) => (
+                                    <ContentAutopilotRateBar rate={brand_coverage?.relevancy ?? null} />
+                                ),
                             },
                             ...promptEngines.map((engine) => ({
                                 title: <ContentAutopilotEngineLabel engine={engine} />,

@@ -15,28 +15,47 @@ import {
 } from 'products/web_analytics/frontend/generated/api'
 import type {
     AEOEngineSettingApi,
+    AEOPromptSetRankingsApi,
     AEOSetupContextApi,
     AEOPromptApi,
     AEOPromptImportResultApi,
     AEOPromptTopicChangeApi,
     PaginatedAEOPromptListApi,
 } from 'products/web_analytics/frontend/generated/api.schemas'
-import type { BrandedSegmentEnumApi } from 'products/web_analytics/frontend/generated/api.schemas'
+import type {
+    AeoPromptsListCoverage,
+    BrandedSegmentEnumApi,
+} from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { aiVisibilityEnginesLogic } from './aiVisibilityEnginesLogic'
-import type { AiVisibilityFilters } from './aiVisibilityFilters'
+import { type AiVisibilityFilters, filtersToQueryParams } from './aiVisibilityFilters'
 import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { type TopicChangeKind, aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
+import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
+import { type ContentAutopilotPromptsError, promptsErrorFrom } from './promptsError'
 import { promptImportMessage, promptLines, sortEngines } from './utils'
 
 export const PROMPTS_PAGE_SIZE = 50
 
-export type ContentAutopilotPromptsError = 'forbidden' | 'failed'
+export type PromptCoverage = NonNullable<AeoPromptsListCoverage>
 
-export const promptsErrorFrom = (error: unknown): ContentAutopilotPromptsError =>
-    error instanceof ApiError && error.status === 403 ? 'forbidden' : 'failed'
+/** A brand the list can filter on: the own brand and the tracked competitors, as the rankings rank them. */
+export interface PromptBrandOption {
+    domain: string
+    name: string
+    isOwn: boolean
+}
+
+export const promptBrandOptions = (
+    rankings: AEOPromptSetRankingsApi | null,
+    excludeOwnBrand: boolean
+): PromptBrandOption[] =>
+    (rankings?.brands ?? [])
+        .filter((brand) => !(excludeOwnBrand && brand.is_target))
+        .map((brand) => ({ domain: brand.domain, name: brand.name, isOwn: brand.is_target }))
+        .sort((a, b) => Number(b.isOwn) - Number(a.isOwn) || a.name.localeCompare(b.name))
 
 const omitKey = (record: Record<string, boolean>, key: string): Record<string, boolean> => {
     const { [key]: _omitted, ...rest } = record
@@ -62,10 +81,15 @@ const withPromptActive = (
 export interface contentAutopilotPromptsLogicValues {
     engines: AEOEngineSettingApi[] | null // aiVisibilityEnginesLogic
     filters: AiVisibilityFilters // contentAutopilotFiltersLogic
+    rankings: AEOPromptSetRankingsApi | null // contentAutopilotRankingsLogic
     setupContext: AEOSetupContextApi | null // contentAutopilotSetupLogic
     currentTeamIdStrict: number | string // teamLogic
     addPromptsOpen: boolean
     addPromptsSubmitting: boolean
+    brandFilter: string | null
+    brandOptions: PromptBrandOption[]
+    coverage: PromptCoverage | null
+    excludeOwnBrand: boolean
     needsImprovement: boolean
     promptActiveUpdating: Record<string, boolean>
     promptEngines: string[]
@@ -177,6 +201,15 @@ export interface contentAutopilotPromptsLogicActions {
     selectPrompts: (promptIds: string[]) => {
         promptIds: string[]
     }
+    setBrandFilter: (brandFilter: string | null) => {
+        brandFilter: string | null
+    }
+    setCoverage: (coverage: PromptCoverage | null) => {
+        coverage: PromptCoverage | null
+    }
+    setExcludeOwnBrand: (excludeOwnBrand: boolean) => {
+        excludeOwnBrand: boolean
+    }
     setNeedsImprovement: (needsImprovement: boolean) => {
         needsImprovement: boolean
     }
@@ -226,6 +259,7 @@ export interface contentAutopilotPromptsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         selectablePromptIds: (prompts: PaginatedAEOPromptListApi | null) => string[]
         promptLimitReached: (setupContext: AEOSetupContextApi | null) => boolean
+        brandOptions: (rankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean) => PromptBrandOption[]
         promptEngines: (
             prompts: PaginatedAEOPromptListApi | null,
             engines: AEOEngineSettingApi[] | null,
@@ -254,6 +288,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             ['filters'],
             contentAutopilotSetupLogic,
             ['setupContext'],
+            contentAutopilotRankingsLogic,
+            ['rankings'],
         ],
         actions: [
             contentAutopilotFiltersLogic,
@@ -269,6 +305,9 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
         setPromptsPage: (page: number) => ({ page }),
         setShowArchived: (showArchived: boolean) => ({ showArchived }),
         setNeedsImprovement: (needsImprovement: boolean) => ({ needsImprovement }),
+        setCoverage: (coverage: PromptCoverage | null) => ({ coverage }),
+        setBrandFilter: (brandFilter: string | null) => ({ brandFilter }),
+        setExcludeOwnBrand: (excludeOwnBrand: boolean) => ({ excludeOwnBrand }),
         setPromptActive: (promptId: string, active: boolean) => ({ promptId, active }),
         setPromptActiveSuccess: (prompt: AEOPromptApi) => ({ prompt }),
         setPromptActiveFailure: (promptId: string, active: boolean) => ({ promptId, active }),
@@ -292,22 +331,22 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             {
                 loadAeoPrompts: async (_, breakpoint) => {
                     try {
-                        const { dateFrom, dateTo, engine, topic, branded } = values.filters
+                        const { date_from, date_to, engine, topic, branded } = filtersToQueryParams(values.filters)
+                        // The window and the engine narrow which answers count for needs improvement, the coverage
+                        // and brand filters, and each row's brands and relevancy.
                         const response = await aeoPromptsList(String(values.currentTeamIdStrict), {
                             limit: PROMPTS_PAGE_SIZE,
                             offset: (values.promptsPage - 1) * PROMPTS_PAGE_SIZE,
-                            topic: topic ?? undefined,
+                            topic,
                             include_archived: values.showArchived || undefined,
                             branded: branded === 'all' ? undefined : branded === 'branded',
-                            // The window and the engine only narrow which answers count for needs improvement.
-                            ...(values.needsImprovement
-                                ? {
-                                      needs_improvement: true,
-                                      date_from: dateFrom,
-                                      ...(dateTo !== null ? { date_to: dateTo } : {}),
-                                      ...(engine !== null ? { engine } : {}),
-                                  }
-                                : {}),
+                            date_from,
+                            date_to,
+                            engine,
+                            needs_improvement: values.needsImprovement || undefined,
+                            coverage: values.coverage ?? undefined,
+                            brand: values.brandFilter ?? undefined,
+                            exclude_own_brand: values.excludeOwnBrand || undefined,
                         })
                         breakpoint()
                         return response
@@ -356,6 +395,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 setPromptsPage: (_, { page }) => page,
                 setShowArchived: () => 1,
                 setNeedsImprovement: () => 1,
+                setCoverage: () => 1,
+                setBrandFilter: () => 1,
                 setDates: () => 1,
                 setEngine: () => 1,
                 setTopic: () => 1,
@@ -367,6 +408,24 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             false,
             {
                 setNeedsImprovement: (_, { needsImprovement }) => needsImprovement,
+            },
+        ],
+        coverage: [
+            null as PromptCoverage | null,
+            {
+                setCoverage: (_, { coverage }) => coverage,
+            },
+        ],
+        brandFilter: [
+            null as string | null,
+            {
+                setBrandFilter: (_, { brandFilter }) => brandFilter,
+            },
+        ],
+        excludeOwnBrand: [
+            false,
+            {
+                setExcludeOwnBrand: (_, { excludeOwnBrand }) => excludeOwnBrand,
             },
         ],
         showArchived: [
@@ -425,6 +484,11 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             (s) => [s.setupContext],
             (setupContext: AEOSetupContextApi | null): boolean =>
                 !!setupContext && setupContext.active_prompts >= setupContext.max_active_prompts,
+        ],
+        brandOptions: [
+            (s) => [s.rankings, s.excludeOwnBrand],
+            (rankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean): PromptBrandOption[] =>
+                promptBrandOptions(rankings, excludeOwnBrand),
         ],
         promptEngines: [
             (s) => [s.prompts, s.engines, s.filters, s.needsImprovement],
@@ -529,6 +593,27 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 needs_improvement: needsImprovement,
             })
             actions.loadAeoPrompts()
+        },
+        setCoverage: ({ coverage }) => {
+            // pinned: analytics event name, renaming it breaks dashboards
+            posthog.capture('web analytics ai visibility prompts coverage filtered', { coverage })
+            actions.loadAeoPrompts()
+        },
+        setBrandFilter: ({ brandFilter }) => {
+            // pinned: analytics event name, renaming it breaks dashboards
+            posthog.capture('web analytics ai visibility prompts brand filtered', { filtered: brandFilter !== null })
+            actions.loadAeoPrompts()
+        },
+        setExcludeOwnBrand: ({ excludeOwnBrand }) => {
+            // pinned: analytics event name, renaming it breaks dashboards
+            posthog.capture('web analytics ai visibility prompts own brand excluded', { excluded: excludeOwnBrand })
+            const ownDomain = values.rankings?.brands.find((brand) => brand.is_target)?.domain
+            // The own brand leaves the brand options, so a filter on it would be one the menu can't show or clear.
+            if (excludeOwnBrand && ownDomain !== undefined && values.brandFilter === ownDomain) {
+                actions.setBrandFilter(null)
+            } else {
+                actions.loadAeoPrompts()
+            }
         },
         setDates: () => actions.loadAeoPrompts(),
         setEngine: () => actions.loadAeoPrompts(),

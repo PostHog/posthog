@@ -44,19 +44,15 @@ export interface AiVisibilityFilters {
 }
 
 /** The filters a tab honors. A filter a tab can't apply is left out of its bar rather than ignored. */
-export const AI_VISIBILITY_TAB_FILTERS: Record<
-    Exclude<AiVisibilityFilterTab, 'prompts'>,
-    readonly AiVisibilityFilter[]
-> = {
+export const AI_VISIBILITY_TAB_FILTERS: Record<AiVisibilityFilterTab, readonly AiVisibilityFilter[]> = {
     overview: ['dateRange', 'engine', 'topic', 'branded'],
     rankings: ['dateRange', 'engine', 'topic', 'branded'],
+    // The prompts tab lists prompts, not answers: the window and the engine narrow the answers that the
+    // row's brands, its relevancy and the coverage, brand and needs-improvement filters read.
+    prompts: ['dateRange', 'engine', 'topic', 'branded'],
     keywords: ['dateRange', 'engine', 'topic', 'branded'],
     brand: ['dateRange', 'engine', 'topic', 'branded'],
 }
-
-/** The prompts tab lists prompts, not answers, so the window and the engine only narrow the needs-improvement view. */
-export const promptsTabFilters = (needsImprovement: boolean): readonly AiVisibilityFilter[] =>
-    needsImprovement ? ['dateRange', 'engine', 'topic', 'branded'] : ['topic', 'branded']
 
 const RELATIVE_DAY = /^-?\d*[dwmqy](Start|End)?$/i
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}/

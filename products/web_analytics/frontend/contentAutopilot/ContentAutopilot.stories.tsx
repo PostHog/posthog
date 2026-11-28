@@ -34,6 +34,7 @@ import {
     EXAMPLE_PROMPT_VERSIONS,
     EXAMPLE_PROMPT_STATS,
     EXAMPLE_TOPIC_BRAND_PROMPTS,
+    examplePromptsWithCoverage,
 } from './contentAutopilotStoryFixtures'
 import { contentAutopilotTopicBrandModalLogic } from './contentAutopilotTopicBrandModalLogic'
 
@@ -78,10 +79,10 @@ const workspaceHandlers = ({
 } = {}): ReturnType<typeof mswDecorator> =>
     mswDecorator({
         get: {
-            '/api/projects/:team_id/aeo_prompts/': () => [
-                200,
-                { count: EXAMPLE_PROMPTS.length, next: null, previous: null, results: EXAMPLE_PROMPTS },
-            ],
+            '/api/projects/:team_id/aeo_prompts/': ({ request }) => {
+                const results = examplePromptsWithCoverage(new URL(request.url).searchParams.get('coverage'))
+                return [200, { count: results.length, next: null, previous: null, results }]
+            },
             '/api/projects/:team_id/aeo_prompts/topics/': () => [200, EXAMPLE_PROMPT_TOPICS],
             '/api/projects/:team_id/aeo_prompts/citations/': () => [
                 200,
@@ -192,6 +193,25 @@ Settings.decorators = [workspaceHandlers()]
 
 export const PromptsTab: StoryFn<typeof ContentAutopilot> = () => <WorkspaceTabStory tab="prompts" />
 PromptsTab.decorators = [workspaceHandlers()]
+
+// The gap view: prompts whose answers name a tracked competitor and never the own brand.
+const GapsStory = (): JSX.Element => {
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
+    const { setCoverage } = useActions(contentAutopilotPromptsLogic)
+    useEffect(() => {
+        setWorkspaceTab('prompts')
+        setCoverage('gap')
+    }, [setWorkspaceTab, setCoverage])
+    return (
+        <div className="p-6">
+            <ContentAutopilot />
+        </div>
+    )
+}
+
+export const PromptsTabGaps: StoryFn<typeof ContentAutopilot> = () => <GapsStory />
+PromptsTabGaps.decorators = PromptsTab.decorators
+PromptsTabGaps.parameters = { testOptions: { viewportWidths: ['narrow', 'wide'] } }
 
 export const PromptsTabNeedsImprovement: StoryFn<typeof ContentAutopilot> = () => <NeedsImprovementStory />
 PromptsTabNeedsImprovement.decorators = PromptsTab.decorators
