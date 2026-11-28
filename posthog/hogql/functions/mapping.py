@@ -277,7 +277,6 @@ HOGQL_CLICKHOUSE_FUNCTIONS.update(UDFS)
 # ClickHouse spellings of HogQL functions that behave the same. The resolver renames each one before anything else
 # reads the name, so dialect printers and transforms only ever see the HogQL name.
 FUNCTION_ALIASES: dict[str, str] = {
-    # ClickHouse names for the HogQL casts of the same width. The resolver renames them before anything reads the name.
     # Narrower widths stay unsupported because an alias would hide their overflow.
     "toInt64": "toInt",
     "toInt64OrNull": "toInt",

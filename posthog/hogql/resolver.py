@@ -2274,7 +2274,7 @@ class Resolver(CloningVisitor):
         finally:
             self._inside_posthog_macro_expansion = False
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> ast.Expr:
         """Visit function calls."""
 
         if is_decision_call(node.name):

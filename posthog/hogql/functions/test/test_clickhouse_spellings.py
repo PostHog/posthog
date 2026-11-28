@@ -31,7 +31,7 @@ SPELLING_CASES: list[tuple[str, object]] = [
 
 
 class TestClickHouseSpellings(BaseTest):
-    def test_spellings_execute(self):
+    def test_spellings_execute(self) -> None:
         select = ", ".join(expression for expression, _ in SPELLING_CASES)
         response = execute_hogql_query(f"SELECT {select} FROM numbers(3)", self.team)
 
