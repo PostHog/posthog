@@ -49130,6 +49130,8 @@ export namespace Schemas {
       total_units: number;
       /** Units in the range this evaluation has already judged. They are excluded from total_units unless rerun_existing is set. */
       already_evaluated_units: number;
+      /** True when the window has generations but none carries the id a session evaluation groups by, $ai_session_id, so total_units is 0 because there are no sessions to evaluate. Always false for generation and trace evaluations. */
+      unit_ids_missing: boolean;
       /** What one unit is: a generation, a trace, or a session.
        *
        * * `generation` - Generation

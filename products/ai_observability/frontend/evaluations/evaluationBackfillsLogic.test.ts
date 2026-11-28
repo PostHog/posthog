@@ -102,6 +102,7 @@ function estimate(overrides: Partial<EvaluationBackfillEstimateApi> = {}): Evalu
     return {
         total_units: 42,
         already_evaluated_units: 0,
+        unit_ids_missing: false,
         unit: 'generation',
         window_start: '2024-01-01T00:00:00Z',
         window_end: '2024-01-08T00:00:00Z',

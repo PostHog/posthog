@@ -502,7 +502,9 @@ tools:
             Count how many units a backfill of an evaluation would evaluate over a time window, without starting
             anything. Always call this before llma-evaluation-backfill-create and confirm the count with the user.
             total_units is what the backfill would evaluate. already_evaluated_units already have a result and are left
-            out unless rerun_existing is true. The window is clamped to the last 30 days and held back by the
+            out unless rerun_existing is true. unit_ids_missing is true when a session evaluation finds generations in
+            the window but none carries $ai_session_id, so there is nothing to evaluate: tell the user to send that
+            property with each generation instead of widening the window. The window is clamped to the last 30 days and held back by the
             evaluation's settle time, so report the returned window_start and window_end, not the requested ones. A
             trace or session evaluation only backfills units older than its settle time: the settle window under
             fixed_window, or the max age under inactivity (up to 2 hours for traces, 7 days for sessions). A window that
