@@ -390,6 +390,9 @@ services:
             # The combined-mode AI consumer reads persons through PersonHog
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
+        # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
+        volumes:
+            - ./share:/share
         depends_on:
             db:
                 condition: service_started
@@ -472,6 +475,9 @@ services:
             # Exception ingestion reads persons through PersonHog and refuses to start without it.
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
+        # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
+        volumes:
+            - ./share:/share
         depends_on:
             db:
                 condition: service_started

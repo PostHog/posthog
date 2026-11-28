@@ -45,6 +45,37 @@ HOBBY_MEMORY_FLOOR_MIB = 2000
 HOBBY_NODE_IMAGE_MAX_AGE_DAYS = 14
 HOBBY_NODE_IMAGE_NAME = "posthog-node"
 
+# Services the smoke test needs running. `docker ps` lists only running containers, so the
+# per-container health check cannot tell when one of these never started.
+HOBBY_REQUIRED_SERVICES = (
+    "proxy",
+    "web",
+    "worker",
+    "db",
+    "redis7",
+    "clickhouse",
+    "kafka",
+    "capture",
+    "plugins",
+    "ingestion-general",
+    "ingestion-error-tracking",
+    "cymbal",
+)
+# Node services that run the GeoIP transformation. Each must open the MMDB that deploy-hobby
+# downloads to ./share, or it logs a warning and writes events without $geoip_* properties.
+HOBBY_GEOIP_SERVICES = ("plugins", "ingestion-general", "ingestion-error-tracking")
+# Opens the MMDB the way GeoIPService does, from the image's working directory, and looks up a
+# public IP. A missing mount or an unreadable file exits non-zero.
+HOBBY_MMDB_CHECK_SCRIPT = (
+    "const {Reader} = require(require.resolve('@maxmind/geoip2-node', {paths: ['/code/nodejs']}));"
+    "const path = process.env.MMDB_FILE_LOCATION || '../share/GeoLite2-City.mmdb';"
+    "Reader.open(path).then((reader) => {"
+    "const country = reader.city('8.8.8.8').country?.isoCode;"
+    "if (!country) { throw new Error(`no country for 8.8.8.8 in ${path}`) }"
+    "console.log(`${path} ${country}`);"
+    "}).catch((error) => { console.error(error.message); process.exit(1) })"
+)
+
 DOCKER_MEMORY_UNITS_IN_MIB = {"B": 1 / 1024**2, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
 
 
@@ -525,6 +556,14 @@ runcmd:
         else:
             return False, f"Preflight never reported healthy within {timeout_seconds}s ({last_preflight_detail})"
 
+        services_error = self.check_required_services()
+        if services_error:
+            return False, services_error
+
+        mmdb_error = self.check_mmdb_loads()
+        if mmdb_error:
+            return False, mmdb_error
+
         print("📝 Creating test user and fetching API keys via Django shell...", flush=True)
         script_path = os.path.join(os.path.dirname(__file__), "hobby-ci-setup-user.py")
         remote_script = "/tmp/hobby-ci-setup-user.py"
@@ -864,7 +903,7 @@ runcmd:
                     print(f"✅ Trace found after {attempt} poll(s)", flush=True)
                     return (
                         True,
-                        "Preflight healthy; feature flag evaluated; events, log, exception issue, session recording, and trace ingested successfully",
+                        "Preflight healthy; required services running; MMDB loaded; feature flag evaluated; events, log, exception issue, session recording, and trace ingested successfully",
                     )
                 if query_resp.status_code != 200:
                     print(f"   Poll {attempt}: trace HTTP {query_resp.status_code}", flush=True)
@@ -875,6 +914,41 @@ runcmd:
             time.sleep(poll_interval)
 
         return False, f"Trace did not appear within {timeout_seconds}s ({attempt} polls)"
+
+    def check_required_services(self) -> str | None:
+        """Return an error naming each required service without a running container, or None."""
+        print("🐳 Checking required services are running...", flush=True)
+        result = self.run_ssh_command("docker ps --filter status=running --format '{{.Names}}'", timeout=30)
+        if result["exit_code"] != 0:
+            return f"Could not list running containers: {result['stderr'][:200]}"
+        running = {
+            match.group(1)
+            for name in result["stdout"].split()
+            if (match := re.match(r"^hobby-(.+)-\d+$", name.strip()))
+        }
+        missing = [service for service in HOBBY_REQUIRED_SERVICES if service not in running]
+        if missing:
+            return f"Required services are not running: {', '.join(missing)}"
+        print(f"✅ All {len(HOBBY_REQUIRED_SERVICES)} required services running", flush=True)
+        return None
+
+    def check_mmdb_loads(self) -> str | None:
+        """Return an error naming each GeoIP service that cannot open the MMDB, or None."""
+        print("🌎 Checking GeoIP services can load the MMDB...", flush=True)
+        failures = []
+        for service in HOBBY_GEOIP_SERVICES:
+            result = self.run_ssh_command(
+                f"docker exec hobby-{service}-1 node -e {shlex.quote(HOBBY_MMDB_CHECK_SCRIPT)}",
+                timeout=60,
+            )
+            if result["exit_code"] != 0:
+                failures.append(f"{service}: {(result['stderr'] or result['stdout']).strip()[:200]}")
+            else:
+                print(f"   {service}: {result['stdout'].strip()}", flush=True)
+        if failures:
+            return f"MMDB could not be loaded: {'; '.join(failures)}"
+        print("✅ MMDB loads in every GeoIP service", flush=True)
+        return None
 
     @staticmethod
     def _smoke_test_feature_flag(
