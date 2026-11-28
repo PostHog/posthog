@@ -1789,11 +1789,16 @@ describe('replayScannerLogic', () => {
             scannedLogic?.unmount()
         })
 
-        it('changing the page resets to 1 when the user changes a filter', async () => {
+        it.each([
+            ['status', (l: typeof scannedLogic) => l.actions.setObservationStatusFilter(['failed'])],
+            ['backfill', (l: typeof scannedLogic) => l.actions.setObservationBackfillFilter('backfill-1')],
+            ['variant', (l: typeof scannedLogic) => l.actions.setObservationVariantFilter('variant-1')],
+            ['watch group', (l: typeof scannedLogic) => l.actions.setObservationWatchGroupFilter('group-1')],
+        ])('changing the %s filter resets the page to 1', async (_, applyFilter) => {
             scannedLogic.actions.setObservationsPage(5)
             expect(scannedLogic.values.observationsPage).toBe(5)
             await expectLogic(scannedLogic, () => {
-                scannedLogic.actions.setObservationStatusFilter(['failed'])
+                applyFilter(scannedLogic)
             }).toMatchValues({ observationsPage: 1 })
         })
 

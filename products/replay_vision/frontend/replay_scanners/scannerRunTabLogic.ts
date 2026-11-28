@@ -467,7 +467,12 @@ export const scannerRunTabLogic = kea<scannerRunTabLogicType>([
 
             loadObservations: async (_, breakpoint) => {
                 const teamId = teamLogic.values.currentTeamId
-                const sessionIds = values.visibleSessionIds
+                const { pendingId, visibleSessionIds } = values
+                // The pending session can leave the visible rows before it lands, and only a lookup that finds it releases the bridge.
+                const sessionIds =
+                    pendingId && !visibleSessionIds.includes(pendingId)
+                        ? [...visibleSessionIds, pendingId]
+                        : visibleSessionIds
                 if (!teamId || sessionIds.length === 0) {
                     actions.loadObservationsFailure() // Clear the foreground loading flag; a bare return spins forever.
                     return

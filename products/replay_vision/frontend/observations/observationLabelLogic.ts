@@ -181,6 +181,7 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             if (!teamId) {
                 return
             }
+            cache.savesInFlight = (cache.savesInFlight ?? 0) + 1
             actions.setSaving(true)
             try {
                 const label = await visionObservationsLabelCreate(String(teamId), props.observationId, {
@@ -197,7 +198,11 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 actions.setSaveFailed(true)
                 lemonToast.error(`Failed to save rating${error.detail ? `: ${error.detail}` : ''}`)
             } finally {
-                actions.setSaving(false)
+                // Counted rather than epoch-checked, because an adopted remote label also bumps the epoch and would leave saving stuck on.
+                cache.savesInFlight -= 1
+                if (cache.savesInFlight === 0) {
+                    actions.setSaving(false)
+                }
             }
         },
 
@@ -209,6 +214,7 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             if (!teamId) {
                 return
             }
+            cache.savesInFlight = (cache.savesInFlight ?? 0) + 1
             actions.setSaving(true)
             try {
                 await visionObservationsLabelDestroy(String(teamId), props.observationId)
@@ -221,7 +227,10 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 actions.setSaveFailed(true)
                 lemonToast.error(`Failed to remove rating${error.detail ? `: ${error.detail}` : ''}`)
             } finally {
-                actions.setSaving(false)
+                cache.savesInFlight -= 1
+                if (cache.savesInFlight === 0) {
+                    actions.setSaving(false)
+                }
             }
         },
     })),
