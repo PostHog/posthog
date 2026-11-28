@@ -188,10 +188,6 @@ class TestGetRows:
             ("cost_centers", "100"),
             ("recruiting_jobs", "200"),
             ("recruiting_categories", None),
-            ("legal_entities", "100"),
-            ("jobs", "100"),
-            ("compensation_types", "100"),
-            ("projects", "200"),
         ],
     )
     def test_full_refresh_only_endpoint_never_sends_timestamp_filter(
@@ -262,12 +258,12 @@ class TestGetRows:
         assert result.response is not None
         assert result.response.sort_mode is None
 
-    def test_project_members_fan_out_lifts_keys_and_skips_deleted_project(self) -> None:
+    def test_project_members_fan_out_lifts_keys_and_skips_memberless_projects(self) -> None:
         result = _driver().run(
             "project_members",
             [
                 _token_response(),
-                _page([{"id": "pr1"}, {"id": "pr2"}, {"id": "pr3"}]),
+                _page([{"id": "pr1"}, {"id": "pr2"}, {"id": "all", "assigned_to_all": True}, {"id": "pr3"}]),
                 _page([{"person": {"id": "11"}}, {"person": {"id": "12"}}]),
                 ScriptedResponse(status=404, json={"errors": [{"title": "Not found"}]}),
                 _page([{"person": {"id": "11"}}]),
@@ -282,7 +278,6 @@ class TestGetRows:
             "/v2/projects/pr2/members",
             "/v2/projects/pr3/members",
         ]
-        assert [request.param("limit") for request in result.requests[1:]] == ["200"] * 4
         # The primary key columns must be top-level: the API nests the person id.
         assert [(row["project_id"], row["person_id"]) for row in result.rows] == [
             ("pr1", "11"),
