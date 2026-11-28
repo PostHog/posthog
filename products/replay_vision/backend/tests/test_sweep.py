@@ -56,7 +56,6 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     CandidateSession,
     build_candidate_batch,
 )
-from products.replay_vision.backend.temporal import SweepScannerWorkflow
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import (
     advance_scanner_watermark_activity,
 )
@@ -88,6 +87,7 @@ from products.replay_vision.backend.temporal.sweep_types import (
     SweepScannerInputs,
     SweepScannerTickOutput,
 )
+from products.replay_vision.backend.temporal.sweep_workflow import SweepScannerWorkflow
 from products.replay_vision.backend.tests.helpers import (
     create_experiment,
     seed_scanner_spend,
