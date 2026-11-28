@@ -25,6 +25,9 @@ from products.tasks.backend.constants import (
 )
 from products.tasks.backend.facade.contracts import TaskAnalysisError
 from products.tasks.backend.facade.profiles import TaskRunOptions
+from products.tasks.backend.logic.conversation_history import conversation_segments
+from products.tasks.backend.logic.log_slice import log_entries
+from products.tasks.backend.logic.message_edit import HistorySegment
 from products.tasks.backend.logic.services.staged_artifacts import (
     RUN_ARTIFACT_TTL_DAYS,
     build_task_artifact_entry,
@@ -130,13 +133,13 @@ def _next_analysis_attempt(*, team_id: int, target_run_id: str) -> int:
     ).count()
 
 
-def _analysis_log_sources(target_run: TaskRun) -> list[str]:
-    """Log object keys across the target's resume chain, oldest first.
+def _analysis_log_sources(target_run: TaskRun) -> list[HistorySegment]:
+    """The runs of the target's conversation, oldest first, with edit cuts applied.
 
     A resumed run keeps its earlier transcript segments on its ancestors, so analyzing only
-    ``log_url`` would hide most of the work. Same chain ``read_task_run_logs`` walks.
+    ``log_url`` would hide most of the work. Same history ``read_task_run_logs`` reads.
     """
-    return [run.log_url for run in target_run.get_resume_chain() if run.log_url]
+    return conversation_segments(target_run)
 
 
 def _bounded_log_sizes(log_keys: list[str]) -> list[int]:
@@ -158,24 +161,35 @@ def _bounded_log_sizes(log_keys: list[str]) -> list[int]:
     return sizes
 
 
-def _write_analysis_artifact(*, run: TaskRun, artifact_id: str, log_keys: list[str], total_size: int) -> str:
+def _kept_log_bytes(source: HistorySegment) -> bytes | None:
+    if source.end is None:
+        return object_storage.read_bytes(source.run.log_url, missing_ok=True)
+    content = object_storage.read(source.run.log_url, missing_ok=True) or ""
+    return "".join(f"{entry}\n" for entry in log_entries(content)[: source.end]).encode()
+
+
+def _write_analysis_artifact(*, run: TaskRun, artifact_id: str, sources: list[HistorySegment], total_size: int) -> str:
     """Put the target's log at the analysis run's artifact path and return the storage path.
 
-    A single-segment chain is copied inside object storage, so the common case never routes the
-    log through this process. Only a resumed chain is concatenated here, under the size limit
-    the caller already checked.
+    A single whole run log is copied inside object storage, so the common case never routes the
+    log through this process. Only a resumed chain or an edit cut is joined here, under the size
+    limit the caller already checked.
     """
     storage_path = build_task_run_artifact_storage_path(run, artifact_id, RUN_LOG_ARTIFACT_NAME)
-    if len(log_keys) == 1:
-        object_storage.copy(log_keys[0], storage_path)
+    if len(sources) == 1 and sources[0].end is None:
+        object_storage.copy(sources[0].run.log_url, storage_path)
     else:
         parts: list[bytes] = []
-        for key in log_keys:
-            chunk = object_storage.read_bytes(key, missing_ok=True)
+        for source in sources:
+            chunk = _kept_log_bytes(source)
             if not chunk:
                 continue
             parts.append(chunk if chunk.endswith(b"\n") else chunk + b"\n")
-        object_storage.write(storage_path, b"".join(parts))
+        content = b"".join(parts)
+        object_storage.write(storage_path, content)
+        if any(source.end is not None for source in sources):
+            # The size limit was checked against whole run logs, and a cut keeps less than that.
+            total_size = len(content)
     tag_task_artifact(storage_path, ttl_days=RUN_ARTIFACT_TTL_DAYS, team_id=run.team_id)
     run.artifacts = [
         build_task_artifact_entry(
@@ -232,10 +246,10 @@ def create_task_analysis(*, team: Team, user_id: int, target_task: Task, target_
     if attempt >= MAX_ANALYSES_PER_TARGET_RUN:
         raise TaskAnalysisError("This run has been analyzed as many times as allowed.")
 
-    log_keys = _analysis_log_sources(target_run)
-    if not log_keys:
+    log_sources = _analysis_log_sources(target_run)
+    if not log_sources:
         raise TaskAnalysisError("The run has no log to analyze yet.")
-    total_size = sum(_bounded_log_sizes(log_keys))
+    total_size = sum(_bounded_log_sizes([source.run.log_url for source in log_sources]))
 
     artifact_id = str(uuid.uuid4())
     prompt = ANALYSIS_PROMPT_TEMPLATE.format(
@@ -251,9 +265,7 @@ def create_task_analysis(*, team: Team, user_id: int, target_task: Task, target_
         **_target_context_state(target_task, target_run),
     }
     query_context = [
-        query
-        for ancestor in target_run.get_resume_chain()
-        for query in (ancestor.state or {}).get("analytics_query_context", [])
+        query for source in log_sources for query in (source.run.state or {}).get("analytics_query_context", [])
     ]
     if query_context:
         extra_run_state["analytics_query_context"] = query_context
@@ -289,7 +301,7 @@ def create_task_analysis(*, team: Team, user_id: int, target_task: Task, target_
         raise TaskAnalysisError("Task creation did not produce a run.")
 
     try:
-        _write_analysis_artifact(run=run, artifact_id=artifact_id, log_keys=log_keys, total_size=total_size)
+        _write_analysis_artifact(run=run, artifact_id=artifact_id, sources=log_sources, total_size=total_size)
     except Exception:
         logger.exception("task_analysis.artifact_failed", task_id=str(task.id), run_id=str(run.id))
         run.status = TaskRun.Status.FAILED
@@ -304,7 +316,7 @@ def create_task_analysis(*, team: Team, user_id: int, target_task: Task, target_
         target_task_id=str(target_task.id),
         target_run_id=str(target_run.id),
         log_bytes=total_size,
-        log_segments=len(log_keys),
+        log_segments=len(log_sources),
     )
 
     enqueue_or_start_workflow(

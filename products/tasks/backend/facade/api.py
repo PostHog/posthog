@@ -5,7 +5,6 @@ import hashlib
 import logging
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -134,6 +133,14 @@ from products.tasks.backend.github_repository_access import (
     inaccessible_repositories_via_integration as _inaccessible_repositories_via_integration,
 )
 from products.tasks.backend.gitlab_repository_access import gitlab_repository_error
+from products.tasks.backend.logic.conversation_history import (
+    LOG_READ_EXECUTOR,
+    ConversationRun,
+    conversation_segments,
+    conversation_text,
+    read_conversation_history,
+    read_log_chunks,
+)
 from products.tasks.backend.logic.log_slice import (
     LogPart,
     LogPartSummary,
@@ -280,8 +287,6 @@ if TYPE_CHECKING:
     from products.signals.backend.facade.self_driving import SelfDrivingQuotaGate
 
 logger = logging.getLogger(__name__)
-
-_TASK_LOG_READ_EXECUTOR = ThreadPoolExecutor(max_workers=8, thread_name_prefix="task-log-read")
 
 # --- Enum re-exports ---
 # Value types (not ORM models), safe to expose. External callers compare against the
@@ -455,6 +460,11 @@ __all__ = [
     "get_task_run_log_size",
     "read_task_run_log_content",
     "read_task_run_conversation_log",
+    "read_task_run_conversation_history",
+    "get_task_run_conversation_log_sources",
+    "read_task_run_conversation_log_entries",
+    "conversation_text",
+    "ConversationRun",
     "edit_task_run_message",
     "preview_task_run_message_edit",
     "read_task_run_conversation_logs",
@@ -5608,11 +5618,9 @@ def report_task_analysis_activity(
 
 
 def read_task_run_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> str | None:
-    """Concatenated JSONL logs across the run's resume chain (oldest ancestor first)."""
-    log_urls = get_task_run_log_urls(run_id, task_id, team_id)
-    if log_urls is None:
-        return None
-    return read_task_run_log_content(log_urls)
+    """The run's conversation history as one JSONL document, oldest run first, with edit cuts applied."""
+    history = read_task_run_conversation_history(run_id, task_id, team_id)
+    return conversation_text(history) if history is not None else None
 
 
 _MARK_WATCHED_REDIS_TIMEOUT_SECONDS = 0.5
@@ -5701,19 +5709,52 @@ def read_task_run_conversation_log(
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
-    chain = run.get_history_chain()
     if run.task.runtime == Task.Runtime.PI:
-        return contracts.TaskRunConversationLogDTO(content=_read_pi_conversation_log(chain))
-    segments = history_segments(chain)
-    chunks = _read_log_chunks([segment.run.log_url for segment in segments])
-    entries = [log_entries(chunk)[: segment.end] for segment, chunk in zip(segments, chunks)]
+        return contracts.TaskRunConversationLogDTO(content=_read_pi_conversation_log(run.get_history_chain()))
+    history = read_conversation_history(conversation_segments(run))
     return contracts.TaskRunConversationLogDTO(
-        content=_join_log_chunks(
-            chunk if segment.end is None else "".join(f"{line}\n" for line in kept)
-            for segment, chunk, kept in zip(segments, chunks, entries)
+        content=conversation_text(history),
+        runs=tuple(
+            contracts.TaskRunLogRunDTO(run_id=str(conversation_run.run.id), start=conversation_run.start)
+            for conversation_run in history
         ),
-        runs=_log_runs([str(segment.run.id) for segment in segments], [len(kept) for kept in entries]),
     )
+
+
+def read_task_run_conversation_history(
+    run_id: str | UUID, task_id: str | UUID, team_id: int
+) -> tuple[ConversationRun, ...] | None:
+    """The run's conversation history with edit cuts applied: each kept run, oldest first, with the log entries the
+    history keeps from it and where they start. ``None`` if the run isn't found.
+
+    Read conversation content only through this, or through ``conversation_segments`` when a reader must check sizes
+    before it downloads. The resume chain itself still holds the turns and runs an edit removed.
+    """
+    run = _get_visible_run(run_id, task_id, team_id)
+    if run is None:
+        return None
+    return read_conversation_history(conversation_segments(run))
+
+
+def get_task_run_conversation_log_sources(
+    run_id: str | UUID, task_id: str | UUID, team_id: int
+) -> tuple[contracts.TaskRunLogSourceDTO, ...] | None:
+    """The run logs of the conversation history and how many entries it keeps from each, without reading them.
+    ``None`` if the run isn't found."""
+    run = _get_visible_run(run_id, task_id, team_id)
+    if run is None:
+        return None
+    return tuple(
+        contracts.TaskRunLogSourceDTO(log_url=segment.run.log_url, end=segment.end)
+        for segment in conversation_segments(run)
+    )
+
+
+def read_task_run_conversation_log_entries(sources: Sequence[contracts.TaskRunLogSourceDTO]) -> list[str]:
+    """The kept log entries of ``sources``, in order, so an entry's position is its index in the logs endpoint.
+    Storage-only: safe off the request thread."""
+    chunks = read_log_chunks([source.log_url for source in sources])
+    return [entry for source, chunk in zip(sources, chunks) for entry in log_entries(chunk)[: source.end]]
 
 
 def read_task_run_conversation_logs(run_id: str | UUID, task_id: str | UUID, team_id: int) -> str | None:
@@ -5725,7 +5766,7 @@ def _read_pi_conversation_log(chain: list[TaskRun]) -> str:
     if len(chain) < 2:
         return read_task_run_log_content([ancestor.log_url for ancestor in chain])
 
-    contents = _TASK_LOG_READ_EXECUTOR.map(lambda ancestor: read_task_run_log_content([ancestor.log_url]), chain)
+    contents = LOG_READ_EXECUTOR.map(lambda ancestor: read_task_run_log_content([ancestor.log_url]), chain)
     parts: list[str] = []
     for ancestor, content in zip(chain, contents):
         marker = {
@@ -5793,7 +5834,7 @@ def _conversation_log_parts(log_urls: list[str]) -> list[LogPart]:
     if len(pairs) == 1:
         summaries = [_conversation_log_part_summary(*pairs[0])]
     else:
-        summaries = list(_TASK_LOG_READ_EXECUTOR.map(lambda pair: _conversation_log_part_summary(*pair), pairs))
+        summaries = list(LOG_READ_EXECUTOR.map(lambda pair: _conversation_log_part_summary(*pair), pairs))
     return [LogPart(summary=summary, entries=entries) for summary, entries in zip(summaries, loaders)]
 
 
@@ -5820,7 +5861,7 @@ def read_task_run_conversation_log_slice(
         if content is None:
             return None
         return contracts.TaskRunLogSliceDTO(content=content, offset=0, count=0, sliced=False)
-    segments = history_segments(run.get_history_chain())
+    segments = conversation_segments(run)
     parts = _conversation_log_parts([segment.run.log_url for segment in segments])
     parts = [
         part if segment.end is None else _cut_log_part(part, segment.end) for segment, part in zip(segments, parts)
@@ -5855,7 +5896,11 @@ def _history_origin(segments: list[HistorySegment]) -> str:
 
 
 def get_task_run_log_urls(run_id: str | UUID, task_id: str | UUID, team_id: int) -> list[str] | None:
-    """Log URLs across the run's resume chain (oldest ancestor first). ``None`` if the run isn't found."""
+    """Log URLs across the run's resume chain (oldest ancestor first). ``None`` if the run isn't found.
+
+    The logs are raw, without edit cuts, so a reader of conversation content uses
+    ``read_task_run_conversation_history`` instead.
+    """
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return None
@@ -5872,23 +5917,12 @@ def get_task_run_log_size(log_urls: list[str], *, strict: bool = False) -> int:
 
     if len(log_urls) == 1:
         return _size(log_urls[0])
-    return sum(_TASK_LOG_READ_EXECUTOR.map(_size, log_urls))
+    return sum(LOG_READ_EXECUTOR.map(_size, log_urls))
 
 
 def read_task_run_log_content(log_urls: list[str]) -> str:
     """Concatenated JSONL content for the given log URLs. Storage-only: safe off the request thread."""
-    return _join_log_chunks(_read_log_chunks(log_urls))
-
-
-def _read_log_chunks(log_urls: list[str]) -> list[str]:
-    """The content of each log URL, in order, with a missing log read as empty."""
-    from posthog.storage import object_storage  # noqa: PLC0415 — keep storage deps off the api import path
-
-    if len(log_urls) == 1:
-        return [object_storage.read(log_urls[0], missing_ok=True) or ""]
-    return list(
-        _TASK_LOG_READ_EXECUTOR.map(lambda log_url: object_storage.read(log_url, missing_ok=True) or "", log_urls)
-    )
+    return _join_log_chunks(read_log_chunks(log_urls))
 
 
 def _join_log_chunks(chunks: Iterable[str]) -> str:
@@ -6013,7 +6047,7 @@ def _merge_by_timestamp(entries: list[dict], extra: list[dict]) -> list[dict]:
 def read_task_run_history(
     run_id: str | UUID, task_id: str | UUID, team_id: int, *, max_bytes: int
 ) -> list[dict] | None:
-    """Every frame of the conversation across the run's resume chain, oldest first.
+    """Every frame of the conversation across the run's resume chain, oldest first, with edit cuts applied.
 
     The logs hold every run, and the run's live stream adds what its log has not caught up with
     yet. The agent stamps one event id in both stores, so a stream entry the logs already cover is
@@ -6027,7 +6061,8 @@ def read_task_run_history(
     run = _get_visible_run(run_id, task_id, team_id)
     if run is None:
         return []
-    log_urls = [ancestor.log_url for ancestor in run.get_resume_chain()]
+    segments = conversation_segments(run)
+    log_urls = [segment.run.log_url for segment in segments]
     from products.tasks.backend.logic.stream.redis_stream import (  # noqa: PLC0415 — keep redis off the api import path
         TASK_RUN_STREAM_MAX_LENGTH,
     )
@@ -6041,19 +6076,18 @@ def read_task_run_history(
     )
     if log_urls and get_task_run_log_size(log_urls) > max_bytes:
         return None
+    history = read_conversation_history(segments)
     if stream_is_whole_run:
-        earlier_entries = (
-            list(parse_task_run_log_entries(read_task_run_log_content(log_urls[:-1]))) if log_urls[:-1] else []
-        )
+        earlier_entries = list(parse_task_run_log_entries(conversation_text(history[:-1])))
         # A server notification can reach the log after its live write failed or was skipped for want of a watcher.
         streamed = {_server_notification_key(entry) for entry in stream_entries}
         persisted_only = [
             entry
-            for entry in parse_task_run_log_entries(read_task_run_log_content(log_urls[-1:]))
+            for entry in parse_task_run_log_entries(conversation_text(history[-1:]))
             if (key := _server_notification_key(entry)) is not None and key not in streamed
         ]
         return [*earlier_entries, *_merge_by_timestamp(stream_entries, persisted_only)]
-    log_entries = list(parse_task_run_log_entries(read_task_run_log_content(log_urls))) if log_urls else []
+    log_entries = list(parse_task_run_log_entries(conversation_text(history)))
     if not any(entry.get("event_id") for entry in stream_entries):
         # Without ids the backlog index matches nothing, so the log's catch-up of the stream is cut by position.
         stream_entries = stream_entries[_overlap_with_log_tail(log_entries, stream_entries) :]

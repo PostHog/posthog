@@ -14408,7 +14408,7 @@ class TestTaskRunStreamAPI(BaseTaskAPITest):
         task, run = self._make_thin_tail_run_with_backlog()
 
         with patch(
-            "products.tasks.backend.facade.api.read_task_run_log_content",
+            "products.tasks.backend.facade.api.read_task_run_conversation_log_entries",
             side_effect=Exception("storage timeout"),
         ):
             response = self.client.get(self._stream_url(task, run), headers={"accept": "text/event-stream"})

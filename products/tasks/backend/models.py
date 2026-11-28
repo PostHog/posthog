@@ -3265,12 +3265,15 @@ class TaskRun(models.Model):
         return [*earlier, self]
 
     def find_artifact_in_resume_chain(self, storage_path: str) -> dict | None:
-        """Find an artifact by storage_path on this run or any ancestor in the resume chain."""
-        # Iterate newest-first since artifact is more likely to be on this run.
-        for run in reversed(self.get_resume_chain()):
-            for entry in run.artifacts or []:
-                if entry.get("storage_path") == storage_path:
-                    return entry
+        """Find an artifact by storage_path on this run or any ancestor its conversation keeps after edit cuts."""
+        from products.tasks.backend.logic.conversation_history import (  # noqa: PLC0415 — keep log parsing off the models import path
+            kept_artifacts,
+        )
+
+        # Newest run first, since the artifact is more likely to be on this run.
+        for entry in kept_artifacts(self):
+            if entry.get("storage_path") == storage_path:
+                return entry
         return None
 
     @staticmethod

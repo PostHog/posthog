@@ -859,6 +859,15 @@ class TaskRunLogRunDTO:
 
 
 @dataclass(frozen=True)
+class TaskRunLogSourceDTO:
+    """One run log of a conversation history. ``end`` is how many of its entries the history keeps, or ``None``
+    for all of them."""
+
+    log_url: str
+    end: int | None = None
+
+
+@dataclass(frozen=True)
 class TaskRunConversationLogDTO:
     """A run's full conversation log. ``runs`` is empty for a log whose indexes change as the chain grows (Pi)."""
 

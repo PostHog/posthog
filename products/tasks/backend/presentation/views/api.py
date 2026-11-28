@@ -99,7 +99,7 @@ from products.tasks.backend.facade.client_provenance import (
     is_sandbox_origin_request,
 )
 from products.tasks.backend.facade.compute_quota import ComputeBillingLimitExceeded
-from products.tasks.backend.facade.contracts import TaskAnalysisError, TaskRunLogAppendUnserialized
+from products.tasks.backend.facade.contracts import TaskAnalysisError, TaskRunLogAppendUnserialized, TaskRunLogSourceDTO
 from products.tasks.backend.facade.metrics import (
     StreamConnectionOutcome,
     StreamTokenRoute,
@@ -373,11 +373,12 @@ def _release_backlog_bytes(size_bytes: int) -> None:
     _backlog_inflight_bytes -= size_bytes
 
 
-def _parse_backlog(log_content: str) -> tuple[list[dict], TaskRunStreamBacklogIndex]:
+def _parse_backlog(log_lines: list[str]) -> tuple[list[dict | None], TaskRunStreamBacklogIndex]:
     # Runs via asyncio.to_thread: parsing a log at the byte cap takes long
     # enough to stall every other stream on the ASGI event loop.
-    entries = list(tasks_facade.parse_task_run_log_entries(log_content))
-    return entries, TaskRunStreamBacklogIndex(entries)
+    # A line that does not parse keeps its position as ``None``, so `log-<n>` stays the logs endpoint's index.
+    entries = [next(tasks_facade.parse_task_run_log_entries(line), None) for line in log_lines]
+    return entries, TaskRunStreamBacklogIndex([entry for entry in entries if entry is not None])
 
 
 TASK_RUN_ARTIFACT_UPLOAD_EXPIRATION_SECONDS = 60 * 60
@@ -4699,13 +4700,13 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         # the generator, after SSE admission, off the event loop.
         thin_tail = run_stream_thin_tail(stream_info.state) and not start_latest
         backlog_serve_after: int | None = None
-        backlog_log_urls: list[str] = []
+        backlog_sources: tuple[TaskRunLogSourceDTO, ...] = ()
         if thin_tail:
             if not last_event_id:
                 backlog_serve_after = -1
             else:
                 backlog_serve_after = parse_log_cursor(last_event_id)
-            backlog_log_urls = tasks_facade.get_task_run_log_urls(pk, task_id, self.team_id) or []
+            backlog_sources = tasks_facade.get_task_run_conversation_log_sources(pk, task_id, self.team_id) or ()
 
         async def async_stream() -> AsyncGenerator[bytes]:
             redis_stream = TaskRunRedisStream(stream_key, use_dedicated_stream)
@@ -4756,7 +4757,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     try:
                         try:
                             backlog_bytes = await asyncio.to_thread(
-                                tasks_facade.get_task_run_log_size, backlog_log_urls
+                                tasks_facade.get_task_run_log_size, [source.log_url for source in backlog_sources]
                             )
                             observe_stream_backlog_bytes(origin_product, backlog_bytes)
                             backlog_oversized = backlog_bytes > settings.TASK_RUN_STREAM_BACKLOG_MAX_BYTES
@@ -4769,7 +4770,7 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                                     stream_key=stream_key,
                                     backlog_bytes=backlog_bytes,
                                 )
-                                log_content = ""
+                                log_lines: list[str] = []
                             elif not _try_reserve_backlog_bytes(backlog_bytes):
                                 # The worker already holds its budget's worth of parsed
                                 # logs; refuse this replay so RSS stays bounded no matter
@@ -4785,11 +4786,11 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                                 return
                             else:
                                 backlog_reserved = backlog_bytes
-                                log_content = await asyncio.to_thread(
-                                    tasks_facade.read_task_run_log_content, backlog_log_urls
+                                log_lines = await asyncio.to_thread(
+                                    tasks_facade.read_task_run_conversation_log_entries, backlog_sources
                                 )
-                            backlog_entries, backlog_index = await asyncio.to_thread(_parse_backlog, log_content)
-                            del log_content
+                            backlog_entries, backlog_index = await asyncio.to_thread(_parse_backlog, log_lines)
+                            del log_lines
                         except Exception:
                             outcome = "backlog_error"
                             logger.exception("task_run_stream_backlog_read_failed", stream_key=stream_key)
@@ -4804,10 +4805,10 @@ class TaskRunViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                         backlog_served = 0
                         try:
                             for backlog_position in range(serve_after + 1, len(backlog_entries)):
-                                yield format_sse_event(
-                                    backlog_entries[backlog_position],
-                                    event_id=format_log_cursor(backlog_position),
-                                )
+                                backlog_entry = backlog_entries[backlog_position]
+                                if backlog_entry is None:
+                                    continue
+                                yield format_sse_event(backlog_entry, event_id=format_log_cursor(backlog_position))
                                 backlog_served += 1
                                 await redis_stream.refresh_watched()
                                 now = asyncio.get_running_loop().time()

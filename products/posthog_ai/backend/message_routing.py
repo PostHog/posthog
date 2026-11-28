@@ -21,7 +21,6 @@ from rest_framework import exceptions
 
 from posthog.exceptions import Conflict
 from posthog.models.user import User
-from posthog.storage import object_storage
 
 from products.posthog_ai.backend.context_wrapper import (
     ALLOWED_TYPES,
@@ -479,8 +478,8 @@ class SandboxSession(BaseSandboxService):
 
         Walks the Run's `state.attached_context` (the first message's full list) plus
         every prior `_posthog/user_message` log entry's `_meta.attached_context`
-        across the entire resume chain. One S3 read per chain run; value-bearing items
-        are never deduped so they're skipped.
+        across the conversation history, without the turns an edit removed. One S3 read
+        per kept run; value-bearing items are never deduped so they're skipped.
         """
         seen: list[tuple[str, str | int]] = []
 
@@ -495,13 +494,10 @@ class SandboxSession(BaseSandboxService):
                 if item_type in ALLOWED_TYPES and item_type not in VALUE_TYPES and item_id is not None:
                     seen.append((item_type, item_id))
 
-        for chain_run in run.get_resume_chain():
-            _absorb((chain_run.state or {}).get("attached_context"))
-            log_content = object_storage.read(chain_run.log_url, missing_ok=True) or ""
-            for line in log_content.splitlines():
-                line = line.strip()
-                if not line:
-                    continue
+        history = tasks_facade.read_task_run_conversation_history(run.id, run.task_id, run.team_id) or ()
+        for conversation_run in history:
+            _absorb((conversation_run.run.state or {}).get("attached_context"))
+            for line in conversation_run.entries:
                 try:
                     data = json.loads(line)
                 except json.JSONDecodeError:

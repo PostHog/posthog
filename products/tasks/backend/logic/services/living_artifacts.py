@@ -42,6 +42,7 @@ from products.tasks.backend.constants import (
     is_html_artifact,
 )
 from products.tasks.backend.facade.contracts import LivingArtifactVersionContent, LivingArtifactVersionPreview
+from products.tasks.backend.logic.conversation_history import kept_artifacts
 from products.tasks.backend.models import TaskArtifact, TaskRun
 
 logger = structlog.get_logger(__name__)
@@ -562,12 +563,11 @@ def _find_source_artifact(
     source_artifact_id: str | None,
     source_storage_path: str | None,
 ) -> dict[str, Any] | None:
-    for candidate_run in reversed(run.get_resume_chain()):
-        for artifact in candidate_run.artifacts or []:
-            if source_artifact_id and str(artifact.get("id")) == str(source_artifact_id):
-                return _require_shareable_source_artifact(artifact)
-            if source_storage_path and artifact.get("storage_path") == source_storage_path:
-                return _require_shareable_source_artifact(artifact)
+    for artifact in kept_artifacts(run):
+        if source_artifact_id and str(artifact.get("id")) == str(source_artifact_id):
+            return _require_shareable_source_artifact(artifact)
+        if source_storage_path and artifact.get("storage_path") == source_storage_path:
+            return _require_shareable_source_artifact(artifact)
     return None
 
 
