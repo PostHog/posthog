@@ -1,9 +1,19 @@
-import { useEffect } from 'react'
+import { RefObject, useEffect } from 'react'
 
-export function useAdventStageKeys(isRevealing: boolean, finishReveal: () => void, dismiss: () => void): void {
+function isFocusInStage(stage: RefObject<HTMLElement>): boolean {
+    const focused = document.activeElement
+    return !focused || focused === document.body || !!stage.current?.contains(focused)
+}
+
+export function useAdventStageKeys(
+    stage: RefObject<HTMLElement>,
+    isRevealing: boolean,
+    finishReveal: () => void,
+    dismiss: () => void
+): void {
     useEffect(() => {
         const onKeyDown = (event: KeyboardEvent): void => {
-            if (event.key === 'Tab' && isRevealing) {
+            if (event.key === 'Tab' && isRevealing && isFocusInStage(stage)) {
                 event.preventDefault()
                 finishReveal()
                 return
@@ -19,5 +29,5 @@ export function useAdventStageKeys(isRevealing: boolean, finishReveal: () => voi
         }
         window.addEventListener('keydown', onKeyDown)
         return () => window.removeEventListener('keydown', onKeyDown)
-    }, [isRevealing, finishReveal, dismiss])
+    }, [stage, isRevealing, finishReveal, dismiss])
 }

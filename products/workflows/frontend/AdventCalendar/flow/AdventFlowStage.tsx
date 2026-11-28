@@ -81,7 +81,7 @@ export function AdventFlowStage({
         clearSelection()
         hover.clearHover()
     }, [clearSelection, hover])
-    useAdventStageKeys(!!revealingDoor, finishReveal, dismiss)
+    useAdventStageKeys(ref, !!revealingDoor, finishReveal, dismiss)
     useAdventFlowWake(ref)
 
     const view: AdventFlowView = {
