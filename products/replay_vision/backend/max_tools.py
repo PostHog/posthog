@@ -35,8 +35,18 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_request import (
+    ObservationRequestSource,
+    ReplayObservationRequest,
+)
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_formatting import format_line, plain_snippet, read_output
+from products.replay_vision.backend.observation_requests import (
+    InlineScanSpec,
+    RequestSessionState,
+    create_observation_request,
+    request_progress,
+)
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     ESTIMATE_STALE_AFTER,
     PREVIEW_ESTIMATE_BUDGET,
@@ -906,36 +916,58 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
                 "results": missing_results,
             }
 
-        if scanner is not None:
-            try:
-                started, scanned = scan_existing_scanner(scanner=scanner, session_ids=sessions, user=self._user)
-            except BillingSyncPending:
-                return _billing_sync_pending("Nothing started")
-            if any(result["scan_outcome"] == "skipped_scanner_limit" for result in scanned):
-                record_scanner_limit_reached("max_tool")
-        else:
-            try:
-                scan = run_inline_scan(
+        inline = None
+        if scanner is None:
+            inline = InlineScanSpec(scanner_type=inline_type, scanner_config=inline_config, model=DEFAULT_SCAN_MODEL)
+        try:
+            if self._team.parent_team_id is not None:
+                # Requests live under the main environment, so a child environment's scans are read by scanner.
+                scanner, scanned = _scan_without_request(self._team, self._user, sessions, scanner, inline)
+                scan_id = scanner.id if scanner is not None else None
+            else:
+                request, _ = create_observation_request(
                     team=self._team,
                     user=self._user,
+                    source=ObservationRequestSource.ASSISTANT,
                     session_ids=sessions,
-                    scanner_type=inline_type,
-                    scanner_config=inline_config,
-                    model=DEFAULT_SCAN_MODEL,
+                    scanner=scanner,
+                    inline=inline,
+                    idempotency_key=None,
+                    reference="",
                 )
-            except BillingSyncPending:
-                return _billing_sync_pending("Nothing started")
-            if scan.scanner is None:
-                # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
-                results = scan.results + missing_results
-                return _scan_summary(0, results, []), {"error": "nothing_started", "results": results}
-            scanner, started, scanned = scan.scanner, scan.started, scan.results
+                scanner, scanned, scan_id = request.scanner, request.start_outcomes, request.id
+        except BillingSyncPending:
+            return _billing_sync_pending("Nothing started")
+        if scanner is None:
+            # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
+            results = scanned + missing_results
+            return _scan_summary(0, results, []), {"error": "nothing_started", "results": results}
+        if any(result["scan_outcome"] == "skipped_scanner_limit" for result in scanned):
+            record_scanner_limit_reached("max_tool")
+        started = sum(result["scan_outcome"] == "started" for result in scanned)
         results = scanned + missing_results
         summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))
-        return f"scan_id={scanner.id}\n{summary}", {
-            "scan_id": str(scanner.id),
+        return f"scan_id={scan_id}\n{summary}", {
+            "scan_id": str(scan_id),
             "results": results,
         }
+
+
+def _scan_without_request(
+    team: Team, user: User, sessions: list[str], scanner: ReplayScanner | None, inline: InlineScanSpec | None
+) -> tuple[ReplayScanner | None, list[dict[str, str]]]:
+    if scanner is not None:
+        return scanner, scan_existing_scanner(scanner=scanner, session_ids=sessions, user=user)[1]
+    assert inline is not None
+    scan = run_inline_scan(
+        team=team,
+        user=user,
+        session_ids=sessions,
+        scanner_type=inline.scanner_type,
+        scanner_config=inline.scanner_config,
+        model=inline.model,
+    )
+    return scan.scanner, scan.results
 
 
 SCAN_RESULTS_TOOL_DESCRIPTION = """
@@ -975,6 +1007,10 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
 
     @database_sync_to_async
     def _read(self, scan_id: str, session_ids: list[str] | None) -> tuple[str, dict[str, Any]]:
+        request = self._request_for(scan_id)
+        if request is not None:
+            return self._read_request(request, session_ids)
+        # Ids from child environments and older conversations name the scanner, not a request.
         scanner = self._scanner_for_reading(scan_id)
         if scanner is None:
             return f"Scan {scan_id} not found.", {"error": "not_found"}
@@ -986,27 +1022,66 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
             .only("id", "session_id", "status", "error_reason", "scanner_result", "created_at", "session_started_at")
             .order_by("-created_at")[:MAX_SESSIONS_PER_SCAN]
         )
-
-        lines: list[str] = []
-        for observation in rows:
-            if observation.status in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
-                lines.append(_unanswered_line(observation))
-            elif observation.status == ObservationStatus.SUCCEEDED and (output := read_output(observation)):
-                lines.append(format_line(observation, output, show_scanner=False))
-            else:
-                lines.append(f"- (session {observation.session_id}) {observation.status}")
-        seen = {observation.session_id for observation in rows}
-        not_scanned = [s for s in session_ids or [] if s not in seen]
-        lines.extend(f"- (session {s}) no scan on record" for s in not_scanned)
-        if not lines:
-            return "This scan has no recordings yet.", {"result_count": 0}
-
+        lines = [_result_line(observation) for observation in rows]
         counts = Counter(str(observation.status) for observation in rows)
-        header = [f"{count} {status}" for status, count in sorted(counts.items())]
-        if not_scanned:
-            header.append(f"{len(not_scanned)} not scanned")
-        content = f"Scan results ({', '.join(header)}).\n\n" + as_untrusted_data("observations", lines)
-        return content, {"result_count": len(rows), "status_counts": dict(counts)}
+        return _results_reply(lines, counts, {o.session_id for o in rows}, session_ids)
+
+    def _request_for(self, scan_id: str) -> ReplayObservationRequest | None:
+        if self._team.parent_team_id is not None or not is_uuid(scan_id):
+            return None
+        return ReplayObservationRequest.objects.for_team(self._team.id).filter(id=scan_id).first()
+
+    def _read_request(
+        self, request: ReplayObservationRequest, session_ids: list[str] | None
+    ) -> tuple[str, dict[str, Any]]:
+        if request.scanner_id is not None and self._scanner_for_reading(str(request.scanner_id)) is None:
+            return f"Scan {request.id} not found.", {"error": "not_found"}
+        sessions = [s for s in request_progress(request).sessions if session_ids is None or s.session_id in session_ids]
+        observed = [s.observation.id for s in sessions if s.observation is not None]
+        readable = set(
+            accessible_observations(
+                self.user_access_control,
+                self._team.id,
+                ReplayObservation.objects.filter(team_id=self._team.id, id__in=observed),
+            ).values_list("id", flat=True)
+        )
+        lines: list[str] = []
+        counts: Counter[str] = Counter()
+        reported: set[str] = set()
+        for session in sessions:
+            if session.observation is not None:
+                if session.observation.id not in readable:
+                    continue
+                lines.append(_result_line(session.observation))
+                counts[str(session.observation.status)] += 1
+            else:
+                reason = f" ({session.scan_outcome})" if session.state == RequestSessionState.SKIPPED else ""
+                lines.append(f"- (session {session.session_id}) {session.state.value}{reason}")
+                counts[session.state.value] += 1
+            reported.add(session.session_id)
+        return _results_reply(lines, counts, reported, session_ids)
+
+
+def _result_line(observation: ReplayObservation) -> str:
+    if observation.status in (ObservationStatus.FAILED, ObservationStatus.INELIGIBLE):
+        return _unanswered_line(observation)
+    if observation.status == ObservationStatus.SUCCEEDED and (output := read_output(observation)):
+        return format_line(observation, output, show_scanner=False)
+    return f"- (session {observation.session_id}) {observation.status}"
+
+
+def _results_reply(
+    lines: list[str], counts: Counter[str], reported: set[str], session_ids: list[str] | None
+) -> tuple[str, dict[str, Any]]:
+    not_scanned = [s for s in session_ids or [] if s not in reported]
+    lines = lines + [f"- (session {s}) no scan on record" for s in not_scanned]
+    if not lines:
+        return "This scan has no recordings yet.", {"result_count": 0}
+    header = [f"{count} {status}" for status, count in sorted(counts.items())]
+    if not_scanned:
+        header.append(f"{len(not_scanned)} not scanned")
+    content = f"Scan results ({', '.join(header)}).\n\n" + as_untrusted_data("observations", lines)
+    return content, {"result_count": sum(counts.values()), "status_counts": dict(counts)}
 
 
 QUOTA_TOOL_DESCRIPTION = """

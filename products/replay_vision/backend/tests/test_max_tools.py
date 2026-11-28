@@ -50,6 +50,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_observation_label import ReplayObservationLabel
+from products.replay_vision.backend.models.replay_observation_request import ReplayObservationRequest
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.scanner_config import MAX_PROMPT_LENGTH
 from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN
@@ -906,6 +907,52 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         assert "(session gone) ineligible (no_recording): No replay metadata found" in content
         assert "(session running) running" in content
         assert "(session never) no scan on record" in content
+
+    @parameterized.expand([("inline", False), ("saved_scanner", True)])
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_scan_results_hold_only_the_sessions_that_scan_asked_for(self, _name, saved):
+        scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
+        with (
+            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=MagicMock()),
+        ):
+            _, earlier = await self._tool()._arun_impl(session_ids=["earlier"], **scanner_kwargs)
+            _, latest = await self._tool()._arun_impl(session_ids=["latest"], **scanner_kwargs)
+        scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=self.team)
+        for session_id in ("earlier", "latest"):
+            await sync_to_async(self._observation)(scanner, session_id, ObservationStatus.RUNNING)
+
+        content, artifact = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(scan_id=latest["scan_id"])
+
+        assert "earlier" not in content
+        assert "(session latest)" in content
+        assert artifact["result_count"] == 1
+        assert earlier["scan_id"] != latest["scan_id"]
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_a_child_environment_scans_and_reads_by_scanner(self):
+        child = await sync_to_async(Team.objects.create)(
+            organization=self.organization, parent_team=self.team, name="env"
+        )
+        config: RunnableConfig = {"configurable": {"team": child, "user": self.user}}
+        with (
+            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=MagicMock()),
+        ):
+            _, artifact = await ScanReplayVisionSessionsTool(team=child, user=self.user, config=config)._arun_impl(
+                session_ids=["s1"], prompt="p?"
+            )
+        scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=child, origin="inline")
+        await sync_to_async(self._observation)(scanner, "s1", ObservationStatus.RUNNING)
+        content, _ = await GetReplayVisionScanResultsTool(team=child, user=self.user, config=config)._arun_impl(
+            scan_id=artifact["scan_id"]
+        )
+
+        assert artifact["scan_id"] == str(scanner.id)
+        assert not await sync_to_async(ReplayObservationRequest.objects.unscoped().exists)()
+        assert "(session s1)" in content
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

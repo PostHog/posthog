@@ -548,6 +548,7 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
     """Complete the page's settled requests. Also returns the index of the first one left for the next tick."""
     progress = request_progress_many(page, now=now)
     sent: list[tuple[ReplayObservationRequest, ProduceResult]] = []
+    delivered: list[Any] = []
     access_cache: _AccessCache = {}
     stopped_at: int | None = None
     for index, request in enumerate(page):
@@ -561,6 +562,10 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
         if request.source == ObservationRequestSource.WORKFLOW and request.idempotency_key:
             if not _wake_workflow_step(request, progress[request.id], now, access_cache):
                 continue
+        # The assistant reads its scans back itself, so the team's destinations never asked to hear about them.
+        if request.source == ObservationRequestSource.ASSISTANT:
+            delivered.append(request.id)
+            continue
         try:
             sent.append(
                 (
@@ -572,10 +577,8 @@ def _complete_page(page: list[ReplayObservationRequest], now: datetime, deadline
             )
         except Exception:
             logger.exception("replay_vision.observation_request.completion_event_failed", request_id=str(request.id))
-    if not sent:
-        return 0, stopped_at
-    flush_internal_events_producer(_DELIVERY_TIMEOUT_SECONDS)
-    delivered: list[Any] = []
+    if sent:
+        flush_internal_events_producer(_DELIVERY_TIMEOUT_SECONDS)
     for request, result in sent:
         try:
             result.get(timeout=0)
