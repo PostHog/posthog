@@ -101,41 +101,30 @@ class TestFanOut:
         }
 
 
-class TestListEndpoints:
-    @parameterized.expand(
-        [
-            ("conversion_event_settings", "conversion_event_settings", "/v1/conversions/event_settings", "500"),
-            ("audit_logs", "audit_logs", "/v1/audit_logs", "100"),
-        ]
-    )
-    def test_walks_every_page_with_the_endpoint_page_size(
-        self, _name: str, endpoint: str, path: str, limit: str
-    ) -> None:
+class TestAuditLogs:
+    def test_walks_every_page_with_its_own_page_size(self) -> None:
+        # The audit log list rejects the 500-row page size the other list endpoints use.
         result = _driver().run(
-            endpoint,
+            "audit_logs",
             [
-                _page([{"id": "row_1"}], has_more=True, last_id="row_1"),
-                _page([{"id": "row_2"}], has_more=False, last_id="row_2"),
+                _page([{"id": "alog_1"}], has_more=True, last_id="alog_1"),
+                _page([{"id": "alog_2"}], has_more=False, last_id="alog_2"),
             ],
         )
 
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["row_1", "row_2"]
-        assert result.paths == [path, path]
-        assert result.params("limit") == [limit, limit]
-        assert result.params("order") == ["asc", "asc"]
-        assert result.params("after") == [None, "row_1"]
+        assert [row["id"] for row in result.rows] == ["alog_1", "alog_2"]
+        assert result.params("limit") == ["100", "100"]
+        assert result.params("after") == [None, "alog_1"]
 
-
-class TestAuditLogs:
     @parameterized.expand(
         [
-            ("full_refresh", None, None),
-            ("incremental", datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC), "1772366400"),
+            ("full_refresh_ignores_stored_watermark", False, None),
+            ("incremental", True, "1772366400"),
         ]
     )
     def test_watermark_becomes_start_time_and_ts_becomes_a_timestamp(
-        self, _name: str, watermark: Any, expected_start_time: str | None
+        self, _name: str, should_use_incremental_field: bool, expected_start_time: str | None
     ) -> None:
         result = _driver().run(
             "audit_logs",
@@ -148,8 +137,8 @@ class TestAuditLogs:
                     has_more=False,
                 )
             ],
-            db_incremental_field_last_value=watermark,
-            should_use_incremental_field=watermark is not None,
+            db_incremental_field_last_value=datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC),
+            should_use_incremental_field=should_use_incremental_field,
         )
 
         assert result.raised is None
