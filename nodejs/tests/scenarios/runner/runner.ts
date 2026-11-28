@@ -20,10 +20,10 @@ import { Environment, RunConfig, defaultStateDir } from '../environment/environm
 import { nameOf } from '../environment/identity'
 import {
     ConsumerGroup,
-    INTAKE_GROUPS,
     RoleSpec,
     SES_WEBHOOKS_GROUP,
     consumerGroupsOf,
+    drainedGroupsOf,
     fetchRetriesOf,
     roleSpecs,
     secretsOf,
@@ -32,7 +32,7 @@ import { cyclotronUrlOf, postgresUrlOf, writerUrlOf } from '../environment/stack
 import type { RoleExit } from '../environment/supervisor'
 import { TOPOLOGY_FILE, Wiring, absentGroupsOf, hostsOf, missingTargets, nodesOf } from '../environment/topology'
 import { DriveSummary, DrivenStep, SeedState, StepWindow, drive, seed } from '../generator/generator'
-import { watchSesFeedback } from '../generator/ses-feedback'
+import { planFeedback, watchSesFeedback } from '../generator/ses-feedback'
 import { OfferContext, kafkaEmit } from '../generator/traffic'
 import { BarResult, WriterCpu, judgeBars, stepReadingsOf } from '../judge/bars'
 import { COUNTER_READ, CounterRead, CounterReading, counterDrift, readCounters } from '../judge/drift'
@@ -86,6 +86,7 @@ const ALERTS_FILE = 'alerts.jsonl'
 const EDGE_HOSTS = ['ses', WEBHOOK_HOST]
 
 export type TargetRun = Pick<JudgeOptions, 'truth' | 'fetchRetries' | 'residentBacklog'> & {
+    drainsFeedback: boolean
     probe: Pick<CyclotronProbe, 'unfinishedJobs' | 'runningJobs'>
     counters?: CounterProbe
     groups: ConsumerGroup[]
@@ -444,11 +445,12 @@ function localTarget(
             const groups = consumerGroupsOf(specs)
             const eventsTopic = groups[0].topics[0]
             const cyclotronUrl = cyclotronUrlOf(specs[0])
-            const intakeGroups = groups.filter(({ group }) => INTAKE_GROUPS.includes(group))
+            const drainsFeedback = profile.feedback !== undefined
+            const drainedGroups = drainedGroupsOf(groups, drainsFeedback)
             const probe = createCyclotronProbe(
                 cyclotronUrl,
                 async () => {
-                    const lags = await Promise.all(intakeGroups.map(({ group }) => environment.groupLag(group)))
+                    const lags = await Promise.all(drainedGroups.map(({ group }) => environment.groupLag(group)))
                     return lags.reduce((total, lag) => total + lag, 0)
                 },
                 writerUrlOf(env, profile.settings)
@@ -456,6 +458,7 @@ function localTarget(
             let producer: KafkaProducerWrapper | undefined
             return {
                 truth: edgeTruth(edgeUrl),
+                drainsFeedback,
                 probe,
                 counters: createCounterProbe(clickhouseOf(env)),
                 residentBacklog: () => residentBacklogOf(profile, stateDir, cyclotronUrl),
@@ -471,6 +474,7 @@ function localTarget(
                         throw new Error('the load producer is not connected')
                     }
                     const cdpApi = { nextUrl: roundRobin(cdpApiUrlsOf(environment)), jwt }
+                    await planFeedback(edgeUrl, profile.feedback)
                     const sesFeedback = await watchSesFeedback({
                         edgeUrl,
                         lag: () => environment.groupLag(SES_WEBHOOKS_GROUP),
@@ -804,8 +808,12 @@ export function createRunner(
                     { janitorResets, unobserved: unobservedValvesOf(valves.timeline(), driveWindow) },
                     signal
                 )
-                const { unread } = judge.evidence()
-                const convergence: Convergence = unread === undefined ? converged : { ...converged, unread }
+                const { unread, feedbackInFlight } = judge.evidence()
+                const convergence: Convergence = {
+                    ...converged,
+                    ...(unread !== undefined && { unread }),
+                    ...(feedbackInFlight !== undefined && { feedbackInFlight }),
+                }
                 const invariants = judgedInvariantsOf(checked, convergence)
                 counters = card.measure.some(({ name }) => name === counterDrift.name)
                     ? await (opened.counters
