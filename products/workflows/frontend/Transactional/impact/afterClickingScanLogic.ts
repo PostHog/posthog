@@ -71,7 +71,7 @@ function scanRequestState(request: ObservationRequestApi): AfterClickingScanStat
     }
     if (started.length > 0 && started.every((session) => session.state === 'failed' || session.state === 'lost')) {
         const message = `Replay vision couldn't scan ${pluralize(started.length, 'session', 'sessions')}.`
-        return { kind: 'scan-error', message: `${message} Reload the page to scan them again.`, retry: false }
+        return { kind: 'scan-error', message, retry: false }
     }
     const answers = request.sessions.map(sessionAnswer).filter((answer): answer is SessionAnswer => answer !== null)
     return { kind: 'finished', answers, withoutAnswer: request.sessions.length - answers.length }

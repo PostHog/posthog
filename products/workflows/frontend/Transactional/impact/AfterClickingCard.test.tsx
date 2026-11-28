@@ -337,9 +337,7 @@ describe('AfterClickingCard', () => {
 
         await userEvent.click(await screen.findByText('Scan sessions'))
 
-        expect(
-            await screen.findByText("Replay vision couldn't scan 2 sessions. Reload the page to scan them again.")
-        ).toBeInTheDocument()
+        expect(await screen.findByText("Replay vision couldn't scan 2 sessions.")).toBeInTheDocument()
         expect(screen.queryByText('Try again')).not.toBeInTheDocument()
     })
 
