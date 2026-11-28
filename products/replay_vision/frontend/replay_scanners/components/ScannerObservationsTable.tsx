@@ -35,13 +35,13 @@ import { markSimilarSearchIntent, searchTabUrl, similarSearchUrl } from '../../s
 import { shortBackfillId } from '../../utils/backfills'
 import { citedTextToPlainText } from '../../utils/citations'
 import { readModelOutput, readReasoning } from '../../utils/observation'
+import { ObservationVerdictValue, replayScannerLogic } from '../replayScannerLogic'
 import {
     OBSERVATIONS_PAGE_SIZE,
     ObservationStatusValue,
     ObservationTriggeredByValue,
-    ObservationVerdictValue,
-    replayScannerLogic,
-} from '../replayScannerLogic'
+    scannerObservationsLogic,
+} from '../scannerObservationsLogic'
 import { UNATTRIBUTED_VARIANT, variantFilterOptions } from '../scannerVariantsLogic'
 import { OBSERVATION_TRIGGER_TAG, unsuccessfulScanReason } from '../types'
 import { ObservationRowResult } from './ObservationRowResult'
@@ -98,7 +98,8 @@ export function versionTag(
 }
 
 export function ScannerObservationsTable({ scannerId }: { scannerId: string }): JSX.Element {
-    const logic = replayScannerLogic({ id: scannerId })
+    const logic = scannerObservationsLogic({ id: scannerId })
+    const { experimentContext, scanner } = useValues(replayScannerLogic({ id: scannerId }))
     const {
         observations,
         observationsActive,
@@ -119,12 +120,10 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
         observationBackfillFilter,
         observationVariantFilter,
         observationWatchGroupFilter,
-        experimentContext,
         hasActiveObservationFilters,
         observationDetailLinkParams,
         availableTags,
         observationStats,
-        scanner,
         triggeringOnDemandObservation,
         retryingObservationIds,
         copyingAllObservations,

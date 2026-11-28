@@ -7,8 +7,8 @@ import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 
 import { ReplayScannerSceneComponent } from './ReplayScanner'
-import { replayScannerLogic } from './replayScannerLogic'
 import { replayScannerSceneLogic } from './replayScannerSceneLogic'
+import { scannerObservationsLogic } from './scannerObservationsLogic'
 
 const mockImportedTabs: string[] = []
 
@@ -66,7 +66,7 @@ describe('ReplayScanner', () => {
         const { unmount } = render(<ReplayScannerSceneComponent />)
         await screen.findByText('Overview content')
         expect(mockImportedTabs).toEqual([])
-        const logic = replayScannerLogic({ id: 'scanner-example' })
+        const logic = scannerObservationsLogic({ id: 'scanner-example' })
         expect(logic.values.observationsActive).toBe(false)
 
         const backfillId = '12345678-1234-4000-8000-123456789abc'
