@@ -714,7 +714,10 @@ describe('hogFunctionConfigurationLogic', () => {
 
     describe('prefilling a new destination from a configuration link', () => {
         const PAGE_VIEWED_SCHEMA = [{ key: 'eventType', type: 'string' as const, label: 'Event type', required: true }]
-        const SIGNED_UP_SCHEMA = [{ key: 'signupSource', type: 'string' as const, label: 'Source', required: true }]
+        const SIGNED_UP_SCHEMA = [
+            ...PAGE_VIEWED_SCHEMA,
+            { key: 'signupSource', type: 'string' as const, label: 'Source', required: false },
+        ]
 
         beforeEach(() => {
             initKeaTests()
@@ -728,15 +731,33 @@ describe('hogFunctionConfigurationLogic', () => {
             })
         })
 
-        it('saves link mappings without an inputs_schema with the matching template schema and the link inputs', async () => {
+        it.each([
+            {
+                case: 'the template mapping with the same name',
+                linkMappings: [{ name: 'signed up', inputs: { eventType: { value: 'SignUp' } } }],
+                expectedSchemas: [SIGNED_UP_SCHEMA],
+            },
+            {
+                case: 'the default mapping at the same position',
+                linkMappings: [
+                    { name: 'Trial started', inputs: { eventType: { value: 'Lead' } } },
+                    { name: 'Checkout', inputs: { eventType: { value: 'Purchase' } } },
+                ],
+                expectedSchemas: [PAGE_VIEWED_SCHEMA, SIGNED_UP_SCHEMA],
+            },
+            {
+                case: 'a template mapping that has every link input when the one at the same position does not',
+                linkMappings: [{ name: 'Newsletter', inputs: { signupSource: { value: 'Footer' } } }],
+                expectedSchemas: [SIGNED_UP_SCHEMA],
+            },
+            {
+                case: 'no schema when no template mapping has every link input',
+                linkMappings: [{ name: 'Refund', inputs: { orderId: { value: '1' } } }],
+                expectedSchemas: [undefined],
+            },
+        ])('gives a link mapping without an inputs_schema $case', async ({ linkMappings, expectedSchemas }) => {
             router.actions.push(urls.hogFunctionNew('template-webhook'), undefined, {
-                configuration: {
-                    inputs: { url: { value: 'https://example.com/hook' } },
-                    mappings: [
-                        { name: 'Trial started', inputs: { eventType: { value: 'Lead' } } },
-                        { name: 'page viewed', inputs: { eventType: { value: 'ViewContent' } } },
-                    ],
-                },
+                configuration: { inputs: { url: { value: 'https://example.com/hook' } }, mappings: linkMappings },
             })
             logic = hogFunctionConfigurationLogic({ templateId: 'template-webhook' })
             logic.mount()
@@ -746,18 +767,13 @@ describe('hogFunctionConfigurationLogic', () => {
                 logic.actions.submitConfiguration()
             }).toDispatchActions(['submitConfigurationSuccess'])
 
-            expect(mockApi.create.mock.calls[0][0].mappings).toEqual([
-                {
-                    name: 'Trial started',
-                    inputs_schema: PAGE_VIEWED_SCHEMA,
-                    inputs: { eventType: { value: 'Lead', templating: 'hog' } },
-                },
-                {
-                    name: 'page viewed',
-                    inputs_schema: PAGE_VIEWED_SCHEMA,
-                    inputs: { eventType: { value: 'ViewContent', templating: 'hog' } },
-                },
-            ])
+            const savedMappings = mockApi.create.mock.calls[0][0].mappings
+            expect(savedMappings?.map((mapping) => mapping.inputs_schema)).toEqual(expectedSchemas)
+            linkMappings.forEach((linkMapping, index) => {
+                if (expectedSchemas[index]) {
+                    expect(savedMappings?.[index].inputs).toMatchObject(linkMapping.inputs)
+                }
+            })
         })
     })
 

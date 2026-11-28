@@ -294,8 +294,9 @@ export const templateToConfiguration = (template: HogFunctionTemplateType): HogF
 }
 
 // A #configuration= link can carry mappings without an inputs_schema. Without a schema, sanitizeInputs drops
-// the mapping inputs and the API refuses the save, so take the schema of the template mapping with the same
-// name, or else of the default mapping at the same position that the link mapping replaces.
+// the mapping inputs and the API refuses the save, so take a template schema that has every input key of the
+// link mapping. A schema without those keys would drop the inputs and save a mapping that sends nothing useful,
+// so a mapping with no such schema keeps the API error.
 function withTemplateMappingSchemas(
     mappings: HogFunctionMappingType[],
     mappingTemplates: HogFunctionMappingTemplateType[],
@@ -306,10 +307,16 @@ function withTemplateMappingSchemas(
             return mapping
         }
         const name = mapping.name?.toLowerCase()
-        const source =
-            mappingTemplates.find((mappingTemplate) => mappingTemplate.name.toLowerCase() === name) ??
-            defaultMappings[index]
-        return source?.inputs_schema ? { ...mapping, inputs_schema: source.inputs_schema } : mapping
+        const inputKeys = Object.keys(mapping.inputs ?? {})
+        const candidates = [
+            mappingTemplates.find((mappingTemplate) => mappingTemplate.name.toLowerCase() === name),
+            defaultMappings[index],
+            ...mappingTemplates,
+        ]
+        const inputsSchema = candidates
+            .map((candidate) => candidate?.inputs_schema)
+            .find((schemas) => schemas && inputKeys.every((key) => schemas.some((schema) => schema.key === key)))
+        return inputsSchema ? { ...mapping, inputs_schema: inputsSchema } : mapping
     })
 }
 
