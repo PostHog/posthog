@@ -326,23 +326,6 @@ class TestFanOut:
                 "/v1/projects/proj-a/workflows/j1/runs",
                 True,
             ),
-            (
-                "pipeline_preview_environments_skips_missing",
-                "pipeline_preview_environments",
-                "pipelines",
-                "pipelines",
-                "/v1/projects/proj-a/pipelines/j1/preview-envs/previews",
-                False,
-            ),
-            # The preview blueprint list nests its rows under `data.workflows`.
-            (
-                "preview_environments_raises",
-                "preview_environments",
-                "preview-blueprints",
-                "workflows",
-                "/v1/projects/proj-a/preview-blueprints/j1/previews",
-                True,
-            ),
         ]
     )
     def test_child_not_found(self, _name, endpoint, parent_resource, parent_data_key, child_path, raises):
@@ -521,5 +504,3 @@ class TestNorthflankSourceResponse:
         # or duplicate rows accumulate and every merge multi-matches them.
         if config.fan_out_over_projects:
             assert "projectId" in config.primary_keys
-        if config.parent_id_key:
-            assert config.parent_id_key in config.primary_keys

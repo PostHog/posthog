@@ -41,6 +41,11 @@ def _service_has_builds(service: dict[str, Any]) -> bool:
     return service.get("serviceType") != "deployment"
 
 
+def _service_runs_containers(service: dict[str, Any]) -> bool:
+    # Build services only build images, so they run no containers.
+    return service.get("serviceType") != "build"
+
+
 # Every pipeline has these three stages, and each stage can have its own release flow.
 PIPELINE_STAGES = ("development", "staging", "production")
 
@@ -154,6 +159,7 @@ NORTHFLANK_ENDPOINTS: dict[str, NorthflankEndpointConfig] = {
         fan_out_over_projects=True,
         parent="services",
         parent_id_key="serviceId",
+        include_parent=_service_runs_containers,
         # Containers carry no id. The name is the Kubernetes pod name, unique within the project.
         primary_keys=["projectId", "serviceId", "name"],
     ),
