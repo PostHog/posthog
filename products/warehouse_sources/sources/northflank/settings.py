@@ -46,7 +46,8 @@ PIPELINE_STAGES = ("development", "staging", "production")
 
 # Only the billing usage endpoint documents a server-side timestamp filter (`startTime`); every other
 # stream is full refresh. Most resources are project-scoped, so the fan-out streams first list
-# projects then query the child endpoint once per project.
+# projects then query the child endpoint once per project. Cluster nodes fan out over the
+# account-level cluster list instead.
 NORTHFLANK_ENDPOINTS: dict[str, NorthflankEndpointConfig] = {
     "projects": NorthflankEndpointConfig(
         name="projects",
@@ -146,6 +147,59 @@ NORTHFLANK_ENDPOINTS: dict[str, NorthflankEndpointConfig] = {
         primary_keys=["projectId", "pipelineId", "stage", "id"],
         partition_key="createdAt",
     ),
+    "service_containers": NorthflankEndpointConfig(
+        name="service_containers",
+        path="/v1/projects/{project_id}/services/{parent_id}/containers",
+        data_key="containers",
+        fan_out_over_projects=True,
+        parent="services",
+        parent_id_key="serviceId",
+        # Containers carry no id. The name is the Kubernetes pod name, unique within the project.
+        primary_keys=["projectId", "serviceId", "name"],
+    ),
+    "preview_environments": NorthflankEndpointConfig(
+        name="preview_environments",
+        path="/v1/projects/{project_id}/preview-blueprints/{parent_id}/previews",
+        data_key="previewEnvironments",
+        fan_out_over_projects=True,
+        parent="preview_blueprints",
+        parent_id_key="previewBlueprintId",
+        primary_keys=["projectId", "previewBlueprintId", "id"],
+        partition_key="createdAt",
+    ),
+    "pipeline_preview_environments": NorthflankEndpointConfig(
+        name="pipeline_preview_environments",
+        path="/v1/projects/{project_id}/pipelines/{parent_id}/preview-envs/previews",
+        data_key="previewEnvironments",
+        fan_out_over_projects=True,
+        parent="pipelines",
+        parent_id_key="pipelineId",
+        primary_keys=["projectId", "pipelineId", "id"],
+        partition_key="createdAt",
+        # A pipeline without a preview template has no preview environments to list.
+        not_found_is_empty=True,
+    ),
+    "tags": NorthflankEndpointConfig(
+        name="tags",
+        path="/v1/tags",
+        data_key="tags",
+        partition_key="createdAt",
+    ),
+    "clusters": NorthflankEndpointConfig(
+        name="clusters",
+        path="/v1/cloud-providers/clusters",
+        data_key="clusters",
+        partition_key="createdAt",
+    ),
+    "cluster_nodes": NorthflankEndpointConfig(
+        name="cluster_nodes",
+        path="/v1/cloud-providers/clusters/{parent_id}/nodes",
+        data_key="nodes",
+        parent="clusters",
+        parent_id_key="clusterId",
+        primary_keys=["clusterId", "nodeId"],
+        partition_key="createdAt",
+    ),
     "plans": NorthflankEndpointConfig(
         name="plans",
         path="/v1/plans",
@@ -176,6 +230,14 @@ FAN_OUT_PARENTS: dict[str, NorthflankEndpointConfig] = {
         path="/v1/projects/{project_id}/workflows",
         # The API returns workflows under `data.pipelines`.
         data_key="pipelines",
+        fan_out_over_projects=True,
+        primary_keys=["projectId", "id"],
+    ),
+    "preview_blueprints": NorthflankEndpointConfig(
+        name="preview_blueprints",
+        path="/v1/projects/{project_id}/preview-blueprints",
+        # The API returns preview blueprints under `data.workflows`.
+        data_key="workflows",
         fan_out_over_projects=True,
         primary_keys=["projectId", "id"],
     ),

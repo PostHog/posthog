@@ -326,6 +326,23 @@ class TestFanOut:
                 "/v1/projects/proj-a/workflows/j1/runs",
                 True,
             ),
+            (
+                "pipeline_preview_environments_skips_missing",
+                "pipeline_preview_environments",
+                "pipelines",
+                "pipelines",
+                "/v1/projects/proj-a/pipelines/j1/preview-envs/previews",
+                False,
+            ),
+            # The preview blueprint list nests its rows under `data.workflows`.
+            (
+                "preview_environments_raises",
+                "preview_environments",
+                "preview-blueprints",
+                "workflows",
+                "/v1/projects/proj-a/preview-blueprints/j1/previews",
+                True,
+            ),
         ]
     )
     def test_child_not_found(self, _name, endpoint, parent_resource, parent_data_key, child_path, raises):
@@ -349,6 +366,58 @@ class TestFanOut:
             assert "404 Client Error" in str(result.raised)
         else:
             assert result.raised is None
+
+    @parameterized.expand(
+        [
+            (
+                "full_run",
+                None,
+                ["/v1/cloud-providers/clusters/cl-1/nodes", "/v1/cloud-providers/clusters/cl-2/nodes"],
+                ["n1", "n2", "n3"],
+            ),
+            (
+                "resume_mid_cluster",
+                NorthflankResumeConfig(cursor="nodes-cursor-2", parent_id="cl-1"),
+                ["/v1/cloud-providers/clusters/cl-1/nodes", "/v1/cloud-providers/clusters/cl-2/nodes"],
+                ["n2", "n3"],
+            ),
+            (
+                "resume_after_cluster",
+                NorthflankResumeConfig(cursor=None, parent_id="cl-1"),
+                ["/v1/cloud-providers/clusters/cl-2/nodes"],
+                ["n3"],
+            ),
+        ]
+    )
+    def test_cluster_nodes_fan_out_over_account_clusters(self, _name, resume_state, child_paths, expected_ids):
+        cl1_pages = [
+            ScriptedResponse(json=_page("nodes", [{"nodeId": "n1"}], "nodes-cursor-2")),
+            ScriptedResponse(json=_page("nodes", [{"nodeId": "n2"}], None)),
+        ]
+        result = _driver().run(
+            "cluster_nodes",
+            route(
+                {
+                    "/v1/cloud-providers/clusters": [
+                        ScriptedResponse(json=_page("clusters", [{"id": "cl-1"}, {"id": "cl-2"}], None))
+                    ],
+                    "/v1/cloud-providers/clusters/cl-1/nodes": cl1_pages[1:] if resume_state else cl1_pages,
+                    "/v1/cloud-providers/clusters/cl-2/nodes": [
+                        ScriptedResponse(json=_page("nodes", [{"nodeId": "n3"}], None))
+                    ],
+                }
+            ),
+            resume_state=resume_state,
+        )
+
+        assert result.raised is None
+        cluster_by_node = {"n1": "cl-1", "n2": "cl-1", "n3": "cl-2"}
+        assert result.rows == [{"nodeId": node, "clusterId": cluster_by_node[node]} for node in expected_ids]
+        # Clusters are account-level, so no project is listed or injected.
+        assert result.paths[0] == "/v1/cloud-providers/clusters"
+        assert list(dict.fromkeys(result.paths[1:])) == child_paths
+        assert result.params("cursor")[1] == (resume_state.cursor if resume_state else None)
+        assert result.saved_states[-1] == NorthflankResumeConfig(cursor=None, parent_id="cl-2")
 
     def test_project_without_id_raises(self):
         # A project missing its id would silently drop all of its nested resources; fail loudly instead.
@@ -452,3 +521,5 @@ class TestNorthflankSourceResponse:
         # or duplicate rows accumulate and every merge multi-matches them.
         if config.fan_out_over_projects:
             assert "projectId" in config.primary_keys
+        if config.parent_id_key:
+            assert config.parent_id_key in config.primary_keys
