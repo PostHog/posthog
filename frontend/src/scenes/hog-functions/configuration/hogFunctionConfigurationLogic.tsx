@@ -316,7 +316,15 @@ function withTemplateMappingSchemas(
         const inputsSchema = candidates
             .map((candidate) => candidate?.inputs_schema)
             .find((schemas) => schemas && inputKeys.every((key) => schemas.some((schema) => schema.key === key)))
-        return inputsSchema ? { ...mapping, inputs_schema: inputsSchema } : mapping
+        if (!inputsSchema) {
+            return mapping
+        }
+        const defaultInputs = Object.fromEntries(
+            inputsSchema
+                .filter((schema) => schema.default !== undefined)
+                .map((schema) => [schema.key, { value: schema.default }])
+        )
+        return { ...mapping, inputs_schema: inputsSchema, inputs: { ...defaultInputs, ...mapping.inputs } }
     })
 }
 

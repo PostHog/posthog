@@ -717,6 +717,7 @@ describe('hogFunctionConfigurationLogic', () => {
         const SIGNED_UP_SCHEMA = [
             ...PAGE_VIEWED_SCHEMA,
             { key: 'signupSource', type: 'string' as const, label: 'Source', required: false },
+            { key: 'eventId', type: 'string' as const, label: 'Event ID', required: true, default: '{event.uuid}' },
         ]
 
         beforeEach(() => {
@@ -736,6 +737,7 @@ describe('hogFunctionConfigurationLogic', () => {
                 case: 'the template mapping with the same name',
                 linkMappings: [{ name: 'signed up', inputs: { eventType: { value: 'SignUp' } } }],
                 expectedSchemas: [SIGNED_UP_SCHEMA],
+                expectedInputs: [{ eventType: { value: 'SignUp' }, eventId: { value: '{event.uuid}' } }],
             },
             {
                 case: 'the default mapping at the same position',
@@ -744,37 +746,47 @@ describe('hogFunctionConfigurationLogic', () => {
                     { name: 'Checkout', inputs: { eventType: { value: 'Purchase' } } },
                 ],
                 expectedSchemas: [PAGE_VIEWED_SCHEMA, SIGNED_UP_SCHEMA],
+                expectedInputs: [
+                    { eventType: { value: 'Lead' } },
+                    { eventType: { value: 'Purchase' }, eventId: { value: '{event.uuid}' } },
+                ],
             },
             {
                 case: 'a template mapping that has every link input when the one at the same position does not',
-                linkMappings: [{ name: 'Newsletter', inputs: { signupSource: { value: 'Footer' } } }],
+                linkMappings: [
+                    {
+                        name: 'Newsletter',
+                        inputs: { signupSource: { value: 'Footer' }, eventId: { value: '{event.properties.id}' } },
+                    },
+                ],
                 expectedSchemas: [SIGNED_UP_SCHEMA],
+                expectedInputs: [{ signupSource: { value: 'Footer' }, eventId: { value: '{event.properties.id}' } }],
             },
             {
                 case: 'no schema when no template mapping has every link input',
                 linkMappings: [{ name: 'Refund', inputs: { orderId: { value: '1' } } }],
                 expectedSchemas: [undefined],
+                expectedInputs: [{}],
             },
-        ])('gives a link mapping without an inputs_schema $case', async ({ linkMappings, expectedSchemas }) => {
-            router.actions.push(urls.hogFunctionNew('template-webhook'), undefined, {
-                configuration: { inputs: { url: { value: 'https://example.com/hook' } }, mappings: linkMappings },
-            })
-            logic = hogFunctionConfigurationLogic({ templateId: 'template-webhook' })
-            logic.mount()
-            await expectLogic(logic).toDispatchActions(['loadTemplateSuccess'])
+        ])(
+            'gives a link mapping without an inputs_schema $case',
+            async ({ linkMappings, expectedSchemas, expectedInputs }) => {
+                router.actions.push(urls.hogFunctionNew('template-webhook'), undefined, {
+                    configuration: { inputs: { url: { value: 'https://example.com/hook' } }, mappings: linkMappings },
+                })
+                logic = hogFunctionConfigurationLogic({ templateId: 'template-webhook' })
+                logic.mount()
+                await expectLogic(logic).toDispatchActions(['loadTemplateSuccess'])
 
-            await expectLogic(logic, () => {
-                logic.actions.submitConfiguration()
-            }).toDispatchActions(['submitConfigurationSuccess'])
+                await expectLogic(logic, () => {
+                    logic.actions.submitConfiguration()
+                }).toDispatchActions(['submitConfigurationSuccess'])
 
-            const savedMappings = mockApi.create.mock.calls[0][0].mappings
-            expect(savedMappings?.map((mapping) => mapping.inputs_schema)).toEqual(expectedSchemas)
-            linkMappings.forEach((linkMapping, index) => {
-                if (expectedSchemas[index]) {
-                    expect(savedMappings?.[index].inputs).toMatchObject(linkMapping.inputs)
-                }
-            })
-        })
+                const savedMappings = mockApi.create.mock.calls[0][0].mappings
+                expect(savedMappings?.map((mapping) => mapping.inputs_schema)).toEqual(expectedSchemas)
+                expect(savedMappings?.map((mapping) => mapping.inputs)).toMatchObject(expectedInputs)
+            }
+        )
     })
 
     describe('loading a missing function or template', () => {
