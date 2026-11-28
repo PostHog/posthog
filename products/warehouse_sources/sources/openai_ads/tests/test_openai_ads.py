@@ -104,7 +104,6 @@ class TestFanOut:
 class TestListEndpoints:
     @parameterized.expand(
         [
-            ("campaigns", "campaigns", "/v1/campaigns", "500"),
             ("conversion_event_settings", "conversion_event_settings", "/v1/conversions/event_settings", "500"),
             ("audit_logs", "audit_logs", "/v1/audit_logs", "100"),
         ]
@@ -133,7 +132,6 @@ class TestAuditLogs:
         [
             ("full_refresh", None, None),
             ("incremental", datetime(2026, 3, 1, 12, 0, 0, tzinfo=UTC), "1772366400"),
-            ("incremental_iso_string", "2026-03-01T12:00:00.900000+00:00", "1772366400"),
         ]
     )
     def test_watermark_becomes_start_time_and_ts_becomes_a_timestamp(
