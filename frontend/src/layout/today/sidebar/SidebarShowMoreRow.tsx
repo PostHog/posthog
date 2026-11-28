@@ -30,7 +30,7 @@ export function SidebarShowMoreRow({
         >
             <span className="flex-1 text-left">Show more</span>
             {hiddenCount !== undefined && (
-                <span className="text-xs tabular-nums">
+                <span className="shrink-0 text-xs font-normal tabular-nums text-muted-foreground">
                     <SlidingNumber value={hiddenCount} />
                 </span>
             )}

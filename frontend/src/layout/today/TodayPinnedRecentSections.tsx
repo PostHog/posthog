@@ -33,7 +33,6 @@ export function TodayPinnedRecentSections<P extends { key: string }, R extends {
                     label="Pinned"
                     open={isSectionOpen('pinned')}
                     count={pins.length}
-                    showCount={false}
                     onToggle={() => onToggleSection('pinned')}
                     divider
                     dataAttr={`${dataAttrPrefix}-section-pinned`}
@@ -45,8 +44,6 @@ export function TodayPinnedRecentSections<P extends { key: string }, R extends {
                 <SidebarSection
                     label="Recents"
                     open={isSectionOpen('recents')}
-                    count={recents.length}
-                    showCount={false}
                     onToggle={() => onToggleSection('recents')}
                     divider
                     dataAttr={`${dataAttrPrefix}-section-recents`}

@@ -10,7 +10,7 @@ import { SidebarSectionResizer } from './types'
 // The heading is a small button: it shows a hover and keyboard highlight like the rows, in the section label's type.
 const TRIGGER_CLASS_NAME =
     'min-w-0 flex-1 text-xxs font-semibold uppercase tracking-[0.075em] text-muted-foreground hover:text-foreground ' +
-    'data-highlighted:text-foreground data-highlighted:border-transparent data-highlighted:ring-0 [&>span]:gap-1 ' +
+    'data-highlighted:text-foreground data-highlighted:border-transparent data-highlighted:ring-0 [&>span]:w-full [&>span]:gap-1 ' +
     // An open section is the usual state, so it does not take the expanded fill of a menu trigger.
     '[&[aria-expanded=true]:not(:hover,[data-highlighted])]:bg-transparent [&[aria-expanded=true]:not(:hover,[data-highlighted])]:text-muted-foreground'
 
@@ -19,9 +19,8 @@ export interface SidebarSectionProps {
     /** Shows before the label, for a section whose source matters, such as the PostHog mark. */
     icon?: JSX.Element | null
     open: boolean
-    count: number
-    /** Whether the row count shows next to a collapsed label. */
-    showCount?: boolean
+    /** Shows next to the label while the section is collapsed. */
+    count?: number
     onToggle: () => void
     actions?: JSX.Element | null
     /** Replaces the label while set, for example with a search field. */
@@ -41,7 +40,6 @@ export function SidebarSection({
     icon,
     open,
     count,
-    showCount = true,
     onToggle,
     actions,
     heading,
@@ -72,8 +70,8 @@ export function SidebarSection({
             )}
             <span>{label}</span>
             <IconChevronRight className={cn('size-3 shrink-0 opacity-60', open && 'rotate-90')} />
-            {!open && showCount && count > 0 && (
-                <span className="ml-0.5 font-normal text-muted-foreground tabular-nums">{count}</span>
+            {!open && !!count && (
+                <span className="ml-auto font-normal text-muted-foreground tabular-nums">{count}</span>
             )}
         </>
     )

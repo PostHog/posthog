@@ -80,8 +80,6 @@ export function TodayProductPaneSidebar({ pane }: { pane: TodayProductPaneKey })
                                 key={section.id}
                                 label={section.label}
                                 open={isSectionOpen(section.id)}
-                                count={products.length}
-                                showCount={false}
                                 onToggle={() => toggleSection(section.id)}
                                 divider
                                 dataAttr={`${pane}-section-${section.id}`}

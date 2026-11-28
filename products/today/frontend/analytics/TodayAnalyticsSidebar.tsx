@@ -164,6 +164,7 @@ export function TodayAnalyticsSidebar(): JSX.Element {
             sections={{ isOpen: isSectionOpen, toggle: toggleSection, dataAttrPrefix: 'analytics-section' }}
             navigation={{
                 lists,
+                counts: { pinned: pinnedAnalytics.length },
                 footers: {
                     pinned:
                         pinnedRows.hiddenCount > 0 ? (
