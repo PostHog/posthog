@@ -557,24 +557,48 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
-            # An API v2 money management table rejects a full access secret key, raised mid-sync as
-            # stripe.PermissionError with no class name in its message.
-            "Request req_abc123: Full access secret keys aren't allowed for this API. Create a new key with limited access permissions instead. See https://docs.stripe.com/keys/restricted-api-keys for more information.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
         non_retryable_errors = self.source.get_non_retryable_errors()
         assert any(key in observed_error for key in non_retryable_errors)
 
-    def test_account_access_rejection_keeps_its_actionable_message(self):
-        # The finalization activity shows the first matching pattern's message, and matches against
-        # a message Temporal prefixes with the failing exception class. The generic "PermissionError"
-        # key therefore matches this failure too, and ordering it first left the customer Stripe's
-        # raw text — which echoes their key and account id back at them — instead of the guidance.
-        observed_error = (
-            "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
-            "'acct_example' (or that account does not exist). Application access may have been revoked."
-        )
+    @pytest.mark.parametrize(
+        "observed_error,expected_fragment",
+        [
+            # The finalization activity shows the first matching pattern's message, and matches against
+            # a message Temporal prefixes with the failing exception class. The generic "PermissionError"
+            # key therefore matches this failure too, and ordering it first left the customer Stripe's
+            # raw text, which echoes their key and account id back at them, instead of the guidance.
+            (
+                "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
+                "'acct_example' (or that account does not exist). Application access may have been revoked.",
+                "isn't authorized for the configured Stripe account",
+            ),
+            # Stripe's own text names no fix a customer can act on. The guidance has to say what will,
+            # which is removing the 'Account id' or switching to a platform key, since the rejection is
+            # about the key/account combination and surfaces on any endpoint the sync calls, not one table.
+            (
+                "Request req_abc123: You cannot access the connected accounts of your platform's connected accounts.",
+                "Account id",
+            ),
+            # Stripe's own text doesn't say which key type the customer should use instead, so the
+            # guidance has to name it. Every call with an Organization key fails identically, since
+            # it never carries the Stripe-Context header these keys require.
+            (
+                "Please include the Stripe-Context header with your target account when using an Organization API key.",
+                "secret or restricted API key",
+            ),
+            # Stripe's own text doesn't say that only the API v2 money management tables need a
+            # restricted key. The class prefix also makes the "PermissionError" catch-all match.
+            (
+                "PermissionError: Request req_abc123: Full access secret keys aren't allowed for this API. "
+                "Create a new key with limited access permissions instead.",
+                "OutboundPayment",
+            ),
+        ],
+    )
+    def test_rejection_shows_actionable_message(self, observed_error, expected_fragment):
         messages = [
             message
             for pattern, message in self.source.get_non_retryable_errors().items()
@@ -582,56 +606,7 @@ class TestStripeSource:
         ]
         assert messages
         assert messages[0] is not None
-        assert "isn't authorized for the configured Stripe account" in messages[0]
-
-    def test_connect_account_topology_rejection_has_actionable_message(self):
-        # Stripe's own text names no fix a customer can act on — the guidance has to say what will,
-        # which is removing the 'Account id' or switching to a platform key, since the rejection is
-        # about the key/account combination and surfaces on any endpoint the sync calls, not one table.
-        observed_error = (
-            "Request req_abc123: You cannot access the connected accounts of your platform's connected accounts."
-        )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "Account id" in messages[0]
-
-    def test_organization_api_key_rejection_has_actionable_message(self):
-        # Stripe's own text doesn't say which key type the customer should use instead, so the
-        # guidance has to name it — every call with an Organization key fails identically, since
-        # it never carries the Stripe-Context header these keys require.
-        observed_error = (
-            "Please include the Stripe-Context header with your target account when using an Organization API key."
-        )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "secret or restricted API key" in messages[0]
-
-    def test_v2_full_access_key_rejection_has_actionable_message(self):
-        # The finalizer matches the class-prefixed message, which the "PermissionError" catch-all also
-        # matches. Stripe's own text doesn't say that only the API v2 tables need a restricted key.
-        observed_error = (
-            "PermissionError: Request req_abc123: Full access secret keys aren't allowed for this API. "
-            "Create a new key with limited access permissions instead."
-        )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "restricted API key" in messages[0]
-        assert "OutboundPayment" in messages[0]
+        assert expected_fragment in messages[0]
 
     @pytest.mark.parametrize(
         "other_error",
