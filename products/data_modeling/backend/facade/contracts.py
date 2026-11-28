@@ -126,11 +126,21 @@ class SuspensionMarker:
 
 
 @dataclass(frozen=True)
+class PlanFloorClamp:
+    """A DAG run slowed a saved query's refresh cadence to the fastest one its organization's plan allows."""
+
+    previous_target: timedelta | None
+    plan_floor: timedelta
+    at: datetime
+
+
+@dataclass(frozen=True)
 class SavedQueryNodeState:
     """What a saved query's DAG nodes record about its schedule."""
 
     declared_target: timedelta | None
     suspended: dict[str, SuspensionMarker]
+    plan_clamp: PlanFloorClamp | None
 
 
 @dataclass(frozen=True)
@@ -400,6 +410,7 @@ class SavedQueryFrequencyBounds:
     max_data_age: timedelta
     speeds_up: dict[timedelta, set[str]]  # cadence -> upstream nodes that would run more often if this were set to it
     pinned: bool
+    floor_pinned: bool  # an upstream view held at its pinned cadence sets the floor, not a source sync
 
 
 def _nameless_refusal(view_name: str) -> str:
@@ -629,3 +640,11 @@ class ViewEngine:
         if self.target == ViewEngineTarget.CONNECTION:
             return ViewCapability(available=False, reason=connection)
         return _AVAILABLE
+
+
+@frozen
+class ViewCadenceSnapshot:
+    """The cadence each node runs at, per DAG, in the DAGs that read one warehouse table."""
+
+    team_id: int
+    cadences_by_dag: dict[str, dict[str, timedelta | None]]
