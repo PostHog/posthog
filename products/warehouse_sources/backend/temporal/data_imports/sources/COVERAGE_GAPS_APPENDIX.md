@@ -11809,7 +11809,7 @@ Note: api.platform.sh/docs now 301s to developer.upsun.com/api, which renders th
 
 ## Plausible — gaps
 
-Today (21): `browsers`, `channels`, `cities`, `countries`, `devices`, `entry_pages`, `exit_pages`, `goals`, `hostnames`, `operating_system_versions`, `operating_systems`, `pages`, `referrers`, `regions`, `sources`, `timeseries`, `utm_campaigns`, `utm_contents`, `utm_mediums`, `utm_sources`, `utm_terms`
+Today (22): `browser_versions`, `browsers`, `channels`, `cities`, `countries`, `devices`, `entry_pages`, `exit_pages`, `goals`, `hostnames`, `operating_system_versions`, `operating_systems`, `pages`, `referrers`, `regions`, `sources`, `timeseries`, `utm_campaigns`, `utm_contents`, `utm_mediums`, `utm_sources`, `utm_terms`
 
 Diffed against: <https://plausible.io/docs/stats-api>
 

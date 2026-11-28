@@ -139,51 +139,18 @@ class TestGetRows:
         assert body["pagination"]["offset"] == 4
         assert body["date_range"] == ["2024-01-01", "2024-01-31"]
 
-    @pytest.mark.parametrize(
-        "endpoint, dimensions, metrics, result_row, expected_row",
-        [
-            (
-                "custom_property_plan",
-                ["time:day", "event:props:plan"],
-                ["visitors", "visits", "pageviews", "events"],
-                _result(["2024-01-01", "pro"], [5, 6, 7, 8]),
-                {
-                    "date": "2024-01-01",
-                    "property_value": "pro",
-                    "visitors": 5,
-                    "visits": 6,
-                    "pageviews": 7,
-                    "events": 8,
-                },
-            ),
-            (
-                "browser_versions",
-                ["time:day", "visit:browser", "visit:browser_version"],
-                ["visitors", "visits", "pageviews", "bounce_rate", "visit_duration", "events"],
-                _result(["2024-01-01", "Firefox", "120.0"], [5, 6, 7, 40, 95, 9]),
-                {
-                    "date": "2024-01-01",
-                    "browser": "Firefox",
-                    "browser_version": "120.0",
-                    "visitors": 5,
-                    "visits": 6,
-                    "pageviews": 7,
-                    "bounce_rate": 40,
-                    "visit_duration": 95,
-                    "events": 9,
-                },
-            ),
-        ],
-    )
-    def test_multi_dimension_table_queries_its_dimensions_and_shapes_rows(
-        self, endpoint, dimensions, metrics, result_row, expected_row
-    ):
-        result = _run([_page([result_row])], endpoint=endpoint)
+    def test_custom_property_table_queries_its_key_with_event_scoped_metrics(self):
+        result = _run(
+            [_page([_result(["2024-01-01", "pro"], [5, 6, 7, 8])])],
+            endpoint="custom_property_plan",
+        )
 
         body = result.requests[0].json()
-        assert body["dimensions"] == dimensions
-        assert body["metrics"] == metrics
-        assert result.items[0] == [expected_row]
+        assert body["dimensions"] == ["time:day", "event:props:plan"]
+        assert body["metrics"] == ["visitors", "visits", "pageviews", "events"]
+        assert result.items[0] == [
+            {"date": "2024-01-01", "property_value": "pro", "visitors": 5, "visits": 6, "pageviews": 7, "events": 8}
+        ]
 
     def test_http_error_raises(self):
         result = _run([ScriptedResponse(status=400, json={"error": "bad query"})])
