@@ -5,6 +5,7 @@ from products.warehouse_sources.sources.expo.expo import (
     EXPO_GRAPHQL_URL,
     OBSERVE_NOT_IN_PLAN_ERROR,
     PROJECT_NOT_FOUND_ERROR,
+    REPEATED_CURSOR_ERROR,
     ExpoResumeConfig,
     expo_source,
     validate_credentials as validate_expo_credentials,
@@ -64,6 +65,8 @@ class ExpoSource(ResumableSource[ExpoSourceConfig, ExpoResumeConfig]):
             "Expo API error: Experience with id": unknown_project,
             PROJECT_NOT_FOUND_ERROR: unknown_project,
             OBSERVE_NOT_IN_PLAN_ERROR: "This Expo account's plan does not include Expo Observe. Upgrade the plan, or turn off the Observe tables.",
+            # A retry resumes from the saved cursor and gets the same repeat, so it can never pass.
+            REPEATED_CURSOR_ERROR: "Expo returned the same page of results twice, so the sync stopped to avoid reading the same rows again. Reset the table to start the sync from the beginning.",
         }
 
     def get_retryable_errors(self) -> set[str]:

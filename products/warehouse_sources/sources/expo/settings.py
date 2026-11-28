@@ -207,6 +207,8 @@ _OBSERVE_UPDATE_DOWNLOAD_FIELDS = """
 OBSERVE_RETENTION = timedelta(days=90)
 # Errors are stored on the device and sent on a later flush, so they can arrive days after
 # their timestamp. Each incremental run reads this far back again, and merge dedupes on `id`.
+# Expo filters only on the device `timestamp`, not on `ingestedAt`, so an error that arrives later
+# than the lookback is only read by a full refresh.
 OBSERVE_ERRORS_LOOKBACK_SECONDS = int(timedelta(days=3).total_seconds())
 
 
@@ -304,6 +306,8 @@ SHOULD_SYNC_DEFAULT: dict[str, bool] = {"observe_errors": False, "observe_update
 
 
 def _build_cursor_query(config: ExpoEndpointConfig) -> str:
+    # The argument shapes follow the types in eas-cli's generated GraphQL schema. They have not been
+    # run against a live account.
     variables = "$appId: String!, $first: Int!, $after: String"
     arguments = "first: $first, after: $after"
     if config.time_window:

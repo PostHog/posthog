@@ -86,7 +86,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "observe_errors": {
-        "description": "One JavaScript error or native crash reported by Expo Observe from a user's device.",
+        "description": "One JavaScript error or native crash reported by Expo Observe from a user's device. Incremental syncs read back 3 days by device time, so an error that reaches Expo later than that is only synced by a full refresh.",
         "docs_url": "https://docs.expo.dev/eas/observe/errors/",
         "columns": {
             "id": "Unique identifier for the error report.",

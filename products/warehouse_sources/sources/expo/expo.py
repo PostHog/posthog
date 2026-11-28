@@ -33,6 +33,7 @@ _REJECTED_TOKEN_HINT = "Create a new one at expo.dev under Access tokens."
 # `get_non_retryable_errors` in source.py matches sync errors that start with this prefix.
 _API_ERROR_PREFIX = "Expo API error: "
 PROJECT_NOT_FOUND_ERROR = f"{_API_ERROR_PREFIX}Expo project not found or inaccessible"
+REPEATED_CURSOR_ERROR = f"{_API_ERROR_PREFIX}Expo returned the same page cursor twice"
 OBSERVE_NOT_IN_PLAN_ERROR = f"{_API_ERROR_PREFIX}Expo Observe is not available on this account's plan"
 # Error codes Expo sets in `extensions.errorCode` when the account's plan does not include Observe.
 # eas-cli matches the same codes in `src/observe/planGating.ts`.
@@ -199,7 +200,7 @@ def _get_connection_rows(
         next_cursor = page_info.get("endCursor") if page_info.get("hasNextPage") else None
         if next_cursor is not None:
             if next_cursor in seen_cursors:
-                raise ExpoAPIError(f"{_API_ERROR_PREFIX}{config.name} returned the same page cursor twice")
+                raise ExpoAPIError(f"{REPEATED_CURSOR_ERROR} for {config.name}")
             seen_cursors.add(next_cursor)
 
         if next_cursor:
