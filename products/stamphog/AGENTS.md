@@ -336,7 +336,8 @@ A field added to the engine context belongs in the fingerprint, or a stale verdi
   and its review policy (`review_mode`, `trigger_label`, `review_on_clean_external_review`, `broadcast_enabled`,
   `broadcast_slack_channel_id`, `broadcast_slack_channel_name`) resets to the model defaults: all of those
   fields were set by someone who never proved GitHub access, so a pre-selected review mode, label or Broadcast
-  channel would otherwise go live the moment someone enables the row. `add_repository` resets a placeholder's
+  channel would otherwise go live the moment someone enables the row. A `broadcast_enabled: false` survives the reset,
+  because it only narrows Broadcast and the default would join the project channel. `add_repository` resets a placeholder's
   policy the same way when it binds one. Reinstall rebinds keep settings — those
   were configured under a verified binding. Such a row is also kept out of the digest candidates:
   a blank installation can fetch no routing file, and every candidate is read, so leaving it in let

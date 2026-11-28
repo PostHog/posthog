@@ -584,6 +584,7 @@ class TestStamphogRepoConfigAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                 installation_id=existing_installation,
                 enabled=False,
                 review_mode=ReviewMode.ALL,
+                broadcast_enabled=False,
             )
         self._login_as_member()
 
@@ -595,6 +596,8 @@ class TestStamphogRepoConfigAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         assert (config.enabled, config.installation_id, config.connected_by_user_id) == (True, "42", self.user.id)
         expected_mode = ReviewMode.LABEL if existing_installation in (None, "") else ReviewMode.ALL
         assert config.review_mode == expected_mode
+        # Binding never widens Broadcast: an opt-out stays, also on a placeholder.
+        assert config.broadcast_enabled is (None if existing_installation is None else False)
         assert queue_label.call_args_list == [call(team_id=self.team.id, config_id=str(config.id))]
 
     @parameterized.expand(

@@ -37,6 +37,10 @@ def reset_unverified_review_policy(config: StamphogRepoConfig) -> list[str]:
         "broadcast_slack_channel_id",
         "broadcast_slack_channel_name",
     ]
+    # A Broadcast opt-out only narrows who sees the repository's pull requests, so it survives. The default
+    # would hand the repository to the project channel.
+    if config.broadcast_enabled is False:
+        fields.remove("broadcast_enabled")
     # Read the defaults off the model so the reset cannot drift from what a fresh row gets.
     for name in fields:
         setattr(config, name, cast(Field, StamphogRepoConfig._meta.get_field(name)).get_default())
