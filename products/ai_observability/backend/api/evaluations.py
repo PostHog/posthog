@@ -420,6 +420,10 @@ class EvaluationConditionSerializer(ConditionSetSerializer):
     )
 
 
+def _default_condition_set() -> dict[str, Any]:
+    return EvaluationConditionSerializer().run_validation({})
+
+
 class EvaluationSerializer(UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """An evaluation that scores LLM generations, traces, or sessions."""
 
@@ -961,11 +965,13 @@ class EvaluationSerializer(UserAccessControlSerializerMixin, serializers.ModelSe
         model_config.save()
         return model_config
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> Evaluation:
         request = self.context["request"]
         team = self.context["get_team"]()
         validated_data["team"] = team
         validated_data["created_by"] = request.user
+        if "conditions" not in validated_data:
+            validated_data["conditions"] = [_default_condition_set()]
 
         model_config_data = validated_data.pop("model_configuration", None)
         if model_config_data:
