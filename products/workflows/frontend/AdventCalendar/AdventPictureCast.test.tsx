@@ -1,4 +1,4 @@
-import { render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 
 import { drawAdventRewards } from './adventDraw'
 import { buildAdventGraph } from './adventGraph'
@@ -11,10 +11,19 @@ const GRAPH = buildAdventGraph(
 )
 
 describe('AdventPictureCast', () => {
-    it('shows the share preview hogs as pictures, not as controls', () => {
+    it('shows the hog of each opened door and the answer picked there, as pictures only', () => {
         const { container } = render(<AdventPictureCast graph={GRAPH} />)
 
-        expect(container.querySelectorAll('button')).toHaveLength(0)
-        expect(container.querySelector('[data-attr="advent-hog-1"] img')).not.toBeNull()
+        const opened = GRAPH.doors.filter((door) => door.status === 'open')
+        expect(opened.map((door) => door.day)).toEqual([1, 2, 3])
+        expect(screen.getAllByRole('img').map((image) => image.getAttribute('alt'))).toEqual(
+            opened.map((door) => door.reward?.name)
+        )
+        expect(
+            Array.from(container.querySelectorAll('[data-attr="advent-door-pick"]'), (pick) =>
+                Array.from(pick.children, (line) => line.textContent)
+            )
+        ).toEqual([['Favorite founder', 'Tim']])
+        expect(container.querySelectorAll('button, a, input, [tabindex]')).toHaveLength(0)
     })
 })
