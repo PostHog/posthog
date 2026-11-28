@@ -16,7 +16,7 @@ from products.replay_vision.backend.distinct_ids import replay_vision_distinct_i
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionKind
+from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionKind, _ConsentKind
 from products.replay_vision.backend.temporal.metrics import (
     record_credits_consumed,
     record_failure_kind,
@@ -37,7 +37,8 @@ logger = structlog.get_logger(__name__)
 
 # Pre-built so the kind label can be enum-validated without recomputing per call.
 _FAILURE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in FailureKind)
-_INELIGIBLE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in IneligibleSessionKind)
+# The consent kind stays out of IneligibleSessionKind, but its rows are ineligible all the same and need their own label.
+_INELIGIBLE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in (*IneligibleSessionKind, *_ConsentKind))
 
 
 def _kind_from_error_reason(error_reason: str, valid_kinds: Container[str]) -> str:

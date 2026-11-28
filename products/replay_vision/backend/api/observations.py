@@ -408,8 +408,8 @@ class ReplayObservationSerializer(serializers.ModelSerializer):
                 "video_start_ms": media.video_start_ms,
             }
             for media in obj.media.all()
-            # No content location means the render has not landed yet, so there is nothing to fetch.
-            if media.asset.content_location
+            # The thumbnail action serves by the same rule, so a listed frame never 404s when fetched.
+            if _is_servable(media.asset)
         ]
 
     prompt_question = serializers.SerializerMethodField(
@@ -1280,6 +1280,8 @@ class ReplayObservationViewSet(
             locked = ReplayObservation.objects.select_for_update().get(pk=observation.pk)
             if locked.created_task_id is not None:
                 return Response({"task_id": locked.created_task_id}, status=status.HTTP_200_OK)
+            if locked.status != ObservationStatus.SUCCEEDED:
+                raise ValidationError("Only succeeded observations can be turned into a task.")
             task_id = tasks_facade.create_task_without_run(
                 team=self.team,
                 user_id=user.id,

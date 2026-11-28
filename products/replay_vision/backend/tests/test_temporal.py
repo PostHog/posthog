@@ -1564,6 +1564,13 @@ class TestObservationStateActivities:
                 "replay_vision_scan_ineligible",
                 "too_short",
             ),
+            (
+                mark_observation_ineligible_activity,
+                MarkObservationIneligibleInputs,
+                "no_ai_consent:consent withdrawn",
+                "replay_vision_scan_ineligible",
+                "no_ai_consent",
+            ),
         ],
     )
     def test_terminal_scan_telemetry_carries_kind_and_fires_once(
