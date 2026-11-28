@@ -282,7 +282,7 @@ export class ToolExecutor {
             rawRequestMeta && typeof rawRequestMeta === 'object' && !Array.isArray(rawRequestMeta)
                 ? (rawRequestMeta as Record<string, unknown>)
                 : undefined
-        state.requestContext.clientConversation = readClientConversation(
+        const clientConversation = readClientConversation(
             {
                 userAgent: state.requestContext.clientUserAgent,
                 clientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
@@ -317,6 +317,8 @@ export class ToolExecutor {
             }
         }
         const callState = stateForToolCall(state, analyticsMeta.intent)
+        // A copy, because batch items share one request context and a new conversation replaces it.
+        callState.requestContext = { ...callState.requestContext, clientConversation }
         callState.carriedContextHandle = carriedContextHandle
         callState.carriedContextSessionKey = carriedContextSessionKey
         const callParams = { ...params, arguments: args }
