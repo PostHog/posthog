@@ -1,6 +1,7 @@
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { getPropertyDisplayInfo, playerMetaLogic } from 'scenes/session-recordings/player/player-meta/playerMetaLogic'
 import { sessionRecordingDataCoordinatorLogic } from 'scenes/session-recordings/player/sessionRecordingDataCoordinatorLogic'
@@ -98,6 +99,7 @@ describe('playerMetaLogic', () => {
             ['a medium that only contains email', { $entry_utm_medium: 'newsletter-email' }, false],
             ['no entry medium', { $entry_utm_medium: null }, false],
         ])('reads %s', async (_, sessionProperties: Record<string, unknown>, expected) => {
+            featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'control' })
             useMocks({
                 post: {
                     '/api/environments/:team_id/query/:kind': async ({ request }) => {

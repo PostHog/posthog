@@ -1,6 +1,9 @@
 import { waitFor } from '@testing-library/react'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { sessionRecordingPinnedPropertiesLogic } from 'scenes/session-recordings/player/player-meta/sessionRecordingPinnedPropertiesLogic'
 import { sessionRecordingsListPropertiesLogic } from 'scenes/session-recordings/playlist/sessionRecordingsListPropertiesLogic'
 
@@ -18,7 +21,6 @@ const EXPECTED_RECORDING_PROPERTIES = [
             $os: 'Windows',
             $os_name: 'Windows 10',
             $entry_referring_domain: 'google.com',
-            $entry_utm_medium: 'Email',
             $ip: '192.0.2.1',
         },
     },
@@ -43,7 +45,6 @@ const EXPECTED_RECORDING_PROPERTIES_BY_ID = {
         $os: 'Windows',
         $os_name: 'Windows 10',
         $entry_referring_domain: 'google.com',
-        $entry_utm_medium: 'Email',
         $ip: '192.0.2.1',
     },
     s2: {
@@ -96,13 +97,12 @@ const S1_BASE_ROW = [
     'Windows',
     'Windows 10',
     'google.com',
-    'Email',
     null,
     null,
     null,
     '192.0.2.1',
 ]
-const S2_BASE_ROW = ['s2', 'GB', 'Safari', 'Mobile', 'iOS', 'iOS 14', 'google.com', null, null, null, null, null]
+const S2_BASE_ROW = ['s2', 'GB', 'Safari', 'Mobile', 'iOS', 'iOS 14', 'google.com', null, null, null, null]
 
 // mock the query endpoint with a per-request handler that receives the HogQL query string
 const useQueryMocks = (handler: (query: string) => unknown): void => {
@@ -134,6 +134,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         logic = sessionRecordingsListPropertiesLogic()
         logic.mount()
         sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties([])
+        featureFlagLogic.actions.setFeatureFlags([], {})
     })
 
     it('loads properties', async () => {
@@ -207,6 +208,59 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         expect(logic.values.recordingPropertiesById).toMatchObject(EXPECTED_RECORDING_PROPERTIES_BY_ID)
     })
 
+    it.each([
+        ['absent', undefined, false],
+        ['off', false, false],
+        ['in control', 'control', true],
+        ['in the chip arm', 'player_chip', true],
+    ])(
+        'reads the entry medium only while the replay placement experiment is %s',
+        async (_, placement: string | boolean | undefined, readsMedium: boolean) => {
+            featureFlagLogic.actions.setFeatureFlags(
+                [],
+                placement === undefined ? {} : { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: placement }
+            )
+            const issuedQueries: string[] = []
+            useQueryMocks((query) => {
+                issuedQueries.push(query)
+                return { results: [readsMedium ? [...S1_BASE_ROW, 'Email'] : S1_BASE_ROW] }
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.loadPropertiesForSessions([mockSessons[0]])
+            }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+            const selectList = issuedQueries[0].split('FROM events')[0]
+            expect(selectList.includes('any(session.$entry_utm_medium) as $entry_utm_medium')).toBe(readsMedium)
+            expect(logic.values.recordingPropertiesById['s1']?.['$entry_utm_medium']).toBe(
+                readsMedium ? 'Email' : undefined
+            )
+        }
+    )
+
+    it('reads the replay placement experiment without counting the viewer as exposed', async () => {
+        // A page reports a flag's exposure once, so load fresh modules that have reported nothing yet.
+        await jest.isolateModulesAsync(async () => {
+            const isolatedPosthog: typeof posthog = require('posthog-js').default
+            const { initKeaTests: initIsolatedKea }: typeof import('~/test/init') = require('~/test/init')
+            const {
+                featureFlagLogic: isolatedFlags,
+            }: typeof import('lib/logic/featureFlagLogic') = require('lib/logic/featureFlagLogic')
+            const {
+                sessionRecordingsListPropertiesLogic: isolatedLogic,
+            }: typeof import('./sessionRecordingsListPropertiesLogic') = require('./sessionRecordingsListPropertiesLogic')
+            initIsolatedKea()
+            const captureSpy = jest.spyOn(isolatedPosthog, 'capture')
+            isolatedFlags.mount()
+            isolatedFlags.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip' })
+            const listLogic = isolatedLogic()
+            listLogic.mount()
+
+            expect(listLogic.values.extraSessionProperties).toEqual(['$entry_utm_medium'])
+            expect(captureSpy).not.toHaveBeenCalledWith('$feature_flag_called', expect.anything())
+        })
+    })
+
     it('fetches pinned session properties alongside the base properties', async () => {
         const issuedQueries: string[] = []
         useQueryMocks((query) => {
@@ -217,7 +271,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties([
             'Start',
             'email',
-            '$entry_utm_source',
+            '$entry_utm_medium',
             '$channel_type',
         ])
 
@@ -230,7 +284,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         // at the select list. Searching the whole query trips over an unrelated event that shares the
         // pin's name as a substring.
         const selectList = issuedQueries[0].split('FROM events')[0]
-        expect(selectList).toContain('any(session.$entry_utm_source) as $entry_utm_source')
+        expect(selectList).toContain('any(session.$entry_utm_medium) as $entry_utm_medium')
         expect(selectList).toContain('any(session.$channel_type) as $channel_type')
         // non-session pins must not leak into the query
         expect(selectList).not.toContain('email')
@@ -238,7 +292,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
 
         expect(logic.values.recordingPropertiesById['s1']).toMatchObject({
             $browser: 'Chrome',
-            $entry_utm_source: 'paid',
+            $entry_utm_medium: 'paid',
             $channel_type: 'Paid Search',
         })
     })
@@ -249,13 +303,13 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
 
         useQueryMocks(() => ({ results: [[...S1_BASE_ROW, 'paid']] }))
-        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_source'])
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_medium'])
 
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
 
-        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $entry_utm_source: 'paid' })
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $entry_utm_medium: 'paid' })
 
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
@@ -266,7 +320,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         const issuedQueries: string[] = []
         useQueryMocks((query) => {
             issuedQueries.push(query)
-            if (query.includes('$entry_utm_source')) {
+            if (query.includes('$entry_utm_medium')) {
                 return [400, { detail: 'unknown field' }]
             }
             return {
@@ -282,7 +336,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $channel_type: 'Paid Search' })
 
         // adding an unqueryable pin fails the wide query and falls back to the base one
-        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type', '$entry_utm_source'])
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type', '$entry_utm_medium'])
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
@@ -291,7 +345,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         expect(logic.values.recordingPropertiesById['s1']).toMatchObject({
             $browser: 'Chrome',
             $channel_type: 'Paid Search',
-            $entry_utm_source: null,
+            $entry_utm_medium: null,
         })
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
@@ -303,7 +357,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[1]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
         expect(issuedQueries).toHaveLength(queriesSoFar + 1)
-        expect(issuedQueries[issuedQueries.length - 1]).not.toContain('$entry_utm_source')
+        expect(issuedQueries[issuedQueries.length - 1]).not.toContain('$entry_utm_medium')
     })
 
     it('retries the extended query after a transient failure', async () => {
@@ -311,7 +365,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         let failWideQuery = true
         useQueryMocks((query) => {
             issuedQueries.push(query)
-            if (query.includes('$entry_utm_source')) {
+            if (query.includes('$entry_utm_medium')) {
                 if (failWideQuery) {
                     return [500, { detail: 'timeout' }]
                 }
@@ -319,7 +373,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             }
             return { results: [S1_BASE_ROW] }
         })
-        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_source'])
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_medium'])
 
         await expectLogic(logic, () => {
             logic.actions.loadPropertiesForSessions([mockSessons[0]])
@@ -331,8 +385,8 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[1]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
 
-        expect(issuedQueries[issuedQueries.length - 1]).toContain('$entry_utm_source')
-        expect(logic.values.recordingPropertiesById['s2']).toMatchObject({ $entry_utm_source: 'paid' })
+        expect(issuedQueries[issuedQueries.length - 1]).toContain('$entry_utm_medium')
+        expect(logic.values.recordingPropertiesById['s2']).toMatchObject({ $entry_utm_medium: 'paid' })
     })
 
     it('resolves instead of throwing when the base query fails with no pins to fall back on', async () => {
@@ -349,7 +403,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
 
     it('resolves instead of throwing when both the wide and fallback queries fail', async () => {
         useQueryMocks(() => [500, { detail: 'ClickHouse is unavailable' }])
-        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_source'])
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$entry_utm_medium'])
 
         await expectLogic(logic, () => {
             logic.actions.loadPropertiesForSessions(mockSessons)
