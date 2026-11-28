@@ -28,6 +28,7 @@ from products.replay_vision.backend.models.replay_scanner_semantics import (
     ReplayScannerSearchTheme,
     ReplayScannerSemanticCenter,
 )
+from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.semantic_space import (
     SEMANTIC_DIMENSIONS,
     SemanticSpace,
@@ -166,7 +167,7 @@ class TestAssignSemantics(BaseTest):
             ("one_batch", ScannerOrigin.CONFIGURED, True),
         ]
     )
-    def test_close_observations_share_a_group_and_a_theme_and_a_redelivery_counts_once(
+    def test_close_observations_share_a_group_and_a_theme_and_a_redelivery_or_rerank_counts_once(
         self, _name: str, origin: str, batch: bool
     ) -> None:
         self.scanner = self._scanner(ScannerType.SUMMARIZER, name="refunds", origin=origin)
@@ -205,6 +206,16 @@ class TestAssignSemantics(BaseTest):
         assert self._counts(ReplayScannerFeedGroup) == [1, 3]
         assert self._counts(ReplayScannerSearchTheme) == [1, 2]
         assert self._clusters(first) == (joined[0].group_id, joined[0].theme.theme_id)
+
+        center_count = ReplayScannerSemanticCenter.objects.for_team(self.team.id).get(scanner=self.scanner).member_count
+        with patch("products.replay_vision.backend.watch_rank.ANCHOR_VERSION", ANCHOR_VERSION + 1):
+            rerank = {str(o.id): NewRank(contrast=0.3, category="failure") for o in (first, close, far)}
+            record_ranks(self.team.id, ANCHOR_VERSION + 1, rerank)
+            assert self._assign(first, _vector(1.0)) is None
+        assert self._counts(ReplayScannerFeedGroup) == [1, 3]
+        assert self._counts(ReplayScannerSearchTheme) == [1, 2]
+        center = ReplayScannerSemanticCenter.objects.for_team(self.team.id).get(scanner=self.scanner)
+        assert center.member_count == center_count
 
     @parameterized.expand(
         [
