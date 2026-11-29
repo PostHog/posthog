@@ -12,6 +12,7 @@ from posthog.settings import SITE_URL
 from posthog.usage_ingestion.client import UsageRecord, report_usage
 
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
@@ -24,7 +25,6 @@ from products.replay_vision.backend.temporal.metrics import (
     record_observation,
     record_observation_e2e,
 )
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.temporal.types import (
     MarkObservationFailedInputs,
     MarkObservationIneligibleInputs,

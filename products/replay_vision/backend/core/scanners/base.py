@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 
 from posthog.dataclasses import frozen
 
-from products.replay_vision.backend.temporal.scanners.prompt_env import render_prompt
+from products.replay_vision.backend.core.scanners.prompt_env import render_prompt
 
 if TYPE_CHECKING:
     from products.replay_vision.backend.temporal.video_clock import VideoClock
