@@ -253,7 +253,7 @@ def topic_errors() -> Iterator[None]:
 
 
 class AEOPromptChecksPagination(PrecountedLimitOffsetPagination):
-    # Each check carries up to 8,000 characters of answer text, so pages stay small and bounded.
+    # Each check carries up to 60,000 characters of answer text, so pages stay small and bounded.
     default_limit = DEFAULT_CHECKS_PAGE_SIZE
     max_limit = MAX_CHECKS_PAGE_SIZE
 
