@@ -101,6 +101,10 @@ export interface contentAutopilotPromptDetailLogicValues {
     sentimentQuery: DataVisualizationNode | null
     sentimentSummary: PromptSentimentSummary | null
     shownAnswer: AEOPromptCheckApi | null
+    shownAnswerBody: {
+        sentences: AEOPromptCheckApi['brand_sentiment_sentences']
+        text: string
+    }
     shownAnswerLoading: boolean
     shownAnswerMentions: AnswerMentions | null
     shownAnswerText: string | null
@@ -334,6 +338,13 @@ export interface contentAutopilotPromptDetailLogicMeta {
         ) => AEOPromptCheckApi | null
         answerBrands: (stats: AEOPromptStatsApi | null, competitorBrands: AEOBrandApi[] | null) => AnswerBrand[]
         shownAnswerText: (shownCheck: AEOPromptCheckApi | null, shownAnswer: AEOPromptCheckApi | null) => string | null
+        shownAnswerBody: (
+            shownCheck: AEOPromptCheckApi | null,
+            shownAnswerText: string | null
+        ) => {
+            sentences: AEOPromptCheckApi['brand_sentiment_sentences']
+            text: string
+        }
         shownAnswerMentions: (
             shownCheck: AEOPromptCheckApi | null,
             shownAnswerText: string | null,
@@ -673,6 +684,17 @@ export const contentAutopilotPromptDetailLogic = kea<contentAutopilotPromptDetai
                 }
                 return shownAnswer?.id === shownCheck.id ? (shownAnswer.answer_text ?? '') : null
             },
+        ],
+        // Until the whole answer loads, its start shows without the scored sentences, whose offsets can point past it.
+        shownAnswerBody: [
+            (s) => [s.shownCheck, s.shownAnswerText],
+            (
+                shownCheck: AEOPromptCheckApi | null,
+                shownAnswerText: string | null
+            ): { text: string; sentences: AEOPromptCheckApi['brand_sentiment_sentences'] } => ({
+                text: shownAnswerText ?? shownCheck?.answer_snippet ?? '',
+                sentences: shownAnswerText !== null && shownCheck ? shownCheck.brand_sentiment_sentences : [],
+            }),
         ],
         shownAnswerMentions: [
             (s) => [s.shownCheck, s.shownAnswerText, s.answerBrands],
