@@ -58,6 +58,7 @@ from ..models.team_access_control_config import TeamAccessControlConfig
 from ..property_access_control import (
     get_non_writable_property_names as _get_non_writable_property_names,
     get_restricted_properties_with_group_type_index_for_team as _get_restricted_properties_with_group_type_index_for_team,
+    has_restricted_properties_in_organization as _has_restricted_properties_in_organization,
     is_property_access_control_enabled,
 )
 from . import contracts
@@ -153,6 +154,10 @@ def get_restricted_properties_with_group_type_index_for_team(
 ) -> set[RestrictedProperty]:
     """Return property restrictions for a user and team."""
     return _get_restricted_properties_with_group_type_index_for_team(user=user, team_id=team_id)
+
+
+def has_restricted_properties_in_organization(*, user: User | None, organization_id: UUID) -> bool:
+    return _has_restricted_properties_in_organization(user=user, organization_id=organization_id)
 
 
 def get_restricted_properties_for_group_type(
@@ -441,10 +446,8 @@ def every_member_has_resource_access(
     restriction on one member, so it asks whether any restriction exists at all and leaves the
     data out when one does.
 
-    Deliberately conservative, and for that reason the same answer under both resolution orders:
-    one restricting rule makes this False, including where highest-wins resolution would let a
-    permissive default outrank it. Erring toward withholding keeps the answer stable when an
-    organization moves to most-specific resolution.
+    Deliberately conservative: one restricting rule makes this False, even when a more specific
+    rule restores access for some members.
     """
     team = Team.objects.select_related("organization").filter(id=team_id).first()
     if team is None:
@@ -486,8 +489,7 @@ def object_ids_restricted_from_any_member(
     withholds from any of them.
 
     Conservative in the same way. One restricting rule on an object is enough to name it, even
-    where resolution would let a permissive rule outrank that one, so the answer does not change
-    when an organization moves to most-specific resolution.
+    where resolution would let a permissive rule outrank that one.
     """
     team = Team.objects.select_related("organization").filter(id=team_id).first()
     if team is None or not team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
