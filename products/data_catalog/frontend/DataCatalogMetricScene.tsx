@@ -45,6 +45,7 @@ import { buildMetricSceneActions, MAX_UNAVAILABLE_REASON } from './metricSceneAc
 import { QuillDataCatalogMetricScene } from './QuillDataCatalogMetricScene'
 import { MetricTestsTab } from './tabs/MetricTestsTab'
 import { MetricTestsTabLabel } from './tabs/MetricTestsTabLabel'
+import { MetricUsageTab } from './tabs/MetricUsageTab'
 
 export const scene: SceneExport<DataCatalogMetricSceneLogicProps> = {
     component: DataCatalogMetricScene,
@@ -105,7 +106,8 @@ function LemonDataCatalogMetricScene({ name }: DataCatalogMetricSceneLogicProps)
     } = useActions(dataCatalogMetricSceneLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const sceneMenuBarEnabled = !!featureFlags[FEATURE_FLAGS.SCENE_MENU_BAR]
-    const { isMaxAvailable } = useValues(maxGlobalLogic)
+    const usageEnabled = !!featureFlags[FEATURE_FLAGS.DATA_CATALOG_USAGE]
+    const { isAiAvailable } = useValues(maxGlobalLogic)
 
     if (metricLoading && !metric) {
         return <MetricSceneSkeleton />
@@ -186,7 +188,7 @@ function LemonDataCatalogMetricScene({ name }: DataCatalogMetricSceneLogicProps)
         metric,
         mutating,
         running: runResultLoading,
-        isMaxAvailable,
+        isAiAvailable,
         handlers: {
             approve: approveMetric,
             refreshFromInsight: refreshMetricFromInsight,
@@ -294,6 +296,7 @@ function LemonDataCatalogMetricScene({ name }: DataCatalogMetricSceneLogicProps)
                             key: 'data-quality',
                             label: <MetricTestsTabLabel metricId={metric.id} />,
                         },
+                        usageEnabled ? { key: 'usage', label: 'Usage' } : null,
                     ]}
                 />
 
@@ -321,7 +324,7 @@ function LemonDataCatalogMetricScene({ name }: DataCatalogMetricSceneLogicProps)
                             }
                             onRun={loadRunResult}
                             onRunWithAI={runMetricWithAI}
-                            runWithAIDisabledReason={isMaxAvailable ? undefined : MAX_UNAVAILABLE_REASON}
+                            runWithAIDisabledReason={isAiAvailable ? undefined : MAX_UNAVAILABLE_REASON}
                         />
                     </div>
                 )}
@@ -335,6 +338,12 @@ function LemonDataCatalogMetricScene({ name }: DataCatalogMetricSceneLogicProps)
                 {mountedTabs.includes('data-quality') && (
                     <div className={tabPanelClassName('data-quality', activeTab)}>
                         <MetricTestsTab />
+                    </div>
+                )}
+
+                {usageEnabled && mountedTabs.includes('usage') && (
+                    <div className={tabPanelClassName('usage', activeTab)}>
+                        <MetricUsageTab name={metric.name} />
                     </div>
                 )}
             </SceneContent>

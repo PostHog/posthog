@@ -37,6 +37,8 @@ export const LimitTypeEnumApi = {
 } as const
 
 export interface TaskRunErrorResponseApi {
+    /** Message ID to reuse as the JSON-RPC id when retrying delivery */
+    id?: unknown
     /** Human-readable validation error */
     detail?: string
     /** Human-readable error message */
@@ -1942,6 +1944,16 @@ export interface TaskCreateApi {
      * @nullable
      */
     scheduled_at?: string | null
+    /**
+     * Identity of this submission when targeting a warm run. Keep it unchanged on retries; a different submission may fall back to a cold task if the warm run was already claimed.
+     * @nullable
+     */
+    warm_submission_id?: string | null
+    /**
+     * Target an unused warm run owned by this user. All sandbox settings must match except permission mode, which is acknowledged before the first message.
+     * @nullable
+     */
+    warm_run_id?: string | null
     /** Create the first cloud run. It starts immediately unless scheduled_at is set. */
     start_run?: boolean
     /**
@@ -2492,6 +2504,8 @@ export interface TaskCommentEntryApi {
     content: string
     /** Whether this comment body has more content. */
     content_truncated: boolean
+    /** Byte offset where this body chunk starts. */
+    content_offset: number
     /**
      * Byte offset for the next body chunk, or null when complete.
      * @nullable
@@ -3536,6 +3550,7 @@ export const RunStatusEnumApi = {
  * * `upstream_connection_error` - upstream_connection_error
  * * `upstream_timeout` - upstream_timeout
  * * `upstream_provider_failure` - upstream_provider_failure
+ * * `upstream_rate_limited` - upstream_rate_limited
  * * `upstream_request_rejected` - upstream_request_rejected
  * * `content_block_rejection` - content_block_rejection
  * * `turn_ended_without_response` - turn_ended_without_response
@@ -3557,6 +3572,7 @@ export const ErrorTypeEnumApi = {
     UpstreamConnectionError: 'upstream_connection_error',
     UpstreamTimeout: 'upstream_timeout',
     UpstreamProviderFailure: 'upstream_provider_failure',
+    UpstreamRateLimited: 'upstream_rate_limited',
     UpstreamRequestRejected: 'upstream_request_rejected',
     ContentBlockRejection: 'content_block_rejection',
     TurnEndedWithoutResponse: 'turn_ended_without_response',
@@ -3611,6 +3627,7 @@ export interface PatchedTaskRunUpdateApi {
      * * `upstream_connection_error` - upstream_connection_error
      * * `upstream_timeout` - upstream_timeout
      * * `upstream_provider_failure` - upstream_provider_failure
+     * * `upstream_rate_limited` - upstream_rate_limited
      * * `upstream_request_rejected` - upstream_request_rejected
      * * `content_block_rejection` - content_block_rejection
      * * `turn_ended_without_response` - turn_ended_without_response
@@ -4838,10 +4855,14 @@ export interface ModelChoiceApi {
      * @nullable
      */
     cost_multiplier?: string | null
+    /** Largest context window the model accepts, in tokens. */
+    context_window?: number
+    /** Whether the project's plan may run this model. A free plan may run only the free-tier models. */
+    allowed?: boolean
 }
 
 export interface ModelCatalogueResponseApi {
-    /** Every model a run may use, newest catalogue from the LLM gateway. Empty when the gateway is unreachable. */
+    /** Every model a PostHog Code run may use, read from the PostHog model catalog. */
     models: ModelChoiceApi[]
 }
 
@@ -5594,6 +5615,8 @@ export interface WarmTaskResponseApi {
     task_id: string
     /** Id of the idling warm Run. The normal create+run path reuses and activates it on submit. */
     run_id: string
+    /** The server can negotiate the final permission mode before activating an explicitly targeted warm run. */
+    permission_mode_mutable?: boolean
 }
 
 export type SandboxCustomImagesListParams = {

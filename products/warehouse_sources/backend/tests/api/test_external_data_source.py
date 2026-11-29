@@ -1,16 +1,17 @@
 import json
 import uuid
 import typing as t
+import contextlib
 from datetime import date, timedelta
 from typing import Any, cast
 from urllib.parse import parse_qs, urlparse
 
 import time_machine
 from posthog.test.base import APIBaseTest
-from unittest.mock import MagicMock, Mock, PropertyMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, PropertyMock, call, patch
 
 from django.conf import settings
-from django.db import connection
+from django.db import OperationalError, connection
 from django.test import SimpleTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -26,6 +27,7 @@ from sshtunnel import BaseSSHTunnelForwarderError
 from posthog.constants import AvailableFeature
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationReference
 from posthog.models import OrganizationMembership, Team
+from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
 from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey, hash_key_value
 from posthog.models.project import Project
@@ -34,6 +36,8 @@ from posthog.models.utils import generate_random_token_personal
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.cdp.backend.facade.models import HogFunction
+from products.data_modeling.backend.facade.api import set_declared_target
+from products.data_modeling.backend.facade.models import DAG, DataWarehouseSavedQuery, Edge, Node, NodeType
 from products.data_tools.backend.models.join import DataWarehouseJoin
 from products.data_warehouse.backend.facade.api import DIRECT_POSTGRES_URL_PATTERN, DIRECT_TRINO_URL_PATTERN
 from products.data_warehouse.backend.facade.models import ExternalDataSourceRevenueAnalyticsConfig
@@ -99,6 +103,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
     _payload_sync_frequency_interval,
 )
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
+from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
@@ -108,6 +113,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.bas
     SimpleSource,
     VersionDeprecation,
     WebhookCreationResult,
+    nest_flat_select_containers,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.integration_accounts import (
     IntegrationAccount,
@@ -122,6 +128,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.mix
     CredentialAccountsMixin,
     HostNotAllowedError,
     TemporaryHostResolutionError,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.filesystem import StoredObject
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.source_base import (
+    ObjectStorageSource,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.custom.source import (
@@ -166,6 +176,25 @@ from products.warehouse_sources.backend.tests.api.utils import fake_decision_mod
 _PH_HISTORY_NAMING_FLAG = (
     "products.warehouse_sources.backend.temporal.data_imports.cdc.history_table.is_source_flag_enabled"
 )
+
+
+def _test_team_not_allowlisted_for_internal_hosts() -> contextlib.ExitStack:
+    # The test team's id depends on which tests ran before it in the same database. The allowlist exempts
+    # team 2 in the US region and team 1 in the EU region from the internal-host check.
+    stack = contextlib.ExitStack()
+    stack.enter_context(
+        patch(
+            "products.warehouse_sources.backend.temporal.data_imports.sources.common.mixins.is_team_allowlisted_for_internal_hosts",
+            return_value=False,
+        )
+    )
+    stack.enter_context(
+        patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_source.source_setup.is_team_allowlisted_for_internal_hosts",
+            return_value=False,
+        )
+    )
+    return stack
 
 
 def _mock_source_without_oauth_fields(mock_get_source) -> None:
@@ -621,6 +650,7 @@ class TestExternalDataSource(APIBaseTest):
                 "status",
                 "sync_type",
                 "last_synced_at",
+                "last_checked_at",
                 "sync_frequency",
                 "latest_error",
                 "table",
@@ -792,6 +822,7 @@ class TestExternalDataSource(APIBaseTest):
                 "should_sync": True,
                 "status": ExternalDataSchema.Status.FAILED,
                 "last_synced_at": None,
+                "last_checked_at": None,
                 "latest_error": "boom",
             }
         else:
@@ -1896,6 +1927,73 @@ class TestExternalDataSource(APIBaseTest):
         assert schema_one.should_sync is False
         assert schema_two.should_sync is False
 
+    def test_bulk_update_schemas_reschedules_a_shared_view_once(self):
+        source = self._create_external_data_source()
+        dag = DAG.get_or_create_default(self.team)
+        view = DataWarehouseSavedQuery.objects.create(
+            name="orders_view", team=self.team, query={"query": "SELECT 1", "kind": "HogQLQuery"}
+        )
+        view_node = Node.objects.create(team=self.team, dag=dag, saved_query=view, type=NodeType.MAT_VIEW)
+        set_declared_target(view_node, timedelta(minutes=15))
+        schemas = []
+        for name in ("Customers", "Invoices"):
+            table = DataWarehouseTable.objects.create(name=f"stripe_{name.lower()}", team=self.team)
+            schemas.append(
+                ExternalDataSchema.objects.create(
+                    name=name,
+                    team_id=self.team.pk,
+                    source=source,
+                    table=table,
+                    should_sync=True,
+                    sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+                    sync_frequency_interval=timedelta(hours=24),
+                )
+            )
+            source_node = Node.objects.create(
+                team=self.team,
+                dag=dag,
+                name=name,
+                type=NodeType.TABLE,
+                properties={"origin": "warehouse", "warehouse_table_id": str(table.id)},
+            )
+            Edge.objects.create(team=self.team, dag=dag, source=source_node, target=view_node)
+
+        async def no_existing_schedules(*_args, **_kwargs):
+            async def empty():
+                return
+                yield
+
+            return empty()
+
+        service = "products.data_warehouse.backend.logic.data_load.service"
+        reconcile = "products.data_modeling.backend.logic.schedule_reconcile"
+        with (
+            patch(
+                "products.warehouse_sources.backend.presentation.views.external_data_schema.external_data_workflow_exists",
+                return_value=True,
+            ),
+            patch(f"{service}.sync_connect"),
+            patch(f"{service}.update_schedule"),
+            patch(f"{service}.trigger_schedule"),
+            patch(f"{reconcile}.async_connect", new=AsyncMock(return_value=Mock(list_schedules=no_existing_schedules))),
+            patch(f"{reconcile}.a_create_schedule", new=AsyncMock()) as create_tier_schedule,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.id}/bulk_update_schemas",
+                data={
+                    "schemas": [
+                        {"id": str(schemas[0].id), "sync_frequency": "1hour"},
+                        {"id": str(schemas[1].id), "sync_frequency": "15min"},
+                    ]
+                },
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        created_tier_ids = [create_call.kwargs["id"] for create_call in create_tier_schedule.call_args_list]
+        assert created_tier_ids == [f"{dag.id}:{int(timedelta(minutes=15).total_seconds())}"]
+
     @parameterized.expand(
         [
             ("canonical", "24hour", 200, timedelta(hours=24)),
@@ -2080,19 +2178,84 @@ class TestExternalDataSource(APIBaseTest):
         schema.refresh_from_db()
         assert schema.should_sync is True
 
+    @patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.external_data_workflow_exists",
+        return_value=False,
+    )
+    def test_bulk_update_schemas_to_xmin_discovers_every_table_in_one_call_outside_transaction(
+        self, _mock_workflow_exists
+    ):
+        from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import (
+            SourceSchema as _SourceSchema,
+        )
+        from products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source import PostgresSource
+
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_type=ExternalDataSourceType.POSTGRES,
+            job_inputs={"host": "h", "port": 5432, "database": "d", "user": "u", "password": "p", "schema": "public"},
+        )
+        schemas = {
+            name: ExternalDataSchema.objects.create(
+                name=name,
+                team_id=self.team.pk,
+                source=source,
+                should_sync=False,
+                sync_type=ExternalDataSchema.SyncType.FULL_REFRESH,
+                sync_type_config={"primary_key_columns": ["id"]},
+            )
+            for name in ("orders", "users", "orders_view")
+        }
+
+        baseline_savepoint_depth = len(connection.savepoint_ids)
+        discovery_calls: list[tuple[list[str], int]] = []
+
+        def discover(_config, _team_id, names=None, api_version=None):
+            discovery_calls.append((sorted(names or []), len(connection.savepoint_ids)))
+            return [
+                _SourceSchema(
+                    name=name,
+                    supports_incremental=False,
+                    supports_append=False,
+                    supports_xmin=name != "orders_view",
+                )
+                for name in names or []
+            ]
+
+        with patch.object(PostgresSource, "get_schemas", side_effect=discover):
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.id}/bulk_update_schemas",
+                data={"schemas": [{"id": str(schema.id), "sync_type": "xmin"} for schema in schemas.values()]},
+                format="json",
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        detail = response.json()["detail"]
+        assert "orders_view (xmin replication is not available" in detail
+        assert discovery_calls == [(["orders", "orders_view", "users"], baseline_savepoint_depth)]
+        for name, schema in schemas.items():
+            schema.refresh_from_db()
+            expected = (
+                ExternalDataSchema.SyncType.FULL_REFRESH if name == "orders_view" else ExternalDataSchema.SyncType.XMIN
+            )
+            assert schema.sync_type == expected, name
+
     @parameterized.expand(
         [
             (
                 "db_error",
                 psycopg.OperationalError("the connection is closed"),
                 status.HTTP_503_SERVICE_UNAVAILABLE,
-                "database",
+                "temporary error",
+                True,
             ),
+            # A validation failure fails the same way on retry, so the message must not advise one.
             (
                 "validation_error",
                 ValidationError("Table1 cannot be changed"),
                 status.HTTP_400_BAD_REQUEST,
                 "cannot be changed",
+                False,
             ),
         ]
     )
@@ -2101,7 +2264,13 @@ class TestExternalDataSource(APIBaseTest):
         return_value=False,
     )
     def test_bulk_update_schemas_one_schema_failing_does_not_block_others(
-        self, _name, raised_exception, expected_status, expected_detail_substring, _mock_workflow_exists
+        self,
+        _name,
+        raised_exception,
+        expected_status,
+        expected_detail_substring,
+        expect_retry_advice,
+        _mock_workflow_exists,
     ):
         # Each schema commits in its own transaction. A failure on one schema — a database error
         # mid-save, or a validation error raised inside update() — must not roll back or block the
@@ -2153,6 +2322,7 @@ class TestExternalDataSource(APIBaseTest):
         detail = response.json()["detail"]
         assert "Table1" in detail
         assert expected_detail_substring in detail
+        assert ("try again" in detail.lower() or "retry" in detail.lower()) == expect_retry_advice
         assert "Table0" not in detail
         assert "Table2" not in detail
 
@@ -2486,7 +2656,8 @@ class TestExternalDataSource(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         detail = response.json()["detail"]
         assert "Discount" in detail
-        assert "webhooks" in detail
+        assert "pick the webhook sync method" in detail.lower()
+        assert "try again" not in detail.lower() and "retry" not in detail.lower()
 
         webhook_only_schema.refresh_from_db()
         normal_schema.refresh_from_db()
@@ -3884,6 +4055,180 @@ class TestExternalDataSource(APIBaseTest):
         source.refresh_from_db()
         assert SourceInputsStore.load(source)["auth_method"]["personal_access_token"] == "ghp_secret"
 
+    @parameterized.expand(
+        [
+            # The settings form resubmits what GET returned, with the secrets left out.
+            ("form_resubmit", None, "AKIAEXAMPLE", "example-secret", False),
+            # An API client still on the old shape rotates the keys at the top level.
+            (
+                "flat_rotation",
+                {"aws_access_key_id": "AKIAROTATED", "aws_secret_access_key": "rotated-secret"},
+                "AKIAROTATED",
+                "rotated-secret",
+                True,
+            ),
+            # A client edits the top-level copy that GET returned and sends the whole object back.
+            (
+                "rotation_through_returned_copy",
+                {
+                    "aws_auth": {"selection": "access_keys", "aws_access_key_id": "AKIAEXAMPLE"},
+                    "aws_access_key_id": "AKIAROTATED",
+                    "aws_secret_access_key": "rotated-secret",
+                    "region": "eu-west-1",
+                },
+                "AKIAROTATED",
+                "rotated-secret",
+                True,
+            ),
+            # An API client rotates one secret in the container and leaves out the selection.
+            (
+                "nested_partial_rotation",
+                {"aws_auth": {"aws_secret_access_key": "rotated-secret"}},
+                "AKIAEXAMPLE",
+                "rotated-secret",
+                True,
+            ),
+            # The settings form edits the container and echoes the unchanged top-level copy.
+            (
+                "form_edit_with_echoed_copy",
+                {
+                    "aws_auth": {
+                        "selection": "access_keys",
+                        "aws_access_key_id": "AKIAFORM",
+                        "aws_secret_access_key": "form-secret",
+                    },
+                    "aws_access_key_id": "AKIAEXAMPLE",
+                    "region": "eu-west-1",
+                },
+                "AKIAFORM",
+                "form-secret",
+                True,
+            ),
+        ]
+    )
+    @patch(
+        "products.warehouse_sources.sources.aws_config.source.AwsConfigSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_update_of_keys_stored_before_the_auth_select(
+        self, _name, submitted, expected_key_id, expected_secret, expect_probe, mock_validate
+    ):
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="AwsConfig",
+            created_by=self.user,
+            prefix="aws",
+            job_inputs={
+                "aws_access_key_id": "AKIAEXAMPLE",
+                "aws_secret_access_key": "example-secret",
+                "aws_session_token": "example-session",
+                "region": "eu-west-1",
+            },
+        )
+
+        get_response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}")
+        assert get_response.status_code == 200
+        assert get_response.json()["job_inputs"] == {
+            "aws_auth": {"selection": "access_keys", "aws_access_key_id": "AKIAEXAMPLE"},
+            "aws_access_key_id": "AKIAEXAMPLE",
+            "region": "eu-west-1",
+        }
+
+        patch_response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={"job_inputs": submitted or get_response.json()["job_inputs"]},
+        )
+        assert patch_response.status_code == 200
+
+        source.refresh_from_db()
+        aws_config = SourceRegistry.get_source(ExternalDataSourceType.AWSCONFIG)
+        stored: dict[str, Any] = nest_flat_select_containers(
+            SourceInputsStore.load(source), aws_config.get_source_config.fields, aws_config.flat_stored_selects
+        )
+        # An unchanged resubmit keeps the legacy row, which reads lift into the container.
+        assert {key: value for key, value in stored["aws_auth"].items() if value is not None} == {
+            "selection": "access_keys",
+            "aws_access_key_id": expected_key_id,
+            "aws_secret_access_key": expected_secret,
+            "aws_session_token": "example-session",
+        }
+        # Workers deployed before `aws_auth` read the keys at the top level only.
+        assert (
+            SourceInputsStore.load(source)["aws_access_key_id"],
+            SourceInputsStore.load(source)["aws_secret_access_key"],
+        ) == (
+            expected_key_id,
+            expected_secret,
+        )
+        assert mock_validate.called is expect_probe
+
+    @patch(
+        "products.warehouse_sources.sources.aws_config.source.AwsConfigSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_create_with_access_keys_at_the_top_level(self, _mock_validate):
+        response = self.client.post(
+            f"/api/environments/{self.team.pk}/external_data_sources/",
+            data={
+                "source_type": "AwsConfig",
+                "created_via": "api",
+                "payload": {
+                    "aws_access_key_id": "AKIAEXAMPLE",
+                    "aws_secret_access_key": "example-secret",
+                    "region": "eu-west-1",
+                    "schemas": [{"name": "config_rules", "should_sync": True, "sync_type": "full_refresh"}],
+                },
+            },
+        )
+
+        assert response.status_code == 201, response.json()
+        source = ExternalDataSource.objects.get(id=response.json()["id"])
+        assert SourceInputsStore.load(source)["aws_auth"]["selection"] == "access_keys"
+        assert SourceInputsStore.load(source)["aws_auth"]["aws_secret_access_key"] == "example-secret"
+        assert SourceInputsStore.load(source)["aws_secret_access_key"] == "example-secret"
+
+    @patch(
+        "products.warehouse_sources.sources.aws_config.source.AwsConfigSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_switching_flat_keys_to_a_role_drops_the_stored_keys(self, _mock_validate):
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="AwsConfig",
+            created_by=self.user,
+            prefix="aws",
+            job_inputs={
+                "aws_access_key_id": "AKIAEXAMPLE",
+                "aws_secret_access_key": "example-secret",
+                "aws_session_token": "example-session",
+                "region": "eu-west-1",
+            },
+        )
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+            data={
+                "job_inputs": {
+                    "aws_auth": {"selection": "role", "aws_integration_id": 5},
+                    "aws_access_key_id": "AKIAEXAMPLE",
+                    "region": "eu-west-1",
+                }
+            },
+        )
+        assert response.status_code == 200, response.json()
+
+        source.refresh_from_db()
+        assert SourceInputsStore.load(source)["aws_auth"]["selection"] == "role"
+        stored_keys = {"aws_access_key_id", "aws_secret_access_key", "aws_session_token"}
+        assert stored_keys.isdisjoint(source.job_inputs)
+        assert not any(SourceInputsStore.load(source)["aws_auth"].get(key) for key in stored_keys)
+
     def test_update_with_malformed_auth_method_returns_400(self):
         source = self._create_external_data_source()
 
@@ -3940,6 +4285,9 @@ class TestExternalDataSource(APIBaseTest):
                 "supports_webhooks",
                 "webhook_not_registered",
                 "supports_column_selection",
+                "supports_adding_tables",
+                "table_root",
+                "supports_table_discovery",
                 "file_name",
                 "api_version",
                 "api_version_deprecation",
@@ -3957,6 +4305,7 @@ class TestExternalDataSource(APIBaseTest):
                     "incremental_field_type": None,
                     "incremental_field_lookback_seconds": None,
                     "last_synced_at": schema.last_synced_at,
+                    "last_checked_at": None,
                     "name": schema.name,
                     "label": schema.label,
                     "latest_error": schema.latest_error,
@@ -3978,6 +4327,7 @@ class TestExternalDataSource(APIBaseTest):
                     "cdc_table_mode": "consolidated",
                     "incremental_sync_blocked": None,
                     "webhook_not_registered": False,
+                    "webhook_issue": None,
                     "enabled_columns": None,
                     "masked_columns": None,
                     "row_filters": None,
@@ -4055,7 +4405,13 @@ class TestExternalDataSource(APIBaseTest):
 
     def test_delete_external_data_source(self):
         source = self._create_external_data_source()
+        other_source = self._create_external_data_source()
         schema = self._create_external_data_schema(source.pk)
+        other_user = User.objects.create_user(email="other@example.com", first_name="Sam", password="test")
+        for user, ref in [(self.user, source.pk), (other_user, source.pk), (self.user, other_source.pk)]:
+            FileSystemShortcut.objects.create(
+                team=self.team, user=user, path="Stripe", type="data_source", ref=str(ref)
+            )
 
         response = self.client.delete(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}")
 
@@ -4063,6 +4419,9 @@ class TestExternalDataSource(APIBaseTest):
 
         assert ExternalDataSource.objects.filter(pk=source.pk, deleted=True).exists()
         assert ExternalDataSchema.objects.filter(pk=schema.pk, deleted=True).exists()
+        assert list(
+            FileSystemShortcut.objects.filter(team=self.team, type="data_source").values_list("ref", flat=True)
+        ) == [str(other_source.pk)]
 
     @patch(
         "products.warehouse_sources.backend.presentation.views.external_data_source.base.delete_discover_schemas_schedule"
@@ -4114,14 +4473,26 @@ class TestExternalDataSource(APIBaseTest):
     )
     def test_reload_external_data_source(self, mock_trigger):
         source = self._create_external_data_source()
+        failing, healthy = (
+            ExternalDataSchema.objects.create(
+                name=name, team=self.team, source=source, should_sync=True, sync_type_config=config
+            )
+            for name, config in (("Charge", {"failure_streak": {"runs": 8}}), ("Customer", {}))
+        )
 
         response = self.client.post(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/reload/")
 
         source.refresh_from_db()
+        failing.refresh_from_db()
+        healthy.refresh_from_db()
 
         self.assertEqual(mock_trigger.call_count, 1)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(source.status, "Running")
+        assert failing.manual_run_requested is True
+        assert healthy.manual_run_requested is False
+        assert "failure_streak" not in healthy.sync_type_config
+        assert (failing.manual_sync_pending, healthy.manual_sync_pending) == (True, True)
 
     @patch.object(StripeSource, "get_schemas")
     def test_refresh_schemas_creates_new_schemas_and_returns_counts(self, mock_get_schemas: Mock) -> None:
@@ -6904,6 +7275,7 @@ class TestExternalDataSource(APIBaseTest):
                 "supports_webhooks": False,
                 "webhook_only": False,
                 "prefers_full_refresh": False,
+                "declares_primary_keys": False,
                 "available_columns": [
                     {"field": "id", "label": "id", "type": "integer", "nullable": True, "sensitivity": None},
                 ],
@@ -7045,7 +7417,7 @@ class TestExternalDataSource(APIBaseTest):
             },
             "schemas": [],
         }
-        with override_settings(CLOUD_DEPLOYMENT="US"):
+        with override_settings(CLOUD_DEPLOYMENT="US"), _test_team_not_allowlisted_for_internal_hosts():
             for url, data in [(database_schema_url, database_schema_data), (create_url, create_data)]:
                 response = self.client.post(url, data=data)
                 self.assertEqual(response.status_code, 400, f"Expected 400 for {host} on {url}")
@@ -7100,13 +7472,17 @@ class TestExternalDataSource(APIBaseTest):
             pipeline_version=ExternalDataJob.PipelineVersion.V1,
         )
 
-        response = self.client.get(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/jobs",
-        )
+        with patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_source.viewset.Database.create_for"
+        ) as database:
+            response = self.client.get(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/jobs",
+            )
 
         data = response.json()
 
         assert response.status_code == status.HTTP_200_OK
+        database.assert_not_called()
         assert len(data) == 1
         assert data[0]["id"] == str(job.pk)
         assert data[0]["status"] == "Completed"
@@ -8674,15 +9050,16 @@ class TestExternalDataSource(APIBaseTest):
             },
         )
 
-        response = self.client.patch(
-            f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
-            data={
-                "job_inputs": {
-                    "host": "localhost",
-                    "password": "new_password",
+        with _test_team_not_allowlisted_for_internal_hosts():
+            response = self.client.patch(
+                f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/",
+                data={
+                    "job_inputs": {
+                        "host": "localhost",
+                        "password": "new_password",
+                    },
                 },
-            },
-        )
+            )
 
         assert response.status_code == 400
         assert response.json()["detail"] == (
@@ -11566,6 +11943,123 @@ class TestDestroySourceCleansUpCompanionTables(APIBaseTest):
         unrelated_table.refresh_from_db()
         assert unrelated_table.deleted is False
 
+    def _create_source_mid_first_sync(self) -> tuple[ExternalDataSource, ExternalDataSchema, DataWarehouseTable]:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Stripe",
+            created_by=self.user,
+            job_inputs={"stripe_secret_key": "sk_test_123"},
+        )
+        # A first sync creates the table before it links the schema to it.
+        schema = ExternalDataSchema.objects.create(name="orders", team_id=self.team.pk, source_id=source.pk)
+        unlinked_table = DataWarehouseTable.objects.create(
+            team_id=self.team.pk,
+            name="test_orders",
+            external_data_source_id=source.pk,
+            format=DataWarehouseTable.TableFormat.DeltaS3Wrapper,
+            url_pattern="s3://bucket/main",
+        )
+        return source, schema, unlinked_table
+
+    def test_destroy_locks_tables_before_schemas(self):
+        source, schema, unlinked_table = self._create_source_mid_first_sync()
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.delete(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}")
+
+        assert response.status_code == 204
+        statements = [query["sql"] for query in queries.captured_queries]
+
+        def first_index(predicate: t.Callable[[str], bool]) -> int:
+            return next((i for i, sql in enumerate(statements) if predicate(sql)), len(statements))
+
+        table_lock = first_index(lambda sql: "FOR UPDATE" in sql and 'FROM "posthog_datawarehousetable"' in sql)
+        schema_write = first_index(
+            lambda sql: (
+                sql.startswith('UPDATE "posthog_externaldataschema"')
+                or ("FOR UPDATE" in sql and 'FROM "posthog_externaldataschema"' in sql)
+            )
+        )
+        # The sync locks the table and then writes the schema row, so the other order deadlocks.
+        assert table_lock < schema_write
+
+        schema.refresh_from_db()
+        unlinked_table.refresh_from_db()
+        assert schema.deleted is True
+        assert unlinked_table.deleted is True
+
+    def test_destroy_cleans_up_a_table_the_sync_linked_while_destroy_waited(self):
+        source, schema, synced_table = self._create_source_mid_first_sync()
+        join = DataWarehouseJoin.objects.create(
+            team=self.team,
+            source_table_name=synced_table.name,
+            source_table_key="id",
+            joining_table_name="persons",
+            joining_table_key="id",
+            field_name="persons",
+        )
+        real_assert_can_write_schemas = ExternalDataSourceViewSet._assert_can_write_schemas
+        checks = 0
+
+        def link_table_after_destroy_read_schemas(viewset: Any, schemas: Any) -> None:
+            nonlocal checks
+            checks += 1
+            if checks == 1:
+                ExternalDataSchema.objects.filter(pk=schema.pk).update(table=synced_table)
+            real_assert_can_write_schemas(viewset, schemas)
+
+        with patch.object(
+            ExternalDataSourceViewSet,
+            "_assert_can_write_schemas",
+            autospec=True,
+            side_effect=link_table_after_destroy_read_schemas,
+        ):
+            response = self.client.delete(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}")
+
+        assert response.status_code == 204
+        schema.refresh_from_db()
+        synced_table.refresh_from_db()
+        join.refresh_from_db()
+        assert (schema.deleted, schema.table_id) == (True, None)
+        assert synced_table.deleted is True
+        assert synced_table.deleted_at is not None
+        assert join.deleted is True
+
+    @parameterized.expand(
+        [
+            ("deadlock_once_is_retried", psycopg.errors.DeadlockDetected, 1, 204),
+            ("deadlock_twice_fails", psycopg.errors.DeadlockDetected, 2, 500),
+            ("other_operational_error_is_not_retried", psycopg.errors.LockNotAvailable, 1, 500),
+        ]
+    )
+    def test_destroy_retries_once_on_deadlock(
+        self, _name: str, cause: type[psycopg.Error], failures: int, expected_status: int
+    ):
+        source, schema, unlinked_table = self._create_source_mid_first_sync()
+        real_soft_delete = ExternalDataSource.soft_delete
+        attempts = 0
+
+        def soft_delete_hitting_lock_error(source_instance: ExternalDataSource) -> None:
+            nonlocal attempts
+            attempts += 1
+            if attempts <= failures:
+                raise OperationalError("lock error") from cause("lock error")
+            real_soft_delete(source_instance)
+
+        self.client.raise_request_exception = False
+        with patch.object(ExternalDataSource, "soft_delete", autospec=True, side_effect=soft_delete_hitting_lock_error):
+            response = self.client.delete(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}")
+
+        assert response.status_code == expected_status
+        source.refresh_from_db()
+        schema.refresh_from_db()
+        unlinked_table.refresh_from_db()
+        expect_deleted = expected_status == 204
+        assert (source.deleted, schema.deleted, unlinked_table.deleted) == (expect_deleted,) * 3
+
 
 class TestExternalDataSourceCreateSerializerValidation(APIBaseTest):
     @parameterized.expand(
@@ -13613,15 +14107,26 @@ class TestCDCStatus(APIBaseTest):
         assert body["slot_exists"] is False
         assert body["lag_bytes"] is None
 
-    @patch(
-        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.PostgresCDCAdapter.get_status",
-        side_effect=psycopg.OperationalError("connection refused"),
+    @parameterized.expand(
+        [
+            ("connection_refused", psycopg.OperationalError("connection refused"), False),
+            ("ssl_required", SSLRequiredError("SSL/TLS connection is required"), False),
+            ("unexpected_bug", ValueError("unexpected status shape"), True),
+        ]
     )
-    def test_returns_400_when_source_unreachable(self, _mock_get_status) -> None:
+    @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.capture_exception")
+    @patch(
+        "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.cdc.adapter.PostgresCDCAdapter.get_status"
+    )
+    def test_returns_400_when_status_read_fails(
+        self, _name: str, exc: Exception, should_capture: bool, mock_get_status, mock_capture_exception
+    ) -> None:
+        mock_get_status.side_effect = exc
         source = _make_postgres_source(self.team.pk, self.user, cdc_enabled=True)
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/cdc_status/")
         assert response.status_code == 400
         assert "Could not connect to source" in response.json()["message"]
+        assert mock_capture_exception.called is should_capture
 
 
 class TestResumeCDC(APIBaseTest):
@@ -13810,14 +14315,21 @@ class TestExternalDataSourceConnectLink(APIBaseTest):
 class TestExternalDataSourceSetup(APIBaseTest):
     # Stripe enables revenue analytics, whose post-create view sync builds the HogQL Database — patched
     # out here so the test exercises setup's own logic rather than that unrelated side effect.
+    @parameterized.expand(
+        [
+            # The MCP tool injects `mcp`; a direct API call sends nothing.
+            ("mcp_tool", {"created_via": "mcp"}, ExternalDataSource.CreatedVia.MCP),
+            ("direct_api_call", {}, ExternalDataSource.CreatedVia.API),
+        ]
+    )
     @patch("products.warehouse_sources.backend.presentation.views.external_data_source.base.ensure_person_join")
     @patch("products.data_modeling.backend.models.datawarehouse_managed_viewset.DataWarehouseManagedViewSet.sync_views")
     @patch(
         "products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source.StripeSource.validate_credentials",
         return_value=(True, None),
     )
-    def test_setup_creates_source_with_all_tables_and_mcp_created_via(
-        self, _mock_validate, _mock_sync_views, _mock_person_join
+    def test_setup_creates_source_with_all_tables_and_records_created_via(
+        self, _name, extra_body, expected_created_via, _mock_validate, _mock_sync_views, _mock_person_join
     ):
         response = self.client.post(
             f"/api/environments/{self.team.pk}/external_data_sources/setup/",
@@ -13825,12 +14337,13 @@ class TestExternalDataSourceSetup(APIBaseTest):
                 "source_type": "Stripe",
                 "prefix": "stripe_setup_test",
                 "payload": {"auth_method": {"selection": "api_key", "stripe_secret_key": "sk_test_123"}},
+                **extra_body,
             },
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
 
         source = ExternalDataSource.objects.get(pk=response.json()["id"])
-        assert source.created_via == ExternalDataSource.CreatedVia.MCP
+        assert source.created_via == expected_created_via
         assert source.prefix == "stripe_setup_test"
 
         schemas = ExternalDataSchema.objects.filter(source=source)
@@ -14135,8 +14648,6 @@ class TestExternalDataSourceSetup(APIBaseTest):
         )
         assert response.status_code == status.HTTP_201_CREATED, response.json()
 
-        source = ExternalDataSource.objects.get(pk=response.json()["id"])
-        assert source.created_via == ExternalDataSource.CreatedVia.MCP
         # The stored secret was merged in server-side and used for validation.
         validated_config = mock_validate.call_args.args[0]
         assert validated_config.auth_method.stripe_secret_key == "sk_test_stored"
@@ -15604,7 +16115,6 @@ class TestExternalDataSourcePreviewAndCustomPayload(APIBaseTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         source = ExternalDataSource.objects.get(id=response.json()["id"])
         assert source.source_type == "Custom"
-        assert source.created_via == ExternalDataSource.CreatedVia.MCP
 
 
 class TestGetDirectConnectionMetadata(SimpleTestCase):
@@ -16052,6 +16562,44 @@ class TestRefreshSchemasErrorClassification(SimpleTestCase):
         assert is_expected is True
 
 
+SOURCE_SETUP_MODULE = "products.warehouse_sources.backend.presentation.views.external_data_source.source_setup"
+
+
+class TestSourceRegistryBackedFields(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("removed_vendor", "Delighted", False),
+            ("unknown_plugin_key", "NotARegisteredSource", False),
+            ("registered_webhook_source", ExternalDataSourceType.STRIPE.value, True),
+        ]
+    )
+    def test_fields_fall_back_without_reporting_an_unregistered_source_type(
+        self, _name: str, source_type: str, supports_webhooks: bool
+    ) -> None:
+        serializer = ExternalDataSourceSerializers()
+        instance = ExternalDataSource(source_type=source_type)
+
+        with patch(f"{SOURCE_SETUP_MODULE}.capture_exception") as mock_capture_exception:
+            assert serializer.get_supports_webhooks(instance) is supports_webhooks
+            assert serializer.get_file_name(instance) is None
+
+        mock_capture_exception.assert_not_called()
+
+    def test_file_name_still_reports_an_error_from_a_registered_source(self) -> None:
+        serializer = ExternalDataSourceSerializers()
+        instance = ExternalDataSource(source_type=ExternalDataSourceType.STRIPE.value)
+        error = RuntimeError("boom")
+
+        with (
+            patch(f"{SOURCE_SETUP_MODULE}.SourceRegistry.get_source") as mock_get_source,
+            patch(f"{SOURCE_SETUP_MODULE}.capture_exception") as mock_capture_exception,
+        ):
+            mock_get_source.return_value.uploaded_file_name.side_effect = error
+            assert serializer.get_file_name(instance) is None
+
+        mock_capture_exception.assert_called_once_with(error)
+
+
 class TestExternalDataSourceAPIKeyScopes(APIBaseTest):
     def _make_api_key(self, scopes: list[str]) -> str:
         value = generate_random_token_personal()
@@ -16131,6 +16679,31 @@ class TestExternalDataSourceAPIKeyScopes(APIBaseTest):
             f"/api/environments/{self.team.pk}/external_data_sources/direct_connection_options/",
             headers={"authorization": f"Bearer {self._make_api_key([scope])}"},
         )
+
+        if should_have_access:
+            assert response.status_code != status.HTTP_403_FORBIDDEN, response.content
+        else:
+            assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+
+    @parameterized.expand(
+        [
+            ("read_get", "destinations", "external_data_source:read", "GET", True),
+            ("read_patch", "destinations", "external_data_source:read", "PATCH", False),
+            ("write_patch", "destinations", "external_data_source:write", "PATCH", True),
+            ("access_controls_read", "access_controls", "access_control:read", "GET", True),
+            ("access_controls_source_read", "access_controls", "external_data_source:read", "GET", False),
+        ]
+    )
+    def test_action_scopes(self, _name: str, action: str, scope: str, method: str, should_have_access: bool) -> None:
+        source = ExternalDataSource.objects.create(team=self.team, source_type="Stripe")
+        self.client.force_authenticate(None)
+        url = f"/api/environments/{self.team.pk}/external_data_sources/{source.id}/{action}/"
+        headers = {"authorization": f"Bearer {self._make_api_key([scope])}"}
+
+        if method == "GET":
+            response = self.client.get(url, headers=headers)
+        else:
+            response = self.client.patch(url, {"destination_ids": []}, format="json", headers=headers)
 
         if should_have_access:
             assert response.status_code != status.HTTP_403_FORBIDDEN, response.content
@@ -16253,6 +16826,41 @@ class TestSourceUpdateCredentialsRow(APIBaseTest):
         row = IntegrationManager.source("postgresql").credentials.get(self.team.pk, int(self._reference(first)))
         assert row.sensitive_config["fields"]["password"] == "fake-rotated"
         assert self._reference(second) == self._reference(first)
+
+    @patch(
+        "products.warehouse_sources.sources.aws_config.source.AwsConfigSource.validate_credentials",
+        return_value=(True, None),
+    )
+    def test_resubmitting_keys_stored_before_the_auth_select_needs_no_confirmation(
+        self, _validate_aws: MagicMock, _validate: MagicMock
+    ) -> None:
+        inputs = {"aws_access_key_id": "AKIAEXAMPLE", "aws_secret_access_key": "example-secret", "region": "eu-west-1"}
+        first = SourceInputsStore.create(
+            inputs=inputs,
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            status="Running",
+            source_type="AwsConfig",
+            created_by=self.user,
+        )
+        other = SourceInputsStore.create(
+            inputs=inputs,
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            status="Running",
+            source_type="AwsConfig",
+            created_by=self.user,
+        )
+        ExternalDataSource.objects.filter(pk=other.pk).update(credentials_integration_id=self._reference(first))
+        returned = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{first.pk}").json()
+
+        response = self._patch(first, returned["job_inputs"])
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
 
     def test_an_edit_keeps_the_stored_reference(self, _validate: MagicMock) -> None:
         source = self._create(self.INPUTS)
@@ -16670,3 +17278,298 @@ class TestSourceSetupErrorCodes(APIBaseTest):
             response = self._post(self.CREATE_URL, {"source_type": "Stripe", "payload": {}})
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert response.json()["code"] == "billing_limit_reached"
+
+
+def _stored_files(*paths: str) -> list[StoredObject]:
+    return [StoredObject(path=path, size=10, modified_at=timezone.now()) for path in paths]
+
+
+def _store_with_files(*paths: str) -> MagicMock:
+    store = MagicMock()
+    store.list_objects.side_effect = lambda prefix, _max: [] if prefix.endswith("_delta_log") else _stored_files(*paths)
+    return store
+
+
+class TestAddTableByPath(APIBaseTest):
+    def _source(
+        self, source_type: str = "AmazonS3", connection_metadata: dict | None = None, bucket: str = "example-bucket"
+    ) -> ExternalDataSource:
+        job_inputs = (
+            {
+                "url_pattern": f"https://s3.us-east-1.amazonaws.com/{bucket}/",
+                "access_key_id": "AKIAEXAMPLE",
+                "secret_access_key": "c2VjcmV0",
+                "file_format": "infer",
+                "csv_allow_double_quotes": "true",
+            }
+            if source_type == "AmazonS3"
+            else {"auth_method": {"selection": "api_key", "stripe_secret_key": "sk_test_123"}}
+        )
+        return ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            source_type=source_type,
+            created_by=self.user,
+            prefix="bucket",
+            job_inputs=job_inputs,
+            connection_metadata=connection_metadata or {},
+        )
+
+    def _add_table(self, source: ExternalDataSource, store: Any, **body: Any) -> Any:
+        with patch.object(ObjectStorageSource, "open_store", return_value=store):
+            return self.client.post(
+                f"/api/projects/{self.team.pk}/external_data_sources/{source.pk}/add_table/",
+                {"name": "orders", "path": "tables/orders/", **body},
+            )
+
+    @parameterized.expand(
+        [
+            ("relative_folder", "tables/orders/"),
+            ("full_url", "s3://example-bucket/tables/orders/"),
+        ]
+    )
+    def test_creates_a_pinned_table_that_is_turned_off(self, _name: str, path: str) -> None:
+        source = self._source()
+        store = _store_with_files("tables/orders/a.csv", "tables/orders/b.csv")
+
+        with patch(
+            "products.warehouse_sources.sources.amazon_s3.source.lookup_s3_bucket_region",
+            return_value="us-east-1",
+        ):
+            response = self._add_table(source, store, path=path, csv_allow_double_quotes=False)
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+        schema = ExternalDataSchema.objects.get(pk=response.json()["id"])
+        assert (schema.name, schema.should_sync, schema.sync_type) == (
+            "orders",
+            False,
+            ExternalDataSchema.SyncType.FULL_REFRESH,
+        )
+        metadata = schema.sync_type_config["schema_metadata"]
+        assert metadata["pinned"] is True
+        assert (metadata["kind"], metadata["scope"], metadata["path"], metadata["csv"]["allow_double_quotes"]) == (
+            "files",
+            "all",
+            "tables/orders",
+            False,
+        )
+        assert [c.args[0] for c in store.list_objects.call_args_list] == ["tables/orders/_delta_log", "tables/orders"]
+
+    @parameterized.expand(
+        [
+            ("name_starts_with_a_number", {"name": "1orders"}, "name", "must start with a letter"),
+            ("name_with_a_dash", {"name": "my-orders"}, "name", "must start with a letter"),
+            ("unknown_file_format", {"file_format": "avro"}, "file_format", "valid choice"),
+            ("path_in_another_bucket", {"path": "s3://other-bucket/a.csv"}, "path", "in another bucket"),
+            ("path_with_a_parent_folder", {"path": "tables/../a.csv"}, "path", "'..' folders"),
+        ]
+    )
+    def test_refuses_invalid_input_before_reading_the_bucket(
+        self, _name: str, body: dict[str, Any], attr: str, detail: str
+    ) -> None:
+        store = MagicMock()
+
+        with patch(
+            "products.warehouse_sources.sources.amazon_s3.source.lookup_s3_bucket_region",
+            return_value="us-east-1",
+        ):
+            response = self._add_table(self._source(), store, **body)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == attr
+        assert detail in response.json()["detail"]
+        store.list_objects.assert_not_called()
+
+    @parameterized.expand(
+        [
+            ("live_table", "orders", False, {}),
+            ("live_table_in_another_case", "Orders", False, {}),
+            ("deleted_table_that_stays_self_managed", "orders", True, {"self_managed_table": {"table_id": "t"}}),
+        ]
+    )
+    def test_refuses_a_name_another_table_holds(
+        self, _name: str, existing_name: str, deleted: bool, metadata: dict[str, Any]
+    ) -> None:
+        source = self._source()
+        ExternalDataSchema.objects.create(
+            name=existing_name,
+            team_id=self.team.pk,
+            source=source,
+            deleted=deleted,
+            sync_type_config={"schema_metadata": metadata},
+        )
+        store = MagicMock()
+
+        response = self._add_table(source, store)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "name"
+        assert response.json()["detail"] == "A table named orders already exists in this source."
+        store.list_objects.assert_not_called()
+
+    def test_a_deleted_table_does_not_hold_its_name(self) -> None:
+        source = self._source()
+        ExternalDataSchema.objects.create(name="orders", team_id=self.team.pk, source=source, deleted=True)
+        store = _store_with_files("tables/orders/a.csv")
+
+        response = self._add_table(source, store)
+
+        assert response.status_code == status.HTTP_201_CREATED, response.content
+
+    @parameterized.expand(
+        [
+            ("access_denied", PermissionError("Access Denied"), "The storage provider denied access", False),
+            ("unexpected_error", RuntimeError("boom"), "PostHog couldn't read this path.", True),
+        ]
+    )
+    def test_a_storage_failure_is_an_error_on_the_path(
+        self, _name: str, raised: Exception, detail: str, captured: bool
+    ) -> None:
+        source = self._source()
+        store = MagicMock()
+        store.list_objects.side_effect = raised
+
+        with patch(
+            "products.warehouse_sources.backend.presentation.views.external_data_source.base.capture_exception"
+        ) as capture:
+            response = self._add_table(source, store)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "path"
+        assert response.json()["detail"].startswith(detail)
+        assert capture.called is captured
+        assert not ExternalDataSchema.objects.filter(source=source).exists()
+
+    def test_a_location_without_files_is_an_error_on_the_path(self) -> None:
+        store = MagicMock()
+        store.list_objects.return_value = []
+
+        response = self._add_table(self._source(), store)
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["attr"] == "path"
+        assert "is empty or doesn't exist" in response.json()["detail"]
+
+    @parameterized.expand(
+        [
+            ("hidden_table_of_the_source", "self", None, status.HTTP_403_FORBIDDEN),
+            ("hidden_table_of_a_migration_source_for_the_bucket", "migration_sibling", None, status.HTTP_403_FORBIDDEN),
+            (
+                "hidden_table_of_another_source_for_the_bucket",
+                "plain_source",
+                "example-bucket",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("hidden_table_of_a_source_for_another_bucket", "plain_source", "other-bucket", status.HTTP_201_CREATED),
+            (
+                "hidden_self_managed_table_without_a_region",
+                "self_managed",
+                "https://example-bucket.s3.amazonaws.com/hr/payroll/*.parquet",
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "hidden_self_managed_table_posthog_can_not_map",
+                "self_managed",
+                "https://example-bucket.s3.amazonaws.com/hr/payroll/?.parquet",
+                status.HTTP_403_FORBIDDEN,
+            ),
+        ]
+    )
+    def test_refuses_a_table_that_would_show_files_another_table_hides(
+        self, _name: str, holder_kind: str, holder_bucket: str | None, expected_status: int
+    ) -> None:
+        migration = {MIGRATION_MARKER_KEY: {"group_key": "s3/us-east-1/example-bucket"}}
+        source = self._source(connection_metadata=migration)
+        holder = {
+            "self": lambda: source,
+            "self_managed": lambda: source,
+            "migration_sibling": lambda: self._source(connection_metadata=migration),
+            "plain_source": lambda: self._source(bucket=holder_bucket or "example-bucket"),
+        }[holder_kind]()
+        if holder_kind == "self_managed":
+            # `holder_bucket` is the table's URL here.
+            payroll = DataWarehouseTable.objects.create(
+                name="payroll",
+                team=self.team,
+                format=DataWarehouseTable.TableFormat.Parquet,
+                url_pattern=holder_bucket or "",
+                credential=DataWarehouseCredential.objects.create(
+                    team=self.team, access_key="AKIAEXAMPLE", access_secret="c2VjcmV0"
+                ),
+            )
+        else:
+            payroll = DataWarehouseTable.objects.create(name="payroll", team=self.team, external_data_source=holder)
+            ExternalDataSchema.objects.create(team=self.team, source=holder, name="payroll", table=payroll)
+        AccessControl.objects.create(
+            team=self.team, resource="warehouse_table", resource_id=str(payroll.id), access_level="none"
+        )
+        store = _store_with_files("tables/payroll/a.csv")
+
+        response = self._add_table(source, store, name="payroll_copy", path="tables/payroll/")
+
+        assert response.status_code == expected_status, response.content
+        added = ExternalDataSchema.objects.filter(source=source, name="payroll_copy").exists()
+        assert added is (expected_status == status.HTTP_201_CREATED)
+        if expected_status == status.HTTP_403_FORBIDDEN:
+            assert "access rules that a new table in this source would not keep" in response.json()["detail"]
+            store.list_objects.assert_not_called()
+
+    def test_a_source_that_is_not_object_storage_can_not_add_a_table(self) -> None:
+        response = self._add_table(self._source("Stripe"), MagicMock())
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.content
+        assert response.json()["detail"] == "Only object storage sources can add a table by path."
+
+    @parameterized.expand(
+        [
+            ("migrated_bucket_source", {MIGRATION_MARKER_KEY: {"group_key": "s3/us-east-1/example-bucket"}}, 400),
+            ("source_a_user_created", {}, 200),
+        ]
+    )
+    def test_refresh_schemas_refuses_a_source_rooted_at_a_whole_bucket(
+        self, _name: str, connection_metadata: dict[str, Any], expected_status: int
+    ) -> None:
+        source = self._source(connection_metadata=connection_metadata)
+
+        with patch.object(ObjectStorageSource, "get_schemas", return_value=[]) as get_schemas:
+            response = self.client.post(
+                f"/api/projects/{self.team.pk}/external_data_sources/{source.pk}/refresh_schemas/"
+            )
+
+        assert response.status_code == expected_status, response.content
+        assert get_schemas.called is (expected_status == 200)
+        if expected_status == 400:
+            assert "Add each table by its path instead" in response.json()["message"]
+
+    @parameterized.expand(
+        [
+            ("object_storage_source", "AmazonS3", {}, True, True, "example-bucket/", False),
+            ("migrated_bucket_source", "AmazonS3", {MIGRATION_MARKER_KEY: {}}, True, False, "example-bucket/", False),
+            ("api_source", "Stripe", {}, False, True, None, False),
+            ("unreadable_inputs", "AmazonS3", {}, False, True, None, True),
+        ]
+    )
+    def test_source_says_how_it_gets_new_tables(
+        self,
+        _name: str,
+        source_type: str,
+        connection_metadata: dict[str, Any],
+        supports_adding_tables: bool,
+        supports_table_discovery: bool,
+        table_root: str | None,
+        unreadable_inputs: bool,
+    ) -> None:
+        source = self._source(source_type, connection_metadata)
+        if unreadable_inputs:
+            ExternalDataSource.objects.filter(pk=source.pk).update(job_inputs="not json")
+
+        response = self.client.get(f"/api/projects/{self.team.pk}/external_data_sources/{source.pk}/")
+
+        assert response.status_code == status.HTTP_200_OK, response.content
+        body = response.json()
+        assert (body["supports_adding_tables"], body["supports_table_discovery"], body["table_root"]) == (
+            supports_adding_tables,
+            supports_table_discovery,
+            table_root,
+        )

@@ -55,6 +55,7 @@ from posthog.tasks.usage_report import (
     get_teams_with_active_hog_transformations_in_period,
     get_teams_with_ai_credits_used_in_period,
     get_teams_with_ai_event_count_in_period,
+    get_teams_with_ai_overage_bytes_in_period,
     get_teams_with_api_queries_metrics,
     get_teams_with_apm_tracing_usage_in_period,
     get_teams_with_billable_enhanced_persons_event_count_in_period,
@@ -239,6 +240,7 @@ def _sandbox_compute_usage(begin: datetime, end: datetime) -> dict[str, list[tup
         "credits": usage.credits,
         "cpu_millicore_seconds": usage.cpu_millicore_seconds,
         "memory_mib_seconds": usage.memory_mib_seconds,
+        "ai_credits": usage.ai_credits,
     }
 
 
@@ -340,6 +342,8 @@ QUERIES: list[QuerySpec] = [
             "unreal_events": "teams_with_unreal_events_count_in_period",
             "roblox_events": "teams_with_roblox_events_count_in_period",
             "rust_events": "teams_with_rust_events_count_in_period",
+            "rust_ffi_events": "teams_with_rust_ffi_events_count_in_period",
+            "electron_events": "teams_with_electron_events_count_in_period",
         },
         timeout_minutes=30,
     ),
@@ -525,6 +529,10 @@ QUERIES: list[QuerySpec] = [
         fn=get_teams_with_ai_event_count_in_period,
     ),
     QuerySpec(
+        name="teams_with_ai_overage_bytes_in_period",
+        fn=get_teams_with_ai_overage_bytes_in_period,
+    ),
+    QuerySpec(
         name="teams_with_ai_credits_used_in_period",
         fn=get_teams_with_ai_credits_used_in_period,
     ),
@@ -559,6 +567,7 @@ QUERIES: list[QuerySpec] = [
             "credits": "teams_with_sandbox_compute_credits_used_in_period",
             "cpu_millicore_seconds": "teams_with_sandbox_compute_cpu_millicore_seconds_in_period",
             "memory_mib_seconds": "teams_with_sandbox_compute_memory_mib_seconds_in_period",
+            "ai_credits": "teams_with_ai_compute_credits_used_in_period",
         },
     ),
     # ---- Postgres: business knowledge usage ledger --------------------------

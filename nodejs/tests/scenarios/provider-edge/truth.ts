@@ -11,9 +11,11 @@ export type TruthMessage = Omit<SesMessage, 'attachments'> & { attachments: Trut
 export type TruthRecord = {
     seq: number
     at: string
-    kind: 'ses.send' | 'webhook'
+    kind: 'ses.send' | 'ses.feedback' | 'webhook'
     unitId?: string
     actionId?: string
+    flowId?: string
+    invocationId?: string
     status: number
     fault?: string
     detail: {
@@ -21,12 +23,21 @@ export type TruthRecord = {
         error?: string
         errorType?: string
         request?: { method: string; host: string; path: string }
+        feedback?: {
+            eventType: string
+            snsMessageId: string
+            sesMessageId: string
+            postedAt: string
+            durationMs: number
+            bodyUnread?: true
+            bouncedRecipients?: string[]
+        }
     }
 }
 
 export type TruthPage = { records: TruthRecord[]; next: number }
 
-export type TruthHead = { head: number }
+export type TruthHead = { head: number; feedbackInFlight?: number }
 
 export function truthMessageOf({ attachments, ...message }: SesMessage): TruthMessage {
     return {

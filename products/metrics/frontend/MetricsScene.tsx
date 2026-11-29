@@ -1,5 +1,6 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
+import { useState } from 'react'
 
 import { LemonBanner, LemonButton, LemonTabs } from '@posthog/lemon-ui'
 import { Button } from '@posthog/quill'
@@ -21,7 +22,6 @@ import { MetricsAlertingSection } from './alerting/MetricsAlertingSection'
 import { metricNamePickerLogic } from './components/metricNamePickerLogic'
 import { MetricsDashboardActions } from './components/MetricsDashboardActions'
 import { MetricsOverview } from './components/MetricsOverview'
-import { MetricsSqlEditor } from './components/MetricsSqlEditor'
 import { metricsUsageTrackingLogic } from './components/metricsUsageTrackingLogic'
 import { MetricsViewer } from './components/MetricsViewer'
 import { QuillMetricsDashboardActions } from './components/QuillMetricsDashboardActions'
@@ -29,6 +29,7 @@ import { MetricsDashboardImportModal } from './dashboardImport/MetricsDashboardI
 import { metricsEmptyState } from './emptyState/metricsEmptyState'
 import { metricsFeaturePreviewGate } from './featurePreviewGate'
 import { DEFAULT_ACTIVE_TAB, MetricsSceneActiveTab, metricsSceneLogic } from './metricsSceneLogic'
+import { MetricsPrometheusConnectModal } from './prometheusConnect/MetricsPrometheusConnectModal'
 
 export const METRICS_LOGIC_KEY = 'metrics'
 
@@ -37,7 +38,6 @@ const METRICS_FEEDBACK_SURVEY_ID = '01a07c35-6be3-0000-16b3-4cd66a6873f3'
 const TABS: { key: MetricsSceneActiveTab; label: string; 'data-attr': string }[] = [
     { key: 'overview', label: 'Overview', 'data-attr': 'metrics-scene-tab-overview' },
     { key: 'viewer', label: 'Viewer', 'data-attr': 'metrics-scene-tab-viewer' },
-    { key: 'sql', label: 'SQL', 'data-attr': 'metrics-scene-tab-sql' },
     { key: 'alerts', label: 'Alerts', 'data-attr': 'metrics-scene-tab-alerts' },
 ]
 
@@ -65,14 +65,9 @@ const MetricsSceneContent = (): JSX.Element => {
         AccessControlResourceType.Metrics,
         AccessControlLevel.Viewer
     )
-    const metricsSqlDisabledReason = getAccessControlDisabledReason(
-        AccessControlResourceType.WarehouseObjects,
-        AccessControlLevel.Viewer
-    )
     const tabDisabledReasons: Record<MetricsSceneActiveTab, string | null> = {
         overview: metricsViewerDisabledReason,
         viewer: metricsViewerDisabledReason,
-        sql: metricsSqlDisabledReason,
         alerts: metricsViewerDisabledReason,
     }
     // The platform serves metrics alerts only when its own flag is on as well.
@@ -93,6 +88,10 @@ const MetricsSceneContent = (): JSX.Element => {
         primeItems()
     })
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+    const prometheusApiEnabled = useFeatureFlag('LOGS_METRICS_SNUFFLE_API')
+    // The connect modal mounts its logic (and the personal API key logic, which loads every project) only once opened.
+    const [isConnectModalMounted, setIsConnectModalMounted] = useState(false)
+    const openConnectModal = (): void => setIsConnectModalMounted(true)
 
     const onFeedbackClick = (): void => {
         posthog.displaySurvey(METRICS_FEEDBACK_SURVEY_ID)
@@ -112,6 +111,15 @@ const MetricsSceneContent = (): JSX.Element => {
                             <div className="@min-[48rem]/metrics-scene:hidden">
                                 <QuillMetricsDashboardActions />
                             </div>
+                            {prometheusApiEnabled && (
+                                <Button
+                                    variant="outline"
+                                    onClick={openConnectModal}
+                                    data-attr="metrics-prometheus-connect"
+                                >
+                                    Connect Grafana
+                                </Button>
+                            )}
                             <Button variant="outline" onClick={onFeedbackClick}>
                                 <IconFeedback />
                                 Feedback
@@ -123,6 +131,16 @@ const MetricsSceneContent = (): JSX.Element => {
                             <div className="@min-[48rem]/metrics-scene:hidden">
                                 <MetricsDashboardActions />
                             </div>
+                            {prometheusApiEnabled && (
+                                <LemonButton
+                                    size="small"
+                                    type="secondary"
+                                    onClick={openConnectModal}
+                                    data-attr="metrics-prometheus-connect"
+                                >
+                                    Connect Grafana
+                                </LemonButton>
+                            )}
                             <LemonButton
                                 size="small"
                                 type="secondary"
@@ -164,10 +182,12 @@ const MetricsSceneContent = (): JSX.Element => {
             <div className="flex flex-col gap-2 py-2 flex-1 min-h-0">
                 {shownTab === 'overview' && <MetricsOverview />}
                 {shownTab === 'viewer' && <MetricsViewer />}
-                {shownTab === 'sql' && <MetricsSqlEditor />}
                 {shownTab === 'alerts' && <MetricsAlertingSection />}
             </div>
             <MetricsDashboardImportModal />
+            {prometheusApiEnabled && isConnectModalMounted && (
+                <MetricsPrometheusConnectModal onClose={() => setIsConnectModalMounted(false)} />
+            )}
         </>
     )
 }

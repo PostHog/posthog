@@ -526,6 +526,18 @@ export const TasksCreateBody = () => zod.object({
         .describe(
             'Earliest start time for a one-off cloud run, in ISO 8601 format. Must be in the future and within 30 days. Times without an offset use UTC. Omit or send null to start immediately.'
         ),
+    warm_submission_id: zod
+        .string()
+        .nullish()
+        .describe(
+            'Identity of this submission when targeting a warm run. Keep it unchanged on retries; a different submission may fall back to a cold task if the warm run was already claimed.'
+        ),
+    warm_run_id: zod
+        .string()
+        .nullish()
+        .describe(
+            'Target an unused warm run owned by this user. All sandbox settings must match except permission mode, which is acknowledged before the first message.'
+        ),
     start_run: zod
         .boolean()
         .default(tasksCreateBodyStartRunDefault)
@@ -1426,7 +1438,7 @@ export const TasksConfigAgentInstructionsCreateBody = () => zod
     .describe('Markdown instructions that PostHog cloud agents load as their user-level AGENTS.md in Tasks runs.')
 
 /**
- * Return the models a task run may use, with the reasoning efforts each one supports. Derived from the live LLM gateway catalogue, so a newly released model appears without a client change. An empty list means the gateway is unreachable — clients should fall back to their own default rather than treating it as 'no models exist'.
+ * Return the models a task run may use, with the reasoning efforts each one supports. Read from the PostHog model catalog, narrowed to the models a PostHog Code token may call. Each model is marked with whether the project's plan allows it.
  * @summary List available models
  */
 export const TasksModelsRetrieveParams = () => zod.object({

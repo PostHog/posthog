@@ -7,10 +7,15 @@ import {
 } from '../generated/ai_observability/api'
 import { BillingUsageRetrieveQueryParams } from '../generated/billing/api'
 import { FeatureFlagsPartialUpdateBody, FeatureFlagsPartialUpdateParams } from '../generated/feature_flags/api'
+import {
+    IntegrationsDomainConnectApplyUrlCreateBody,
+    IntegrationsEmailPartialUpdateBody,
+} from '../generated/integrations/api'
 import { HogFlowsActionsEmailPartialUpdateBody } from '../generated/workflows/api'
 // Relative (not `@/`) imports: this module is loaded by the tsx schema-generation
 // script, and both modules are pure constants/functions — no `.md` imports to choke on.
 import { castStringToInt, normalizeParamAliases } from '../tools/cast-helpers'
+import { HogQLFilters } from './query'
 
 export const CanvasStateReadLimitSchema = z.number().int().min(1).max(100).default(20)
 export const CanvasStateKeysOnlySchema = z.boolean().default(true)
@@ -167,6 +172,21 @@ export const BillingUsageTypesSchema = z
     .array(z.string().min(1))
     .nullish()
     .describe(BillingUsageRetrieveQueryParams().shape.usage_types.description!.replace('JSON-encoded array', 'Array'))
+
+const EmailSenderConfigFields = IntegrationsEmailPartialUpdateBody().shape.config.unwrap()
+
+export const EmailSenderConfigSchema = EmailSenderConfigFields.omit({ setup_method: true })
+    .extend({
+        email: z.string().describe(EmailSenderConfigFields.shape.email.description!),
+        reply_to: z.string().optional().describe(EmailSenderConfigFields.shape.reply_to.description!),
+        provider: z.literal('ses').default('ses').describe('Sending provider. Always `ses`.'),
+    })
+    .describe('Email sender config.')
+
+export const DomainConnectSenderIdSchema = IntegrationsDomainConnectApplyUrlCreateBody()
+    .shape.integration_id.unwrap()
+    .unwrap()
+    .describe('ID of the email sender integration, the `id` from integrations-email-create or integrations-list.')
 
 export const BillingSpendBreakdownsSchema = z
     .array(z.enum(['type', 'team']))
@@ -876,12 +896,14 @@ export const PropertyDefinitionUpdateSchema = z.object({
 
 const PathCleaningAliasField = z
     .string()
+    .max(1000)
     .describe(
         'The replacement for the matched path, e.g. "/users/<id>/profile". Default to angle-bracket placeholders (<id>, <uuid>, <slug>) by convention. An empty string is valid: it deletes the matched text (e.g. to strip a "?page=N" fragment). The alias can also reference a regex capture group with ClickHouse replaceRegexpAll syntax ("\\1" to "\\9" for a group, "\\0" for the whole match), but a rule with capture groups is roughly 3x more expensive per row, so only use one when it collapses several near-identical rules into one.'
     )
 const PathCleaningRegexField = z
     .string()
     .min(1)
+    .max(1000)
     .describe(
         'A re2 pattern matched against the path, e.g. "/users/\\\\d+/profile". No need to escape "/". Anchor with ^ / $ when you mean it.'
     )
@@ -945,15 +967,14 @@ export const PathCleaningRulesUpdateSchema = z.object({
             ])
         )
         .min(1)
+        .max(50)
         .describe('Ordered list of edits to apply to the current path cleaning rules, in sequence.'),
     sample_paths: z
-        // Bounded (count + length) so a pathological user-supplied regex can't burn unbounded
-        // CPU backtracking over the preview. A handful of representative paths is the point.
         .array(z.string().max(2048))
         .max(25)
         .optional()
         .describe(
-            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the resulting rule set rewrites each one. Approximate (JS regex, not re2) — use execute-sql with replaceRegexpAll to confirm edge cases.'
+            'Optional real paths (e.g. "/users/123/profile") to preview against, up to 25. The response shows how the current and resulting rule sets rewrite each one, computed in ClickHouse with replaceRegexpAll exactly as path cleaning runs. The preview needs the query:read scope.'
         ),
     confirm: z
         .boolean()
@@ -1080,6 +1101,21 @@ const WarehouseSyncAlertGroupingSchema = z
             .describe(
                 'One key that matches the alert. source_id for source_kind=warehouse_source with group_by=source (the default), schema_id for group_by=schema, destination_id for source_kind=warehouse_destination.'
             ),
+        max_instances: z
+            .number()
+            .int()
+            .min(1)
+            .max(100)
+            .optional()
+            .describe(
+                'Most groups the alert tracks at once, from 1 to 100. Defaults to 100. Groups past it are not tracked, and the last message says how many were left out.'
+            ),
+        on_overflow: z
+            .literal('degrade_visible')
+            .optional()
+            .describe(
+                'What happens to groups past max_instances. degrade_visible, the only mode, names how many were left out.'
+            ),
     })
     .describe(
         'How the alert splits into groups, each of which fires and resolves on its own. Replaces the stored grouping as a whole.'
@@ -1188,6 +1224,27 @@ export const DebugMcpUiAppsSchema = z.object({
 // PostHog AI tools
 export const ExecuteSQLSchema = z.object({
     query: z.string().min(1).describe('The final SQL query to be executed.'),
+    // The backend validates the full filter union; narrowing it here can strip group or cohort metadata.
+    filters: z
+        .looseObject({
+            dateRange: z
+                .looseObject({
+                    ...HogQLFilters.shape.dateRange.unwrap().shape,
+                    explicitDate: z.boolean().nullish(),
+                })
+                .nullish(),
+            properties: z
+                .array(z.record(z.string(), z.unknown()))
+                .nullish()
+                .describe(
+                    'Complete property-filter objects from the editor, including type, key, operator, value, and group_type_index for group filters. Preserve all fields and boolean values; the backend validates each filter.'
+                ),
+            filterTestAccounts: z.boolean().nullish(),
+        })
+        .nullish()
+        .describe(
+            'Structured filters applied through SQL filter placeholders. When working in the SQL editor, copy current_query_node.source.filters here and preserve {filters} in each relevant source scan. Keep dateRange, properties, and filterTestAccounts unless the user asks to change them. Pass an empty object to clear filters. Not supported with sendRawQuery.'
+        ),
     context: z
         .string()
         .optional()
@@ -1199,7 +1256,7 @@ export const ExecuteSQLSchema = z.object({
         .optional()
         .default(true)
         .describe(
-            'Whether to truncate large blob/JSON values in results. Defaults to true. Set to false when you need full untruncated results (e.g., for dumping to a file).'
+            'Whether to shorten long values and cap the result at a preview. Defaults to true. Set to false when you need every row and full values (e.g., for dumping to a file).'
         ),
     connectionId: z
         .string()
@@ -1632,7 +1689,7 @@ export const WorkflowActionEmailPatchSchema = z
             .optional()
             .describe(
                 "Partial email fields deep-merged into the step's email (a null leaf deletes the key): subject, " +
-                    'preheader, text, to, from, replyTo, cc, bcc. A sandbox step (type email_sandbox) takes only ' +
+                    'preheader, text, to, from, replyTo, cc, bcc. A PostHog test sender step (type email_sandbox) takes only ' +
                     'subject, preheader, text and to. The design is edited via operations, and html is always ' +
                     're-rendered from it.'
             ),

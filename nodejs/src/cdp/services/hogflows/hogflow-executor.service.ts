@@ -20,6 +20,7 @@ import {
     MinimalAppMetric,
     MinimalLogEntry,
     WarehouseWebhookPayload,
+    isEmailQueue,
 } from '../../types'
 import { convertToHogFunctionFilterGlobal, filterFunctionInstrumented } from '../../utils/hog-function-filtering'
 import { createInvocationResult } from '../../utils/invocation-utils'
@@ -86,9 +87,12 @@ const TRIGGER_MISMATCH_EXITS: ReadonlySet<string> = new Set([
 
 const PER_SEND_METADATA_KEYS = [
     'teamCapped',
+    'teamCappedAt',
     'suppressionLookupAttempts',
     'attachmentLoadRetries',
+    'ownershipCheckRetries',
     'teamBudgetClaimed',
+    'workflowRateClaimed',
 ] as const
 
 const SEND_WITH_FILES_METADATA_KEYS = ['attachmentDueAt', 'attachmentDeferrals'] as const
@@ -699,6 +703,8 @@ export class HogFlowExecutorService {
                             : `[Person:${invocation.person?.id ?? 'unknown'}|${invocation.person?.name ?? 'unknown'}] matches conversion filters`
                 }
                 break
+            case 'exit_only_at_end':
+                break
         }
 
         if (shouldExit && hogFlow.trigger.type === 'cohort' && triggerMatch === false) {
@@ -739,10 +745,9 @@ export class HogFlowExecutorService {
         // run whose email action isn't the first action executed.
         const result = createInvocationResult<CyclotronJobInvocationHogFlow>(invocation, {
             queuePriority: invocation.queuePriority,
-            queueMetadata:
-                invocation.queue === 'email'
-                    ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
-                    : undefined,
+            queueMetadata: isEmailQueue(invocation.queue)
+                ? withoutMetadata(invocation.queueMetadata, PER_SEND_METADATA_KEYS)
+                : undefined,
         })
         result.finished = false // Typically we are never finished unless we error or exit
 
