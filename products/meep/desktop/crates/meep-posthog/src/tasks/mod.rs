@@ -78,6 +78,13 @@ pub struct Model {
     /// Reasoning effort choices advertised by the adapter.
     #[serde(default)]
     pub supported_efforts: Vec<String>,
+    /// Whether the project's plan lets a run use this model.
+    #[serde(default = "allowed_by_default")]
+    pub allowed: bool,
+}
+
+fn allowed_by_default() -> bool {
+    true
 }
 
 impl Model {
@@ -306,7 +313,8 @@ impl Tasks {
         struct Catalogue {
             models: Vec<Model>,
         }
-        Ok(self.api.get::<Catalogue>(token, "models/").await?.models)
+        let models = self.api.get::<Catalogue>(token, "models/").await?.models;
+        Ok(models.into_iter().filter(|m| m.allowed).collect())
     }
 
     /// Start a new interactive run with the service defaults.

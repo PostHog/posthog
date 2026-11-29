@@ -8,7 +8,7 @@ from django.shortcuts import get_object_or_404
 from pydantic import JsonValue
 from rest_framework.exceptions import NotFound, ValidationError
 
-from posthog.models import User
+from posthog.models import Team, User
 
 from products.meep.backend import authoring, replication, scouts
 from products.meep.backend.board import finish_board
@@ -30,7 +30,12 @@ from products.meep.backend.models import (
 )
 from products.tasks.backend.facade import api as tasks_api
 from products.tasks.backend.facade.api import task_owned_by_user
-from products.tasks.backend.facade.model_catalogue import TASK_RUN_GATEWAY_PRODUCT, available_model_choices
+from products.tasks.backend.facade.desktop_gateway import posthog_code_plan
+from products.tasks.backend.facade.model_catalogue import (
+    FREE_TIER_PIN_KEY,
+    TASK_RUN_GATEWAY_PRODUCT,
+    plan_model_choices,
+)
 
 
 def _topics(team_id: int, owner_id: int) -> QuerySet[Topic]:
@@ -215,7 +220,12 @@ def chat_models(
     team_id: int, owner_id: int, topic_id: UUID | None, update: bool, selected: str | None, billing: str | None
 ) -> dict[str, JsonValue]:
     topic = get_object_or_404(_topics(team_id, owner_id), pk=topic_id, deleted=False) if topic_id else None
-    choices = available_model_choices(TASK_RUN_GATEWAY_PRODUCT)
+    plan_pin = (
+        FREE_TIER_PIN_KEY
+        if posthog_code_plan(Team.objects.select_related("organization").get(id=team_id)) == "free"
+        else TASK_RUN_GATEWAY_PRODUCT
+    )
+    choices = [c for c in plan_model_choices(TASK_RUN_GATEWAY_PRODUCT, plan_pin) if c.allowed]
     if update:
         if topic is None or (selected and selected not in {c.model for c in choices}):
             raise ValidationError("Select an available model.")

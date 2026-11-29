@@ -19,6 +19,7 @@ pub(super) struct VisualModal {
     index: usize,
     page: AppPage,
     html: HashMap<String, String>,
+    content_height: Option<f32>,
 }
 
 enum AppPage {
@@ -76,6 +77,9 @@ fn bridge_script(visual: &TurnVisual, dark: bool) -> String {
         notify("ui/notifications/tool-input", {{ arguments: DATA.input }});
         notify("ui/notifications/tool-result", DATA.result);
         return;
+      case "ui/notifications/size-changed":
+        if (m.params && m.params.height > 0) window.ipc.postMessage(JSON.stringify({{ height: m.params.height }}));
+        return;
       case "ui/open-link":
         window.ipc.postMessage(JSON.stringify({{ open: m.params && m.params.url }}));
         reply(m.id, {{}});
@@ -92,14 +96,21 @@ fn bridge_script(visual: &TurnVisual, dark: bool) -> String {
     )
 }
 
-fn open_link(request: wry::http::Request<String>) {
-    let Ok(message) = serde_json::from_str::<Value>(request.body()) else {
-        return;
-    };
-    if let Some(url) = message["open"].as_str()
-        && (url.starts_with("https://") || url.starts_with("http://"))
-    {
-        let _ = open::that(url);
+fn page_messages(
+    heights: tokio::sync::mpsc::UnboundedSender<f32>,
+) -> impl Fn(wry::http::Request<String>) + 'static {
+    move |request| {
+        let Ok(message) = serde_json::from_str::<Value>(request.body()) else {
+            return;
+        };
+        if let Some(height) = message["height"].as_f64() {
+            let _ = heights.send(height as f32);
+        }
+        if let Some(url) = message["open"].as_str()
+            && (url.starts_with("https://") || url.starts_with("http://"))
+        {
+            let _ = open::that(url);
+        }
     }
 }
 
@@ -117,6 +128,7 @@ impl Desktop {
             index,
             page: AppPage::Loading,
             html,
+            content_height: None,
         });
         self.load_visual(w, cx);
     }
@@ -128,6 +140,7 @@ impl Desktop {
         let n = modal.visuals.len() as isize;
         modal.index = (modal.index as isize + by).rem_euclid(n) as usize;
         modal.page = AppPage::Loading;
+        modal.content_height = None;
         self.load_visual(w, cx);
     }
 
@@ -184,11 +197,29 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (heights, mut reported) = tokio::sync::mpsc::unbounded_channel();
         let builder = wry::WebViewBuilder::new()
             .with_html(html)
             .with_initialization_script(bridge_script(&visual, ui::theme::is_dark()))
-            .with_ipc_handler(open_link)
+            .with_ipc_handler(page_messages(heights))
             .with_transparent(false);
+        let shown = visual.id.clone();
+        cx.spawn(async move |this, cx| {
+            while let Some(height) = reported.recv().await {
+                let applied = this.update(cx, |s, cx| {
+                    if let Some(modal) = &mut s.visual
+                        && modal.visuals[modal.index].id == shown
+                    {
+                        modal.content_height = Some(height);
+                        cx.notify();
+                    }
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         let page = match WebView::build(builder, w, cx) {
             Ok(view) => {
                 let _ = view.set_theme(if ui::theme::is_dark() {
@@ -391,7 +422,13 @@ impl Desktop {
         let count = modal.visuals.len();
         let viewport = w.viewport_size();
         let width = (viewport.width - px(96.)).min(px(920.));
-        let height = (viewport.height - px(120.)).min(px(620.));
+        let header = 49.;
+        let room = (f32::from(viewport.height) - 64. - header).max(160.);
+        let body = modal
+            .content_height
+            .map_or(420., |h| h + 16.)
+            .clamp(160., room);
+        let height = px(header + body);
         let icon_button = |id: &str, glyph: Glyph, label: &str| {
             Button::new(SharedString::from(id.to_owned()))
                 .ghost()
