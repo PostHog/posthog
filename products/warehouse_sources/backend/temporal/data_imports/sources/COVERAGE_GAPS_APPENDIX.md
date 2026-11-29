@@ -7467,7 +7467,7 @@ Note: Parsed all collection GET operations in the official Stoplight YAML export
 
 ## Hubplanner — gaps
 
-Today (17): `billing_rates`, `booking_categories`, `bookings`, `clients`, `cost_categories`, `events`, `holidays`, `milestones`, `project_groups`, `project_managers`, `project_tags`, `projects`, `resource_groups`, `resources`, `time_entries`, `unassigned_work`, `vacations`
+Today (21): `billing_rates`, `booking_categories`, `booking_category_groups`, `bookings`, `clients`, `cost_categories`, `events`, `holidays`, `milestones`, `project_custom_field_templates`, `project_groups`, `project_managers`, `project_tags`, `projects`, `resource_custom_field_templates`, `resource_groups`, `resource_tags`, `resources`, `time_entries`, `unassigned_work`, `vacations`
 
 Diffed against: <https://github.com/hubplanner/API/tree/master/Sections>
 
@@ -7475,10 +7475,10 @@ Diffed against: <https://github.com/hubplanner/API/tree/master/Sections>
 - [x] `/costCategories (project cost categories)` — lookup resolving cost category IDs on projects and billing rates (high)
 - [x] `/unassigned-work` — lookup of unassigned-work item labels (requires the Unassigned Work extension) (medium)
 - [x] `/project-tag` — lookup resolving project tag IDs for project segmentation (medium)
-- [ ] `/resource-tag` — lookup resolving resource tag IDs (skills, roles) for resource segmentation (medium)
-- [ ] `/project/customField/template` — lookup defining the project custom fields whose values ride on the projects table (medium)
-- [ ] `/resource/customField/template` — lookup defining the resource custom fields whose values ride on the resources table (medium)
-- [ ] `/category-groups` — parent grouping for booking categories, used to roll up booking types (low)
+- [x] `/resource-tag` — lookup resolving resource tag IDs (skills, roles) for resource segmentation (medium). Added as `resource_tags` (full refresh).
+- [x] `/project/customField/template` — lookup defining the project custom fields whose values ride on the projects table (medium). Added as `project_custom_field_templates` (full refresh).
+- [x] `/resource/customField/template` — lookup defining the resource custom fields whose values ride on the resources table (medium). Added as `resource_custom_field_templates` (full refresh).
+- [x] `/category-groups` — parent grouping for booking categories, used to roll up booking types (low). Added as `booking_category_groups` (full refresh).
 
 Note: Diffed the Sections/\*.md files in the official hubplanner/API repo against products/warehouse_sources/.../hubplanner/settings.py. The missing items are almost all lookup tables for IDs already present on bookings, projects and resources.
 
