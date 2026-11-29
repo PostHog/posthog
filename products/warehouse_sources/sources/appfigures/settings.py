@@ -26,7 +26,8 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 #   - "complementary": /complementary-apps — one product per request, paged by category, each category
 #               holding its top complementary apps. One row per product, category, and app.
 #   - "search_ads": /search-ads/products — one product per request, a paged `results` list of the paid
-#               keywords it appeared for. Like /aso it has no dated series, so each sync stamps its day.
+#               keywords it appeared for. Like /aso it has no dated series, so each sync stamps its day
+#               and the table holds the latest snapshot.
 EndpointKind = Literal[
     "paged", "object", "report", "ranks", "aso", "aso_stats", "featured", "demographics", "complementary", "search_ads"
 ]
@@ -74,6 +75,12 @@ class AppfiguresEndpointConfig:
     # How many product ids to put in one request. Appfigures caps products x date range per
     # request, so keep chunks well inside it rather than sending the whole catalog.
     products_per_request: int = 20
+
+    # "demographics", "complementary" and "search_ads" endpoints
+    # Most pages fetched per fan-out target. Each request spends account credits, so cap the walk.
+    max_pages: Optional[int] = None
+    # Stores whose products the fan-out covers. None covers every store.
+    stores: Optional[frozenset[str]] = None
 
 
 # `date` on reviews is a full timestamp (e.g. 2017-05-19T17:05:00); on reports it's a day string.
@@ -344,11 +351,13 @@ APPFIGURES_ENDPOINTS: dict[str, AppfiguresEndpointConfig] = {
         # Pages count categories, not apps. Each request costs 5 partner credits, so ask for more
         # categories per page than the default of 5.
         page_size=20,
+        # 200 categories, more than any store has.
+        max_pages=10,
         should_sync_default=False,
         probe_path="/reviews",
     ),
     # Apple Search Ads keywords each product appeared for in paid results over the last 30 days, with its
-    # estimated impression share per country. A daily snapshot, like the ASO tables.
+    # estimated impression share per country. Full refresh, so the table holds the latest sync's snapshot.
     "search_ads_keywords": AppfiguresEndpointConfig(
         name="search_ads_keywords",
         path="/search-ads/products",
@@ -358,10 +367,14 @@ APPFIGURES_ENDPOINTS: dict[str, AppfiguresEndpointConfig] = {
         start_param="start",
         window_days=30,
         page_size=100,
+        # The 5,000 keywords with the most paid impressions per app.
+        max_pages=50,
+        # Apple Search Ads covers App Store apps only.
+        stores=frozenset({"apple"}),
         partition_key="date",
         should_sync_default=False,
-        # The request needs a product id, and the fan-out reads the product catalog first.
-        probe_path="/products/mine",
+        # The request needs a product id. The other Public Data routes need `public:read`, as reviews do.
+        probe_path="/reviews",
     ),
     # The store and ad accounts connected to Appfigures, which the account's reports are imported from.
     "external_accounts": AppfiguresEndpointConfig(

@@ -352,6 +352,7 @@ def _flatten_ranks(data: Any) -> list[dict[str, Any]]:
 def _rankable_product_ids(
     session: requests.Session,
     logger: FilteringBoundLogger,
+    stores: frozenset[str] | None = None,
 ) -> list[str]:
     data = _fetch(session, f"{APPFIGURES_BASE_URL}{PRODUCTS_PATH}", {}, logger)
     products = data.values() if isinstance(data, dict) else data or []
@@ -361,6 +362,7 @@ def _rankable_product_ids(
         if isinstance(product, dict)
         and product.get("id") is not None
         and product.get("type") not in NON_RANKABLE_PRODUCT_TYPES
+        and (stores is None or product.get("store") in stores)
     }
     # Sorted so the request chunks are stable across syncs and resumes.
     return sorted(ids)
@@ -657,6 +659,9 @@ def _iter_targets(
             total_pages = resultset.get("total_pages") or 1
             this_page = resultset.get("page") or page
             has_next_page = bool(results) and this_page < total_pages
+            if has_next_page and config.max_pages is not None and page >= config.max_pages:
+                logger.info(f"Appfigures: reached max_pages={config.max_pages} for {config.name} target={target.key}")
+                has_next_page = False
 
             if has_next_page:
                 manager.save_state(AppfiguresResumeConfig(product_id=target.key, next_page=page + 1))
@@ -747,9 +752,9 @@ def _iter_search_ads(
     aso_countries: str | None,
 ) -> Iterator[list[dict[str, Any]]]:
     """/search-ads/products, one product per request for every country on the source, paged by keyword."""
-    product_ids = _rankable_product_ids(session, logger)
+    product_ids = _rankable_product_ids(session, logger, stores=config.stores)
     if not product_ids:
-        logger.info("Appfigures: account has no products to find paid keywords for, skipping search_ads_keywords")
+        logger.info("Appfigures: account has no App Store products to find paid keywords for, skipping")
         return
 
     today = datetime.now(UTC).date()

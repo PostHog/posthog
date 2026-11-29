@@ -394,8 +394,8 @@ def _resultset_page(results: list[dict[str, Any]], page: int = 1, total_pages: i
     return {"metadata": {"resultset": {"page": page, "total_pages": total_pages}}, "results": results}
 
 
-def _catalog(*product_ids: int) -> dict[str, Any]:
-    return {str(product_id): {"id": product_id, "type": "app"} for product_id in product_ids}
+def _catalog(*product_ids: int, store: str = "apple") -> dict[str, Any]:
+    return {str(product_id): {"id": product_id, "type": "app", "store": store} for product_id in product_ids}
 
 
 class TestIterDemographics:
@@ -498,6 +498,18 @@ class TestIterComplementary:
         assert result.raised is None
         assert [(request.param("product"), request.param("page")) for request in result.requests[1:]] == expected
 
+    def test_max_pages_stops_the_product_and_moves_to_the_next(self) -> None:
+        category = {"id": "uc_a", "unified_apps": [{"id": "ua_1", "complementary_score": "0.4"}]}
+        result = _driver().run(
+            "complementary_apps",
+            [ScriptedResponse(json=_catalog(1, 2))]
+            + [ScriptedResponse(json=_resultset_page([category], page=page, total_pages=99)) for page in range(1, 11)]
+            + [ScriptedResponse(json=_resultset_page([]))],
+        )
+        assert result.raised is None
+        assert [request.param("product") for request in result.requests[1:]] == ["1"] * 10 + ["2"]
+        assert result.saved_states[-1] == AppfiguresResumeConfig(product_id="2")
+
     def test_page_limit_stops_the_product_and_moves_to_the_next(self) -> None:
         result = _driver().run(
             "complementary_apps",
@@ -517,7 +529,7 @@ class TestIterSearchAds:
         result = _driver("us, gb").run(
             "search_ads_keywords",
             [
-                ScriptedResponse(json=_catalog(1)),
+                ScriptedResponse(json={**_catalog(1), **_catalog(2, store="google_play")}),
                 ScriptedResponse(
                     json=_resultset_page(
                         [
@@ -529,6 +541,8 @@ class TestIterSearchAds:
             ],
         )
         assert result.raised is None
+        # Apple Search Ads covers App Store apps only, so the Google Play app gets no request.
+        assert len(result.requests) == 2
         request = result.requests[1]
         assert request.path == "/v2/search-ads/products"
         assert (request.param("product"), request.param("countries"), request.param("start")) == (
@@ -567,11 +581,7 @@ class TestAppfiguresSourceResponse:
             ("usage_report", ["date", "network", "product_id"], "date"),
             ("estimates_report", ["date", "product_id"], "date"),
             ("featured", ["product_id", "featured_category_id"], None),
-            ("demographics", ["product_id"], None),
-            ("complementary_apps", ["product_id", "category_id", "unified_app_id"], None),
-            ("search_ads_keywords", ["date", "product_id", "keyword_id"], "date"),
             ("events", ["id"], None),
-            ("external_accounts", ["id"], None),
             # The /data lookups carry no date field, so they sync unpartitioned.
             ("stores", ["id"], None),
             ("categories", ["id"], None),

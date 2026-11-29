@@ -79,7 +79,7 @@ Stores, Categories, and Countries are reference tables that need no data set gra
                         required=False,
                         placeholder="US, GB, DE",
                         secret=False,
-                        caption="Country codes to pull tracked keyword positions for, comma-separated. Appfigures takes one country per request, so each code adds a request per app. Only the ASO keywords, ASO stats, and Search Ads keywords tables use it. They cover the United States when left blank.",
+                        caption="Country codes to pull tracked keyword positions for, comma-separated. The ASO keywords and ASO stats tables send one request per app and country. The Search Ads keywords table sends every code in one request per app. Only these three tables use it. They cover the United States when left blank.",
                     ),
                     SourceFieldInputConfig(
                         name="estimate_products",

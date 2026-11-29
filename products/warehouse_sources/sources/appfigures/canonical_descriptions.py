@@ -337,7 +337,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "search_ads_keywords": {
-        "description": "Daily snapshot of the Apple Search Ads keywords each app appeared for in paid search results over the last 30 days, with its estimated share of impressions.",
+        "description": "Snapshot, taken at the latest sync, of the Apple Search Ads keywords each App Store app appeared for in paid search results over the last 30 days, with its estimated share of impressions.",
         "docs_url": "https://docs.appfigures.com/reference/search-ads-intelligence/",
         "columns": {
             "date": "Day the sync took the snapshot.",
