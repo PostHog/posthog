@@ -24,6 +24,7 @@ import {
 } from '../__mocks__/replayScannersStoryFixtures'
 import type { DraftScannerResponseApi, VisionQuotaApi } from '../generated/api.schemas'
 import { replayScannerLogic } from './replayScannerLogic'
+import { scannerWizardLogic } from './scannerWizardLogic'
 import type { ScannerConfig, ScannerType } from './types'
 
 const meta: Meta = {
@@ -108,6 +109,8 @@ const goalDraft: DraftScannerResponseApi = {
 const seedGoalOverviewDraft: Decorator = (StoryFn) => {
     const logic = replayScannerLogic({ id: 'new' })
     logic.mount()
+    const wizardLogic = scannerWizardLogic({ id: 'new' })
+    wizardLogic.mount()
     // The success listener's stale-navigation guard sees the overview URL and skips its own
     // reset + redirect, so only the goalDraft reducer applies; the form is seeded by hand.
     logic.actions.draftScannerFromGoalSuccess(goalDraft)
@@ -158,6 +161,8 @@ export const ScannerEditorGoalOverviewFromReplayFilters: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             logic.actions.draftScannerFromGoalSuccess(goalDraftFromReplayFilters)
             logic.actions.setScannerValues({
                 name: goalDraftFromReplayFilters.name,
@@ -209,6 +214,8 @@ export const ScannerEditorGoalOverviewExperiment: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             const draft: DraftScannerResponseApi = {
                 ...goalDraft,
                 name: 'New creation flow friction',
@@ -267,6 +274,8 @@ export const ScannerEditorGoalOverviewLongFilters: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             const draft: DraftScannerResponseApi = {
                 ...goalDraft,
                 name: 'Sign-in friction monitor',
@@ -322,10 +331,10 @@ export const ScannerEditorGoalOverviewLoading: StoryObj = {
             },
         }),
         (StoryFn) => {
-            const logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             // Hold the draft loader open so the overview renders its skeleton instead of a result.
-            logic.actions.draftScannerFromGoal({
+            wizardLogic.actions.draftScannerFromGoal({
                 goal: 'find out where people give up in billing',
                 spend: { monthlyCreditBudget: 5000 },
             })
@@ -377,9 +386,9 @@ export const ScannerEditorGoalFlowBudget: StoryObj = {
     },
     decorators: [
         (StoryFn) => {
-            const logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            logic.actions.setGoalSpendMode('budget')
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
+            wizardLogic.actions.setGoalSpendMode('budget')
             return <StoryFn />
         },
     ],
@@ -420,6 +429,8 @@ export const ScannerEditorGoalOverviewFreeOnly: StoryObj = {
         (StoryFn) => {
             const logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
             logic.actions.draftScannerFromGoalSuccess(goalDraft)
             logic.actions.setScannerValues({
                 name: goalDraft.name,
