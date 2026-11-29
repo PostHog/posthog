@@ -638,6 +638,9 @@ class QueryTags(BaseModel):
     mcp_client_version: Optional[str] = None
     mcp_protocol_version: Optional[str] = None
     mcp_oauth_client_name: Optional[str] = None
+    # The query log archive keeps these keys in its log_comment column, so an agent session can be counted there.
+    mcp_session_id: Optional[str] = None
+    mcp_conversation_id: Optional[str] = None
 
     # caller source location (set automatically in sync_execute via stack inspection)
     source_file: Optional[str] = None

@@ -3253,12 +3253,17 @@ def test_oauth_coop_middleware(path, query_string, session_next, expected_coop):
 
 @parameterized.expand(
     [
-        ("posthog/mcp-server v1", "mcp"),
-        ("Mozilla/5.0", "web"),
-        ("posthog/code", "posthog_code"),
+        (
+            "posthog/mcp-server v1",
+            "mcp",
+            {"HTTP_X_POSTHOG_MCP_SESSION_ID": "session-1\n", "HTTP_X_POSTHOG_MCP_CONVERSATION_ID": "conversation-1"},
+            ("session-1", "conversation-1"),
+        ),
+        ("Mozilla/5.0", "web", {}, (None, None)),
+        ("posthog/code", "posthog_code", {}, (None, None)),
     ]
 )
-def test_chqueries_middleware_tags_source(user_agent, expected_source):
+def test_chqueries_middleware_tags_source(user_agent, expected_source, headers, expected_mcp_ids):
     # Middleware only tags `source`. Product/feature are filled later by `add_fallback_query_tags`
     # in `sync_execute` based on scene/query_type — or surfaced via UntaggedQueryError if neither
     # is available. Tagging product=mcp here would mask genuinely untagged queries.
@@ -3277,10 +3282,11 @@ def test_chqueries_middleware_tags_source(user_agent, expected_source):
         captured["source"] = tags.source
         captured["product"] = tags.product
         captured["feature"] = tags.feature
+        captured["mcp_ids"] = (tags.mcp_session_id, tags.mcp_conversation_id)
         return HttpResponse("ok")
 
     factory = RequestFactory()
-    request = factory.get("/api/projects/@current/query/", HTTP_USER_AGENT=user_agent)
+    request = factory.get("/api/projects/@current/query/", HTTP_USER_AGENT=user_agent, **headers)
     request.user = MagicMock(pk=1, is_authenticated=False)
     request.session = MagicMock(session_key="abc123")
 
@@ -3289,6 +3295,7 @@ def test_chqueries_middleware_tags_source(user_agent, expected_source):
     assert captured["source"] == expected_source
     assert captured["product"] is None
     assert captured["feature"] is None
+    assert captured["mcp_ids"] == expected_mcp_ids
 
 
 def _http_request_id_probe(request: HttpRequest) -> HttpResponse:
