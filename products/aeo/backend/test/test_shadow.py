@@ -1,0 +1,75 @@
+from collections.abc import Callable
+from types import SimpleNamespace
+
+from unittest.mock import MagicMock, patch
+
+from products.aeo.backend import shadow
+from products.ml_inference.backend.facade.contracts import (
+    DEFAULT_DECISION_MODEL,
+    DecisionRequest,
+    DecisionResult,
+    NoulAnswer,
+)
+
+
+def fake_jev(score: Callable[[str], float]) -> Callable[[DecisionRequest], DecisionResult]:
+    def decide(request: DecisionRequest) -> DecisionResult:
+        assert isinstance(request.state, dict)
+        items = next(value for value in request.state.values() if isinstance(value, dict))
+        answers = {key: NoulAnswer(probability=score(str(items[key]))) for key in request.questions}
+        return DecisionResult(model=request.model, answers=dict(answers), input_tokens=10)
+
+    return decide
+
+
+TRACE_ID = "5d9c3a1e-2b4f-4c6d-8e7f-0a1b2c3d4e5f"
+PAYLOAD = {
+    "trace_id": TRACE_ID,
+    "site": {"site": "example.com", "brand": "Example", "description": "unknown"},
+    "brands": [{"name": "Lantern", "domain": "lantern.example.org"}, {"name": "Dev", "domain": "dev.to"}],
+    "live_model": shadow.HEURISTIC,
+    "live": {"lantern.example.org": True, "dev.to": True},
+}
+
+
+def test_shadow_captures_one_generation_per_model_with_the_decision_per_brand() -> None:
+    claude = MagicMock()
+    claude.messages.create.return_value = SimpleNamespace(
+        content=[SimpleNamespace(type="text", text='[{"domain": "lantern.example.org", "competitor": true}]')],
+        usage=SimpleNamespace(input_tokens=500, output_tokens=40),
+    )
+    with (
+        patch(
+            "products.ml_inference.backend.facade.api.decide_when_available",
+            side_effect=fake_jev(lambda text: 0.9 if text.startswith("Lantern") else 0.2),
+        ),
+        patch("products.aeo.backend.shadow.build_anthropic_client", return_value=claude),
+        patch("products.aeo.backend.shadow.capture_ai_internal_for_team") as capture,
+    ):
+        shadow.run(1, PAYLOAD)
+
+    events = [call.kwargs["properties"] for call in capture.call_args_list]
+    assert [(e["aeo_role"], e["$ai_model"], e["aeo_decisions"]) for e in events] == [
+        ("live", "heuristic", {"lantern.example.org": True, "dev.to": True}),
+        ("shadow", DEFAULT_DECISION_MODEL, {"lantern.example.org": True, "dev.to": False}),
+        ("shadow", "claude-sonnet-5", {"lantern.example.org": True, "dev.to": False}),
+    ]
+    assert {e["$ai_trace_id"] for e in events} == {TRACE_ID}
+    assert events[1]["$ai_output_choices"][0]["content"][1] == {"domain": "dev.to", "competitor": False, "p": 0.2}
+    assert (events[2]["$ai_input_tokens"], events[2]["$ai_output_tokens"]) == (500, 40)
+
+
+def test_a_model_that_fails_is_captured_as_an_error_and_the_others_still_are() -> None:
+    with (
+        patch("products.ml_inference.backend.facade.api.decide_when_available", side_effect=TimeoutError),
+        patch("products.aeo.backend.shadow.build_anthropic_client", side_effect=RuntimeError),
+        patch("products.aeo.backend.shadow.capture_ai_internal_for_team") as capture,
+    ):
+        shadow.run(1, PAYLOAD)
+
+    events = [call.kwargs["properties"] for call in capture.call_args_list]
+    assert [(e["aeo_role"], e["$ai_is_error"], e.get("$ai_error")) for e in events] == [
+        ("live", False, None),
+        ("shadow", True, "TimeoutError"),
+        ("shadow", True, "RuntimeError"),
+    ]

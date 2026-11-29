@@ -3,7 +3,9 @@ import datetime as dt
 from typing import Any
 
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
+from django.core.cache import caches
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -29,12 +31,15 @@ from products.aeo.backend.facade.contracts import (
     SuggestedCompetitor,
 )
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOPrompt
+from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import (
     create_brand,
     create_citation_check,
     create_own_brand,
     store_what_the_runner_stores,
 )
+from products.aeo.backend.test.test_shadow import fake_jev
+from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL, DecisionGatewayError
 
 
 class TestSyncBrandsFromRun(BaseTest):
@@ -460,6 +465,44 @@ class TestCompetitorCandidates(BaseTest):
         assert [candidate.domain for candidate in competitor_candidates(self.team.id, limit=20)] == [
             "beacon.example.org"
         ]
+
+    @parameterized.expand(
+        [
+            ("live_jev_drops_the_brands_it_rejects", "live", None, ["beacon.example.org"], DEFAULT_DECISION_MODEL),
+            (
+                "live_falls_back_when_jev_has_no_answer",
+                "live",
+                DecisionGatewayError(429, "busy"),
+                ["lantern.example.org", "beacon.example.org"],
+                "heuristic",
+            ),
+            ("shadow_keeps_every_brand", "shadow", None, ["lantern.example.org", "beacon.example.org"], "heuristic"),
+        ]
+    )
+    def test_decision_model_flag(
+        self, _name: str, variant: str, failure: Exception | None, shown: list[str], live_model: str
+    ) -> None:
+        caches[SUGGESTION_CACHE_ALIAS].clear()
+        self._brand("Lantern", "lantern.example.org")
+        self._brand("Beacon", "beacon.example.org")
+        self._answer("Lantern and Beacon.", ["lantern.example.org", "beacon.example.org"])
+        self._answer("Lantern again.", ["lantern.example.org"])
+        jev = fake_jev(lambda text: 0.1 if text.startswith("Lantern") else 0.9)
+
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=variant),
+            patch("products.ml_inference.backend.facade.api.decide_when_available", side_effect=failure or jev),
+            patch("products.aeo.backend.tasks.tasks.shadow_aeo_competitors_task.delay") as delay,
+        ):
+            assert [c.domain for c in competitor_candidates(self.team.id, limit=20)] == shown
+            competitor_candidates(self.team.id, limit=20)
+
+        assert delay.call_count == 1, "a second read inside the debounce window queues no shadow run"
+        payload = delay.call_args.args[1]
+        assert payload["site"]["site"] == "example.com"
+        assert payload["live_model"] == live_model
+        assert [b["domain"] for b in payload["brands"]] == ["lantern.example.org", "beacon.example.org"]
+        assert payload["live"] == {d: d in shown for d in ("lantern.example.org", "beacon.example.org")}
 
 
 class TestListDomainsAcrossTeams(BaseTest):

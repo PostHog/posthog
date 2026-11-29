@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 import datetime as dt
+from typing import Any
 from urllib.parse import urlparse
 
 from django.db import connection
@@ -15,6 +16,7 @@ import tldextract
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import jev, shadow
 from products.aeo.backend.brand import SEGMENT_SQL, brand_names, branded_filter, names_brand, segment_sql_params
 from products.aeo.backend.engines import is_target_url, own_domains_key, target_position
 from products.aeo.backend.facade.contracts import (
@@ -31,6 +33,7 @@ from products.aeo.backend.facade.contracts import (
 )
 from products.aeo.backend.models import AEOBrand, AEOCheckCitation, AEOCitationCheck
 from products.aeo.backend.stored_results import bump_data_version_on_commit
+from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL
 
 # Community, review and media sites that engines cite for every topic. They are sources, not companies we compete with.
 PUBLISHER_DOMAINS = frozenset(
@@ -376,7 +379,12 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
             -max(row[1], row[2]),
             brands[row[0]].domain,
         ),
-    )[:limit]
+    )
+    decision_mode = jev.mode(team_id) if own else None
+    if decision_mode is not None:
+        ranked = _confirm_with_jev(
+            team_id, own, [(row, brands[row[0]]) for row in ranked], live=decision_mode == "live"
+        )
     return [
         CompetitorCandidate(
             brand_id=str(brand_id),
@@ -385,5 +393,32 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
             answers_naming=naming,
             answers_citing=citing,
         )
-        for brand_id, naming, citing in ranked
+        for brand_id, naming, citing in ranked[:limit]
     ]
+
+
+# Asking about more brands than this per read costs more model time than the page saves a person.
+MAX_BRANDS_TO_CONFIRM = 48
+
+
+def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBrand]], *, live: bool) -> list[Any]:
+    """The rows Jev calls competitors when `live`, else every row, and a shadow run queued over the brands asked."""
+    asked = rows[:MAX_BRANDS_TO_CONFIRM]
+    brands = [jev.BrandInput(name=brand.name, domain=brand.domain) for _, brand in asked]
+    own_name = AEOBrand.objects.for_team(team_id).filter(domain=own[0]).values_list("name", flat=True).first()
+    site = {"site": own[0][:200], "brand": (own_name or "unknown")[:200]}
+    verdicts = {brand.domain: True for brand in brands}
+    live_model = shadow.HEURISTIC
+    if live and brands:
+        probabilities = jev.with_fallback(
+            lambda: jev.competitor_probabilities(team_id, site, brands, role="live"),
+            lambda: None,
+            team_id=team_id,
+            feature=jev.COMPETITOR_FEATURE,
+        )
+        if probabilities is not None:
+            live_model = DEFAULT_DECISION_MODEL
+            verdicts = {b.domain: p >= jev.COMPETITOR_PROBABILITY for b, p in zip(brands, probabilities)}
+            rows = [(row, brand) for row, brand in asked if verdicts[brand.domain]]
+    shadow.queue(team_id, site, brands, live_model, verdicts)
+    return [row for row, _ in rows]
