@@ -37,6 +37,7 @@ import { citedTextToPlainText } from '../../utils/citations'
 import { readModelOutput, readReasoning } from '../../utils/observation'
 import { ObservationStatusValue, ObservationTriggeredByValue } from '../observationListParams'
 import { OBSERVATIONS_PAGE_SIZE, ObservationVerdictValue, replayScannerLogic } from '../replayScannerLogic'
+import { scannerObservationStatsLogic } from '../scannerObservationStatsLogic'
 import { UNATTRIBUTED_VARIANT, variantFilterOptions } from '../scannerVariantsLogic'
 import { OBSERVATION_TRIGGER_TAG, unsuccessfulScanReason } from '../types'
 import { ObservationRowResult } from './ObservationRowResult'
@@ -98,7 +99,6 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
         observations,
         observationsActive,
         observationsLoading,
-        hasObservationsInFlight,
         observationsPage,
         observationsTotal,
         observationsSort,
@@ -106,13 +106,13 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
         experimentContext,
         hasActiveObservationFilters,
         observationDetailLinkParams,
-        availableTags,
-        observationStats,
         scanner,
-        triggeringOnDemandObservation,
         retryingObservationIds,
         copyingAllObservations,
     } = useValues(logic)
+    const { availableTags, observationStats, hasObservationsInFlight, triggeringOnDemandObservation } = useValues(
+        scannerObservationStatsLogic({ id: scannerId })
+    )
     const {
         setObservationsActive,
         refreshObservations,

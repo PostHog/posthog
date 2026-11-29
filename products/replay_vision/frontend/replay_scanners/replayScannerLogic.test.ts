@@ -36,6 +36,7 @@ import {
     markScannerGoalDraftIntent,
     markScannerHandoffIntent,
 } from './scannerHandoffIntent'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { observationsDrilldownSearchParams } from './scannerOverviewLogic'
 import { ClassifierScanner, ReplayScanner, ScorerScanner } from './types'
 
@@ -1738,7 +1739,7 @@ describe('replayScannerLogic', () => {
         it('loads rows only when the table opens and preserves filters across tab changes', async () => {
             await expectLogic(scannedLogic).toFinishAllListeners()
             expect(observationRequests).toHaveLength(0)
-            expect(scannedLogic.values.observationStatsApi).not.toBeNull()
+            expect(scannerObservationStatsLogic({ id: 'sid' }).values.observationStatsApi).not.toBeNull()
 
             await expectLogic(scannedLogic, () => {
                 router.actions.push(urls.replayVision('sid'), {
@@ -1949,33 +1950,6 @@ describe('replayScannerLogic', () => {
         })
     })
 
-    describe('triggerOnDemandObservation', () => {
-        it.each([
-            { name: 'empty string', input: '' },
-            { name: 'whitespace only', input: '   ' },
-        ])('bails on $name session ID without calling the API', async ({ input }) => {
-            const persisted = replayScannerLogic({ id: 'abc-123' })
-            persisted.mount()
-            try {
-                await expectLogic(persisted, () =>
-                    persisted.actions.triggerOnDemandObservation(input)
-                ).toDispatchActions(['triggerOnDemandObservationFailure'])
-                expect(persisted.values.triggeringOnDemandObservation).toBe(false)
-                expect(observeSpy).not.toHaveBeenCalled()
-            } finally {
-                persisted.unmount()
-            }
-        })
-
-        it('bails when scanner ID is new (unsaved scanner)', async () => {
-            await expectLogic(logic, () => logic.actions.triggerOnDemandObservation('019a3f47-8c2d')).toDispatchActions(
-                ['triggerOnDemandObservationFailure']
-            )
-            expect(logic.values.triggeringOnDemandObservation).toBe(false)
-            expect(observeSpy).not.toHaveBeenCalled()
-        })
-    })
-
     describe('retrying failed observations', () => {
         it('retryObservation hits the endpoint and re-arms the poll window for the replacement row', async () => {
             const persisted = replayScannerLogic({ id: 'abc-123' })
@@ -1987,7 +1961,7 @@ describe('replayScannerLogic', () => {
                 expect(retrySpy).toHaveBeenCalledTimes(1)
                 expect(persisted.values.retryingObservationIds).toEqual([])
                 // Without the grace window the replacement row, inserted moments later, is never polled in.
-                expect(persisted.values.pollUntil).toBeGreaterThan(Date.now())
+                expect(scannerObservationStatsLogic({ id: 'abc-123' }).values.pollUntil).toBeGreaterThan(Date.now())
             } finally {
                 persisted.unmount()
             }
