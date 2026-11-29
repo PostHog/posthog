@@ -1,5 +1,4 @@
 import { useActions, useValues } from 'kea'
-import { useEffect } from 'react'
 
 import { IconCopy, IconEye, IconPlay, IconRefresh, IconSearch, IconX } from '@posthog/icons'
 import {
@@ -36,7 +35,8 @@ import { shortBackfillId } from '../../utils/backfills'
 import { citedTextToPlainText } from '../../utils/citations'
 import { readModelOutput, readReasoning } from '../../utils/observation'
 import { ObservationStatusValue, ObservationTriggeredByValue } from '../observationListParams'
-import { OBSERVATIONS_PAGE_SIZE, ObservationVerdictValue, replayScannerLogic } from '../replayScannerLogic'
+import { ObservationVerdictValue, replayScannerLogic } from '../replayScannerLogic'
+import { OBSERVATIONS_PAGE_SIZE, scannerObservationsLogic } from '../scannerObservationsLogic'
 import { scannerObservationStatsLogic } from '../scannerObservationStatsLogic'
 import { UNATTRIBUTED_VARIANT, variantFilterOptions } from '../scannerVariantsLogic'
 import { OBSERVATION_TRIGGER_TAG, unsuccessfulScanReason } from '../types'
@@ -94,19 +94,17 @@ export function versionTag(
 }
 
 export function ScannerObservationsTable({ scannerId }: { scannerId: string }): JSX.Element {
-    const logic = replayScannerLogic({ id: scannerId })
+    const logic = scannerObservationsLogic({ id: scannerId })
+    const { experimentContext, scanner } = useValues(replayScannerLogic({ id: scannerId }))
     const {
         observations,
-        observationsActive,
         observationsLoading,
         observationsPage,
         observationsTotal,
         observationsSort,
         observationFilters: filters,
-        experimentContext,
         hasActiveObservationFilters,
         observationDetailLinkParams,
-        scanner,
         retryingObservationIds,
         copyingAllObservations,
     } = useValues(logic)
@@ -114,7 +112,6 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
         scannerObservationStatsLogic({ id: scannerId })
     )
     const {
-        setObservationsActive,
         refreshObservations,
         retryObservation,
         setObservationsPage,
@@ -123,10 +120,6 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
         clearObservationFilters,
         copyAllObservations,
     } = useActions(logic)
-    useEffect(() => {
-        setObservationsActive(true)
-        return () => setObservationsActive(false)
-    }, [setObservationsActive])
     const scannerType = scanner?.scanner_type
     const tagFilterOptions = availableTags.map((tag) => ({ value: tag, label: tag }))
     const scoreScale = scanner?.scanner_type === 'scorer' ? scanner.scanner_config.scale : undefined
@@ -515,7 +508,7 @@ export function ScannerObservationsTable({ scannerId }: { scannerId: string }): 
                 rowRibbonColor={(obs) => (obs.viewed ? null : 'var(--color-accent)')}
                 columns={columns}
                 dataSource={observations}
-                loading={!observationsActive || triggeringOnDemandObservation || observationsLoading}
+                loading={triggeringOnDemandObservation || observationsLoading}
                 rowKey="id"
                 pagination={{
                     controlled: true,

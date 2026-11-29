@@ -36,6 +36,7 @@ import {
     markScannerGoalDraftIntent,
     markScannerHandoffIntent,
 } from './scannerHandoffIntent'
+import { scannerObservationsLogic } from './scannerObservationsLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { observationsDrilldownSearchParams } from './scannerOverviewLogic'
 import { ClassifierScanner, ReplayScanner, ScorerScanner } from './types'
@@ -1693,7 +1694,7 @@ describe('replayScannerLogic', () => {
     })
 
     describe('observationsPage / sort URL sync', () => {
-        let scannedLogic: ReturnType<typeof replayScannerLogic.build>
+        let scannedLogic: ReturnType<typeof scannerObservationsLogic.build>
         let observationRequests: URL[]
 
         beforeEach(() => {
@@ -1732,47 +1733,40 @@ describe('replayScannerLogic', () => {
                     },
                 },
             })
-            scannedLogic = replayScannerLogic({ id: 'sid' })
+            scannedLogic = scannerObservationsLogic({ id: 'sid' })
             scannedLogic.mount()
         })
 
-        it('loads rows only when the table opens and preserves filters across tab changes', async () => {
+        it('restores filters, sort and page from the URL when the table remounts after a tab change', async () => {
+            useMocks({
+                get: {
+                    '/api/projects/:team/vision/scanners/:id/observations/': ({ request }) => {
+                        observationRequests.push(new URL(request.url))
+                        return [200, { results: [{ id: 'obs-1', session_id: 's1', status: 'succeeded' }], count: 500 }]
+                    },
+                },
+            })
+            router.actions.push(urls.replayVision('sid'))
             await expectLogic(scannedLogic).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(0)
-            expect(scannerObservationStatsLogic({ id: 'sid' }).values.observationStatsApi).not.toBeNull()
 
             await expectLogic(scannedLogic, () => {
-                router.actions.push(urls.replayVision('sid'), {
-                    tab: 'configuration',
-                    status: 'failed',
-                    sort: 'created_at',
-                })
-            }).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(0)
-
-            await expectLogic(scannedLogic, () =>
-                scannedLogic.actions.setObservationsActive(true)
-            ).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(1)
-            expect(observationRequests[0].searchParams.get('status')).toBe('failed')
-            expect(observationRequests[0].searchParams.get('order_by')).toBe('created_at')
-
-            await expectLogic(scannedLogic, () => scannedLogic.actions.refreshObservations()).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(2)
-
-            await expectLogic(scannedLogic, () => {
-                scannedLogic.actions.setObservationsActive(false)
-                scannedLogic.actions.refreshObservations()
                 scannedLogic.actions.setObservationFilters({ status: ['succeeded'] })
+                scannedLogic.actions.setObservationsSort({ columnKey: 'created_at', order: 1 })
+                scannedLogic.actions.setObservationsPage(2)
             }).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(2)
+            scannedLogic.unmount()
 
-            await expectLogic(scannedLogic, () =>
-                scannedLogic.actions.setObservationsActive(true)
-            ).toFinishAllListeners()
-            expect(observationRequests).toHaveLength(3)
-            expect(observationRequests[2].searchParams.get('status')).toBe('succeeded')
-            expect(observationRequests[2].searchParams.get('order_by')).toBe('created_at')
+            router.actions.push(urls.replayVision('sid'), { ...router.values.searchParams, tab: 'alerts' })
+            router.actions.push(urls.replayVision('sid'), { ...router.values.searchParams, tab: 'observations' })
+            observationRequests = []
+            scannedLogic = scannerObservationsLogic({ id: 'sid' })
+            scannedLogic.mount()
+            await expectLogic(scannedLogic).toFinishAllListeners()
+
+            expect(observationRequests).toHaveLength(1)
+            expect(observationRequests[0].searchParams.get('status')).toBe('succeeded')
+            expect(observationRequests[0].searchParams.get('order_by')).toBe('created_at')
+            expect(observationRequests[0].searchParams.get('offset')).toBe('50')
         })
 
         afterEach(() => {
@@ -1952,7 +1946,7 @@ describe('replayScannerLogic', () => {
 
     describe('retrying failed observations', () => {
         it('retryObservation hits the endpoint and re-arms the poll window for the replacement row', async () => {
-            const persisted = replayScannerLogic({ id: 'abc-123' })
+            const persisted = scannerObservationsLogic({ id: 'abc-123' })
             persisted.mount()
             try {
                 await expectLogic(persisted, () => persisted.actions.retryObservation('obs-1')).toDispatchActions([
@@ -1969,19 +1963,20 @@ describe('replayScannerLogic', () => {
     })
 
     describe('background polling', () => {
-        it('background reloads stay silent so the table stays interactable, foreground loads do not', () => {
-            const persisted = replayScannerLogic({ id: 'abc-123' })
+        it('background reloads stay silent so the table stays interactable, foreground loads do not', async () => {
+            const persisted = scannerObservationsLogic({ id: 'abc-123' })
             persisted.mount()
             try {
                 // The initial foreground load (also manual refresh, filter/sort/pagination) shows the overlay.
-                persisted.actions.setObservationsActive(true)
                 expect(persisted.values.observationsLoading).toBe(true)
 
                 persisted.actions.loadObservationsSuccess([], 0)
                 expect(persisted.values.observationsLoading).toBe(false)
 
                 // The 3s in-flight poll reloads in the background — no overlay, so rows update in place.
-                persisted.actions.loadObservations(true)
+                await expectLogic(persisted, () =>
+                    scannerObservationStatsLogic({ id: 'abc-123' }).actions.pollObservations()
+                ).toDispatchActions([persisted.actionCreators.loadObservations(true)])
                 expect(persisted.values.observationsLoading).toBe(false)
 
                 // A foreground reload still shows it — proving the silent case isn't just a no-op action.
@@ -1997,7 +1992,7 @@ describe('replayScannerLogic', () => {
         // Guards the URL contract between the Overview chart drill-down and this logic's urlToAction:
         // a param rename on either side breaks the drill-down silently.
         it('restores the drill-down search params into the observations table filters', async () => {
-            const sidLogic = replayScannerLogic({ id: 'sid' })
+            const sidLogic = scannerObservationsLogic({ id: 'sid' })
             sidLogic.mount()
             try {
                 const params = observationsDrilldownSearchParams({
@@ -2019,7 +2014,7 @@ describe('replayScannerLogic', () => {
         it('restores a variant link and sends the variant to the list endpoint', async () => {
             const listSpy = jest.fn(() => [200, { results: [] }])
             useMocks({ get: { '/api/projects/:team/vision/scanners/:id/observations/': listSpy } })
-            const sidLogic = replayScannerLogic({ id: 'sid' })
+            const sidLogic = scannerObservationsLogic({ id: 'sid' })
             sidLogic.mount()
             try {
                 router.actions.push(urls.replayVision('sid'), { tab: 'observations', variant: '__unattributed__' })

@@ -16,7 +16,7 @@ import {
 import { forms } from 'kea-forms'
 import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
 import { loaders } from 'kea-loaders'
-import { actionToUrl, beforeUnload, router, urlToAction } from 'kea-router'
+import { beforeUnload, router } from 'kea-router'
 import { CombinedLocation } from 'kea-router/lib/utils'
 import posthog from 'posthog-js'
 
@@ -25,7 +25,6 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { scrollToFormError } from 'lib/forms/scrollToFormError'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
-import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
 import { objectsEqual } from 'lib/utils/objects'
 import { organizationLogic } from 'scenes/organizationLogic'
@@ -43,23 +42,17 @@ import {
     visionScannersCreate,
     visionScannersDraftCreate,
     visionScannersEstimateCreate,
-    visionScannersObservationsList,
     visionScannersPartialUpdate,
     visionScannersRetrieve,
 } from '../generated/api'
 import type {
     DraftScannerResponseApi,
     EstimateResponseApi,
-    ReplayObservationApi,
     ReplayScannerApi,
     VisionQuotaApi,
 } from '../generated/api.schemas'
 import type { ScannerCreationMethodEnumApi, ScannerTypeEnumApi } from '../generated/api.schemas'
-import { requestObservationRetry } from '../logics/observationRetry'
 import { refreshVisionQuota, visionQuotaLogic } from '../logics/visionQuotaLogic'
-import { neighborFilterParams } from '../observations/replayObservationLogic'
-import { lastObservationsPage } from '../observations/replayObservationSceneLogic'
-import { observationClipboardText } from '../utils/observation'
 import { freeCreditsLeft } from '../utils/quotaProjection'
 import { draftChanges, scannerModelChoice } from './draftChanges'
 import { clampDurationFilter, durationFilterError } from './durationBounds'
@@ -76,19 +69,6 @@ import {
     scannerExperimentScope,
 } from './experimentTargeting'
 import { newScanner } from './newScanner'
-import {
-    DEFAULT_OBSERVATION_TABLE_FILTERS,
-    DEFAULT_OBSERVATIONS_SORT,
-    type ObservationTableFilters,
-    type ObservationTableState,
-    type ObservationsSorting,
-    buildObservationListParams,
-    isTypedFilterChange,
-    observationFilterParams,
-    observationListUrlParams,
-    parseObservationListUrl,
-} from './observationListParams'
-import { ReplayScannerTab } from './replayScannerSceneLogic'
 import { saveScannerEnabled } from './saveScannerEnabled'
 import { clearScannerDraft, readScannerDraft, writeScannerDraft } from './scannerDraft'
 import {
@@ -103,12 +83,10 @@ import {
     scannerStepUrlWithParams,
 } from './scannerEditorSceneLogic'
 import { consumeScannerGoalDraftIntent, consumeScannerHandoffIntent } from './scannerHandoffIntent'
-import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import {
     ExperimentScannerConfig,
     MAX_CREDIT_LIMIT,
     OBSERVATION_CREDITS_BY_MODEL,
-    OBSERVATION_LIST_URL_PARAM_KEYS,
     ScannerConfig,
     defaultScannerName,
     ScannerFormValues,
@@ -130,10 +108,6 @@ export interface ReplayScannerLogicProps {
 }
 
 export type ObservationVerdictValue = 'yes' | 'no' | 'inconclusive'
-
-export const OBSERVATIONS_PAGE_SIZE = 50
-// Past this many rows the clipboard is the wrong tool.
-const COPY_ALL_OBSERVATIONS_LIMIT = 500
 
 // The filter UI spreads each of these straight into its list of filter values, so a string here
 // renders one filter per character instead of failing.
@@ -370,7 +344,6 @@ export interface replayScannerLogicValues {
         cohort_id: number
     } | null
     affectedCohortLoading: boolean
-    copyingAllObservations: boolean
     creationMethod: ScannerCreationMethodEnumApi
     creditLimitState: CreditLimitState
     creditLimitUnit: CreditLimitUnit
@@ -390,23 +363,13 @@ export interface replayScannerLogicValues {
     goalDraftQuery: RecordingsQuery | null
     goalExperiment: ExperimentBasicApi | null
     goalSpendMode: GoalSpendMode
-    hasActiveObservationFilters: boolean
     hasUnsavedChanges: boolean
     isNew: boolean
     isScannerSubmitting: boolean
     isScannerValid: boolean
     linkedExperimentContext: ExperimentScannerContext | null
     lockedToExperimentScanner: boolean
-    observationDetailLinkParams: Record<string, number | string>
-    observationFilters: ObservationTableFilters
-    observations: ReplayObservationApi[]
-    observationsActive: boolean
-    observationsLoading: boolean
-    observationsPage: number
-    observationsSort: ObservationsSorting | null
-    observationsTotal: number
     originalScanner: ScannerFormValues | null
-    retryingObservationIds: string[]
     savingCohortKey: string | null
     scanner: ScannerFormValues
     scannerAllErrors: Record<string, any>
@@ -432,28 +395,7 @@ export interface replayScannerLogicValues {
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface replayScannerLogicActions {
-    holdPollOpen: () => {
-        value: true
-    } // scannerObservationStatsLogic
-    loadObservationStats: () => {
-        value: true
-    } // scannerObservationStatsLogic
-    pollObservations: () => {
-        value: true
-    } // scannerObservationStatsLogic
-    triggerOnDemandObservationSuccess: () => {
-        value: true
-    } // scannerObservationStatsLogic
     clearClassifierTags: () => {
-        value: true
-    }
-    clearObservationFilters: () => {
-        value: true
-    }
-    copyAllObservations: () => {
-        value: true
-    }
-    copyAllObservationsFinished: () => {
         value: true
     }
     detachExperimentContext: () => {
@@ -486,19 +428,6 @@ export interface replayScannerLogicActions {
     linkExperimentContext: (context: ExperimentScannerContext) => {
         context: ExperimentScannerContext
     }
-    loadObservations: (background?: any) => {
-        background: any
-    }
-    loadObservationsFailure: () => {
-        value: true
-    }
-    loadObservationsSuccess: (
-        observations: ReplayObservationApi[],
-        total: number
-    ) => {
-        observations: ReplayObservationApi[]
-        total: number
-    }
     loadScanner: () => {
         value: true
     }
@@ -520,24 +449,11 @@ export interface replayScannerLogicActions {
     rebuildExperimentContext: (linkedExperimentId?: number | null) => {
         linkedExperimentId: number | null
     }
-    refreshObservations: () => {
-        value: true
-    }
     requestScannerEstimate: () => {
         value: true
     }
     resetScanner: (values?: ScannerFormValues) => {
         values?: ScannerFormValues
-    }
-    restoreObservationsTableState: (state: ObservationTableState) => ObservationTableState
-    retryObservation: (observationId: string) => {
-        observationId: string
-    }
-    retryObservationFailure: (observationId: string) => {
-        observationId: string
-    }
-    retryObservationSuccess: (observationId: string) => {
-        observationId: string
     }
     saveAffectedCohort: (
         windowDays: number,
@@ -611,18 +527,6 @@ export interface replayScannerLogicActions {
     }
     setGoalSpendMode: (mode: GoalSpendMode) => {
         mode: GoalSpendMode
-    }
-    setObservationFilters: (filters: Partial<ObservationTableFilters>) => {
-        filters: Partial<ObservationTableFilters>
-    }
-    setObservationsActive: (active: boolean) => {
-        active: boolean
-    }
-    setObservationsPage: (page: number) => {
-        page: number
-    }
-    setObservationsSort: (sorting: ObservationsSorting | null) => {
-        sorting: ObservationsSorting | null
     }
     setScannerDraftSavedAt: (savedAt: number | null) => {
         savedAt: number | null
@@ -727,13 +631,6 @@ export interface replayScannerLogicMeta {
             scanner: ScannerFormValues
         ) => boolean
         hasUnsavedChanges: (scanner: ScannerFormValues, originalScanner: ScannerFormValues | null) => boolean
-        hasActiveObservationFilters: (observationFilters: ObservationTableFilters) => boolean
-        observationDetailLinkParams: (
-            observationFilters: ObservationTableFilters,
-            observationsSort: ObservationsSorting | null,
-            observationsPage: number,
-            scanner: ScannerFormValues
-        ) => Record<string, number | string>
         sidePanelContext: (scanner: ScannerFormValues, isNew: boolean) => SidePanelSceneContext | null
         creditLimitState: (
             scanner: ScannerFormValues,
@@ -755,16 +652,9 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
     path(['products', 'replay_vision', 'frontend', 'replay_scanners', 'replayScannerLogic']),
     props({} as ReplayScannerLogicProps),
     key((props) => props.id),
-    connect((props: ReplayScannerLogicProps) => ({
-        values: [visionQuotaLogic, ['quota']],
-        actions: [
-            scannerObservationStatsLogic({ id: props.id }),
-            ['loadObservationStats', 'holdPollOpen', 'pollObservations', 'triggerOnDemandObservationSuccess'],
-        ],
-    })),
+    connect(() => ({ values: [visionQuotaLogic, ['quota']] })),
 
     actions({
-        setObservationsActive: (active: boolean) => ({ active }),
         setCreditLimitUnit: (unit: CreditLimitUnit) => ({ unit }),
         loadScanner: true,
         loadScannerSuccess: (scanner: ScannerFormValues) => ({ scanner }),
@@ -800,11 +690,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
         setEntryPoint: (entryPoint: string | null) => ({ entryPoint }),
         setGoalDraftBaseline: (baseline: ScannerFormValues | null) => ({ baseline }),
         setCreationMethod: (creationMethod: ScannerCreationMethodEnumApi) => ({ creationMethod }),
-        loadObservations: (background = false) => ({ background }),
-        loadObservationsSuccess: (observations: ReplayObservationApi[], total: number) => ({ observations, total }),
-        loadObservationsFailure: true,
-        setObservationsPage: (page: number) => ({ page }),
-        setObservationsSort: (sorting: ObservationsSorting | null) => ({ sorting }),
         toggleEnabled: true,
         toggleEnabledSuccess: (saved: ReplayScannerApi) => ({ saved }),
         toggleEnabledFailure: true,
@@ -815,19 +700,10 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
         turnOnSelfDrivingSuccess: (scannerVersion: number, updatedAt: string) => ({ scannerVersion, updatedAt }),
         scannerDashboardLinked: (dashboardId: number) => ({ dashboardId }),
         turnOnSelfDrivingFailure: true,
-        setObservationFilters: (filters: Partial<ObservationTableFilters>) => ({ filters }),
-        clearObservationFilters: true,
-        restoreObservationsTableState: (state: ObservationTableState) => state,
         requestScannerEstimate: true,
         loadScannerEstimate: true,
         loadScannerEstimateSuccess: (estimate: EstimateResponseApi) => ({ estimate }),
         loadScannerEstimateFailure: (error: string | null = null) => ({ error }),
-        retryObservation: (observationId: string) => ({ observationId }),
-        retryObservationSuccess: (observationId: string) => ({ observationId }),
-        retryObservationFailure: (observationId: string) => ({ observationId }),
-        refreshObservations: true,
-        copyAllObservations: true,
-        copyAllObservationsFinished: true,
     }),
 
     forms(({ props, actions, values }) => ({
@@ -1047,7 +923,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
     })),
 
     reducers({
-        observationsActive: [false, { setObservationsActive: (_, { active }) => active }],
         // UI-only: the API stores every limit in credits, so a reopened scanner shows credits again.
         creditLimitUnit: [
             'credits' as CreditLimitUnit,
@@ -1223,71 +1098,12 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                 turnOnSelfDrivingFailure: () => false,
             },
         ],
-        copyingAllObservations: [
-            false,
-            {
-                copyAllObservations: () => true,
-                copyAllObservationsFinished: () => false,
-            },
-        ],
-        retryingObservationIds: [
-            [] as string[],
-            {
-                retryObservation: (state: string[], { observationId }: { observationId: string }) => [
-                    ...state,
-                    observationId,
-                ],
-                retryObservationSuccess: (state: string[], { observationId }: { observationId: string }) =>
-                    state.filter((id) => id !== observationId),
-                retryObservationFailure: (state: string[], { observationId }: { observationId: string }) =>
-                    state.filter((id) => id !== observationId),
-            },
-        ],
         scannerLoading: [
             false,
             {
                 loadScanner: () => true,
                 loadScannerSuccess: () => false,
                 loadScannerFailure: () => false,
-            },
-        ],
-        observations: [
-            [] as ReplayObservationApi[],
-            {
-                loadObservationsSuccess: (_, { observations }) => observations,
-            },
-        ],
-        observationsTotal: [
-            0,
-            {
-                loadObservationsSuccess: (_, { total }) => total,
-            },
-        ],
-        observationsPage: [
-            1,
-            {
-                setObservationsPage: (_, { page }) => Math.max(1, page),
-                // Filter / sort changes can shift rows around so the current page may no longer make sense; reset.
-                setObservationFilters: () => 1,
-                setObservationsSort: () => 1,
-                clearObservationFilters: () => 1,
-                restoreObservationsTableState: (_, { page }) => Math.max(1, page),
-            },
-        ],
-        observationsSort: [
-            DEFAULT_OBSERVATIONS_SORT as ObservationsSorting | null,
-            {
-                setObservationsSort: (_, { sorting }) => sorting,
-                restoreObservationsTableState: (_, { sort }) => sort,
-            },
-        ],
-        observationsLoading: [
-            false,
-            {
-                // Background polls reload silently so the table stays interactable; only foreground loads show the overlay.
-                loadObservations: (state, { background }) => (background ? state : true),
-                loadObservationsSuccess: () => false,
-                loadObservationsFailure: () => false,
             },
         ],
         scannerEstimate: [
@@ -1318,19 +1134,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
             0,
             {
                 requestScannerEstimate: (state: number) => state + 1,
-            },
-        ],
-        observationFilters: [
-            DEFAULT_OBSERVATION_TABLE_FILTERS,
-            {
-                setObservationFilters: (state, { filters }) => ({
-                    ...state,
-                    // The category only narrows the watch group it arrived with, so changing the group drops it.
-                    ...('watchGroup' in filters ? { watchCategory: null } : {}),
-                    ...filters,
-                }),
-                clearObservationFilters: () => DEFAULT_OBSERVATION_TABLE_FILTERS,
-                restoreObservationsTableState: (_, { filters }) => filters,
             },
         ],
     }),
@@ -1388,36 +1191,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                     return false
                 }
                 return !objectsEqual(omitStamps(scanner), omitStamps(original))
-            },
-        ],
-        hasActiveObservationFilters: [
-            (s) => [s.observationFilters],
-            (filters: ObservationTableFilters): boolean => Object.keys(observationFilterParams(filters)).length > 0,
-        ],
-        // Carried into observation detail links so server-computed prev/next neighbors honor the table's
-        // filters + sort, and so the observation page can send the reader back to this exact view.
-        observationDetailLinkParams: [
-            (s) => [s.observationFilters, s.observationsSort, s.observationsPage, s.scanner],
-            (
-                filters: ObservationTableFilters,
-                sort: ObservationsSorting | null,
-                page: number,
-                scanner: ReplayScanner | null
-            ): Record<string, string | number> => {
-                const listValues = { filters, sort, page, scanner }
-                // The same filter + sort + page the list URL carries, so "back" restores this exact view.
-                const params: Record<string, string | number> = {
-                    ...observationListUrlParams(listValues),
-                    tab: ReplayScannerTab.Observations,
-                }
-                // Prev/next reads `order_by` (an API key) to fetch neighbors in the table's order. It
-                // rides alongside `sort` because the observation page can't map `sort` to `order_by`
-                // itself: resolveOrderByKey needs the scanner type, unknown until the observation loads.
-                const orderBy = buildObservationListParams(listValues).order_by
-                if (orderBy) {
-                    params.order_by = orderBy
-                }
-                return params
             },
         ],
         [SIDE_PANEL_CONTEXT_KEY]: [
@@ -1480,15 +1253,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
     }),
 
     listeners(({ actions, props, values, cache }) => {
-        const loadActiveObservations = (background = false): void => {
-            if (values.observationsActive) {
-                actions.loadObservations(background)
-            }
-        }
-        const reloadObservationsAndStats = (): void => {
-            loadActiveObservations()
-            actions.loadObservationStats()
-        }
         const persistDraft = (): void => {
             if (props.id !== 'new' || cache.restoringDraft) {
                 return
@@ -1520,15 +1284,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
             actions.setScannerDraftSavedAt(savedAt)
         }
         return {
-            loadObservationsSuccess: ({ observations, total }) => {
-                lastObservationsPage.current = {
-                    rows: observations,
-                    number: values.observationsPage,
-                    pageSize: OBSERVATIONS_PAGE_SIZE,
-                    total,
-                    filterParams: neighborFilterParams(values.observationDetailLinkParams),
-                }
-            },
             // kea-forms' exact rejection for failed client-side validation. API failures toast in submit's catch.
             submitScannerFailure: async ({ error }) => {
                 if (error?.message !== 'Validation Failed') {
@@ -1757,14 +1512,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
 
             loadScannerSuccess: ({ scanner }) => {
                 actions.setScannerValues(scanner)
-                // A `?sort=result` deep-link can't resolve order_by until the scanner type is known — refire now.
-                if (
-                    values.observationsActive &&
-                    values.observationsSort?.columnKey === 'result' &&
-                    scanner.scanner_type
-                ) {
-                    actions.loadObservations()
-                }
                 actions.rebuildExperimentContext()
             },
 
@@ -2184,190 +1931,8 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                     actions.turnOnSelfDrivingFailure()
                 }
             },
-
-            pollObservations: () => loadActiveObservations(true),
-            triggerOnDemandObservationSuccess: () => loadActiveObservations(),
-
-            retryObservation: async ({ observationId }) => {
-                if (props.id === 'new' || !(await requestObservationRetry(observationId))) {
-                    actions.retryObservationFailure(observationId)
-                    return
-                }
-                actions.retryObservationSuccess(observationId)
-                // The replacement row is inserted by the workflow moments after the retry 202 lands.
-                actions.holdPollOpen()
-                reloadObservationsAndStats()
-            },
-
-            refreshObservations: () => reloadObservationsAndStats(),
-
-            copyAllObservations: async (_, breakpoint) => {
-                try {
-                    const teamId = teamLogic.values.currentTeamId
-                    if (props.id === 'new' || !teamId) {
-                        return
-                    }
-                    // Only succeeded rows have a result body to paste.
-                    const params = {
-                        ...buildObservationListParams(
-                            {
-                                filters: values.observationFilters,
-                                sort: values.observationsSort,
-                                scanner: values.scanner,
-                            },
-                            COPY_ALL_OBSERVATIONS_LIMIT,
-                            0
-                        ),
-                        status: 'succeeded',
-                    }
-                    const response = await visionScannersObservationsList(String(teamId), props.id, params)
-                    breakpoint()
-                    const results = (response.results ?? []) as ReplayObservationApi[]
-                    const texts = results.map(observationClipboardText).filter((text): text is string => text !== null)
-                    if (texts.length === 0) {
-                        lemonToast.info('No results to copy for the current filters.')
-                        return
-                    }
-                    const count = response.count ?? texts.length
-                    const description =
-                        count > results.length
-                            ? `the latest ${texts.length.toLocaleString()} of ${count.toLocaleString()} results`
-                            : `${texts.length.toLocaleString()} result${texts.length === 1 ? '' : 's'}`
-                    await copyToClipboard(texts.join('\n\n---\n\n'), description)
-                } finally {
-                    actions.copyAllObservationsFinished()
-                }
-            },
-
-            setObservationsActive: ({ active }) => {
-                if (active) {
-                    actions.loadObservations()
-                }
-            },
-
-            loadObservations: async (_, breakpoint) => {
-                if (props.id === 'new') {
-                    actions.loadObservationsSuccess([], 0)
-                    return
-                }
-                const teamId = teamLogic.values.currentTeamId
-                if (!teamId) {
-                    actions.loadObservationsFailure()
-                    return
-                }
-                try {
-                    const offset = (values.observationsPage - 1) * OBSERVATIONS_PAGE_SIZE
-                    const params = buildObservationListParams(
-                        { filters: values.observationFilters, sort: values.observationsSort, scanner: values.scanner },
-                        OBSERVATIONS_PAGE_SIZE,
-                        offset
-                    )
-                    const response = await visionScannersObservationsList(String(teamId), props.id, params)
-                    // Drop out-of-order responses — a newer load (filter change, poll, pagination) owns the table.
-                    breakpoint()
-                    const results = response.results ?? []
-                    const count = response.count ?? 0
-                    // A shrunken set (narrowed filter, concurrent change) can strand an out-of-range page.
-                    if (results.length === 0 && count > 0 && values.observationsPage > 1) {
-                        actions.setObservationsPage(Math.ceil(count / OBSERVATIONS_PAGE_SIZE))
-                        return
-                    }
-                    actions.loadObservationsSuccess(results, count)
-                } catch (error) {
-                    if (error instanceof Error && isBreakpoint(error)) {
-                        throw error
-                    }
-                    actions.loadObservationsFailure()
-                }
-            },
-
-            setObservationsPage: () => actions.loadObservations(),
-            restoreObservationsTableState: () => loadActiveObservations(),
-            setObservationsSort: () => actions.loadObservations(),
-            // The stats logic refetches from the URL these filters write, so only the page reloads here.
-            setObservationFilters: async ({ filters }, breakpoint) => {
-                if (isTypedFilterChange(filters)) {
-                    await breakpoint(300)
-                }
-                loadActiveObservations()
-            },
-            clearObservationFilters: () => loadActiveObservations(),
         }
     }),
-
-    actionToUrl(({ values }) => {
-        const buildSearchParams = (): Record<string, string | number | undefined> => {
-            const next = { ...router.values.searchParams } as Record<string, string | number | undefined>
-            // Clear the table's keys, then re-add only the ones the current state sets, so a cleared
-            // filter or a return to page 1 drops its param rather than lingering.
-            for (const key of OBSERVATION_LIST_URL_PARAM_KEYS) {
-                delete next[key]
-            }
-            Object.assign(
-                next,
-                observationListUrlParams({
-                    filters: values.observationFilters,
-                    sort: values.observationsSort,
-                    page: values.observationsPage,
-                })
-            )
-            return next
-        }
-        const writeUrl = (): [string, Record<string, string | number | undefined>] => [
-            router.values.location.pathname,
-            buildSearchParams(),
-        ]
-        // Replace (not push) so typing in the subject search doesn't spam browser history.
-        const writeUrlReplace = (): [
-            string,
-            Record<string, string | number | undefined>,
-            Record<string, string>,
-            { replace: boolean },
-        ] => [router.values.location.pathname, buildSearchParams(), {}, { replace: true }]
-        return {
-            setObservationsPage: writeUrl,
-            setObservationsSort: writeUrl,
-            setObservationFilters: ({ filters }) => (isTypedFilterChange(filters) ? writeUrlReplace() : writeUrl()),
-            clearObservationFilters: writeUrl,
-        }
-    }),
-
-    urlToAction(({ actions, values, props }) => ({
-        // Restore as one atomic action (individual setters would reset the page); dispatch only on actual change.
-        // A static pattern: url-pattern throws on an id with pattern tokens, e.g. a `)` copied from a Markdown link.
-        [urls.replayVision(':id')]: ({ id }, searchParams) => {
-            if (id !== props.id) {
-                return
-            }
-            const state = parseObservationListUrl(searchParams)
-            const sameAsCurrent =
-                state.page === values.observationsPage &&
-                objectsEqual(state.sort, values.observationsSort) &&
-                objectsEqual(state.filters, values.observationFilters)
-            if (!sameAsCurrent) {
-                actions.restoreObservationsTableState(state)
-            }
-        },
-    })),
-
-    urlToAction(({ actions, values, props }) => ({
-        // Restore as one atomic action (individual setters would reset the page); dispatch only on actual change.
-        // A static pattern: url-pattern throws on an id with pattern tokens, e.g. a `)` copied from a Markdown link.
-        [urls.replayVision(':id')]: ({ id }, searchParams) => {
-            if (id !== props.id) {
-                return
-            }
-            const state = parseObservationListUrl(searchParams)
-            const sameAsCurrent =
-                state.page === values.observationsPage &&
-                objectsEqual(state.sort, values.observationsSort) &&
-                objectsEqual(state.filters, values.observationFilters)
-            if (!sameAsCurrent) {
-                actions.restoreObservationsTableState(state)
-            }
-        },
-    })),
-
     beforeUnload(({ values, actions, props }) => ({
         enabled: (newLocation?: CombinedLocation) =>
             shouldGuardScannerNavigation({
