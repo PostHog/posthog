@@ -9,8 +9,9 @@ BASE_URLS = {
 }
 
 # A transaction's state changes after it is created (pending to completed, declined or reverted),
-# and the API can only filter on `created_at`. Each incremental run reads this window again.
-INCREMENTAL_LOOKBACK = timedelta(days=7)
+# and the API can only filter on `created_at`. Each incremental run reads this window again. Card
+# pre-authorizations (hotels, car rentals) can stay pending for weeks, so the window is 30 days.
+INCREMENTAL_LOOKBACK = timedelta(days=30)
 
 
 @frozen

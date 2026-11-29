@@ -3,7 +3,11 @@ from typing import cast
 from products.warehouse_sources.sources.revolut_business._config import RevolutBusinessSourceConfig
 from products.warehouse_sources.sources.revolut_business.revolut_business import (
     AUTH_ERROR,
+    MISSING_TIMESTAMP_ERROR,
+    PAGING_ERROR,
     PERMISSION_ERROR,
+    SANDBOX_EXPENSES_ERROR,
+    STUCK_PAGE_ERROR,
     RevolutBusinessResumeConfig,
     revolut_business_source,
     validate_credentials,
@@ -46,10 +50,17 @@ class RevolutBusinessSource(ResumableSource[RevolutBusinessSourceConfig, Revolut
     def source_type(self) -> SourceKey:
         return source_key(SOURCE_KEY)
 
+    @property
+    def connection_host_fields(self) -> list[str]:
+        # `environment` picks the host the stored API key is sent to.
+        return ["environment"]
+
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error": AUTH_ERROR,
             "403 Client Error": PERMISSION_ERROR,
+            STUCK_PAGE_ERROR: PAGING_ERROR,
+            MISSING_TIMESTAMP_ERROR: PAGING_ERROR,
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
@@ -66,7 +77,24 @@ class RevolutBusinessSource(ResumableSource[RevolutBusinessSourceConfig, Revolut
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        # Incremental runs read a lookback window again, so append would store duplicates.
+        return build_endpoint_schemas(
+            ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=[name for name, f in INCREMENTAL_FIELDS.items() if f]
+        )
+
+    def get_endpoint_permissions(
+        self,
+        config: RevolutBusinessSourceConfig,
+        team_id: int,
+        endpoints: list[str],
+        api_version: str | None = None,
+    ) -> dict[str, str | None]:
+        return {
+            name: SANDBOX_EXPENSES_ERROR
+            if config.environment == "sandbox" and name in ENDPOINTS and ENDPOINTS[name].production_only
+            else None
+            for name in endpoints
+        }
 
     def validate_credentials(
         self,

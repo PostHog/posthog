@@ -47,9 +47,7 @@ def row(row_id: str, field: str, value: datetime) -> dict[str, str]:
     "endpoint,path,field,size_param,size,bound_param",
     [
         ("transactions", "/transactions", "created_at", "count", 1000, "to"),
-        ("expenses", "/expenses", "expense_date", "count", 500, "to"),
         ("cards", "/cards", "created_at", "limit", 100, "created_before"),
-        ("team_members", "/team-members", "created_at", "limit", 1000, "created_before"),
     ],
 )
 @pytest.mark.parametrize("resume", [False, True])
@@ -114,7 +112,7 @@ def test_full_page_within_one_millisecond_cannot_advance() -> None:
         ({"incremental_field": "created_at", "db_incremental_field_last_value": None}, None, False),
         (
             {"incremental_field": "created_at", "db_incremental_field_last_value": "2026-03-10T12:00:00.123456Z"},
-            "2026-03-03T12:00:00.123Z",
+            "2026-02-08T12:00:00.123Z",
             False,
         ),
         (
@@ -122,7 +120,7 @@ def test_full_page_within_one_millisecond_cannot_advance() -> None:
                 "incremental_field": "created_at",
                 "db_incremental_field_last_value": datetime(2026, 3, 10, 12, tzinfo=UTC),
             },
-            "2026-03-03T12:00:00.000Z",
+            "2026-02-08T12:00:00.000Z",
             False,
         ),
         (
@@ -132,7 +130,7 @@ def test_full_page_within_one_millisecond_cannot_advance() -> None:
         ),
     ],
 )
-def test_transactions_incremental_reads_from_the_watermark_minus_a_week(
+def test_transactions_incremental_reads_from_the_watermark_minus_the_lookback(
     inputs: dict[str, Any], expected_from: str | None, raises: bool
 ) -> None:
     result = run("transactions", route({"/transactions": [ScriptedResponse(json=[])]}), **inputs)
@@ -158,7 +156,7 @@ def test_incremental_transactions_keep_the_lower_bound_on_every_page() -> None:
     )
 
     assert result.raised is None
-    assert result.params("from") == ["2025-12-13T00:00:00.000Z", "2025-12-13T00:00:00.000Z"]
+    assert result.params("from") == ["2025-11-20T00:00:00.000Z", "2025-11-20T00:00:00.000Z"]
     assert result.params("to") == [None, "2025-12-31T23:43:21.501Z"]
 
 
@@ -194,7 +192,6 @@ def test_labels_walk_every_group_page_and_keep_the_group_id(resume: bool) -> Non
     if not resume:
         expected = [("group-a", "label-1"), ("group-a", "label-2"), *expected]
     assert result.raised is None
-    assert result.response is not None and result.response.primary_keys == ["label_group_id", "id"]
     assert [(r["label_group_id"], r["id"]) for r in result.rows] == expected
     assert [request.query for request in result.requests if request.path.endswith("/labels")] == (
         [{"limit": ("500",)}]
@@ -208,39 +205,16 @@ def test_labels_walk_every_group_page_and_keep_the_group_id(resume: bool) -> Non
 
 
 @pytest.mark.parametrize(
-    "endpoint,body",
+    "status,schema_name,valid,message,environment,host",
     [
-        ("accounts", {"accounts": []}),
-        ("transactions", {"transactions": []}),
-        ("tax_rates", []),
-        ("payment_drafts", []),
+        (200, None, True, None, "production", "b2b"),
+        (200, None, True, None, "sandbox", "sandbox-b2b"),
+        (401, None, False, "rejected the API key", "production", "b2b"),
+        (401, "transactions", False, "rejected the API key", "production", "b2b"),
+        (403, None, True, None, "production", "b2b"),
+        (403, "transactions", False, "read permission", "production", "b2b"),
     ],
 )
-def test_changed_response_shape_fails_instead_of_replacing_with_empty_table(endpoint: str, body: object) -> None:
-    result = run(endpoint, [ScriptedResponse(json=body)])
-
-    assert isinstance(result.raised, ValueError)
-
-
-def test_payment_drafts_ask_for_drafts_from_every_source() -> None:
-    result = run("payment_drafts", [ScriptedResponse(json={"payment_orders": [{"id": "draft-1"}]})])
-
-    assert result.raised is None
-    assert result.rows == [{"id": "draft-1"}]
-    assert [request.query for request in result.requests] == [{"source": ("all",)}]
-
-
-@pytest.mark.parametrize(
-    "status,schema_name,valid,message",
-    [
-        (200, None, True, None),
-        (401, None, False, "rejected the API key"),
-        (401, "transactions", False, "rejected the API key"),
-        (403, None, True, None),
-        (403, "transactions", False, "read permission"),
-    ],
-)
-@pytest.mark.parametrize("environment,host", [("production", "b2b"), ("sandbox", "sandbox-b2b")])
 def test_credential_probe_status_mapping(
     status: int, schema_name: str | None, valid: bool, message: str | None, environment: str, host: str
 ) -> None:

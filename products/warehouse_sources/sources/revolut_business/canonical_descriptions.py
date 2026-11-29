@@ -2,7 +2,7 @@ from products.warehouse_sources.sources.sdk import CanonicalDescriptions
 
 CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "accounts": {
-        "description": "Accounts of the Revolut Business organisation, with their currency and current balance.",
+        "description": "Accounts of the Revolut Business organization, with their currency and current balance.",
         "docs_url": "https://developer.revolut.com/docs/api/business",
         "columns": {
             "id": "The account ID.",
@@ -74,7 +74,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "cards": {
-        "description": "Cards issued in the organisation, excluding terminated cards, with their spending controls.",
+        "description": "Cards issued in the organization, excluding terminated cards, with their spending controls.",
         "docs_url": "https://developer.revolut.com/docs/api/business",
         "columns": {
             "id": "The ID of the card.",
@@ -181,7 +181,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "label_groups": {
-        "description": "Groups of labels used to tag expenses, such as cost centres.",
+        "description": "Groups of labels used to tag expenses, such as cost centers.",
         "docs_url": "https://developer.revolut.com/docs/api/business",
         "columns": {
             "id": "The unique ID of the label group.",

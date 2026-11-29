@@ -39,6 +39,12 @@ PERMISSION_ERROR = (
     "Your Revolut Business API key cannot read this table. Add the read permission for it in the API Console."
 )
 SANDBOX_EXPENSES_ERROR = "Revolut Business only provides expenses in the Production environment."
+STUCK_PAGE_ERROR = "Revolut Business returned a full page of rows with the same timestamp"
+MISSING_TIMESTAMP_ERROR = "Revolut Business returned a row without a valid timestamp"
+PAGING_ERROR = (
+    "Revolut Business returned data that this table cannot page through. "
+    "Turn off this table and contact support if the problem continues."
+)
 BOUND_STEP = timedelta(milliseconds=1)
 
 
@@ -81,8 +87,8 @@ class TimestampBoundPaginator(BasePaginator):
         bound = oldest.replace(microsecond=oldest.microsecond // 1000 * 1000) + BOUND_STEP
         if self._bound is not None and bound >= self._bound:
             raise ValueError(
-                f"Revolut Business returned a full page with one `{self.timestamp_field}` millisecond, "
-                "so the import cannot move to the next page."
+                f"{STUCK_PAGE_ERROR} (`{self.timestamp_field}`), so the import cannot move to the next page. "
+                "Turn off this table and contact support."
             )
         self._bound = bound
         self._seen_ids = {row_id for stamp, row_id in stamps if stamp < bound}
@@ -109,7 +115,9 @@ class TimestampBoundPaginator(BasePaginator):
     def _timestamp(self, row: dict[str, Any]) -> datetime:
         value = parse_datetime_value(row.get(self.timestamp_field))
         if value is None:
-            raise ValueError(f"Revolut Business returned a row without a valid `{self.timestamp_field}`.")
+            raise ValueError(
+                f"{MISSING_TIMESTAMP_ERROR} (`{self.timestamp_field}`). Turn off this table and contact support."
+            )
         return value
 
 
