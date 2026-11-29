@@ -1112,24 +1112,6 @@ class TestRbacNonRetryableErrors:
                 "read:spend_limits",
             ),
             ("spend_limits_forbidden", 403, "Forbidden", f"{SPEND_LIMITS_PATH}?limit=1000", "read:spend_limits"),
-            # Not under the spend limits path, so it needs entries of its own.
-            (
-                "increase_requests_console_org",
-                400,
-                "Bad Request",
-                f"{SPEND_LIMIT_INCREASE_REQUESTS_PATH}?limit=1000",
-                "read:spend_limits",
-            ),
-            (
-                "increase_requests_forbidden",
-                403,
-                "Forbidden",
-                f"{SPEND_LIMIT_INCREASE_REQUESTS_PATH}?limit=1000",
-                "read:spend_limits",
-            ),
-            ("plugins_forbidden", 403, "Forbidden", f"{PLUGINS_PATH}?limit=100", "read:plugins"),
-            ("plugins_console_org", 400, "Bad Request", f"{PLUGINS_PATH}?limit=100", "read:plugins"),
-            ("marketplaces_absent", 404, "Not Found", f"{PLUGIN_MARKETPLACES_PATH}?limit=1000", "read:plugins"),
             # The analytics prefix also matches, and its message names the per-seat key, which these
             # reports do not need.
             ("usage_cost_forbidden", 403, "Forbidden", f"{ANALYTICS_COST_PATH}?limit=1000", "Admin API key or"),
@@ -1146,6 +1128,32 @@ class TestRbacNonRetryableErrors:
         observed = f"{status} Client Error: {reason} for url: https://api.anthropic.com{path}"
         matched = [message for pattern, message in errors.items() if error_message_matches(observed, [pattern])]
         assert matched, "a group or role denial must be non-retryable"
+        assert expected_scope in (matched[0] or "")
+
+
+class TestEnterpriseDenialsThroughTheTransport:
+    @parameterized.expand(
+        [
+            # The increase request path is not under the spend limits path, so it needs entries of its own.
+            ("increase_requests_console_org", "spend_limit_increase_requests", 400, "read:spend_limits"),
+            ("increase_requests_forbidden", "spend_limit_increase_requests", 403, "read:spend_limits"),
+            ("plugins_console_org", "plugins", 400, "read:plugins"),
+            ("plugins_forbidden", "plugins", 403, "read:plugins"),
+            ("marketplaces_absent", "plugin_marketplaces", 404, "read:plugins"),
+        ]
+    )
+    def test_denial_fails_at_once_and_names_the_scope(
+        self, _name: str, endpoint: str, status: int, expected_scope: str
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(status=status, json={"type": "error"})])
+        assert isinstance(result.raised, requests.HTTPError)
+        assert len(result.requests) == 1
+        # The generic api.anthropic.com 403 also matches, and the first matching entry supplies the message.
+        errors = AnthropicSource().get_non_retryable_errors()
+        matched = [
+            message for pattern, message in errors.items() if error_message_matches(str(result.raised), [pattern])
+        ]
+        assert matched, "an Enterprise scope denial must be non-retryable"
         assert expected_scope in (matched[0] or "")
 
 
