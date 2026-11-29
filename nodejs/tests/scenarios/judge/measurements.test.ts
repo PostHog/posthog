@@ -156,13 +156,7 @@ const vacuumAt = (second: number, read: Partial<VacuumSample> = {}): VacuumRead 
     ...read,
 })
 
-const VACUUM_MEASUREMENTS = [
-    'step_dead_tuples_peak',
-    'step_autovacuums',
-    'step_index_blocks_read',
-    'step_index_blocks_hit',
-    'step_index_tuples_read',
-].map((name) => ({ name, params: {} }))
+const DEAD_TUPLES_PEAK = [{ name: 'step_dead_tuples_peak', params: {} }]
 
 const between = (fromS: number, toS: number) => (second: number) => second >= fromS && second <= toS
 
@@ -1567,16 +1561,10 @@ describe('measurements', () => {
         ])
     })
 
-    it("reads each step's dead tuples at their peak, and its autovacuums and index reads as the increase across it", () => {
+    it("reads each step's dead tuples at their peak", () => {
         const recorded = evidence({
             vacuum: Array.from({ length: 13 }, (_, i) => i * 10).map((second) =>
-                vacuumAt(second, {
-                    deadTuples: second === 120 ? 0 : second * 10,
-                    autovacuums: second < 30 ? 0 : second < 90 ? 1 : 3,
-                    indexReads: {
-                        jobs_dequeue: { blocksRead: second, blocksHit: second * second, tuplesRead: second * 3 },
-                    },
-                })
+                vacuumAt(second, { deadTuples: second === 120 ? 0 : second * 10 })
             ),
             drive: { startedAt: atS(0), endedAt: atS(120) },
             steps: [
@@ -1585,104 +1573,42 @@ describe('measurements', () => {
             ],
         })
 
-        expect(measure(VACUUM_MEASUREMENTS, recorded)).toEqual([
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
             { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 500 },
             { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 1100 },
-            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 1 },
-            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 2 },
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 60 },
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 60 },
-            { name: 'step_index_blocks_hit', key: 'jobs_dequeue_1x', unit: 'blocks', value: 3600 },
-            { name: 'step_index_blocks_hit', key: 'jobs_dequeue_10x', unit: 'blocks', value: 10800 },
-            { name: 'step_index_tuples_read', key: 'jobs_dequeue_1x', unit: 'tuples', value: 180 },
-            { name: 'step_index_tuples_read', key: 'jobs_dequeue_10x', unit: 'tuples', value: 180 },
-        ])
-    })
-
-    it("counts a step's increase between the last reads at or before its start and its end, misses a failed one, and calls a counter that went back at any read unmeasured", () => {
-        const recorded = evidence({
-            vacuum: Array.from({ length: 18 }, (_, i) => 5 + i * 10).map((second) =>
-                second === 55 || second === 175
-                    ? { at: atS(second), error: 'timeout' }
-                    : vacuumAt(second, {
-                          autovacuums: Math.floor(second / 10),
-                          indexReads: {
-                              jobs_dequeue: {
-                                  blocksRead: second < 130 ? second : second - 130,
-                                  blocksHit: 0,
-                                  tuplesRead: 0,
-                              },
-                              jobs_pkey: { blocksRead: second === 85 ? 3 : second, blocksHit: 0, tuplesRead: 0 },
-                          },
-                      })
-            ),
-            drive: { startedAt: atS(0), endedAt: atS(180) },
-            steps: [
-                { scale: 1, fromMs: 0, toMs: 60_000 },
-                { scale: 10, fromMs: 60_000, toMs: 120_000 },
-                { scale: 100, fromMs: 120_000, toMs: 180_000 },
-            ],
-        })
-
-        expect(
-            measure(
-                VACUUM_MEASUREMENTS.filter(({ name }) => ['step_autovacuums', 'step_index_blocks_read'].includes(name)),
-                recorded
-            )
-        ).toEqual([
-            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 4, incomplete: true },
-            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 5, incomplete: true },
-            { name: 'step_autovacuums', key: '100x', unit: 'runs', value: 5, incomplete: true },
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 40, incomplete: true },
-            { name: 'step_index_blocks_read', key: 'jobs_pkey_1x', unit: 'blocks', value: 40, incomplete: true },
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 50, incomplete: true },
-            {
-                name: 'step_index_blocks_read',
-                key: 'jobs_pkey_10x',
-                unit: 'blocks',
-                value: null,
-                censored: true,
-                unmeasured: 'the statistics went back in the step, as after a reset',
-            },
-            {
-                name: 'step_index_blocks_read',
-                key: 'jobs_dequeue_100x',
-                unit: 'blocks',
-                value: null,
-                censored: true,
-                unmeasured: 'the statistics went back in the step, as after a reset',
-            },
-            { name: 'step_index_blocks_read', key: 'jobs_pkey_100x', unit: 'blocks', value: 50, incomplete: true },
         ])
     })
 
     describe('stamping vacuum reads when their answer arrives', () => {
         const readAll = async (
             reads: { sent: number; arrived: number; failed?: boolean }[],
-            autovacuumsAt: (second: number) => number
+            deadTuplesAt: (second: number) => number
         ): Promise<VacuumRead[]> => {
             let clock = 0
-            let current = reads[0]
+            let answer = (): void => {}
             const read = readVacuumOf(
                 {
-                    sample: () => {
-                        clock = atS(current.arrived)
-                        if (current.failed) {
-                            return Promise.reject(new Error('timeout'))
-                        }
-                        const { at: _sentAt, ...sample } = vacuumAt(current.arrived, {
-                            autovacuums: autovacuumsAt(current.sent),
-                        })
-                        return Promise.resolve(sample as VacuumSample)
-                    },
+                    sample: () =>
+                        new Promise<VacuumSample>((resolve, reject) => {
+                            answer = () => {
+                                const { at: _sentAt, ...sample } = vacuumAt(0, {
+                                    deadTuples: deadTuplesAt(current.sent),
+                                })
+                                return current.failed ? reject(new Error('timeout')) : resolve(sample as VacuumSample)
+                            }
+                        }),
                 },
                 () => clock
             )
+            let current = reads[0]
             const vacuum: VacuumRead[] = []
             for (const each of reads) {
                 current = each
                 clock = atS(each.sent)
-                vacuum.push(await read())
+                const pending = read()
+                clock = atS(each.arrived)
+                answer()
+                vacuum.push(await pending)
             }
             return vacuum
         }
@@ -1693,11 +1619,6 @@ describe('measurements', () => {
                 { scale: 10, fromMs: 60_000, toMs: 120_000 },
             ],
         }
-        const autovacuumsOf = (vacuum: VacuumRead[]) =>
-            measure(
-                VACUUM_MEASUREMENTS.filter(({ name }) => name === 'step_autovacuums'),
-                evidence({ vacuum, ...twoSteps })
-            )
 
         it('counts a read whose answer arrives after a step boundary in the next step, not the one it was sent in', async () => {
             const vacuum = await readAll(
@@ -1705,12 +1626,12 @@ describe('measurements', () => {
                     sent,
                     arrived: sent === 58 ? 62 : sent,
                 })),
-                (sent) => (sent < 58 ? 0 : 6)
+                (sent) => (sent === 58 ? 900 : 100)
             )
 
-            expect(autovacuumsOf(vacuum)).toEqual([
-                { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 0, incomplete: true },
-                { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 6 },
+            expect(measure(DEAD_TUPLES_PEAK, evidence({ vacuum, ...twoSteps }))).toEqual([
+                { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 100 },
+                { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 900 },
             ])
         })
 
@@ -1731,19 +1652,12 @@ describe('measurements', () => {
         })
     })
 
-    it("calls a step's vacuum reads unmeasured when none landed in it or every one failed, and marks one whose reads failed in part", () => {
+    it("calls a step's dead tuples unmeasured when no read landed in it or every one failed, and marks one whose reads failed in part", () => {
         const recorded = evidence({
             vacuum: Array.from({ length: 12 }, (_, i) => i * 5)
-                .flatMap((second) =>
-                    second === 25
-                        ? [{ at: atS(second), error: 'timeout' }]
-                        : [
-                              vacuumAt(second, {
-                                  deadTuples: second,
-                                  autovacuums: second < 30 ? 0 : 1,
-                                  indexReads: { jobs_dequeue: { blocksRead: second, blocksHit: 0, tuplesRead: 0 } },
-                              }),
-                          ]
+                .map(
+                    (second): VacuumRead =>
+                        second === 25 ? { at: atS(second), error: 'timeout' } : vacuumAt(second, { deadTuples: second })
                 )
                 .concat(Array.from({ length: 12 }, (_, i) => ({ at: atS(60 + i * 5), error: 'timeout' }))),
             drive: { startedAt: atS(0), endedAt: atS(180) },
@@ -1753,40 +1667,25 @@ describe('measurements', () => {
                 { scale: 100, fromMs: 120_000, toMs: 180_000 },
             ],
         })
-        const unread = (name: string, unit: string) => ({
-            name,
-            key: '10x',
-            unit,
-            value: null,
-            censored: true,
-            unmeasured: 'every vacuum read in the step failed: timeout',
-        })
-        const unlanded = (name: string, unit: string) => ({
-            name,
-            key: '100x',
-            unit,
-            value: null,
-            censored: true,
-            unmeasured: 'no vacuum read landed in the step',
-        })
 
-        expect(
-            measure(
-                VACUUM_MEASUREMENTS.filter(({ name }) =>
-                    ['step_dead_tuples_peak', 'step_autovacuums', 'step_index_blocks_read'].includes(name)
-                ),
-                recorded
-            )
-        ).toEqual([
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
             { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 55, incomplete: true },
-            unread('step_dead_tuples_peak', 'tuples'),
-            unlanded('step_dead_tuples_peak', 'tuples'),
-            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 1, incomplete: true },
-            unread('step_autovacuums', 'runs'),
-            unlanded('step_autovacuums', 'runs'),
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 55, incomplete: true },
-            unread('step_index_blocks_read', 'blocks'),
-            unlanded('step_index_blocks_read', 'blocks'),
+            {
+                name: 'step_dead_tuples_peak',
+                key: '10x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'every vacuum read in the step failed: timeout',
+            },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '100x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'no vacuum read landed in the step',
+            },
         ])
     })
 

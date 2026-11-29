@@ -55,7 +55,3 @@ measure:
     - name: step_writer_backends
     - name: step_writer_active_waits
     - name: step_dead_tuples_peak
-    - name: step_autovacuums
-    - name: step_index_blocks_read
-    - name: step_index_blocks_hit
-    - name: step_index_tuples_read
