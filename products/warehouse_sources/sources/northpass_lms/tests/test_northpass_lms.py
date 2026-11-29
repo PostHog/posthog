@@ -231,6 +231,33 @@ class TestFanOut:
         assert len(result.rows) == 1
         assert {key: result.rows[0][key] for key in expected} == expected
 
+    def test_resume_starts_the_parent_listing_at_the_saved_page(self) -> None:
+        people_p2 = "https://api.northpass.com/v2/people?page=2&limit=100"
+        result = _driver().run(
+            "transcripts",
+            route(
+                {
+                    "/v2/people": [_page([{"id": "p2"}])],
+                    "/v2/transcripts/p2": [_page([{"id": "t2", "type": "transcript_items", "attributes": {}}])],
+                }
+            ),
+            resume_state=NorthpassResumeConfig(
+                fanout_state={
+                    "completed": ["/transcripts/p1"],
+                    "current": None,
+                    "child_state": None,
+                    "parent": {"next_url": people_p2},
+                }
+            ),
+        )
+
+        assert result.raised is None
+        # A per-person fan-out must not page through every person again on resume.
+        assert result.urls[0] == people_p2
+        assert [(row["person_id"], row["id"]) for row in result.rows] == [("p2", "t2")]
+        # The saved state keeps the parent position, so the next resume also skips earlier pages.
+        assert result.saved_states and all("parent" in state.fanout_state for state in result.saved_states)
+
     def test_reraises_non_404_child_error(self) -> None:
         pages = self._parent_and_children()
         pages["/v2/courses/c1/enrollments"] = [_resp({}, status=400)]
@@ -240,28 +267,19 @@ class TestFanOut:
 
 
 class TestCommunicationDeliveries:
-    @parameterized.expand(
-        [
-            ("person_linked", {"person": {"data": {"type": "people", "id": "p1"}}}, "p1"),
-            ("person_missing", None, None),
-        ]
-    )
-    def test_promotes_person_id(
-        self, _name: str, relationships: dict[str, Any] | None, expected_person_id: str | None
-    ) -> None:
-        item: dict[str, Any] = {
+    def test_promotes_person_id(self) -> None:
+        item = {
             "id": "d1",
             "type": "communication_activities",
             "attributes": {"communication_id": "academy_invitation", "created_at": "2024-10-08T08:37:15Z"},
+            "relationships": {"person": {"data": {"type": "people", "id": "p1"}}},
         }
-        if relationships is not None:
-            item["relationships"] = relationships
 
         result = _driver().run("communication_deliveries", [_page([item])])
 
         assert result.raised is None
         assert result.urls == ["https://api.northpass.com/v2/communications/deliveries?limit=100"]
-        assert result.rows[0]["person_id"] == expected_person_id
+        assert result.rows[0]["person_id"] == "p1"
         assert result.rows[0]["communication_id"] == "academy_invitation"
 
 

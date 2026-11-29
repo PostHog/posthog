@@ -216,7 +216,13 @@ NORTHPASS_ENDPOINTS: dict[str, NorthpassEndpointConfig] = {
         path="/communications/deliveries",
         partition_key="created_at",
         relationship_id_fields={"person": "person_id"},
-        description="Emails sent to learners, such as invitations and reminders, one row per delivery. Full refresh only.",
+        # Like `activity_events`, an append-only log with no server-side filter, so every sync
+        # re-fetches the full history and users opt in per schema.
+        should_sync_default=False,
+        description=(
+            "Emails sent to learners, such as invitations and reminders, one row per delivery. "
+            "Re-syncs the full history on every run, so it is off by default."
+        ),
     ),
     # The transcript endpoint documents no page-size param.
     "transcripts": NorthpassEndpointConfig(
