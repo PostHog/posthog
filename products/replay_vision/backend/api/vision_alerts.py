@@ -385,7 +385,7 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
                 if next_schedule_restriction:
                     validated_data["next_check_at"] = next_allowed_check_at(
                         datetime.now(UTC),
-                        team_timezone=instance.team.timezone,
+                        team_timezone=instance.scanner.team.timezone,
                         schedule_restriction=next_schedule_restriction,
                     )
                 else:
