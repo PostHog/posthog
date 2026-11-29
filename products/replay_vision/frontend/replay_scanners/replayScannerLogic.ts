@@ -760,9 +760,9 @@ export interface replayScannerLogicMeta {
         ) => boolean
         hasUnsavedChanges: (scanner: ScannerFormValues, originalScanner: ScannerFormValues | null) => boolean
         hasObservationsInFlight: (observationStatsApi: ObservationStatsApi | null) => boolean
-        hasActiveObservationFilters: (observationFilters: any) => boolean
+        hasActiveObservationFilters: (observationFilters: ObservationTableFilters) => boolean
         observationDetailLinkParams: (
-            observationFilters: any,
+            observationFilters: ObservationTableFilters,
             observationsSort: ObservationsSorting | null,
             observationsPage: number,
             scanner: ScannerFormValues
