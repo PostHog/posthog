@@ -21,7 +21,7 @@ const OBSERVATION_VERDICT_VALUES: readonly ObservationVerdictValue[] = ['yes', '
 /** Newest first: the sort the table falls back to, and the one the URL leaves out. */
 export const DEFAULT_OBSERVATIONS_SORT: ObservationsSorting = { columnKey: 'created_at', order: -1 }
 
-export interface ObservationListParams {
+interface ObservationListParams {
     limit?: number
     offset?: number
     status?: string
@@ -54,7 +54,7 @@ const RESULT_ORDER_KEY_BY_TYPE: Partial<Record<ScannerType, string>> = {
     monitor: 'result_verdict',
 }
 
-export function resolveOrderByKey(columnKey: string, scannerType: ScannerType | undefined): string | null {
+function resolveOrderByKey(columnKey: string, scannerType: ScannerType | undefined): string | null {
     if (columnKey === 'result') {
         return (scannerType && RESULT_ORDER_KEY_BY_TYPE[scannerType]) ?? null
     }

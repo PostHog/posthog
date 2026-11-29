@@ -51,7 +51,8 @@ describe('scannerObservationStatsLogic', () => {
         logic.mount()
         try {
             await expectLogic(logic).toFinishAllListeners()
-            expect(Object.fromEntries(statsRequests.at(-1)!.searchParams.entries())).toEqual({
+            expect(statsRequests).toHaveLength(1)
+            expect(Object.fromEntries(statsRequests[0].searchParams.entries())).toEqual({
                 status: 'failed',
                 recording_subject: 'acme',
                 recent_days: '14',

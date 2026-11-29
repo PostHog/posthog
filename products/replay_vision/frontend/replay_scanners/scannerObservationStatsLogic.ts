@@ -292,8 +292,9 @@ export const scannerObservationStatsLogic = kea<scannerObservationStatsLogicType
         },
     })),
 
-    afterMount(({ actions, props }) => {
-        if (props.id !== 'new') {
+    afterMount(({ actions, props, values }) => {
+        // A deep link's filters have already started the first load from the URL.
+        if (props.id !== 'new' && !values.observationStatsApiLoading) {
             actions.loadObservationStats()
         }
     }),

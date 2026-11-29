@@ -28,11 +28,13 @@ import { lastObservationsPage } from '../observations/replayObservationSceneLogi
 import { observationClipboardText } from '../utils/observation'
 import {
     DEFAULT_OBSERVATION_TABLE_FILTERS,
+    DEFAULT_OBSERVATIONS_SORT,
     type ObservationTableFilters,
     type ObservationTableState,
     type ObservationsSorting,
     buildObservationListParams,
     isTypedFilterChange,
+    observationFilterParams,
     observationListUrlParams,
     parseObservationListUrl,
 } from './observationListParams'
@@ -132,9 +134,9 @@ export interface scannerObservationsLogicActions {
 export interface scannerObservationsLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
-        hasActiveObservationFilters: (observationFilters: any) => boolean
+        hasActiveObservationFilters: (observationFilters: ObservationTableFilters) => boolean
         observationDetailLinkParams: (
-            observationFilters: any,
+            observationFilters: ObservationTableFilters,
             observationsSort: ObservationsSorting | null,
             observationsPage: number,
             scanner: ScannerFormValues
@@ -225,7 +227,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             },
         ],
         observationsSort: [
-            { columnKey: 'created_at', order: -1 } as ObservationsSorting | null,
+            DEFAULT_OBSERVATIONS_SORT as ObservationsSorting | null,
             {
                 setObservationsSort: (_, { sorting }) => sorting,
                 restoreObservationsTableState: (_, { sort }) => sort,
@@ -258,19 +260,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
     selectors({
         hasActiveObservationFilters: [
             (s) => [s.observationFilters],
-            (filters: ObservationTableFilters): boolean =>
-                filters.status.length > 0 ||
-                filters.triggeredBy.length > 0 ||
-                filters.verdict.length > 0 ||
-                filters.tags.length > 0 ||
-                filters.minScore !== null ||
-                filters.maxScore !== null ||
-                filters.subject.trim().length > 0 ||
-                filters.dateFrom !== null ||
-                filters.dateTo !== null ||
-                filters.backfillId !== null ||
-                filters.variant !== null ||
-                filters.watchGroup !== null,
+            (filters: ObservationTableFilters): boolean => Object.keys(observationFilterParams(filters)).length > 0,
         ],
         // Carried into observation detail links so server-computed prev/next neighbors honor the table's
         // filters + sort, and so the observation page can send the reader back to this exact view.
@@ -309,7 +299,7 @@ export const scannerObservationsLogic = kea<scannerObservationsLogicType>([
             loadScannerSuccess: ({ scanner }) => {
                 // A `?sort=result` deep-link can't resolve order_by until the scanner type is known, so refire now.
                 if (values.observationsSort?.columnKey === 'result' && scanner.scanner_type) {
-                    reloadObservationsAndStats()
+                    actions.loadObservations()
                 }
             },
             loadObservationsSuccess: ({ observations, total }) => {
