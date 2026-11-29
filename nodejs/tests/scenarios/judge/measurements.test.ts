@@ -156,8 +156,6 @@ const vacuumAt = (second: number, read: Partial<VacuumSample> = {}): VacuumRead 
 })
 
 const VACUUM_MEASUREMENTS = [
-    'step_xmin_age_peak',
-    'step_idle_in_transaction_peak_seconds',
     'step_dead_tuples_peak',
     'step_autovacuums',
     'step_index_blocks_read',
@@ -1568,14 +1566,12 @@ describe('measurements', () => {
         ])
     })
 
-    it("reads each step's oldest snapshot, idle transaction and dead tuples at their peak, and its autovacuums and index reads as the increase across it", () => {
+    it("reads each step's dead tuples at their peak, and its autovacuums and index reads as the increase across it", () => {
         const recorded = evidence({
             vacuum: Array.from({ length: 13 }, (_, i) => i * 10).map((second) =>
                 vacuumAt(second, {
                     deadTuples: second === 120 ? 0 : second * 10,
                     autovacuums: second < 30 ? 0 : second < 90 ? 1 : 3,
-                    oldestXminAge: { 20: 40, 70: 900, 100: 300 }[second] ?? null,
-                    idleInTransactionSeconds: second === 80 ? 12.5 : null,
                     indexReads: {
                         jobs_dequeue: { blocksRead: second, blocksHit: second * second, tuplesRead: second * 3 },
                     },
@@ -1589,10 +1585,6 @@ describe('measurements', () => {
         })
 
         expect(measure(VACUUM_MEASUREMENTS, recorded)).toEqual([
-            { name: 'step_xmin_age_peak', key: '1x', unit: 'xids', value: 40 },
-            { name: 'step_xmin_age_peak', key: '10x', unit: 'xids', value: 900 },
-            { name: 'step_idle_in_transaction_peak_seconds', key: '1x', unit: 's', value: 0 },
-            { name: 'step_idle_in_transaction_peak_seconds', key: '10x', unit: 's', value: 12.5 },
             { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 500 },
             { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 1100 },
             { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 1 },

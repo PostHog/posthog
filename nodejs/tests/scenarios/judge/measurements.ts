@@ -1347,18 +1347,6 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         measure: perWriterStep(({ state, wait }) => (state === 'active' ? wait : undefined)),
     },
     {
-        name: 'step_xmin_age_peak',
-        params: z.object({}).strict(),
-        unit: 'xids',
-        measure: vacuumPeak(({ oldestXminAge }) => oldestXminAge),
-    },
-    {
-        name: 'step_idle_in_transaction_peak_seconds',
-        params: z.object({}).strict(),
-        unit: 's',
-        measure: vacuumPeak(({ idleInTransactionSeconds }) => idleInTransactionSeconds),
-    },
-    {
         name: 'step_dead_tuples_peak',
         params: z.object({}).strict(),
         unit: 'tuples',

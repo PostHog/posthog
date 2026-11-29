@@ -54,8 +54,6 @@ measure:
     - name: step_role_busiest_cpu_cores
     - name: step_writer_backends
     - name: step_writer_active_waits
-    - name: step_xmin_age_peak
-    - name: step_idle_in_transaction_peak_seconds
     - name: step_dead_tuples_peak
     - name: step_autovacuums
     - name: step_index_blocks_read
