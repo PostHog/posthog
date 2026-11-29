@@ -1452,6 +1452,18 @@ describe('cloud controller', () => {
         expect(cloud.schedules.size).toBe(2)
     })
 
+    it('keeps the schedules when EC2 cannot find a host whose volumes the run recorded only in part', async () => {
+        const { controller } = prepare({ cloud: { extraHostVolumes: [{ outlives: true }] } })
+        let recorded = 0
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes/')) && ++recorded > 1)
+        cloud.failWhen('describe-instances', () => recorded > 1, 'InvalidInstanceID.NotFound')
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+
+        expect(cloud.billable()).toEqual([expect.stringMatching(/^AWS::EC2::Volume /)])
+        expect(cloud.schedules.size).toBe(2)
+    })
+
     it('judges a run whose host volume an outside schedule snapshotted, without counting the snapshot as left behind', async () => {
         const { controller } = prepare({ env: api.credentials })
         cloud.hostVolumeSnapshots.push({})
