@@ -333,7 +333,9 @@ PROPERTIES = f"""
         tupleElement(p, '$host') as _host"""
 
 
-def RAW_SESSION_TABLE_MV_SELECT_SQL_V3(source_table, where="TRUE", include_session_timestamp=False, extra_ctes=""):
+def RAW_SESSION_TABLE_MV_SELECT_SQL_V3(
+    source_table: str, where: str = "TRUE", include_session_timestamp: bool = False, extra_ctes: str = ""
+) -> str:
     return """
 WITH
     {extra_ctes}{PROPERTIES},
@@ -547,7 +549,7 @@ AS
     )
 
 
-def RAW_SESSIONS_V3_EVENTS_WS_MV_UPDATE_SQL():
+def RAW_SESSIONS_V3_EVENTS_WS_MV_UPDATE_SQL() -> str:
     return """
 ALTER TABLE {mv_name}
 MODIFY QUERY

@@ -291,12 +291,7 @@ GROUP BY time_window_start, action_id
 """
 
 
-def ensure_web_goals_precomputed(
-    runner: "WebGoalsQueryRunner",
-    actions: Sequence,
-    time_range_start: datetime,
-    time_range_end: datetime,
-) -> LazyComputationResult:
+def _insert_placeholders(runner: "WebGoalsQueryRunner", actions: Sequence) -> dict[str, ast.Expr]:
     placeholders: dict[str, ast.Expr] = {
         "events_session_id": _events_session_id_expr(runner),
         "action_or_expr": _action_or_expr(actions, runner.team),
@@ -309,7 +304,15 @@ def ensure_web_goals_precomputed(
     for n, action in enumerate(actions):
         placeholders[f"action_{n}_expr"] = action_to_expr(action, team=runner.team)
         placeholders[f"action_{n}_id"] = ast.Constant(value=int(action.id))
+    return placeholders
 
+
+def ensure_web_goals_precomputed(
+    runner: "WebGoalsQueryRunner",
+    actions: Sequence,
+    time_range_start: datetime,
+    time_range_end: datetime,
+) -> LazyComputationResult:
     return web_ensure_precomputed(
         runner=runner,
         family=_FAMILY,
@@ -319,7 +322,7 @@ def ensure_web_goals_precomputed(
         time_range_end=time_range_end,
         ttl_seconds=lazy_ttl_schedule(runner.team),
         table=LazyComputationTable.WEB_GOALS_PREAGGREGATED,
-        placeholders=placeholders,
+        placeholders=_insert_placeholders(runner, actions),
         query_type="web_goals_lazy_insert",
         spill_to_disk=True,  # per-action GROUP BY over a sessions join; can build a large hash table
     )
