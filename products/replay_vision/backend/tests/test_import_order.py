@@ -13,6 +13,7 @@ class TestImportOrder(SimpleTestCase):
         [
             ("prompt_questions", "products.replay_vision.backend.prompt_questions"),
             ("inline_scan", "products.replay_vision.backend.inline_scan"),
+            ("scanning", "products.replay_vision.backend.scanning"),
         ]
     )
     def test_module_imports_before_the_temporal_package(self, _name: str, module: str) -> None:

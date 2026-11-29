@@ -56,7 +56,6 @@ from products.replay_vision.backend.api.filters import (
     validate_date_bound,
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
-from products.replay_vision.backend.api.observation_stats import compute_observation_stats
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
@@ -85,6 +84,7 @@ from products.replay_vision.backend.models.replay_scanner import (
 )
 from products.replay_vision.backend.observation_formatting import summarize_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
+from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
 from products.replay_vision.backend.scanner_access import (
     accessible_observations,
