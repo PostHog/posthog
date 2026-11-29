@@ -126,34 +126,27 @@ export async function hostVolumesOf(controller: Controller, instanceId: string):
 }
 
 const hostVolumesPrefix = (manifest: Manifest): string => keyOf(manifest.runId, 'host-volumes/')
-const hostVolumesCompleteKey = (manifest: Manifest): string => keyOf(manifest.runId, 'host-volumes-complete')
 
 export async function recordHostVolumes(
     controller: Controller,
     profile: CloudProfile,
     manifest: Manifest,
-    unrecorded: string[]
+    volumes: string[]
 ): Promise<void> {
     const evidence = evidenceOf(controller.aws, profile.baseline.evidenceBucket)
-    for (const volume of unrecorded) {
+    for (const volume of volumes) {
         await evidence.put(`${hostVolumesPrefix(manifest)}${volume}`, '')
     }
-    await evidence.put(hostVolumesCompleteKey(manifest), '')
 }
-
-export type RecordedHostVolumes = { volumes: string[]; complete: boolean }
 
 export async function recordedHostVolumesOf(
     controller: Controller,
     profile: CloudProfile,
     manifest: Manifest
-): Promise<RecordedHostVolumes> {
+): Promise<string[]> {
     const prefix = hostVolumesPrefix(manifest)
-    const keys = await evidenceOf(controller.aws, profile.baseline.evidenceBucket).keys(
-        keyOf(manifest.runId, 'host-volumes')
-    )
-    const volumes = keys.filter((key) => key.startsWith(prefix)).map((key) => key.slice(prefix.length))
-    return { volumes, complete: volumes.length > 0 && keys.includes(hostVolumesCompleteKey(manifest)) }
+    const keys = await evidenceOf(controller.aws, profile.baseline.evidenceBucket).keys(prefix)
+    return keys.map((key) => key.slice(prefix.length))
 }
 
 async function waitForHost(
@@ -225,9 +218,7 @@ export async function createRunStack(
         throw new Error(`Stack ${manifest.stackName} ended ${status ?? 'deleted'}, not CREATE_COMPLETE.`)
     }
     const hostId = await hostIdOf(controller, manifest.stackName)
-    if (hostId) {
-        await recordHostVolumes(controller, profile, manifest, await hostVolumesOf(controller, hostId))
-    }
+    await recordHostVolumes(controller, profile, manifest, hostId ? await hostVolumesOf(controller, hostId) : [])
     await waitForHost(controller, profile, manifest, signal)
     return parameters
 }
