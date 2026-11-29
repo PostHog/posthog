@@ -58,8 +58,8 @@ def record_entitlement_change(
     for reactor in registry:
         if reactor.key not in applied_inline - enabled_reactors:
             continue
-        # The inline path applies only this change. A checkpoint with older pending work stays where it is,
-        # so the reactor or the repair sweep still applies that work.
+        # The inline path applies only this change, so a checkpoint with older unapplied changes stays as it is
+        # and those changes are not marked applied.
         checkpoint = OrganizationEntitlementAppliedState.objects.using("default").filter(
             organization_id=organization_id,
             reactor_key=reactor.key,

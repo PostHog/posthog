@@ -38,10 +38,10 @@ WITH reactors AS (
             ) ORDER BY (f->>'key') COLLATE "C"), '[]'::jsonb)
             FROM jsonb_array_elements(a.snapshot) f
         )) OR EXISTS (
-            SELECT 1 FROM posthog_organizationentitlementchange c
-            WHERE c.organization_id = o.id
-            AND c.version > COALESCE(a.applied_version, 0)
-            AND c.changed_keys ?| ARRAY(SELECT jsonb_array_elements_text(r.feature_keys))
+            SELECT 1 FROM posthog_organizationentitlementchange change
+            WHERE change.organization_id = o.id
+            AND change.version > COALESCE(a.applied_version, 0)
+            AND change.changed_keys ?| ARRAY(SELECT jsonb_array_elements_text(r.feature_keys))
         )
     )
 )

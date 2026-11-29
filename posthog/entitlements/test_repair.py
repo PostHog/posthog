@@ -25,24 +25,29 @@ def test_repair_pages_match_canonical_discovery(monkeypatch, page_size: int) -> 
     )
     monkeypatch.setattr(repair, "get_entitlement_reactor_registry", lambda: registry)
     monkeypatch.setattr(repair, "CANDIDATE_PAGE_SIZE", page_size)
-    cases: list[tuple[list[FeatureEntry] | None, list[FeatureEntry] | None]] = [
-        ([], None),
-        (None, None),
-        ([], [{"key": "a"}]),
-        (None, [{"key": "a"}]),
-        ([{"key": "a"}], None),
-        ([{"key": "a", "limit": None}], [{"key": "a"}]),
+    cases: list[tuple[list[FeatureEntry] | None, list[FeatureEntry] | None, int | None, list[list[str]]]] = [
+        ([], None, None, []),
+        (None, None, None, []),
+        ([], [{"key": "a"}], None, []),
+        (None, [{"key": "a"}], None, []),
+        ([{"key": "a"}], None, None, []),
+        ([{"key": "a", "limit": None}], [{"key": "a"}], None, []),
         (
             [{"key": "b", "limit": 2}, {"key": "a", "unit": "month"}],
             [{"key": "a", "unit": "month"}, {"key": "b", "limit": 2}],
+            None,
+            [],
         ),
-        ([{"key": "a", "limit": 3}], [{"key": "a", "limit": 2}]),
-        ([{"key": "unwatched", "limit": 99}], [{"key": "unwatched", "limit": 2}]),
-        ([{"key": "a", "unit": None}], [{"key": "a", "unit": "month"}]),
-        ([{"key": "b"}], [{"key": "a"}]),
+        ([{"key": "a", "limit": 3}], [{"key": "a", "limit": 2}], None, []),
+        ([{"key": "unwatched", "limit": 99}], [{"key": "unwatched", "limit": 2}], None, []),
+        ([{"key": "a", "unit": None}], [{"key": "a", "unit": "month"}], None, []),
+        ([{"key": "b"}], [{"key": "a"}], None, []),
+        ([{"key": "a"}], [{"key": "a"}], 1, [["a"], ["a"]]),
+        ([{"key": "a"}], [{"key": "a"}], 1, [["a"], ["unwatched"]]),
+        ([{"key": "a"}], [{"key": "a"}], None, [["b"]]),
     ]
     expected = []
-    for n, (source, previous) in enumerate(cases, start=1):
+    for n, (source, previous, applied_version, changes) in enumerate(cases, start=1):
         org = Organization.objects.create(id=UUID(int=n), name="Fixture", available_product_features=source)
         Organization.objects.filter(id=org.id).update(available_product_features=source)
         if previous is not None:
@@ -52,7 +57,10 @@ def test_repair_pages_match_canonical_discovery(monkeypatch, page_size: int) -> 
                     reactor_key=reactor.key,
                     applied_at="2026-11-13T00:00:00Z",
                     snapshot=Entitlements.from_features(previous).restricted_to(reactor.feature_keys).to_snapshot(),
+                    applied_version=applied_version,
                 )
+        for version, changed_keys in enumerate(changes, start=1):
+            OrganizationEntitlementChange.objects.create(organization=org, version=version, changed_keys=changed_keys)
         if execution.get_behind_reactor_keys(str(org.id), Entitlements.from_features(source or []), registry=registry):
             expected.append(str(org.id))
     stale = Organization.objects.create(id=UUID(int=99), name="Stale declaration")
@@ -166,10 +174,11 @@ def test_rows_for_unregistered_reactors_are_not_candidates(monkeypatch) -> None:
         pytest.param(1, ["a"], True, id="lists_a_missed_change_to_its_keys"),
         pytest.param(1, ["other"], False, id="ignores_a_newer_change_to_other_keys"),
         pytest.param(2, ["a"], False, id="ignores_changes_already_applied"),
+        pytest.param(None, ["other"], True, id="lists_a_checkpoint_without_a_version_behind_a_change_to_its_keys"),
     ],
 )
 def test_lists_an_organization_behind_on_the_version(
-    monkeypatch, applied_version: int, latest_changed_keys: list[str], expected_behind: bool
+    monkeypatch, applied_version: int | None, latest_changed_keys: list[str], expected_behind: bool
 ) -> None:
     organization_id = create_organization(1, [{"key": "a", "limit": 2}])
     create_checkpoint(
