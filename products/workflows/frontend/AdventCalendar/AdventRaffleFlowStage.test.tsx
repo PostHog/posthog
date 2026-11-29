@@ -19,17 +19,25 @@ const DAYS = Array.from({ length: 24 }, (_, index) => index + 1)
 const DESKTOP = { width: 1200, height: 830 }
 const PHONE = { width: 375, height: 700 }
 const CONFLICT = {
-    type: 'invalid_request',
+    type: 'server_error',
     code: 'conflict',
     detail: 'The door was opened as another person than the signed-in one.',
     attr: null,
 }
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
-function calendarMocks(tickets: number[], earns = true, answer: Promise<number> = Promise.resolve(200)): Mocks {
+function calendarMocks(
+    tickets: number[],
+    earns = true,
+    answer: Promise<number> = Promise.resolve(200),
+    listed: Promise<void> = Promise.resolve()
+): Mocks {
     return {
         get: {
-            '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: tickets },
+            '/api/projects/:team_id/workflow_advent_calendar/results/': async () => {
+                await listed
+                return [200, { questions: [], ticket_days: tickets }]
+            },
         },
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
@@ -49,7 +57,12 @@ describe('AdventRaffleFlowStage', () => {
     let measure: jest.SpyInstance
     let stage: RenderResult | null
 
-    async function renderOn(now: Date, opened: number[], size: { width: number; height: number }): Promise<void> {
+    async function renderOn(
+        now: Date,
+        opened: number[],
+        size: { width: number; height: number },
+        isListLoaded = true
+    ): Promise<void> {
         jest.useFakeTimers({ now, advanceTimers: true })
         window.localStorage.setItem(
             'workflows-advent-calendar-progress',
@@ -60,7 +73,9 @@ describe('AdventRaffleFlowStage', () => {
         userLogic.actions.loadUserSuccess({ ...userLogic.values.user, uuid: UUID } as UserType)
         measure.mockReturnValue(size as DOMRect)
         adventCalendarLogic.mount()
-        await expectLogic(adventCalendarLogic).toFinishAllListeners()
+        if (isListLoaded) {
+            await expectLogic(adventCalendarLogic).toFinishAllListeners()
+        }
         stage = render(<AdventRaffleFlowStage />)
     }
 
@@ -179,16 +194,21 @@ describe('AdventRaffleFlowStage', () => {
     })
 
     it.each([
-        ['once the server confirms it', 200, [NOTICE, NOTICE, '']],
-        ['never when the server refuses it', 409, [null, '', '']],
-    ])('announces a ticket that lands before the server answers %s', async (_, status, expected) => {
+        ['once the server confirms it', 200, false, [NOTICE, NOTICE, '']],
+        ['once the ticket list loads while the open waits', 200, true, [NOTICE, NOTICE, '']],
+        ['never when the server refuses it', 409, false, [null, '', '']],
+    ])('announces a ticket that lands before the server answers %s', async (_, status, isListHeld, expected) => {
         let answer: (status: number) => void = () => undefined
-        useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve))))
-        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], DESKTOP)
+        let list: () => void = () => undefined
+        const listed = isListHeld ? new Promise<void>((resolve) => (list = resolve)) : Promise.resolve()
+        useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve)), listed))
+        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], DESKTOP, !isListHeld)
 
         await openDoorThree(DESKTOP)
         landFlight()
         const beforeAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]
+        list()
+        await advance(100)
         answer(status)
         await advance(100)
         const afterAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]

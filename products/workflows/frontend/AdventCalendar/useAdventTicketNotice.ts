@@ -17,8 +17,8 @@ function useNewAwards(): Record<number, boolean> {
     const { sendingTicketDay, serverTicketDays } = useValues(adventCalendarLogic)
     const isNew = useRef<Record<number, boolean>>({})
     useEffect(() => {
-        if (sendingTicketDay !== null && !(sendingTicketDay in isNew.current)) {
-            isNew.current[sendingTicketDay] = !!serverTicketDays && !serverTicketDays.includes(sendingTicketDay)
+        if (sendingTicketDay !== null && serverTicketDays && !(sendingTicketDay in isNew.current)) {
+            isNew.current[sendingTicketDay] = !serverTicketDays.includes(sendingTicketDay)
         }
     }, [sendingTicketDay, serverTicketDays])
     return isNew.current
