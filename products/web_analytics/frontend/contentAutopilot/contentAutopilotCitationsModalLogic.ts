@@ -102,10 +102,14 @@ export interface contentAutopilotCitationsModalLogicActions {
         errorObject?: any
     }
     loadFullAnswerSuccess: (
-        fullAnswers: Record<string, string>,
+        fullAnswers: {
+            [x: string]: string
+        },
         payload?: AEOPromptCitationApi
     ) => {
-        fullAnswers: Record<string, string>
+        fullAnswers: {
+            [x: string]: string
+        }
         payload?: AEOPromptCitationApi
     }
     loadMoreCitations: () => {
