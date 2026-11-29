@@ -344,8 +344,15 @@ class TestVisionAlertDestinations(_VisionAlertAPITestCase):
             (set(ids), "webhook", "https://example.com")
         ]
 
-    def test_destroy_soft_deletes_destinations(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_destroy_soft_deletes_destinations(self, _name: str, in_child: bool) -> None:
         self._sync_destination_templates()
+        if in_child:
+            child = Team.objects.create(
+                organization=self.organization, project=self.team.project, parent_team=self.team
+            )
+            self.scanner = self._create_scanner(team=child)
+            self.base_url = f"/api/environments/{child.id}/vision/alerts/"
         created = self._create_via_api(self._match_payload())
         response = self.client.post(
             f"{self.base_url}{created['id']}/destinations/",

@@ -637,7 +637,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             alert = self._get_locked_alert()
             existing = count_active_alert_destinations(
-                team_id=self.team_id, alert_id=str(alert.id), allowed_event_ids=VISION_ALERT_EVENT_IDS
+                team_id=alert.team_id, alert_id=str(alert.id), allowed_event_ids=VISION_ALERT_EVENT_IDS
             )
             event_kinds = self._event_kinds_for(alert)
             if existing + len(event_kinds) > MAX_DESTINATIONS_PER_ALERT * len(event_kinds):
@@ -689,7 +689,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             alert = self._get_locked_alert()
             try:
                 soft_delete_alert_destinations(
-                    team_id=self.team_id,
+                    team_id=alert.team_id,
                     alert_id=str(alert.id),
                     allowed_event_ids=VISION_ALERT_EVENT_IDS,
                     hog_function_ids=hog_function_ids,
@@ -780,7 +780,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance: VisionAlertConfiguration) -> None:
         soft_delete_all_alert_destinations(
-            team_id=self.team_id,
+            team_id=instance.team_id,
             alert_id=str(instance.id),
             allowed_event_ids=VISION_ALERT_EVENT_IDS,
         )
