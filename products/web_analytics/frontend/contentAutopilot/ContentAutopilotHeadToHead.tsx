@@ -8,35 +8,43 @@ import type { AEOHeadToHeadApi } from 'products/web_analytics/frontend/generated
 import { topicLabel } from './aiVisibilityFilters'
 import { AiVisibilityLabelledChip } from './AiVisibilityLabelledChip'
 import { AiVisibilityTable } from './AiVisibilityTable'
-import { AiVisibilityTag } from './AiVisibilityTag'
-import { ContentAutopilotRateBar } from './ContentAutopilotRateBar'
+import { ContentAutopilotRankedBrandList } from './ContentAutopilotRankedBrandList'
 import { type HeadToHeadTopicRow, MIN_TOPIC_SHARED_ANSWERS, headToHeadTopics } from './headToHead'
-import { formatShare } from './shares'
+import { positionLabel } from './promptReport'
 
+/** One competitor's head-to-head, as the expanded row of the rankings' brands table: per topic, both brands in
+ *  the order the shared answers name them. */
 const FROM_MD = 'hidden @md/ai-visibility-table:table-cell'
 
-/** One competitor's head-to-head, as the expanded row of the rankings' brands table. */
 export const ContentAutopilotHeadToHead = ({
     headToHead,
+    ownName,
     name,
+    domain,
     onOpenTopic,
 }: {
     headToHead: AEOHeadToHeadApi
+    ownName: string
     name: string
+    domain: string
     onOpenTopic: (topic: string) => void
 }): JSX.Element => {
     const { rows, hidden } = headToHeadTopics(headToHead)
+    const ranking = (row: HeadToHeadTopicRow): JSX.Element => (
+        <ContentAutopilotRankedBrandList
+            items={row.order.map(({ side, place }) => ({
+                key: side,
+                name: side === 'own' ? ownName : name,
+                domain: side === 'own' ? null : domain,
+                detail: <span className="tabular-nums">{positionLabel(place)}</span>,
+            }))}
+        />
+    )
     return (
         <div className="flex flex-col gap-2 py-1" data-attr="content-autopilot-head-to-head">
             <div className="flex flex-wrap items-center gap-1">
                 <AiVisibilityLabelledChip label="Shared answers">
                     {humanFriendlyNumber(headToHead.shared_answers)}
-                </AiVisibilityLabelledChip>
-                <AiVisibilityLabelledChip label="You first">
-                    {formatShare(headToHead.own_first_share)}
-                </AiVisibilityLabelledChip>
-                <AiVisibilityLabelledChip label={`${name} first`}>
-                    {formatShare(headToHead.rival_first / headToHead.shared_answers)}
                 </AiVisibilityLabelledChip>
                 {hidden > 0 ? (
                     <Tooltip>
@@ -59,54 +67,37 @@ export const ContentAutopilotHeadToHead = ({
                     {
                         title: 'Topic',
                         key: 'topic',
-                        className: 'w-full max-w-0',
+                        tooltip: `Shared answers name both you and ${name}.`,
+                        className: 'w-full max-w-0 @md/ai-visibility-table:w-1/2 @md/ai-visibility-table:max-w-none',
                         render: (_, row) => (
-                            <Button
-                                variant="link-foreground"
-                                size="sm"
-                                left
-                                onClick={() => onOpenTopic(row.topic)}
-                                // Not the cell's direct child, so quill's cell rule doesn't pull it into line.
-                                className="-ms-2 h-auto max-w-full min-w-0 shrink py-1"
-                                data-attr="content-autopilot-head-to-head-topic"
-                            >
-                                <span className="text-left break-words whitespace-normal">{topicLabel(row.topic)}</span>
-                            </Button>
+                            <div className="flex flex-col items-start gap-1">
+                                <Button
+                                    variant="link-foreground"
+                                    size="sm"
+                                    left
+                                    onClick={() => onOpenTopic(row.topic)}
+                                    // Not the cell's direct child, so quill's cell rule doesn't pull it into line.
+                                    className="-ms-2 h-auto max-w-full min-w-0 shrink py-1"
+                                    data-attr="content-autopilot-head-to-head-topic"
+                                >
+                                    <span className="text-left break-words whitespace-normal">
+                                        {topicLabel(row.topic)}
+                                    </span>
+                                </Button>
+                                <span className="text-xs text-muted-foreground">
+                                    {pluralize(row.shared_answers, 'shared answer')}
+                                </span>
+                                {/* Under the topic on a narrow table, where a column beside it has no room. */}
+                                <div className="w-full pt-1 @md/ai-visibility-table:hidden">{ranking(row)}</div>
+                            </div>
                         ),
                     },
                     {
-                        title: 'Leads',
-                        key: 'leader',
-                        className: FROM_MD,
-                        render: (_, row) =>
-                            row.leader === 'even' ? (
-                                <span className="text-muted-foreground">Even</span>
-                            ) : (
-                                <AiVisibilityTag type={row.leader === 'own' ? 'success' : 'default'}>
-                                    {row.leader === 'own' ? 'You' : name}
-                                </AiVisibilityTag>
-                            ),
-                    },
-                    {
-                        title: 'Shared',
-                        key: 'shared_answers',
-                        align: 'right',
-                        tooltip: `Answers that name both you and ${name}. Topics under ${MIN_TOPIC_SHARED_ANSWERS} are hidden.`,
-                        render: (_, row) => (
-                            <span className="tabular-nums">{humanFriendlyNumber(row.shared_answers)}</span>
-                        ),
-                    },
-                    {
-                        title: 'You first',
-                        key: 'own_first_share',
-                        align: 'right',
-                        tooltip: `Share of the shared answers that name you before ${name}.`,
-                        render: (_, row) => (
-                            <ContentAutopilotRateBar
-                                rate={row.own_first_share}
-                                tooltip={`You first in ${humanFriendlyNumber(row.own_first)} of ${pluralize(row.shared_answers, 'shared answer')}`}
-                            />
-                        ),
+                        title: 'First mention',
+                        key: 'order',
+                        tooltip: 'Average place among the ranked brands in the shared answers. Lower is better.',
+                        className: `w-1/2 ${FROM_MD}`,
+                        render: (_, row) => ranking(row),
                     },
                 ]}
             />

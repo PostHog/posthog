@@ -229,7 +229,9 @@ export const ContentAutopilotRankings = (): JSX.Element => {
                                 brand.head_to_head ? (
                                     <ContentAutopilotHeadToHead
                                         headToHead={brand.head_to_head}
+                                        ownName={rankings.brands.find((ranked) => ranked.is_target)?.name ?? 'You'}
                                         name={rankings.competitors_confirmed ? brand.name : brand.domain}
+                                        domain={brand.domain}
                                         onOpenTopic={(topic) =>
                                             openHeadToHead({
                                                 domain: brand.domain,
