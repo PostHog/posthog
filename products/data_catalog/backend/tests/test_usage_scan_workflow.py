@@ -190,9 +190,20 @@ async def test_a_failed_team_does_not_stop_the_effectiveness_run(environment: Wo
     assert result == {"teams": 3, "measured": 1, "skipped": 1, "failed": 1}
 
 
+@pytest.mark.parametrize(
+    "team_ids,ran,expected",
+    [
+        (None, [1, 2, 3], {"teams": 3, "suggested": 1, "skipped": 1, "failed": 1, "draft_failures": 3}),
+        # Team 7 is not on the compute list, so a start that names it does not run it.
+        ([2, 7], [2], {"teams": 2, "suggested": 1, "skipped": 1, "failed": 0, "draft_failures": 3}),
+    ],
+)
 @pytest.mark.asyncio
-async def test_a_failed_team_does_not_stop_the_proposed_metrics_run(environment: WorkflowEnvironment) -> None:
+async def test_a_failed_team_does_not_stop_the_proposed_metrics_run_and_only_eligible_teams_run(
+    environment: WorkflowEnvironment, team_ids: list[int] | None, ran: list[int], expected: dict[str, int]
+) -> None:
     windows: set[tuple[datetime, datetime]] = set()
+    teams_run: list[int] = []
 
     @activity.defn(name="data-catalog-proposed-metrics-list-teams")
     async def list_teams() -> list[int]:
@@ -201,6 +212,7 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run(environment:
     @activity.defn(name="data-catalog-proposed-metrics-suggest-for-team")
     async def suggest(input: SuggestTeamInput) -> TeamSuggested:
         windows.add((input.window_start, input.window_end))
+        teams_run.append(input.team_id)
         if input.team_id == 1:
             raise ApplicationError("ClickHouse refused the query.", non_retryable=True)
         if input.team_id == 3:
@@ -216,13 +228,13 @@ async def test_a_failed_team_does_not_stop_the_proposed_metrics_run(environment:
     ):
         result = await environment.client.execute_workflow(
             DataCatalogProposedMetricsWorkflow.run,
-            ProposedMetricsInput(),
+            ProposedMetricsInput(team_ids=team_ids),
             id=f"test-{uuid.uuid4()}",
             task_queue=QUEUE,
             execution_timeout=timedelta(days=1),
         )
 
-    assert result == {"teams": 3, "suggested": 1, "skipped": 1, "failed": 1, "draft_failures": 3}
+    assert (result, teams_run) == (expected, ran)
     # Every team of one run reads the same window.
     [(start, end)] = windows
     assert end - start == timedelta(days=ProposedMetricsInput().lookback_days)
