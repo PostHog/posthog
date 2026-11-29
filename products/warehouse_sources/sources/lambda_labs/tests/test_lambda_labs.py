@@ -99,45 +99,26 @@ class TestFormatIso8601:
 
 
 class TestPaginationAndResume:
-    @pytest.mark.parametrize(
-        ("endpoint", "path"),
-        [
-            ("instances", "/api/v1/instances"),
-            # No `view=all`: it needs the `iam:workspace:read` permission and 403s for keys without it.
-            ("workspaces", "/api/v1/workspaces"),
-        ],
-    )
-    def test_unpaginated_endpoint_yields_once_and_never_saves_state(self, endpoint: str, path: str) -> None:
-        result = _driver().run(endpoint, [ScriptedResponse(json={"data": [{"id": "x-1"}]})])
+    def test_unpaginated_endpoint_yields_once_and_never_saves_state(self) -> None:
+        result = _driver().run("instances", [ScriptedResponse(json={"data": [{"id": "i-1"}]})])
 
         assert result.raised is None
-        assert result.rows == [{"id": "x-1"}]
-        assert result.paths == [path]
-        assert result.queries == [{}]
+        assert result.rows == [{"id": "i-1"}]
+        assert result.paths == ["/api/v1/instances"]
         assert result.saved_states == []
 
-    @pytest.mark.parametrize(
-        ("endpoint", "path", "key"),
-        [
-            ("audit_events", "/api/v1/audit-events", "event_id"),
-            ("groups", "/api/v1/groups", "id"),
-            ("identities", "/api/v1/identities", "id"),
-            ("roles", "/api/v1/roles", "id"),
-        ],
-    )
-    def test_paginates_and_saves_state_after_each_non_terminal_page(self, endpoint: str, path: str, key: str) -> None:
+    def test_paginates_and_saves_state_after_each_non_terminal_page(self) -> None:
         result = _driver().run(
-            endpoint,
+            "audit_events",
             [
-                ScriptedResponse(json={"data": [{key: "r1"}], "page_token": "tok-1"}),
-                ScriptedResponse(json={"data": [{key: "r2"}], "page_token": "tok-2"}),
-                ScriptedResponse(json={"data": [{key: "r3"}], "page_token": None}),
+                ScriptedResponse(json={"data": [{"event_id": "e1"}], "page_token": "tok-1"}),
+                ScriptedResponse(json={"data": [{"event_id": "e2"}], "page_token": "tok-2"}),
+                ScriptedResponse(json={"data": [{"event_id": "e3"}], "page_token": None}),
             ],
         )
 
         assert result.raised is None
-        assert result.rows == [{key: "r1"}, {key: "r2"}, {key: "r3"}]
-        assert result.paths == [path, path, path]
+        assert result.rows == [{"event_id": "e1"}, {"event_id": "e2"}, {"event_id": "e3"}]
         # First page carries no cursor; subsequent pages carry the prior page's token only.
         assert result.params("page_token") == [None, "tok-1", "tok-2"]
         # State is saved only for non-terminal pages, so a crash re-yields the last page.

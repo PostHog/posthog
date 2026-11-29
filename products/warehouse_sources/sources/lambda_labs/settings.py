@@ -68,6 +68,7 @@ LAMBDA_LABS_ENDPOINTS: dict[str, LambdaLabsEndpoint] = {
         name="workspaces", path="/workspaces", primary_keys=["id"], partition_key="created"
     ),
     "groups": LambdaLabsEndpoint(name="groups", path="/groups", primary_keys=["id"], page_token_path="page_token"),
+    # Unpartitioned: `created_at` is optional on both identity shapes in the spec, so it can be null.
     "identities": LambdaLabsEndpoint(
         name="identities", path="/identities", primary_keys=["id"], page_token_path="page_token"
     ),
