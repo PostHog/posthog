@@ -111,8 +111,7 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                 )
                 const hidden = await client.query<{ hidden: boolean }>(
                     `SELECT EXISTS (
-                         SELECT 1 FROM pg_stat_activity
-                         WHERE pid <> pg_backend_pid() AND backend_type IS NULL AND datname = current_database()
+                         SELECT 1 FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND backend_type IS NULL
                      ) AS hidden`
                 )
                 return {

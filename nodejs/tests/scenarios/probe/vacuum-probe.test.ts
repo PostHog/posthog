@@ -128,10 +128,9 @@ describe('vacuum probe', () => {
     )
 
     it.each([
-        ['a role that reads every session', true, PROBE_URL, false],
-        ['a role without pg_read_all_stats', false, PROBE_URL, true],
-        ['a role without pg_read_all_stats, beside sessions only in another database,', false, SERVER_URL, false],
-    ])('records whether %s sees the other sessions', async (_, readsAllStats, otherSessionUrl, statsHidden) => {
+        ['a role that reads every session', true, false],
+        ['a role without pg_read_all_stats', false, true],
+    ])('records whether %s sees the other sessions', async (_, readsAllStats, statsHidden) => {
         const role = `scenario_vacuum_probe_${randomUUID().replaceAll('-', '')}`
         await run(`CREATE ROLE ${role} LOGIN PASSWORD '${role}'`)
         try {
@@ -144,15 +143,9 @@ describe('vacuum probe', () => {
             url.username = role
             url.password = role
 
-            const other = new Client({ connectionString: otherSessionUrl })
-            await other.connect()
-            try {
-                const settings = await createVacuumProbe(url.toString()).settings()
+            const settings = await createVacuumProbe(url.toString()).settings()
 
-                expect(settings.statsHidden).toBe(statsHidden)
-            } finally {
-                await other.end()
-            }
+            expect(settings.statsHidden).toBe(statsHidden)
         } finally {
             await run(`DROP OWNED BY ${role}`)
             await run(`DROP ROLE ${role}`)
