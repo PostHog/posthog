@@ -4761,12 +4761,12 @@ Diffed against: <https://developers.dialpad.com/llms.txt>
 
 - [x] `Scorecards (GET /api/v2/scorecards)` — call QA scorecard definitions with questions; needs target_id and target_type and a state filter, so fan out over offices or call centers (medium)
 - [x] `Call center operators (GET /api/v2/callcenters/{id}/operators)` — who staffs each call center, fan-out over call_centers we sync (high)
-- [ ] `Department operators (GET /api/v2/departments/{id}/operators)` — department membership, fan-out over departments we sync (medium)
+- [x] `Department operators (GET /api/v2/departments/{id}/operators)` — department membership, fan-out over departments we sync (medium) — added as `department_operators`
 - [x] `Office operators (GET /api/v2/offices/{id}/operators)` — office membership, fan-out over offices we sync (medium)
 - [x] `Channel members (GET /api/v2/channels/{id}/members)` — channel membership, fan-out over channels we sync (medium)
-- [ ] `Coaching team members (GET /api/v2/coachingteams/{id}/members)` — coach and trainee membership, fan-out over coaching_teams we sync (medium)
-- [ ] `Dispositions (GET /api/v2/dispositions)` — call outcome labels; needs target_id and target_type (medium)
-- [ ] `Digital sessions (GET /api/v2/digital/sessionsdata)` — digital channel session data, the non-voice counterpart to calls (medium)
+- [x] `Coaching team members (GET /api/v2/coachingteams/{id}/members)` — coach and trainee membership, fan-out over coaching_teams we sync (medium) — added as `coaching_team_members`
+- [x] `Dispositions (GET /api/v2/dispositions)` — call outcome labels; needs target_id and target_type (medium) — added as `dispositions`, one read per office, call center and coaching team
+- [x] `Digital sessions (GET /api/v2/digital/sessionsdata)` — digital channel session data, the non-voice counterpart to calls (medium) — added as `digital_sessions`, read in 6-day ranges, incremental on `created_at`
 - [ ] `Bulk and scheduled messages (GET /api/v2/message/bulk; GET /api/v2/message/schedule)` — SMS campaign and scheduled message records (low)
 - [ ] `Custom IVRs and call routers (GET /api/v2/customivrs; GET /api/v2/callrouters)` — routing configuration lookups for call flow analysis (low)
 
