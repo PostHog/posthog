@@ -1008,7 +1008,7 @@ When Cyclotron gains its own read of the same counts, that read replaces this mo
 
 ### Vacuum probe
 
-`probe/vacuum-probe.ts` reads the vacuum state of `cyclotron_jobs` into `vacuum` in `probes.json`: once as the probes start, around the drive's start, then every 10 seconds through the drive and convergence, and once more when the probes stop. Each read, failed or not, carries the runner's time when its query settled, before the connection closed.
+`probe/vacuum-probe.ts` reads the vacuum state of `cyclotron_jobs` into `vacuum` in `probes.json`: once as the probes start, around the drive's start, then every 10 seconds through the drive and convergence, and once more when the probes stop. Each read, failed or not, carries the runner's time when its query settled, before the connection closed. A read whose connection fails carries the time the connection failed, since no query ran.
 Each successful read is one catalog query with no table scan: live and dead tuples, the autovacuum and vacuum counts, the last autovacuum, the start of an autovacuum running on the table, the sizes of the heap, its TOAST and each index, each index's block and tuple reads, and the ages of the oldest snapshot or transaction id and of the oldest idle transaction among the client backends the probe can see.
 A failed read is kept with its error.
 At the start, the probe reads the autovacuum and vacuum settings and the storage options of the table and its indexes into `vacuumSettings`.
