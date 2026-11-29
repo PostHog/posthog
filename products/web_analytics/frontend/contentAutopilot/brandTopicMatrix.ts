@@ -86,6 +86,26 @@ export const brandTopicMatrix = (
     return { brands, rows }
 }
 
+// A lower place is better, so it is negated to sort with visibility.
+const cellScore = (cell: BrandTopicCell, metric: BrandTopicMetric): number | null =>
+    metric === 'visibility' ? cell.visibility : cell.place === null ? null : -cell.place
+
+/** The rows by one brand's cells, best first when `order` is -1, and blank cells last in both orders. */
+export const sortBrandTopicRows = (
+    rows: BrandTopicRow[],
+    brandIndex: number,
+    metric: BrandTopicMetric,
+    order: 1 | -1
+): BrandTopicRow[] =>
+    [...rows].sort((a, b) => {
+        const left = cellScore(a.cells[brandIndex], metric)
+        const right = cellScore(b.cells[brandIndex], metric)
+        if (left === null || right === null) {
+            return left === right ? 0 : left === null ? 1 : -1
+        }
+        return (left - right) * order
+    })
+
 /** A share's shade on the same 0 to 100% steps as the engine and topic heatmap. */
 export const visibilityHeat = (visibility: number | null): number | null =>
     visibility === null ? null : Math.min(ENGINE_TOPIC_HEAT_STEPS - 1, Math.floor(visibility * ENGINE_TOPIC_HEAT_STEPS))

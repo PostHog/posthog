@@ -1,6 +1,9 @@
+import { useState } from 'react'
+
 import { ToggleGroup, ToggleGroupItem, Tooltip, TooltipContent, TooltipTrigger } from '@posthog/quill'
 
 import type { LemonTableColumn, LemonTableColumns } from 'lib/lemon-ui/LemonTable'
+import type { Sorting } from 'lib/lemon-ui/LemonTable/sorting'
 import { pluralize } from 'lib/utils/strings'
 
 import { AiVisibilityCard } from './AiVisibilityCard'
@@ -13,6 +16,7 @@ import {
     type BrandTopicMetric,
     type BrandTopicRow,
     brandTopicCellView,
+    sortBrandTopicRows,
 } from './brandTopicMatrix'
 import { ContentAutopilotSiteLabel } from './ContentAutopilotSiteLabel'
 
@@ -20,16 +24,12 @@ const METRICS: { value: BrandTopicMetric; label: string; tooltip: string }[] = [
     { value: 'visibility', label: 'Visibility', tooltip: 'Share of the answers that name the brand or cite its site' },
     {
         value: 'position',
-        label: 'Position',
+        label: 'First mention',
         tooltip: 'Average place among these brands in the answer text, by first mention. Lower is better.',
     },
 ]
 
-// A brand missing from a topic sorts after every brand in it, whichever way the column is sorted.
-const sortValue = (cell: BrandTopicCell, metric: BrandTopicMetric): number =>
-    metric === 'visibility' ? (cell.visibility ?? -1) : -(cell.place ?? Number.MAX_SAFE_INTEGER)
-
-/** Each brand's visibility or position per topic, your brand first. A cell opens that topic's prompts for the brand. */
+/** Each brand's visibility or first mention per topic, your brand first. A cell opens that topic's prompts for the brand. */
 export const ContentAutopilotBrandTopicMatrix = ({
     matrix,
     metric,
@@ -43,6 +43,7 @@ export const ContentAutopilotBrandTopicMatrix = ({
     onMetricChange: (metric: BrandTopicMetric) => void
     onOpenCell: (cell: BrandTopicCell) => void
 }): JSX.Element => {
+    const [sorting, setSorting] = useState<Sorting | null>(null)
     const columns: LemonTableColumns<BrandTopicRow> = [
         {
             title: 'Topic',
@@ -71,7 +72,8 @@ export const ContentAutopilotBrandTopicMatrix = ({
                 ),
                 key: brand.domain,
                 align: 'center',
-                sorter: (a, b) => sortValue(a.cells[index], metric) - sortValue(b.cells[index], metric),
+                sorter: true,
+                defaultSortOrder: -1,
                 render: (_, row) => {
                     const cell = row.cells[index]
                     const view = brandTopicCellView(cell, metric)
@@ -90,6 +92,11 @@ export const ContentAutopilotBrandTopicMatrix = ({
             })
         ),
     ]
+    const sortedIndex = matrix.brands.findIndex((brand) => brand.domain === sorting?.columnKey)
+    const sortedRows =
+        sorting && sortedIndex !== -1
+            ? sortBrandTopicRows(matrix.rows, sortedIndex, metric, sorting.order)
+            : matrix.rows
     return (
         <AiVisibilityCard
             title="Brands by topic"
@@ -121,7 +128,9 @@ export const ContentAutopilotBrandTopicMatrix = ({
                     size="small"
                     embedded
                     loading={loading}
-                    dataSource={matrix.rows}
+                    dataSource={sortedRows}
+                    sorting={sorting}
+                    onSort={setSorting}
                     rowKey="topic"
                     columns={columns}
                     emptyState="No topics in these answers."
