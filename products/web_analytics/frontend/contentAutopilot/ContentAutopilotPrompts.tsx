@@ -42,11 +42,11 @@ import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { ContentAutopilotFavicon } from './ContentAutopilotFavicon'
 import { ContentAutopilotFilterBar } from './ContentAutopilotFilterBar'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
-import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { ContentAutopilotMentionResultTag } from './ContentAutopilotMentionResultTag'
 import { ContentAutopilotPromptActiveSwitch } from './ContentAutopilotPromptActiveSwitch'
 import { ContentAutopilotPromptBrands } from './ContentAutopilotPromptBrands'
 import { ContentAutopilotPromptsDisabled } from './ContentAutopilotPromptsDisabled'
+import { ContentAutopilotPromptsEmptyState } from './ContentAutopilotPromptsEmptyState'
 import { PROMPTS_PAGE_SIZE, type PromptCoverage, contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
 import { ContentAutopilotPromptsSelectionBar } from './ContentAutopilotPromptsSelectionBar'
 import { ContentAutopilotPromptsSetTopicDialog } from './ContentAutopilotPromptsSetTopicDialog'
@@ -306,7 +306,6 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
         coverage,
         brandFilter,
         excludeOwnBrand,
-        tracksCompetitors,
     } = useValues(contentAutopilotPromptsLogic)
     const { loadAeoPrompts, setNeedsImprovement, setPromptsPage, setShowArchived, setCoverage, setBrandFilter } =
         useActions(contentAutopilotPromptsLogic)
@@ -314,7 +313,6 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
     const { promptTopics, promptTopicsError } = useValues(aiVisibilityTopicsLogic)
     const { filters } = useValues(contentAutopilotFiltersLogic)
     const { setTopic } = useActions(contentAutopilotFiltersLogic)
-    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
 
     if (promptsError === 'forbidden') {
         return <ContentAutopilotPromptsDisabled />
@@ -394,53 +392,7 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
                         // Before the first page arrives, placeholder rows hold the table's shape.
                         loading={promptsLoading || prompts === null || waitingForTopics}
                         loadingSkeletonRows={LOADING_ROWS}
-                        emptyState={
-                            <Empty>
-                                <EmptyHeader>
-                                    <EmptyTitle>
-                                        {needsImprovement
-                                            ? 'No prompts need improvement'
-                                            : coverage === 'gap' && tracksCompetitors === false
-                                              ? 'Add competitors to see gaps'
-                                              : coverage === 'gap'
-                                                ? 'No prompt names a competitor without you in this range'
-                                                : 'No prompts match these filters'}
-                                    </EmptyTitle>
-                                    {needsImprovement ? (
-                                        <EmptyDescription>
-                                            A prompt shows here when an AI assistant answered it in the selected date
-                                            range without citing your site.
-                                        </EmptyDescription>
-                                    ) : coverage === 'gap' && tracksCompetitors === false ? (
-                                        <EmptyDescription>
-                                            A gap is a prompt whose answers name a competitor and never you. Confirm the
-                                            competitors to track in settings.
-                                        </EmptyDescription>
-                                    ) : null}
-                                </EmptyHeader>
-                                {coverage === 'gap' && tracksCompetitors === false ? (
-                                    <EmptyContent>
-                                        <Button
-                                            variant="outline"
-                                            onClick={() => setWorkspaceTab('settings')}
-                                            data-attr="content-autopilot-prompts-gaps-add-competitors"
-                                        >
-                                            Open settings
-                                        </Button>
-                                    </EmptyContent>
-                                ) : narrowed ? (
-                                    <EmptyContent>
-                                        <Button
-                                            variant="outline"
-                                            onClick={clearFilters}
-                                            data-attr="content-autopilot-prompts-empty-clear-filters"
-                                        >
-                                            Clear filters
-                                        </Button>
-                                    </EmptyContent>
-                                ) : null}
-                            </Empty>
-                        }
+                        emptyState={<ContentAutopilotPromptsEmptyState narrowed={narrowed} onClearFilters={clearFilters} />}
                         pagination={{
                             controlled: true,
                             pageSize: PROMPTS_PAGE_SIZE,

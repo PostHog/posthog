@@ -91,23 +91,27 @@ const isRangeReversed = (dateFrom: string, dateTo: string | null): boolean => {
 
 const BRANDED_VALUES = new Set<string>(Object.values(BrandedSegmentEnumApi))
 
-/** The filters a URL sets. A param that is missing or not valid is left out, so the current value stays. A range
- * the API would refuse counts as not valid, so an old or edited link can't leave every tab failing to load. */
-export const filtersFromSearchParams = (searchParams: Record<string, unknown>): Partial<AiVisibilityFilters> => {
-    const filters: Partial<AiVisibilityFilters> = {}
-    const range = isDateValue(searchParams.date_from)
-        ? {
-              dateFrom: searchParams.date_from,
-              dateTo: isDateValue(searchParams.date_to) ? searchParams.date_to : null,
-          }
-        : /^\d+$/.test(String(searchParams.days ?? ''))
-          ? // Links from before the date range carry the window as a number of days.
-            { dateFrom: `-${searchParams.days}d`, dateTo: null }
-          : null
-    if (range && dateRangeProblem(range.dateFrom, range.dateTo) === null) {
-        filters.dateFrom = range.dateFrom
-        filters.dateTo = range.dateTo
+/** The date range a URL sets, or null when it sets none the API would accept. */
+const rangeFromSearchParams = (
+    searchParams: Record<string, unknown>
+): Pick<AiVisibilityFilters, 'dateFrom' | 'dateTo'> | null => {
+    let range: Pick<AiVisibilityFilters, 'dateFrom' | 'dateTo'> | null = null
+    if (isDateValue(searchParams.date_from)) {
+        range = {
+            dateFrom: searchParams.date_from,
+            dateTo: isDateValue(searchParams.date_to) ? searchParams.date_to : null,
+        }
+    } else if (/^\d+$/.test(String(searchParams.days ?? ''))) {
+        // Links from before the date range carry the window as a number of days.
+        range = { dateFrom: `-${searchParams.days}d`, dateTo: null }
     }
+    // A range the API would refuse counts as not set, so an old or edited link can't leave every tab failing to load.
+    return range && dateRangeProblem(range.dateFrom, range.dateTo) === null ? range : null
+}
+
+/** The filters a URL sets. A param that is missing or not valid is left out, so the current value stays. */
+export const filtersFromSearchParams = (searchParams: Record<string, unknown>): Partial<AiVisibilityFilters> => {
+    const filters: Partial<AiVisibilityFilters> = { ...rangeFromSearchParams(searchParams) }
     if ('engine' in searchParams) {
         filters.engine = typeof searchParams.engine === 'string' && searchParams.engine ? searchParams.engine : null
     }
