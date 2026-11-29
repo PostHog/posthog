@@ -761,8 +761,8 @@ def test_rate_based_managed_keys_cover_direct_and_rule_group_rules() -> None:
     assert [len(item) for item in result.items] == [4, 1]
     assert result.committed_states == [
         AwsWafResumeConfig(),
-        AwsWafResumeConfig(web_acl_offset=1),
-        AwsWafResumeConfig(web_acl_offset=2),
+        AwsWafResumeConfig(web_acl_done="id"),
+        AwsWafResumeConfig(web_acl_done="id2"),
     ]
 
 
@@ -791,15 +791,16 @@ def single_web_acl_script(rules: list[dict[str, Any]], rule_group: ScriptedRespo
     return respond
 
 
-def test_managed_keys_resume_skips_web_acls_already_yielded() -> None:
+@pytest.mark.parametrize("done,expected", [("id", ["second"]), ("deleted-id", ["main", "second"])])
+def test_managed_keys_resume_skips_web_acls_already_yielded(done: str, expected: list[str]) -> None:
     result = driver_run(
         "rate_based_managed_keys",
         single_web_acl_script([rate_rule("per-ip", "IP")], ScriptedResponse(json={})),
-        resume_state=AwsWafResumeConfig(web_acl_offset=1),
+        resume_state=AwsWafResumeConfig(web_acl_done=done),
     )
     assert result.raised is None
-    assert [request.json()["Name"] for request in result.requests if operation(request) == "GetWebACL"] == ["second"]
-    assert [row["web_acl_name"] for row in result.rows] == ["second"]
+    assert [request.json()["Name"] for request in result.requests if operation(request) == "GetWebACL"] == expected
+    assert [row["web_acl_name"] for row in result.rows] == expected
 
 
 def test_managed_keys_fail_when_an_own_account_rule_group_is_denied() -> None:
@@ -867,8 +868,8 @@ def test_managed_keys_probe_checks_rule_group_and_managed_key_permissions(
     [
         (None, [DAY - timedelta(days=offset) for offset in range(13, 0, -1)]),
         (NOW - timedelta(days=60), [DAY - timedelta(days=offset) for offset in range(13, 0, -1)]),
-        ((DAY - timedelta(days=3)).isoformat(), [DAY - timedelta(days=offset) for offset in (3, 2, 1)]),
-        (DAY, []),
+        ((DAY - timedelta(days=4)).isoformat(), [DAY - timedelta(days=offset) for offset in (3, 2, 1)]),
+        (DAY - timedelta(days=1), []),
     ],
 )
 def test_bot_traffic_top_paths_read_complete_days_with_pagination(
@@ -950,7 +951,7 @@ def test_bot_traffic_top_paths_fail_on_a_refused_day_after_a_day_with_data() -> 
         "bot_traffic_top_paths",
         top_paths_script({DAY - timedelta(days=3): empty, DAY - timedelta(days=2): refused}),
         incremental_field="date",
-        db_incremental_field_last_value=(DAY - timedelta(days=3)).isoformat(),
+        db_incremental_field_last_value=(DAY - timedelta(days=4)).isoformat(),
     )
     assert isinstance(result.raised, AwsWafError)
     assert result.raised.code == "WAFInvalidParameterException"
@@ -1065,7 +1066,9 @@ def test_monetization_tables_window_and_pagination(
         assert row["timestamp"] == NOW - timedelta(hours=1)
         assert row["request_timestamp"] == NOW - timedelta(hours=1, seconds=2)
         assert (row["status"], row["amount"], row["payer_address"]) == ("PENDING", "0.01", "0xpayer-example")
-        assert result.committed_states == [AwsWafResumeConfig(last_timestamp=SETTLEMENT["Timestamp"])]
+        assert result.committed_states == [
+            AwsWafResumeConfig(last_timestamp=SETTLEMENT["Timestamp"], boundary_ids=[row["id"]])
+        ]
         assert [options["capture"] for options in result.session_options] == [False]
     else:
         assert row["date"] == NOW - timedelta(hours=1)
@@ -1091,6 +1094,21 @@ def test_settlement_backfill_resumes_and_keeps_the_id_when_a_payment_settles() -
     assert settled.rows[0]["status"] == "SETTLED"
     assert settled.rows[0]["id"] == first.rows[0]["id"]
     assert settled.completed_state is None
+
+
+def test_resumed_settlement_backfill_skips_ids_already_yielded_at_its_timestamp() -> None:
+    first = driver_run("settlement_records", [ScriptedResponse(json={"Settlements": [SETTLEMENT]})], scope="CLOUDFRONT")
+    other = {**SETTLEMENT, "RequestId": "request-2"}
+    result = driver_run(
+        "settlement_records",
+        [ScriptedResponse(json={"Settlements": [SETTLEMENT, other]})],
+        scope="CLOUDFRONT",
+        resume_state=AwsWafResumeConfig(last_timestamp=SETTLEMENT["Timestamp"], boundary_ids=[first.rows[0]["id"]]),
+    )
+    assert result.raised is None
+    assert [row["request_id"] for row in result.rows] == ["request-2"]
+    assert result.requests[0].json()["TimeWindow"]["StartTime"] == SETTLEMENT["Timestamp"]
+    assert result.saved_states[-1].boundary_ids == sorted(row["id"] for row in [first.rows[0], *result.rows])
 
 
 def test_settlements_without_a_request_id_keep_distinct_ids() -> None:

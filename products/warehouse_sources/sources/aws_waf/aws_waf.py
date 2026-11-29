@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import requests
+import structlog
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from tenacity import RetryCallState, retry_if_exception_type, stop_after_attempt, wait_exponential_jitter
@@ -69,14 +70,18 @@ from products.warehouse_sources.sources.sdk import (
 if TYPE_CHECKING:
     from products.warehouse_sources.sources.sdk import ResumableSourceManager
 
+logger = structlog.get_logger(__name__)
+
 
 @frozen
 class AwsWafResumeConfig:
     next_marker: str | None = None
     # Epoch seconds of the newest settlement read, so an interrupted backfill restarts there.
     last_timestamp: float | None = None
-    # Web ACLs of the current page whose rows are already yielded, for tables that yield one web ACL at a time.
-    web_acl_offset: int = 0
+    # Ids of the settlements at `last_timestamp` that are already yielded, so a resumed run skips them.
+    boundary_ids: list[str] | None = None
+    # Id of the last web ACL of the current page whose rows are yielded, for tables that yield one web ACL at a time.
+    web_acl_done: str | None = None
 
 
 class AwsWafError(Exception):
@@ -255,6 +260,8 @@ class AwsWafClient:
             # A rule group shared from another account can refuse GetRuleGroup to the accounts that use it.
             if error.code != "WAFNonexistentItemException" and not (shared and error.code in ACCESS_DENIED_CODES):
                 raise
+            if error.code in ACCESS_DENIED_CODES:
+                logger.warning("AWS WAF refused GetRuleGroup on a shared rule group, so its rules are skipped", arn=arn)
             return None
 
     def get_managed_keys(
@@ -450,7 +457,7 @@ def iter_web_acls(
     """
     state = manager.load_state() or AwsWafResumeConfig()
     marker = state.next_marker
-    offset = state.web_acl_offset if buffer_per_web_acl else 0
+    done = state.web_acl_done if buffer_per_web_acl else None
     while True:
         payload: dict[str, Any] = {"Scope": client.scope, "Limit": PAGE_SIZE}
         if marker:
@@ -459,21 +466,24 @@ def iter_web_acls(
         next_marker = result.get("NextMarker") or None
         if next_marker and next_marker == marker:
             raise ValueError("AWS WAF returned a repeated pagination marker.")
-        manager.save_state(AwsWafResumeConfig(next_marker=marker, web_acl_offset=offset))
+        manager.save_state(AwsWafResumeConfig(next_marker=marker, web_acl_done=done))
         web_acls = result["WebACLs"]
-        for index in range(offset, len(web_acls)):
+        ids = [web_acl["Id"] for web_acl in web_acls]
+        # When the last written web ACL is gone, the whole page is read again rather than skipping one.
+        for web_acl in web_acls[ids.index(done) + 1 if done in ids else 0 :]:
             if not buffer_per_web_acl:
-                yield from rows_for_web_acl(web_acls[index])
+                yield from rows_for_web_acl(web_acl)
                 continue
-            rows = [row for batch in rows_for_web_acl(web_acls[index]) for row in batch]
-            manager.save_state(AwsWafResumeConfig(next_marker=marker, web_acl_offset=index + 1))
+            rows = [row for batch in rows_for_web_acl(web_acl) for row in batch]
+            done = web_acl["Id"]
+            manager.save_state(AwsWafResumeConfig(next_marker=marker, web_acl_done=done))
             if rows:
                 yield rows
         manager.safe_point()
         if next_marker is None:
             return
         marker = next_marker
-        offset = 0
+        done = None
 
 
 def get_rows(
@@ -767,8 +777,8 @@ def managed_key_rows_for_web_acl(
         ]
         if rows:
             yield rows
-        else:
-            manager.safe_point()
+        # The staged cursor does not cover the buffered rows of this web ACL, so a hand-off here loses nothing.
+        manager.safe_point()
 
 
 def get_managed_key_rows(
@@ -796,7 +806,7 @@ def top_path_rows_for_web_acl(
     web_acl: dict[str, Any],
     days: list[datetime],
 ) -> Iterator[list[dict[str, Any]]]:
-    answered = False
+    answered = refused = False
     for day in days:
         marker: str | None = None
         while True:
@@ -808,6 +818,7 @@ def top_path_rows_for_web_acl(
                 # Only the oldest days can fall outside the retention of a web ACL, or before it existed.
                 if error.code not in TOP_PATHS_WINDOW_ERRORS or answered:
                     raise
+                refused = True
                 manager.safe_point()
                 break
             if result is None:
@@ -837,6 +848,8 @@ def top_path_rows_for_web_acl(
             if next_marker is None:
                 break
             marker = next_marker
+    if refused and not answered:
+        logger.warning("AWS WAF refused every top-paths day of a web ACL", web_acl_arn=web_acl["ARN"])
 
 
 def get_top_path_rows(
@@ -848,8 +861,12 @@ def get_top_path_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     today = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
     earliest = today - timedelta(days=TOP_PATHS_HISTORY_DAYS)
-    start = resolve_incremental_start(True, last_value, default=earliest, floor=earliest, now=today)
+    start = resolve_incremental_start(True, last_value, default=earliest, now=today)
     start = start.replace(hour=0, minute=0, second=0, microsecond=0)
+    if last_value is not None:
+        # The newest stored day is complete, so the read continues with the day after it.
+        start += timedelta(days=1)
+    start = max(start, earliest)
     # Only complete UTC days are read, so a day's counts do not change after it is stored.
     days = [start + timedelta(days=offset) for offset in range((today - start).days)]
     if not days:
@@ -916,6 +933,8 @@ def get_monetization_rows(
             return
         state = manager.load_state() or AwsWafResumeConfig()
         last_timestamp = state.last_timestamp if settlements else None
+        boundary_ids = list(state.boundary_ids or []) if settlements else []
+        resumed_ids = set(boundary_ids)
         end = utc_now()
         start = monetization_start(last_value, last_timestamp, end)
         if not settlements:
@@ -935,13 +954,16 @@ def get_monetization_rows(
         while True:
             result = client.request(operation, payload)
             items = result.get(key) or []
-            rows = [build(client, item) for item in items]
-            if settlements and rows:
-                # Pages run in ascending timestamp order, so a resumed run re-reads only the newest timestamp.
-                timestamps = [item["Timestamp"] for item in items if isinstance(item.get("Timestamp"), int | float)]
-                if timestamps:
-                    last_timestamp = max([*timestamps, last_timestamp or 0])
-                    manager.save_state(AwsWafResumeConfig(last_timestamp=last_timestamp))
+            built = [(item.get("Timestamp"), build(client, item)) for item in items]
+            # A resumed run starts at its newest timestamp, so it skips the settlements it already yielded there.
+            rows = [row for _, row in built if row["id"] not in resumed_ids]
+            timestamps = [timestamp for timestamp, _ in built if isinstance(timestamp, int | float)]
+            if settlements and timestamps:
+                newest = max([*timestamps, last_timestamp or 0])
+                at_newest = [row["id"] for timestamp, row in built if timestamp == newest]
+                boundary_ids = sorted({*at_newest, *(boundary_ids if newest == last_timestamp else [])})
+                last_timestamp = newest
+                manager.save_state(AwsWafResumeConfig(last_timestamp=last_timestamp, boundary_ids=boundary_ids))
             if rows:
                 yield rows
             else:
