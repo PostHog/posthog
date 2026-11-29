@@ -47,6 +47,7 @@ from .usage_proposed_metrics import (
     fetch_chart_creators,
     fetch_chart_names,
     fetch_shape_sources,
+    query_log_team_ids,
 )
 from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow, usage_snapshot_window
 from .usage_suggested_metrics import build_suggested_metrics, write_uncovered_sections
@@ -572,13 +573,14 @@ def fetch_human_shape_pages(
     ``team_ids`` defaults to the team. A project passes its environments too, so their queries count together.
     """
     after = 0
+    scoped_team_ids = query_log_team_ids(team, team_ids)
     # Date and grouping variants each take a shape, so one page can hold fewer measures than it seems.
     for _page in range(_MAX_SHAPE_PAGES):
         with tags_context(product=Product.DATA_CATALOG, feature=Feature.ENRICHMENT, team_id=team.id):
             rows = sync_execute(
                 _HUMAN_SHAPES_SQL,
                 {
-                    "team_ids": tuple(team_ids or (team.id,)),
+                    "team_ids": scoped_team_ids,
                     "window_start": window_start,
                     "window_end": window_end,
                     **HUMAN_QUERY_PARAMETERS,

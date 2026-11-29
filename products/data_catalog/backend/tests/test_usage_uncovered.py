@@ -13,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
+from posthog.models import Organization, Team
 
 from products.data_catalog.backend.facade.contracts import UncoveredGroup
 from products.data_catalog.backend.facade.enums import MetricStatus, ShapeOutcome
@@ -20,7 +21,10 @@ from products.data_catalog.backend.logic import usage_uncovered
 from products.data_catalog.backend.logic.measure_fingerprint import extract_measures
 from products.data_catalog.backend.logic.metric_fingerprint import CatalogIndex, CatalogMeasure
 from products.data_catalog.backend.logic.usage_adjusted import AgentQuery
+from products.data_catalog.backend.logic.usage_proposed_metrics import ForeignTeamIds, fetch_shape_sources
 from products.data_catalog.backend.logic.usage_uncovered import (
+    HUMAN_QUERY_FILTER,
+    HUMAN_QUERY_PARAMETERS,
     DraftFailed,
     HumanShape,
     HumanShapesTruncated,
@@ -624,3 +628,27 @@ class TestFetchHumanShapes(ClickhouseTestMixin, BaseTest):
         ]
         assert shapes[0].user_ids == frozenset({9, 10, 11})
         assert shapes[0].viewer_ids == frozenset({1, 2, 3, 4, 6, 7, 8})
+
+
+class TestQueryLogReadsStayInTheProject(BaseTest):
+    @parameterized.expand([("human_shapes",), ("shape_sources",)])
+    def test_a_team_id_outside_the_project_raises_before_the_query(self, reader: str) -> None:
+        environment = Team.objects.create(organization=self.organization, name="Staging", parent_team=self.team)
+        other = Team.objects.create(organization=Organization.objects.create(name="Other"), name="Other")
+        team_ids = (self.team.id, environment.id, other.id)
+        window = {"window_start": AT - timedelta(days=1), "window_end": AT + timedelta(days=1)}
+
+        with self.assertRaises(ForeignTeamIds) as raised:
+            if reader == "human_shapes":
+                list(fetch_human_shape_pages(team=self.team, team_ids=team_ids, **window))
+            else:
+                fetch_shape_sources(
+                    team=self.team,
+                    query_hashes={1},
+                    where=HUMAN_QUERY_FILTER,
+                    parameters=HUMAN_QUERY_PARAMETERS,
+                    team_ids=team_ids,
+                    **window,
+                )
+
+        assert str(raised.exception) == f"Team {self.team.id} cannot read the query log of teams [{other.id}]."
