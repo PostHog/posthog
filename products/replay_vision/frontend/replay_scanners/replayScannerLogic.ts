@@ -4,7 +4,6 @@ import {
     afterMount,
     beforeUnmount,
     connect,
-    isBreakpoint,
     kea,
     key,
     listeners,
@@ -41,16 +40,10 @@ import {
     visionScannersAffectedCohortCreate,
     visionScannersCreate,
     visionScannersDraftCreate,
-    visionScannersEstimateCreate,
     visionScannersPartialUpdate,
     visionScannersRetrieve,
 } from '../generated/api'
-import type {
-    DraftScannerResponseApi,
-    EstimateResponseApi,
-    ReplayScannerApi,
-    VisionQuotaApi,
-} from '../generated/api.schemas'
+import type { DraftScannerResponseApi, ReplayScannerApi, VisionQuotaApi } from '../generated/api.schemas'
 import type { ScannerCreationMethodEnumApi, ScannerTypeEnumApi } from '../generated/api.schemas'
 import { refreshVisionQuota, visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { freeCreditsLeft } from '../utils/quotaProjection'
@@ -86,7 +79,6 @@ import { consumeScannerGoalDraftIntent, consumeScannerHandoffIntent } from './sc
 import {
     ExperimentScannerConfig,
     MAX_CREDIT_LIMIT,
-    OBSERVATION_CREDITS_BY_MODEL,
     ScannerConfig,
     defaultScannerName,
     ScannerFormValues,
@@ -236,12 +228,6 @@ function omitStamps(scanner: ReplayScanner): Omit<ReplayScanner, 'created_at' | 
     return rest
 }
 
-// Multiplier applied to the forecast when seeding a fresh limit, so a limit set from the suggestion
-// doesn't bind on ordinary month-to-month variance.
-const CREDIT_LIMIT_SEED_HEADROOM = 2
-
-export type CreditLimitUnit = 'credits' | 'observations'
-
 export type GoalSpendMode = 'free' | 'budget'
 
 /** Prefills the typed budget at the org's free monthly credits; empty until the quota loads, or with none to offer. */
@@ -297,30 +283,6 @@ export function goalSpendChoice(
     }
 }
 
-// Admission needs the full price of a scan, so a remainder under one price admits nothing.
-export function creditsToObservations(credits: number, creditsPerObservation: number): number {
-    return Math.floor(credits / creditsPerObservation)
-}
-
-export function observationsToCredits(observations: number, creditsPerObservation: number): number {
-    return Math.min(observations * creditsPerObservation, MAX_CREDIT_LIMIT)
-}
-
-export interface CreditLimitState {
-    /** The limit in credits, or null when the field is empty or the limit is off. */
-    limit: number | null
-    unit: CreditLimitUnit
-    observationLimit: number | null
-    isOn: boolean
-    estimatedMonthly: number | null
-    estimatedMonthlyObservations: number | null
-    creditsPerObservation: number | null
-    isBelowEstimate: boolean
-    cannotAffordOneScan: boolean
-    /** What to put in the field when the user switches the limit on; null leaves it empty. */
-    seedValue: number | null
-}
-
 /** The fields a toggle moves, copied from the saved scanner so the status updates without a reload. */
 function enabledFields(saved: ReplayScannerApi): Pick<ReplayScannerApi, 'enabled' | 'disabled_reason' | 'created_by'> {
     return { enabled: saved.enabled, disabled_reason: saved.disabled_reason, created_by: saved.created_by }
@@ -345,11 +307,8 @@ export interface replayScannerLogicValues {
     } | null
     affectedCohortLoading: boolean
     creationMethod: ScannerCreationMethodEnumApi
-    creditLimitState: CreditLimitState
-    creditLimitUnit: CreditLimitUnit
     durationValidationError: string | null
     entryPoint: string | null
-    estimateRequestVersion: number
     experimentContext: ExperimentScannerContext | null
     experimentContextLinked: boolean
     goalBudgetEdit: {
@@ -376,9 +335,6 @@ export interface replayScannerLogicValues {
     scannerChanged: boolean
     scannerDraftSavedAt: number | null
     scannerErrors: DeepPartialMap<ScannerFormValues, ValidationErrorType>
-    scannerEstimate: EstimateResponseApi | null
-    scannerEstimateError: string | null
-    scannerEstimateLoading: boolean
     scannerHasErrors: boolean
     scannerLoading: boolean
     scannerManualErrors: Record<string, any>
@@ -431,15 +387,6 @@ export interface replayScannerLogicActions {
     loadScanner: () => {
         value: true
     }
-    loadScannerEstimate: () => {
-        value: true
-    }
-    loadScannerEstimateFailure: (error?: string | null) => {
-        error: string | null
-    }
-    loadScannerEstimateSuccess: (estimate: EstimateResponseApi) => {
-        estimate: EstimateResponseApi
-    }
     loadScannerFailure: () => {
         value: true
     }
@@ -448,9 +395,6 @@ export interface replayScannerLogicActions {
     }
     rebuildExperimentContext: (linkedExperimentId?: number | null) => {
         linkedExperimentId: number | null
-    }
-    requestScannerEstimate: () => {
-        value: true
     }
     resetScanner: (values?: ScannerFormValues) => {
         values?: ScannerFormValues
@@ -497,9 +441,6 @@ export interface replayScannerLogicActions {
     }
     setCreationMethod: (creationMethod: ScannerCreationMethodEnumApi) => {
         creationMethod: ScannerCreationMethodEnumApi
-    }
-    setCreditLimitUnit: (unit: CreditLimitUnit) => {
-        unit: CreditLimitUnit
     }
     setEntryPoint: (entryPoint: string | null) => {
         entryPoint: string | null
@@ -632,12 +573,6 @@ export interface replayScannerLogicMeta {
         ) => boolean
         hasUnsavedChanges: (scanner: ScannerFormValues, originalScanner: ScannerFormValues | null) => boolean
         sidePanelContext: (scanner: ScannerFormValues, isNew: boolean) => SidePanelSceneContext | null
-        creditLimitState: (
-            scanner: ScannerFormValues,
-            scannerEstimate: EstimateResponseApi | null,
-            scannerEstimateLoading: boolean,
-            creditLimitUnit: CreditLimitUnit
-        ) => CreditLimitState
     }
 }
 
@@ -655,7 +590,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
     connect(() => ({ values: [visionQuotaLogic, ['quota']] })),
 
     actions({
-        setCreditLimitUnit: (unit: CreditLimitUnit) => ({ unit }),
         loadScanner: true,
         loadScannerSuccess: (scanner: ScannerFormValues) => ({ scanner }),
         loadScannerFailure: true,
@@ -700,10 +634,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
         turnOnSelfDrivingSuccess: (scannerVersion: number, updatedAt: string) => ({ scannerVersion, updatedAt }),
         scannerDashboardLinked: (dashboardId: number) => ({ dashboardId }),
         turnOnSelfDrivingFailure: true,
-        requestScannerEstimate: true,
-        loadScannerEstimate: true,
-        loadScannerEstimateSuccess: (estimate: EstimateResponseApi) => ({ estimate }),
-        loadScannerEstimateFailure: (error: string | null = null) => ({ error }),
     }),
 
     forms(({ props, actions, values }) => ({
@@ -923,15 +853,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
     })),
 
     reducers({
-        // UI-only: the API stores every limit in credits, so a reopened scanner shows credits again.
-        creditLimitUnit: [
-            'credits' as CreditLimitUnit,
-            {
-                setCreditLimitUnit: (_, { unit }) => unit,
-                startFromScratch: () => 'credits',
-                discardScannerDraft: () => 'credits',
-            },
-        ],
         scannerDraftSavedAt: [
             null as number | null,
             {
@@ -1106,36 +1027,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                 loadScannerFailure: () => false,
             },
         ],
-        scannerEstimate: [
-            null as EstimateResponseApi | null,
-            {
-                loadScannerEstimateSuccess: (_, { estimate }) => estimate,
-                loadScannerEstimateFailure: () => null,
-            },
-        ],
-        scannerEstimateError: [
-            null as string | null,
-            {
-                requestScannerEstimate: () => null,
-                loadScannerEstimateSuccess: () => null,
-                loadScannerEstimateFailure: (_, { error }) => error,
-            },
-        ],
-        scannerEstimateLoading: [
-            false,
-            {
-                requestScannerEstimate: () => true,
-                loadScannerEstimate: () => true,
-                loadScannerEstimateSuccess: () => false,
-                loadScannerEstimateFailure: () => false,
-            },
-        ],
-        estimateRequestVersion: [
-            0,
-            {
-                requestScannerEstimate: (state: number) => state + 1,
-            },
-        ],
     }),
 
     selectors({
@@ -1202,52 +1093,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                           access_control_resource_id: scanner.id,
                       }
                     : null
-            },
-        ],
-        // The toggle lives in the UI-only `credit_limit_enabled` field; scanners straight from the API
-        // derive it from having a limit set. Decoding it here keeps the form validator and the editor
-        // card from drifting apart on what "on but empty" means.
-        creditLimitState: [
-            (s) => [s.scanner, s.scannerEstimate, s.scannerEstimateLoading, s.creditLimitUnit],
-            (
-                scanner: ScannerFormValues | null,
-                estimate: EstimateResponseApi | null,
-                estimateLoading: boolean,
-                unit: CreditLimitUnit
-            ): CreditLimitState => {
-                const limit = typeof scanner?.credit_limit === 'number' ? scanner.credit_limit : null
-                const estimatedMonthly = estimate?.estimated_credits_per_month ?? null
-                // A reloading estimate still prices the previous model, so the model table stands in until it lands.
-                const creditsPerObservation =
-                    (estimateLoading ? undefined : estimate?.credits_per_observation) ??
-                    (scanner ? OBSERVATION_CREDITS_BY_MODEL[scanner.model] : undefined) ??
-                    null
-                return {
-                    limit,
-                    unit: creditsPerObservation ? unit : 'credits',
-                    observationLimit:
-                        limit !== null && creditsPerObservation
-                            ? creditsToObservations(limit, creditsPerObservation)
-                            : null,
-                    isOn: scanner?.credit_limit_enabled ?? limit !== null,
-                    estimatedMonthly,
-                    estimatedMonthlyObservations: estimate?.estimated_observations_per_month ?? null,
-                    creditsPerObservation,
-                    isBelowEstimate: limit !== null && estimatedMonthly !== null && limit < estimatedMonthly,
-                    // A cap under one scan's cost never admits a single scan, so the scanner is stopped from
-                    // the moment it is saved.
-                    cannotAffordOneScan:
-                        limit !== null && creditsPerObservation !== null && limit < creditsPerObservation,
-                    // No estimate yet, or a zero one: null leaves the field empty rather than inventing a number.
-                    seedValue:
-                        estimatedMonthly !== null && estimatedMonthly > 0
-                            ? // A seed under one scan's price would stop the scanner before its first scan.
-                              Math.max(
-                                  creditsPerObservation ?? 1,
-                                  Math.round(estimatedMonthly * CREDIT_LIMIT_SEED_HEADROOM)
-                              )
-                            : null,
-                }
             },
         ],
     }),
@@ -1708,8 +1553,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                 // Loads the experiment so the editor shows its name and variants, the same way it
                 // does for a scanner started from the experiment itself.
                 actions.rebuildExperimentContext()
-                // The form now carries the drafted filter, so count what it will actually watch.
-                actions.loadScannerEstimate()
                 actions.setGoalDraftBaseline(values.scanner)
             },
 
@@ -1736,13 +1579,10 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                 }
             },
 
-            // kea-forms fires setScannerValue(s) per field change — debounced so drags don't fire a request per tick.
             setScannerValue: () => {
-                actions.requestScannerEstimate()
                 persistDraft()
             },
             setScannerValues: () => {
-                actions.requestScannerEstimate()
                 persistDraft()
             },
             setGoalDraftBaseline: () => {
@@ -1779,7 +1619,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                 actions.resetScanner(values.originalScanner ?? newScanner())
             },
             scannerSaved: () => {
-                actions.requestScannerEstimate()
                 // Saving recomputes the persisted estimate, which shifts the org-wide fleet sum.
                 refreshVisionQuota()
                 if (props.id === 'new') {
@@ -1788,69 +1627,6 @@ export const replayScannerLogic = kea<replayScannerLogicType>([
                     // The saved scanner's experiment association ends here; a new scanner started in
                     // the same session must not re-apply this experiment's query and name.
                     actions.setExperimentContext(null)
-                }
-            },
-
-            requestScannerEstimate: () => {
-                cache.disposables.add(() => {
-                    const id = setTimeout(() => actions.loadScannerEstimate(), 300)
-                    return () => clearTimeout(id)
-                }, 'scannerEstimateDebounce')
-            },
-
-            loadScannerEstimate: async (_, breakpoint) => {
-                const teamId = teamLogic.values.currentTeamId
-                const scanner = values.scanner
-                if (!teamId || !scanner) {
-                    actions.loadScannerEstimateFailure()
-                    return
-                }
-                const version = values.estimateRequestVersion
-                try {
-                    const scope = scannerExperimentScope(scanner)
-                    const isExperimentType = scanner.scanner_type === 'experiment'
-                    const context = values.experimentContext
-                    const waitsForLaunch =
-                        context?.experiment.id === scope?.experimentId && !context?.experiment.start_date
-                    if (isExperimentType && (!scope || waitsForLaunch)) {
-                        // No population to count yet: without an experiment the preview would count
-                        // every session, and a draft has no exposed sessions.
-                        actions.loadScannerEstimateFailure(null)
-                        return
-                    }
-                    const response = await visionScannersEstimateCreate(String(teamId), {
-                        query: scanner.query ?? undefined,
-                        // Sent alongside the query so the preview counts the same exposed-person
-                        // population the scan will, instead of every eligible session. The API
-                        // refuses a request that sends both fields.
-                        experiment_targeting: isExperimentType ? null : (scanner.experiment_targeting ?? null),
-                        experiment:
-                            isExperimentType && scope
-                                ? { experiment_id: scope.experimentId, variants: scope.variants }
-                                : null,
-                        sampling_rate: scanner.sampling_rate,
-                        // The proposed model prices the credit estimate.
-                        model: scanner.model,
-                        // Exclude the edited scanner from the others-sum so the forecast doesn't double-count it.
-                        scanner_id: props.id !== 'new' ? props.id : null,
-                    })
-                    breakpoint()
-                    if (values.estimateRequestVersion !== version) {
-                        return
-                    }
-                    actions.loadScannerEstimateSuccess(response)
-                } catch (error: any) {
-                    if (error instanceof Error && isBreakpoint(error)) {
-                        throw error
-                    }
-                    // eslint-disable-next-line no-console
-                    console.warn('[replay-vision] scanner estimate failed', error)
-                    if (values.estimateRequestVersion !== version) {
-                        return
-                    }
-                    const detail = typeof error?.detail === 'string' ? error.detail : null
-                    const message = typeof error?.message === 'string' ? error.message : null
-                    actions.loadScannerEstimateFailure(detail ?? message)
                 }
             },
 
