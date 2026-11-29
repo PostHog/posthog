@@ -6,7 +6,6 @@ from typing import Any, Optional
 from products.warehouse_sources.sources.descope.settings import (
     ANALYTICS_BUCKET,
     ANALYTICS_LOOKBACK_DAYS,
-    PAGINATED_ENDPOINTS,
     PARTITION_KEYS,
     PRIMARY_KEYS,
     USER_INCREMENTAL_TIME_PARAMS,
@@ -37,10 +36,11 @@ REQUEST_TIMEOUT_SECONDS = 60
 
 @frozen
 class DescopeResumeConfig:
-    # The page to pick back up at. `Users` and `UserHistory` walk `POST /v2/mgmt/user/search`, and
-    # `ThirdPartyApplications` and `ThirdPartyConsents` walk their own paged searches. Each schema
-    # syncs under its own job id, so no two read each other's cursor. Every other endpoint returns
-    # its full result in one response, so there's nothing to save between heartbeats.
+    # The `POST /v2/mgmt/user/search` page to pick back up at. `Users` and `UserHistory` both walk
+    # that list, and each schema syncs under its own job id, so the two never read each other's
+    # cursor. `ThirdPartyApplications` and `ThirdPartyConsents` also page, but in no stable order,
+    # so a saved page number would not point at the same rows later: they restart from page 0.
+    # Every other endpoint returns its full result in one response.
     page: int
 
 
@@ -287,7 +287,8 @@ def get_resource(
     if name == "ThirdPartyApplications":
         # The v2 operation pages through the apps; the v1 GET returns every app at once. Neither
         # this operation nor the consent search takes a sort, so pages follow Descope's default
-        # order, and a row added or removed during the walk can shift a page boundary.
+        # order, and a row added or removed during the walk can shift a page boundary. That is why
+        # neither saves a page to resume from.
         endpoint = {
             "path": "/v2/mgmt/thirdparty/apps/load",
             "method": "POST",
@@ -453,15 +454,15 @@ def descope_source(
         }
 
         initial_paginator_state: Optional[dict[str, Any]] = None
-        if endpoint in PAGINATED_ENDPOINTS and resumable_source_manager.can_resume():
+        if endpoint == "Users" and resumable_source_manager.can_resume():
             resume_config = resumable_source_manager.load_state()
             if resume_config is not None:
                 initial_paginator_state = {"page": resume_config.page}
 
         def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
-            # Single-page endpoints never call this (SinglePagePaginator never reports a resume
-            # state), so this is a no-op for them.
-            if endpoint not in PAGINATED_ENDPOINTS or not state:
+            # Only Users pages in a stable order (see DescopeResumeConfig), so only Users saves a
+            # page to resume from.
+            if endpoint != "Users" or not state:
                 return
             page = state.get("page")
             if page is not None:

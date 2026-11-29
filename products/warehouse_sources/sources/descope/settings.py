@@ -17,8 +17,8 @@ ENDPOINTS = (
 )
 
 # Users and Audit support real server-side timestamp filters (verified against the official
-# descope/python-sdk and descope/node-sdk management clients). Every other endpoint is an
-# unpaginated full list with no timestamp filter, so they're full-refresh only (omitted here).
+# descope/python-sdk and descope/node-sdk management clients). No other endpoint takes a
+# timestamp filter, so they're full-refresh only (omitted here).
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     "Users": [
         {
@@ -86,9 +86,6 @@ PARTITION_KEYS: dict[str, str] = {
     "ThirdPartyApplications": "createdTime",
     "ThirdPartyConsents": "createdTime",
 }
-
-# Endpoints that walk `page` from 0 in the JSON body until an empty page, and so can resume.
-PAGINATED_ENDPOINTS = frozenset({"Users", "ThirdPartyApplications", "ThirdPartyConsents"})
 
 # `POST /v1/mgmt/analytics/search` rejects a `from` further back than 12 months. Ask for a day
 # less: the window is computed when the resource is built and the request goes out later, so

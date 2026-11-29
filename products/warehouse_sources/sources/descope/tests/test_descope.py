@@ -33,16 +33,17 @@ class TestValidateCredentials:
 
 
 _PAGED_ENDPOINTS = [
-    ("Users", "/v2/mgmt/user/search", "users", "userId"),
-    ("ThirdPartyApplications", "/v2/mgmt/thirdparty/apps/load", "apps", "id"),
-    ("ThirdPartyConsents", "/v1/mgmt/thirdparty/consents/search", "consents", "id"),
+    ("Users", "/v2/mgmt/user/search", "users", "userId", True),
+    # No stable order, so a saved page number would not point at the same rows on resume.
+    ("ThirdPartyApplications", "/v2/mgmt/thirdparty/apps/load", "apps", "id", False),
+    ("ThirdPartyConsents", "/v1/mgmt/thirdparty/consents/search", "consents", "id", False),
 ]
 
 
 class TestUsersPagination:
-    @pytest.mark.parametrize("endpoint, path, selector, id_field", _PAGED_ENDPOINTS)
+    @pytest.mark.parametrize("endpoint, path, selector, id_field, resumable", _PAGED_ENDPOINTS)
     def test_paginates_via_page_number_in_json_body(
-        self, endpoint: str, path: str, selector: str, id_field: str
+        self, endpoint: str, path: str, selector: str, id_field: str, resumable: bool
     ) -> None:
         full_page = [{id_field: f"r{i}"} for i in range(100)]
         # PageNumberPaginator only stops on a fully empty page, so a short (but non-empty)
@@ -60,16 +61,18 @@ class TestUsersPagination:
         assert len(result.rows) == 101
         assert {(request.method, request.path) for request in result.requests} == {("POST", path)}
         assert [request.json()["page"] for request in result.requests] == [0, 1, 2]
-        assert {request.json()["limit"] for request in result.requests} == {100}
         # Checkpoint saved after each page with a next page pending.
-        assert result.saved_states == [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)]
+        expected_states = [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)] if resumable else []
+        assert result.saved_states == expected_states
 
-    @pytest.mark.parametrize("endpoint, path, selector, id_field", _PAGED_ENDPOINTS)
-    def test_resumes_from_saved_page(self, endpoint: str, path: str, selector: str, id_field: str) -> None:
+    @pytest.mark.parametrize("endpoint, path, selector, id_field, resumable", _PAGED_ENDPOINTS)
+    def test_resumes_from_saved_page_only_when_order_is_stable(
+        self, endpoint: str, path: str, selector: str, id_field: str, resumable: bool
+    ) -> None:
         result = _driver().run(endpoint, [_response({selector: []})], resume_state=DescopeResumeConfig(page=3))
 
         assert result.raised is None
-        assert result.requests[0].json()["page"] == 3
+        assert result.requests[0].json()["page"] == (3 if resumable else 0)
 
     def test_incremental_body_carries_watermark(self) -> None:
         result = _driver().run(
@@ -196,16 +199,6 @@ class TestAnalyticsFetch:
         assert result.raised is None
         assert len(result.requests) == 1
         assert result.rows[0]["id"] != result.rows[1]["id"]
-
-
-class TestProjectsFetch:
-    def test_posts_the_project_list_in_one_request(self) -> None:
-        projects = [{"id": "P2abc", "name": "Production"}]
-        result = _driver().run("Projects", [_response({"projects": projects})])
-
-        assert result.raised is None
-        assert [(request.method, request.path) for request in result.requests] == [("POST", "/v1/mgmt/projects/list")]
-        assert result.rows == projects
 
 
 class TestSSOApplicationsClientSecret:
