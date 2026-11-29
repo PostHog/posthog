@@ -165,8 +165,6 @@ gainsight_cs/gainsight_cs.py::gainsight_cs_source.items
 gainsight_px/gainsight_px.py::_event_pages
 gcore/gcore.py::_statistics
 gerrit/gerrit.py::get_rows
-gitea/gitea.py::_get_fan_out_rows
-gitea/gitea.py::get_rows
 gitguardian/gitguardian.py::get_rows
 github/github.py::_fan_out_get_rows
 github/github.py::get_rows
