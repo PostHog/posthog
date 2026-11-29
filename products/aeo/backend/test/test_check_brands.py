@@ -638,6 +638,26 @@ class TestBrandEditPass(BaseTest):
         assert result.checks == checks_read
         assert not has_stale_brands(self.team.id)
 
+    def test_a_kelvin_sign_in_a_retrieved_url_reaches_the_brand_of_its_host(self) -> None:
+        self._history()
+        self._check("Retrieved only.", retrieved_urls=["https://\u212aayak.example/r"])
+        enrich_check_brands(self.team.id)
+        self._brand("kayak.example", "Kayak")
+
+        resolve_stale_brands(self.team.id)
+
+        assert self._rows() == self._every_check_matched_again()
+
+    def test_a_group_past_the_prefilter_limit_reads_every_check(self) -> None:
+        self._history()
+        self._brand("roadrunner.example", "Roadrunner")
+
+        with patch.object(check_brands, "MAX_PREFILTER_TERMS", 1):
+            result = resolve_stale_brands(self.team.id)
+
+        assert self._rows() == self._every_check_matched_again()
+        assert result.checks == 10
+
     def test_a_brand_new_to_the_catalog_gets_its_history(self) -> None:
         self._history()
         self._brand("roadrunner.example", "Roadrunner")
