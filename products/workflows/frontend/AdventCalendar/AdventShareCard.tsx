@@ -22,7 +22,10 @@ function doorPerDay(graph: AdventGraph): AdventDoor[] {
     return [...byDay.values()].sort((a, b) => a.day - b.day)
 }
 
-const SHARE_DOOR_INK: Record<string, string> = { 'var(--warning)': 'var(--color-yellow-700)' }
+const SHARE_DOOR_INK: Record<string, string> = {
+    'var(--brand-red)': 'var(--color-red-600)',
+    'var(--warning)': 'var(--color-yellow-700)',
+}
 
 function ShareDoor({ door }: { door: AdventDoor }): JSX.Element {
     const reward = door.status === 'open' ? door.reward : undefined
