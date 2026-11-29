@@ -38,6 +38,7 @@ from products.replay_vision.backend.semantic_space import (
     unit,
 )
 from products.replay_vision.backend.tests.helpers import set_rank, snapshot_for
+from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 from products.replay_vision.backend.watch_semantics import SemanticItem, assign_semantics, assign_semantics_batch
 from products.replay_vision.backend.watch_semantics_backfill import backfill_team_semantics
 from products.replay_vision.backend.watch_themes import belongs_in_theme, finalize_label, name_theme, naming_candidates
