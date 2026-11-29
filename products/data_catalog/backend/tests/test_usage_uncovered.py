@@ -1,5 +1,6 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
@@ -28,6 +29,7 @@ from products.data_catalog.backend.logic.usage_uncovered import (
     _FoldedWindow,
     apply_drafts,
     confirm_merges,
+    draft_proposal,
     fetch_human_shape_pages,
     find_uncovered_into_snapshot,
     is_bare_measure,
@@ -207,11 +209,45 @@ class TestProposalDrafts(SimpleTestCase):
         assert parse_draft_reply(reply) == expected
 
     @parameterized.expand(
-        [("not_json", "Keep it."), ("cut_off", '{"keep": true, "name": "revenue", "definition": "SELECT')]
+        [
+            (
+                "a_readable_second_reply_gives_the_draft",
+                [
+                    "Keep it.",
+                    '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}',
+                ],
+                ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="r"),
+            ),
+            ("not_json_twice", ["Keep it.", "Keep it."], None),
+            ("cut_off_twice", ['{"keep": true, "name": "revenue", "definition": "SELECT'] * 2, None),
+        ]
     )
-    def test_an_unreadable_reply_fails_instead_of_reading_as_noise(self, _name: str, reply: str) -> None:
-        with self.assertRaises(DraftFailed):
-            parse_draft_reply(reply)
+    def test_an_unreadable_reply_is_asked_once_more_and_never_reads_as_noise(
+        self, _name: str, replies: list[str], expected: ProposalDraft | None
+    ) -> None:
+        answers = iter(replies)
+
+        async def create(**_: Any) -> SimpleNamespace:
+            return SimpleNamespace(content=[SimpleNamespace(type="text", text=next(answers))])
+
+        client = SimpleNamespace(messages=SimpleNamespace(create=create))
+        group = UncoveredGroup(
+            fingerprint_digest="a",
+            measure="revenue",
+            outcome=ShapeOutcome.UNCOVERED,
+            matched_metric_id=None,
+            distinct_people=2,
+            built=2,
+            sample_sql=REVENUE,
+            draft_name=None,
+            draft_description=None,
+        )
+
+        if expected is None:
+            with self.assertRaises(DraftFailed):
+                asyncio.run(draft_proposal(client, group))  # type: ignore[arg-type]
+        else:
+            assert asyncio.run(draft_proposal(client, group)) == expected  # type: ignore[arg-type]
 
     def test_noise_drops_and_groups_share_a_draft_only_when_the_merge_check_confirms(self) -> None:
         folder = MeasureFolder()

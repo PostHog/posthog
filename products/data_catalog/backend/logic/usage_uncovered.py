@@ -10,7 +10,7 @@ import json
 import asyncio
 import hashlib
 import dataclasses
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime
 from uuid import UUID
 
@@ -37,7 +37,7 @@ from .metric_fingerprint import CatalogIndex
 from .query_complexity import Complexity, measure_complexity
 from .query_format import readable_sql
 from .usage_adjusted import AgentQuery, fetch_agent_queries, in_conversations
-from .usage_judge import JUDGE_MODEL, AIConsentMissing, require_ai_consent
+from .usage_judge import AIConsentMissing, require_ai_consent
 from .usage_priority import priority
 from .usage_proposed_metrics import (
     QUERY_HASH,
@@ -54,6 +54,9 @@ from .usage_suggested_metrics import build_suggested_metrics, write_uncovered_se
 logger = structlog.get_logger(__name__)
 
 MAX_GROUPS = 5000
+# The draft is the HogQL definition that a person approves, so the drafts and the merge check use their
+# own model instead of the judge's. The Go gateway catalog serves this model.
+DRAFT_MODEL = "claude-opus-5-5"
 # The tab shows the top 70 proposals, and the drafter calls about a third of its input noise.
 MAX_DRAFTS = 105
 # Only the rows the tab shows get a readable query, because layout takes about 40 ms a query.
@@ -91,7 +94,7 @@ _ONE_VALUE_FILTER = re.compile(r"^(equals|in)\(", re.IGNORECASE)
 _MAX_PROMPT_SQL_CHARS = 8000
 # The tab does not show a query for a row outside the shown and drafted rows, so its query is cut to keep the payload small.
 _MAX_HIDDEN_SQL_CHARS = STORED_SAMPLE_SQL_CHARS
-# The judge model thinks before it answers, and the thinking counts against max_tokens. A draft
+# The draft model thinks before it answers, and the thinking counts against max_tokens. A draft
 # carries a whole HogQL definition, so a smaller budget cuts the JSON off before it closes.
 _DRAFT_MAX_TOKENS = 4096
 
@@ -125,8 +128,9 @@ _EXCLUDED_FEATURES = (
 # telemetry instead, so it is not counted twice. A Celery query is background work that only names a
 # user, such as a Today page built for each person.
 # The same queries count for a measure and for its sources, so the two reads share one filter.
+# `team_ids` holds the team, and a project's environments when they share one catalog.
 HUMAN_QUERY_FILTER = """
-    team_id = %(team_id)s
+    team_id IN %(team_ids)s
     AND event_time >= %(window_start)s
     AND event_time < %(window_end)s
     AND type = 'QueryFinish'
@@ -320,7 +324,8 @@ class MeasureFolder:
             group.charts.update(shape.charts)
             group.shape_hashes.add(shape.query_hash)
 
-    def add_agent(self, query: AgentQuery) -> None:
+    def add_agent(self, query: AgentQuery, runs: int = 1) -> None:
+        """Fold one agent query. ``runs`` counts the times the session ran the same SQL."""
         # One scheduled agent can run a measure many times a day, so scout queries would rank noise first.
         if query.is_scout:
             return
@@ -329,10 +334,10 @@ class MeasureFolder:
             group.people.add(query.distinct_id)
             # An agent that retries the same SQL in one session wrote it once.
             group.agent_writes.add((query.trace_id, query.sql))
-            group.views += 1
+            group.views += runs
             group.agent_people.add(query.distinct_id)
             group.agent_sessions.add(query.trace_id)
-            group.agent_runs += 1
+            group.agent_runs += runs
 
     def groups(self, index: CatalogIndex, max_groups: int = MAX_GROUPS) -> list[UncoveredGroup]:
         """Classified groups, ranked by priority, then complexity, then the people who built them, built count and views.
@@ -468,7 +473,7 @@ async def confirm_merges(client: AsyncAnthropic, candidates: list[UncoveredGroup
     try:
         parsed = await ask_model_json(
             client,
-            model=JUDGE_MODEL,
+            model=DRAFT_MODEL,
             prompt=f"{_MERGE_SYSTEM_PROMPT}\n\n{measures}",
             max_tokens=_DRAFT_MAX_TOKENS,
         )
@@ -499,6 +504,23 @@ class DraftFailed(Exception):
     """The drafter's call or reply failed, which says nothing about whether the measure is noise."""
 
 
+class DraftReplyUnreadable(DraftFailed):
+    """The drafter answered, but the reply did not hold the expected JSON object."""
+
+
+async def _ask_drafter(client: AsyncAnthropic, prompt: str) -> str:
+    try:
+        response = await client.messages.create(
+            model=DRAFT_MODEL,
+            system=_DRAFT_SYSTEM_PROMPT,
+            messages=[{"role": "user", "content": prompt}],
+            max_tokens=_DRAFT_MAX_TOKENS,
+        )
+    except Exception as error:
+        raise DraftFailed(f"The draft call failed: {error}") from error
+    return "".join(block.text for block in response.content if block.type == "text")
+
+
 async def draft_proposal(client: AsyncAnthropic, group: UncoveredGroup) -> ProposalDraft | None:
     """A draft metric for the group, or None when the drafter calls it noise.
 
@@ -510,15 +532,11 @@ async def draft_proposal(client: AsyncAnthropic, group: UncoveredGroup) -> Propo
         f"Example query:\n{group.sample_sql[:_MAX_PROMPT_SQL_CHARS]}"
     )
     try:
-        response = await client.messages.create(
-            model=JUDGE_MODEL,
-            system=_DRAFT_SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": prompt}],
-            max_tokens=_DRAFT_MAX_TOKENS,
-        )
-    except Exception as error:
-        raise DraftFailed(f"The draft call failed: {error}") from error
-    return parse_draft_reply("".join(block.text for block in response.content if block.type == "text"))
+        return parse_draft_reply(await _ask_drafter(client, prompt))
+    except DraftReplyUnreadable:
+        # A malformed reply is rare and random, so a second call usually gives a readable one. The SDK already
+        # retries a failed request, so a failed call gets no second ask here.
+        return parse_draft_reply(await _ask_drafter(client, prompt))
 
 
 def _parses(sql: str) -> bool:
@@ -534,7 +552,7 @@ def parse_draft_reply(text: str) -> ProposalDraft | None:
     try:
         reply = _DraftReply.model_validate(json.loads(text[start : end + 1]))
     except (ValueError, ValidationError) as error:
-        raise DraftFailed(f"The draft reply was unreadable: {error}") from error
+        raise DraftReplyUnreadable(f"The draft reply was unreadable: {error}") from error
     if not reply.keep or not reply.name:
         return None
     # The new metric form shows the definition, so a definition that does not parse is dropped and the name stays.
@@ -546,8 +564,13 @@ def parse_draft_reply(text: str) -> ProposalDraft | None:
     )
 
 
-def fetch_human_shape_pages(*, team: Team, window_start: datetime, window_end: datetime) -> Iterator[list[HumanShape]]:
-    """The window's human shapes, one page at a time, so the caller folds a page and drops it."""
+def fetch_human_shape_pages(
+    *, team: Team, window_start: datetime, window_end: datetime, team_ids: Sequence[int] | None = None
+) -> Iterator[list[HumanShape]]:
+    """The window's human shapes, one page at a time, so the caller folds a page and drops it.
+
+    ``team_ids`` defaults to the team. A project passes its environments too, so their queries count together.
+    """
     after = 0
     # Date and grouping variants each take a shape, so one page can hold fewer measures than it seems.
     for _page in range(_MAX_SHAPE_PAGES):
@@ -555,7 +578,7 @@ def fetch_human_shape_pages(*, team: Team, window_start: datetime, window_end: d
             rows = sync_execute(
                 _HUMAN_SHAPES_SQL,
                 {
-                    "team_id": team.id,
+                    "team_ids": tuple(team_ids or (team.id,)),
                     "window_start": window_start,
                     "window_end": window_end,
                     **HUMAN_QUERY_PARAMETERS,
@@ -600,6 +623,7 @@ def _fold_next_page(folder: MeasureFolder, team: Team, pages: Iterator[list[Huma
         return False
     user_ids = {user_id for shape in shapes for user_id in shape.user_ids | shape.viewer_ids}
     distinct_ids = dict(User.objects.filter(id__in=user_ids).values_list("id", "distinct_id"))
+    # Charts are stored under the project's team, so the project also finds the charts of its environments.
     creators = fetch_chart_creators(team=team, charts={chart for shape in shapes for chart in shape.charts})
     for shape in shapes:
         folder.add_human(shape, distinct_ids, creators)
@@ -624,16 +648,23 @@ def _fold_agents(
     return _FoldedWindow(groups=folder.groups(CatalogIndex.for_team(team)), folder=folder, may_draft=may_draft)
 
 
+async def fold_human_shapes(
+    *, team: Team, window: UsageWindow, heartbeat: Callable[[], None], team_ids: Sequence[int] | None = None
+) -> MeasureFolder:
+    """Fold the window one page of human shapes at a time, so the worker holds one page and heartbeats after each."""
+    folder = MeasureFolder()
+    pages = fetch_human_shape_pages(team=team, window_start=window.start, window_end=window.end, team_ids=team_ids)
+    while await database_sync_to_async(_fold_next_page, thread_sensitive=False)(folder, team, pages):
+        heartbeat()
+    return folder
+
+
 async def _fold_window(
     *, team_id: int, snapshot_id: UUID, telemetry_team_id: int, heartbeat: Callable[[], None]
 ) -> _FoldedWindow:
-    """Fold the window one page of human shapes at a time, so the worker holds one page and heartbeats after each."""
     team = await database_sync_to_async(Team.objects.get, thread_sensitive=False)(id=team_id)
     window = await database_sync_to_async(usage_snapshot_window, thread_sensitive=False)(team_id, snapshot_id)
-    folder = MeasureFolder()
-    pages = fetch_human_shape_pages(team=team, window_start=window.start, window_end=window.end)
-    while await database_sync_to_async(_fold_next_page, thread_sensitive=False)(folder, team, pages):
-        heartbeat()
+    folder = await fold_human_shapes(team=team, window=window, heartbeat=heartbeat)
     return await database_sync_to_async(_fold_agents, thread_sensitive=False)(
         folder=folder, team=team, snapshot_id=snapshot_id, telemetry_team_id=telemetry_team_id, window=window
     )
@@ -642,8 +673,23 @@ async def _fold_window(
 def _proposed_metrics(
     *, team_id: int, snapshot_id: UUID, uncovered: list[UncoveredGroup], folder: MeasureFolder
 ) -> list[ProposedMetric]:
-    team = Team.objects.get(id=team_id)
-    window = usage_snapshot_window(team_id, snapshot_id)
+    return proposed_metrics_for(
+        team=Team.objects.get(id=team_id),
+        window=usage_snapshot_window(team_id, snapshot_id),
+        uncovered=uncovered,
+        folder=folder,
+    )
+
+
+def proposed_metrics_for(
+    *,
+    team: Team,
+    window: UsageWindow,
+    uncovered: list[UncoveredGroup],
+    folder: MeasureFolder,
+    team_ids: Sequence[int] | None = None,
+) -> list[ProposedMetric]:
+    """One proposal per drafted measure, with the charts, surfaces and agents that use it."""
     drafted = [group for group in uncovered if group.draft_name]
     evidence = {group.fingerprint_digest: folder.evidence(group.fingerprint_digest) for group in drafted}
     rows = fetch_shape_sources(
@@ -653,6 +699,7 @@ def _proposed_metrics(
         query_hashes={query_hash for item in evidence.values() for query_hash in item.shape_hashes},
         where=HUMAN_QUERY_FILTER,
         parameters=HUMAN_QUERY_PARAMETERS,
+        team_ids=team_ids,
     )
     names = fetch_chart_names(team=team, insight_ids={row.insight_id for row in rows if row.insight_id})
     distinct_ids = dict(
@@ -675,43 +722,70 @@ def _with_readable_sql(groups: list[UncoveredGroup]) -> list[UncoveredGroup]:
     ]
 
 
-def _draft_candidates(groups: Iterable[UncoveredGroup]) -> list[UncoveredGroup]:
+def draft_candidates(groups: Iterable[UncoveredGroup]) -> list[UncoveredGroup]:
     return [group for group in groups if group.outcome == ShapeOutcome.UNCOVERED][:MAX_DRAFTS]
+
+
+@frozen
+class DraftRound:
+    """The draft of each candidate, by fingerprint, and the merges the merge check confirmed.
+
+    A candidate whose draft call failed has no key in ``drafts``, and ``failed`` counts those candidates.
+    ``None`` marks a measure the drafter called noise.
+    """
+
+    drafts: dict[str, ProposalDraft | None]
+    merges: dict[str, str]
+    failed: int = 0
+
+
+async def draft_and_merge(
+    client: AsyncAnthropic,
+    *,
+    candidates: list[UncoveredGroup],
+    stored: Mapping[str, ProposalDraft | None],
+    heartbeat: Callable[[], None],
+) -> DraftRound:
+    """Draft each candidate that has no stored draft, then check the merges across every candidate."""
+    semaphore = asyncio.Semaphore(_DRAFT_CONCURRENCY)
+    drafts: dict[str, ProposalDraft | None] = {
+        group.fingerprint_digest: stored[group.fingerprint_digest]
+        for group in candidates
+        if group.fingerprint_digest in stored
+    }
+    merges: dict[str, str] = {}
+    failed: list[str] = []
+
+    async def draft(group: UncoveredGroup) -> None:
+        async with semaphore:
+            try:
+                drafts[group.fingerprint_digest] = await draft_proposal(client, group)
+            except DraftFailed as error:
+                failed.append(group.fingerprint_digest)
+                # A validation error repeats the rejected values, which can hold the drafted SQL.
+                logger.warning("data_catalog_usage_draft_failed", error_type=type(error.__cause__ or error).__name__)
+        heartbeat()
+
+    await asyncio.gather(*(draft(group) for group in candidates if group.fingerprint_digest not in stored))
+
+    async def confirm(members: list[UncoveredGroup]) -> None:
+        async with semaphore:
+            merges.update(await confirm_merges(client, members))
+        heartbeat()
+
+    await asyncio.gather(*(confirm(members) for members in merge_candidates(candidates, drafts)))
+    return DraftRound(drafts=drafts, merges=merges, failed=len(failed))
 
 
 async def _draft_all(
     *, team_id: int, snapshot_id: UUID, candidates: list[UncoveredGroup], heartbeat: Callable[[], None]
-) -> tuple[dict[str, ProposalDraft | None], dict[str, str]]:
-    semaphore = asyncio.Semaphore(_DRAFT_CONCURRENCY)
-    drafts: dict[str, ProposalDraft | None] = {}
-    merges: dict[str, str] = {}
-
+) -> DraftRound:
     async with build_async_anthropic_client(
         ai_product="data_catalog_usage_drafts",
         team_id=team_id,
         trace_id=f"data-catalog-usage-{snapshot_id}",
     ) as client:
-
-        async def draft(group: UncoveredGroup) -> None:
-            async with semaphore:
-                try:
-                    drafts[group.fingerprint_digest] = await draft_proposal(client, group)
-                except DraftFailed as error:
-                    # A validation error repeats the rejected values, which can hold the drafted SQL.
-                    logger.warning(
-                        "data_catalog_usage_draft_failed", error_type=type(error.__cause__ or error).__name__
-                    )
-            heartbeat()
-
-        await asyncio.gather(*(draft(group) for group in candidates))
-
-        async def confirm(members: list[UncoveredGroup]) -> None:
-            async with semaphore:
-                merges.update(await confirm_merges(client, members))
-            heartbeat()
-
-        await asyncio.gather(*(confirm(members) for members in merge_candidates(candidates, drafts)))
-    return drafts, merges
+        return await draft_and_merge(client, candidates=candidates, stored={}, heartbeat=heartbeat)
 
 
 async def find_uncovered_into_snapshot(
@@ -726,9 +800,10 @@ async def find_uncovered_into_snapshot(
     heartbeat()
     merges: dict[str, str] = {}
     if folded.may_draft:
-        drafts, merges = await _draft_all(
-            team_id=team_id, snapshot_id=snapshot_id, candidates=_draft_candidates(folded.groups), heartbeat=heartbeat
+        drafted = await _draft_all(
+            team_id=team_id, snapshot_id=snapshot_id, candidates=draft_candidates(folded.groups), heartbeat=heartbeat
         )
+        drafts, merges = drafted.drafts, drafted.merges
     else:
         # The groups still show what the catalog lacks. Only the drafts need a model.
         logger.info("data_catalog_usage_drafts_skipped_without_ai_consent", team_id=team_id)
