@@ -21,7 +21,6 @@ from posthog.sync import database_sync_to_async_pool
 from products.data_warehouse.backend.facade.api import aget_s3_client
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import table_from_py_list
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.batching import (
-    DEFAULT_BATCH_BYTE_LIMIT,
     DEFAULT_BATCH_ROW_LIMIT,
     TableBatcher,
 )
@@ -34,6 +33,13 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.web
     every_event_transformer,
     payload_hash,
 )
+
+# A staged file holds one flush of the webhook consumer, up to its `max_batch_messages` events. Large payloads,
+# such as email events that carry the message body, make one file hundreds of MB. The reader parses each slice
+# of this size to Python objects, and parses each batch of this size again in the table transformer, so these
+# caps bound the peak memory of one read.
+WEBHOOK_SLICE_BYTE_LIMIT = 16 * 1024 * 1024
+WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 
 # Informational key on a job's `schema_snapshot`. The job keeps `sync_type: webhook`, because the next
 # run compares it with the schema's sync type to decide whether it may continue this job's cursor.
@@ -83,6 +89,14 @@ def _arrival_prefix(key: str, last_modified: datetime.datetime | None) -> str:
     # A fixed-width UTC time sorts as text. `~` sorts after it, as the listing puts a file without a time last.
     modified = last_modified.astimezone(datetime.UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if last_modified else "~"
     return f"{modified}|{key.rsplit('/', 1)[-1]}"
+
+
+def _slice_by_bytes(table: pa.Table, byte_limit: int) -> list[tuple[int, pa.Table]]:
+    """Split `table` into zero-copy slices of about `byte_limit` bytes each, with the offset of each slice."""
+    if table.num_rows <= 1 or table.nbytes <= byte_limit:
+        return [(0, table)]
+    rows_per_slice = max(1, table.num_rows * byte_limit // table.nbytes)
+    return [(offset, table.slice(offset, rows_per_slice)) for offset in range(0, table.num_rows, rows_per_slice)]
 
 
 def _webhook_folder(team_id: int, schema_id: str) -> str:
@@ -248,7 +262,7 @@ class WebhookSourceManager:
         self,
         table_transformer: Optional[Callable[[pa.Table], pa.Table]] = None,
         batch_row_limit: int = DEFAULT_BATCH_ROW_LIMIT,
-        batch_byte_limit: int = DEFAULT_BATCH_BYTE_LIMIT,
+        batch_byte_limit: int = WEBHOOK_BATCH_BYTE_LIMIT,
         events: Optional[WebhookEvents] = None,
     ) -> AsyncGenerator[pa.Table]:
         """Yield the staged rows in batches, each through `table_transformer`.
@@ -297,6 +311,7 @@ class WebhookSourceManager:
                     async with await s3.open_async(path, "rb") as f:
                         data = await f.read()
                         table = pq.read_table(pa.BufferReader(data))
+                        del data
                 except FileNotFoundError:
                     # A concurrent job that read this file can complete and delete it between our
                     # listing and this open, since this is a plain listing snapshot, not a lease on
@@ -310,9 +325,19 @@ class WebhookSourceManager:
                     await s3._rm(path)
                     continue
 
-                table = self._transform_webhook_table(table, file.arrival_prefix if stamps_arrival else None)
+                slices = _slice_by_bytes(table, WEBHOOK_SLICE_BYTE_LIMIT)
+                del table
+                while slices:
+                    offset, raw_slice = slices.pop(0)
+                    sliced = self._transform_webhook_table(
+                        raw_slice, file.arrival_prefix if stamps_arrival else None, start_index=offset
+                    )
+                    del raw_slice
+                    # The file joins the manifest with its last slice only. If the attempt fails before
+                    # that batch is queued, the file stays, and the next run reads all of it again.
+                    if not batch.add(sliced, None if slices else path):
+                        continue
 
-                if batch.add(table, path):
                     merged = await asyncio.to_thread(finalize_batch, batch.tables)
                     await self._logger.adebug(
                         "webhook_batch_yield",
@@ -369,11 +394,13 @@ class WebhookSourceManager:
 
         return filtered
 
-    def _transform_webhook_table(self, table: pa.Table, arrival_prefix: str | None = None) -> pa.Table:
+    def _transform_webhook_table(
+        self, table: pa.Table, arrival_prefix: str | None = None, start_index: int = 0
+    ) -> pa.Table:
         rows = [orjson.loads(str(s)) for s in table.column("payload_json").to_pylist()]
         if arrival_prefix is not None:
             rows = [
                 {**row, ARRIVAL_COLUMN: f"{arrival_prefix}#{index:09d}", PAYLOAD_HASH_COLUMN: payload_hash(row)}
-                for index, row in enumerate(rows)
+                for index, row in enumerate(rows, start=start_index)
             ]
         return table_from_py_list(rows)

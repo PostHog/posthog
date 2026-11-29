@@ -29,6 +29,7 @@ from products.warehouse_sources.backend.models.external_data_schema import Exter
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.db import db_read_with_retry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_event_columns import (
+    ARRIVAL_COLUMN,
     EVENT_ID_COLUMN,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_events import (
@@ -507,6 +508,43 @@ class TestWebhookSourceManager:
         ids = [row[EVENT_ID_COLUMN] for table in tables for row in table.to_pylist() if row["id"] == delivery["id"]]
         assert len(tables) == 2
         assert len(ids) == 2 and ids[0] == ids[1]
+
+    @parameterized.expand([("without_history", False), ("with_history", True)])
+    async def test_get_items_splits_a_large_file_into_bounded_batches(self, _name, webhook_history):
+        schema_id = "test-schema"
+        manager = _make_manager(team_id=1, schema_id=schema_id)
+        manager._inputs.webhook_history = webhook_history
+        payloads = [{"id": str(i), "content": "x" * 1000} for i in range(40)]
+        mock_file = AsyncMock()
+        mock_file.read = AsyncMock(return_value=_make_webhook_parquet_bytes(payloads, team_id=1, schema_id=schema_id))
+        mock_s3 = AsyncMock()
+        mock_s3.open_async = AsyncMock(return_value=AsyncMock())
+        mock_s3.open_async.return_value.__aenter__ = AsyncMock(return_value=mock_file)
+        mock_s3.open_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        events = WebhookEvents(read=lambda staged: WebhookEvent(row=staged, time=None))
+
+        with (
+            patch.object(
+                manager,
+                "_list_webhook_parquet_files",
+                return_value=[StagedWebhookFile(path="s3://bucket/file.parquet", arrival_prefix="arrival")],
+            ),
+            _mock_s3_context(mock_s3),
+            patch(f"{_WEBHOOK_S3}.WEBHOOK_SLICE_BYTE_LIMIT", 5_000),
+            patch(f"{_WEBHOOK_S3}.settings") as mock_settings,
+        ):
+            mock_settings.DATAWAREHOUSE_BUCKET = "bucket"
+            tables = [table async for table in manager.get_items(events=events, batch_byte_limit=10_000)]
+
+        rows = [row for table in tables for row in table.to_pylist()]
+        assert len(tables) > 1
+        assert all(table.num_rows < len(payloads) for table in tables)
+        assert [row["id"] for row in rows] == [p["id"] for p in payloads]
+        if webhook_history:
+            arrivals = [row[ARRIVAL_COLUMN] for row in rows]
+            assert arrivals == sorted(set(arrivals))
+        manifests = [orjson.loads(c.args[1])["files"] for c in mock_s3._pipe_file.await_args_list]
+        assert [path for files in manifests for path in files] == ["bucket/file.parquet"]
 
     async def test_get_items_yields_nothing_when_no_files(self):
         manager = _make_manager()
