@@ -1285,7 +1285,8 @@ def get_keyword(team_id: int, keyword_id: str) -> Keyword:
 def create_keywords(team_id: int, texts: list[str]) -> KeywordCreateResult:
     """Raises KeywordLimitError when the new keywords would take the project past its cap."""
     result = keywords.create_keywords(team_id, texts)
-    _match_new_keywords_on_commit(team_id)
+    if result.created:
+        _match_new_keywords_on_commit(team_id)
     return result
 
 
