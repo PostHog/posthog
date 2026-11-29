@@ -4,7 +4,6 @@ import { AnimationEvent, CSSProperties } from 'react'
 
 import { AdventPoint } from './adventGraph'
 import { AdventTicketIcon } from './AdventTicketIcon'
-import { ADVENT_TICKET_FLIGHT_MS } from './adventTickets'
 
 const ARC_HEIGHT = 70
 const TOP_CLEARANCE = 18
@@ -20,7 +19,6 @@ export function AdventTicketFlight({ from, to, onLand }: AdventTicketFlightProps
     const style = {
         left: to.x,
         top: to.y,
-        '--advent-fly-ms': `${ADVENT_TICKET_FLIGHT_MS}ms`,
         '--advent-fly-dx': `${from.x - to.x}px`,
         '--advent-fly-dy': `${dy}px`,
         '--advent-fly-peak': `${Math.max(Math.min(dy, 0) - ARC_HEIGHT, TOP_CLEARANCE - to.y)}px`,

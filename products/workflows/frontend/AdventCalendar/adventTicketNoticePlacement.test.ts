@@ -25,11 +25,6 @@ describe('adventTicketNoticePlacement', () => {
             { x: 1163, y: 444 },
         ],
         [
-            'below a desktop card that leaves no room above it',
-            { present: { x: 1163, y: 120 }, card: { left: 894, top: 20, right: 1214, bottom: 300 } },
-            { x: 1163, y: 370 },
-        ],
-        [
             'at the present when the card opens below it',
             { card: { left: 894, top: 720, right: 1214, bottom: 890 } },
             PRESENT,

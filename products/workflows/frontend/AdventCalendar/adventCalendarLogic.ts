@@ -375,7 +375,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
         share: true,
         preloadImages: true,
     }),
-    reducers(() => ({
+    reducers({
         pollReply: [
             { read: 0, results: null } as { read: number; results: AdventCalendarResultsApi | null },
             {
@@ -485,7 +485,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 leaveLive: () => null,
             },
         ],
-    })),
+    }),
     selectors({
         pollResults: [
             (s) => [s.pollReply],
@@ -767,10 +767,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
             },
             [router.actionTypes.locationChanged]: checkLive,
             receivePollResults: recoverToday,
-            refreshClock: () => {
-                checkLive()
-                recoverToday()
-            },
+            refreshClock: recoverToday,
             clickTip: ({ day }) => {
                 captureLive(values.isLive, EVENTS.tipClicked, { day })
             },

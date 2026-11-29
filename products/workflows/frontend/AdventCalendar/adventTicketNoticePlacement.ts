@@ -17,7 +17,7 @@ export interface AdventNoticeMeasures {
 const EDGE_GAP = 8
 const RISE = 40
 
-function clearOfCard({ stage, notice, card }: AdventNoticeMeasures, at: AdventPoint): number {
+function clearOfCard({ notice, card }: AdventNoticeMeasures, at: AdventPoint): number {
     const reach = notice.height + RISE
     const half = notice.width / 2
     if (
@@ -30,8 +30,7 @@ function clearOfCard({ stage, notice, card }: AdventNoticeMeasures, at: AdventPo
         return at.y
     }
     const above = card.top - EDGE_GAP
-    const below = card.bottom + EDGE_GAP + reach
-    return above >= reach ? above : below <= stage.height ? below : at.y
+    return above >= reach ? above : at.y
 }
 
 export function adventTicketNoticePlacement(measures: AdventNoticeMeasures): AdventPoint {

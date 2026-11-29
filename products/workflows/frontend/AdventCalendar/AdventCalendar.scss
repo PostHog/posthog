@@ -125,12 +125,12 @@
     position: absolute;
     z-index: 11;
     pointer-events: none;
-    animation: AdventTicketFlight__x var(--advent-fly-ms) cubic-bezier(0.45, 0, 0.55, 1) both;
+    animation: AdventTicketFlight__x 820ms cubic-bezier(0.45, 0, 0.55, 1) both;
 }
 
 .AdventTicketFlight__arc {
     display: block;
-    animation: AdventTicketFlight__y var(--advent-fly-ms) ease-in-out both;
+    animation: AdventTicketFlight__y 820ms ease-in-out both;
 
     .AdventTicketIcon {
         display: block;
