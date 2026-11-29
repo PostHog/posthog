@@ -1371,7 +1371,7 @@ Note: The wiki.awin.com URLs in the source config are dead - they now 302 to the
 
 ## AWS Batch — gaps
 
-Today (9): `compute_environments`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `scheduling_policies`, `service_jobs`
+Today (12): `compute_environments`, `consumable_resource_jobs`, `consumable_resources`, `job_children`, `job_definitions`, `job_queue_snapshots`, `job_queues`, `jobs`, `quota_shares`, `scheduling_policies`, `service_environments`, `service_jobs`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/batch/2016-08-10/service-2.json>
 
@@ -1380,6 +1380,9 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Array children and parallel job nodes (ListJobs, POST /v1/listjobs, arrayJobId or multiNodeJobId)` — exposes child failures, runtime, and resource use hidden behind parent jobs (high) — the `job_children` table describes children by their derived IDs (`parentId:index`, `parentId#node`) with DescribeJobs, because ListJobs ignores its all-status filter for children and would need one walk per status
 - [x] `Service jobs (ListServiceJobs, POST /v1/listservicejobs; DescribeServiceJob, POST /v1/describeservicejob)` — tracks service job status and execution detail missing from standard Batch job imports (medium) — the `service_jobs` table uses the ListServiceJobs summaries; DescribeServiceJob takes one request per job, so it is not called
 - [x] `Job queue snapshots (GetJobQueueSnapshot, POST /v1/getjobqueuesnapshot)` — measures queued demand, dispatch order, and capacity utilization over time (medium) — the `job_queue_snapshots` table holds one current snapshot per queue and each full refresh replaces it
+- [x] `Quota shares (ListQuotaShares, POST /v1/listquotashares; DescribeQuotaShare, POST /v1/describequotashare)` — shows how queue capacity is split between teams and workloads (medium) — the `quota_shares` table lists the quota shares of each job queue that has a scheduling policy; ListQuotaShares returns every DescribeQuotaShare field except tags, so DescribeQuotaShare is not called
+- [x] `Service environments (DescribeServiceEnvironments, POST /v1/describeserviceenvironments)` — ties service jobs to the capacity limits of the environments they run in (medium) — the `service_environments` table
+- [x] `Jobs by consumable resource (ListJobsByConsumableResource, POST /v1/listjobsbyconsumableresource)` — maps which jobs hold or wait on each consumable resource (medium) — the `consumable_resource_jobs` table has one row per consumable resource and job
 
 Note: Parsed read operations, request fields, and response shapes in the official botocore service model. AWS reads mainly use POST; existing jobs already call DescribeJobs, but child discovery needs arrayJobId or multiNodeJobId. Scheduling policies and consumable resources need detail reads, and queue snapshots need retained timestamps. Excluded writes and tag plumbing.
 
