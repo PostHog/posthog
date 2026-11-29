@@ -69,6 +69,8 @@ from posthog.query_scan.flag import QueryScanFlag, QueryScanMode
 from posthog.query_scan.test.slots import stored_slot
 
 from products.access_control.backend.models.access_control import AccessControl
+from products.dashboards.backend.models.dashboard import Dashboard
+from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.event_definitions.backend.models.property_definition import PropertyDefinition, PropertyType
 from products.experiments.backend.facade.warehouse_native_access import WAREHOUSE_NATIVE_QUERY_STATUS_LABEL_PREFIX
 from products.managed_warehouse.backend.facade.query_labels import (
@@ -2222,6 +2224,26 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             params=f"?sharing_access_token={share.access_token}",
             labels=labels,
             insight_id=insight.pk if same_insight else None,
+        )
+        assert response.status_code == expected
+
+    @parameterized.expand(
+        [("insight_still_on_the_dashboard", True, 200), ("insight_removed_from_the_dashboard", False, 403)]
+    )
+    def test_a_dashboard_share_reads_its_result_only_while_the_insight_is_on_it(
+        self, _name: str, keep_tile: bool, expected: int
+    ):
+        dashboard = Dashboard.objects.create(team=self.team)
+        insight = Insight.objects.create(team=self.team)
+        tile = DashboardTile.objects.create(dashboard=dashboard, insight=insight)
+        share = SharingConfiguration.objects.create(team=self.team, dashboard=dashboard, enabled=True)
+        if not keep_tile:
+            tile.delete()
+        self.client.logout()
+        response = self._retrieve(
+            params=f"?sharing_access_token={share.access_token}",
+            labels=[f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{share.pk}"],
+            insight_id=insight.pk,
         )
         assert response.status_code == expected
 

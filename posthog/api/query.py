@@ -321,7 +321,13 @@ def get_query_request_analytics_properties(request: HttpRequest | Request) -> An
 def _result_belongs_to_share(query_status: QueryStatus, sharing_configuration: SharingConfiguration) -> bool:
     # Only a result this share computed. Matching the shared insight or dashboard isn't enough: a member's
     # run of the same insight can hold rows the share was never allowed to compute.
-    return f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration.pk}" in (query_status.labels or [])
+    if f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration.pk}" not in (query_status.labels or []):
+        return False
+    # The share may have stopped covering the insight since it computed this, for example when the
+    # insight was removed from the shared dashboard. Check the share's current contents, not the past.
+    if query_status.insight_id is not None:
+        return query_status.insight_id in sharing_configuration.get_connected_insight_ids()
+    return True
 
 
 class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
