@@ -196,7 +196,8 @@ The cost and token usage by dimension tables need an Admin API key, or a key car
             f"400 Client Error: Bad Request for url: https://api.anthropic.com{SPEND_LIMIT_INCREASE_REQUESTS_PATH}": spend_limit_denied,
             f"403 Client Error: Forbidden for url: https://api.anthropic.com{SPEND_LIMIT_INCREASE_REQUESTS_PATH}": spend_limit_denied,
             f"404 Client Error: Not Found for url: https://api.anthropic.com{SPEND_LIMIT_INCREASE_REQUESTS_PATH}": spend_limit_denied,
-            # Off Claude Enterprise these routes are absent, so a 404 means the same as a 403.
+            # Off Claude Enterprise these routes may answer 400 or 404, which mean the same as a 403.
+            f"400 Client Error: Bad Request for url: https://api.anthropic.com{PLUGINS_PATH_PREFIX}": plugin_denied,
             f"403 Client Error: Forbidden for url: https://api.anthropic.com{PLUGINS_PATH_PREFIX}": plugin_denied,
             f"404 Client Error: Not Found for url: https://api.anthropic.com{PLUGINS_PATH_PREFIX}": plugin_denied,
             # Matched before the generic 403 below, because the first matching pattern supplies the

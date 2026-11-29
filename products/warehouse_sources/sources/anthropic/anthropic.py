@@ -964,27 +964,32 @@ def _flatten_effective_spend_limit(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _flatten_spend_limit_increase_request(item: dict[str, Any]) -> dict[str, Any]:
-    """Actor, resolver and the pending request's spend summary as flat columns.
+# Nested objects the newer entity lists can send as null: a pending request has no `resolved_by`, a
+# resolved one no `spend_summary`, an unscanned plugin no `content_scan`.
+_NULLABLE_NESTED_OBJECTS = frozenset({"created_by", "content_scan", "resolved_by", "spend_summary"})
 
-    The summary's own actor is the requester again, so it is dropped rather than repeated.
+
+def _flatten_entity_objects(item: dict[str, Any]) -> dict[str, Any]:
+    """Nested objects as prefixed columns. Lists such as `limits`, `models` and `components` stay whole.
+
+    A null nested object is dropped, so it leaves no always-null column beside its prefixed ones. A
+    spend summary's own actor is the requester again, so it is dropped rather than repeated.
     """
-    summary = item.get("spend_summary")
+    row = {key: value for key, value in item.items() if not (key in _NULLABLE_NESTED_OBJECTS and value is None)}
+    summary = row.get("spend_summary")
     if isinstance(summary, dict):
-        item = {**item, "spend_summary": {key: value for key, value in summary.items() if key != "actor"}}
-    return flatten_nested(item)
+        row["spend_summary"] = {key: value for key, value in summary.items() if key != "actor"}
+    return flatten_nested(row)
 
 
 # Row mapping for an entity list whose objects need flattening.
 _ENTITY_ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "spend_limits": _flatten_spend_limit,
     "spend_limits_effective": _flatten_effective_spend_limit,
-    "spend_limit_increase_requests": _flatten_spend_limit_increase_request,
-    # Nested objects (the rate-limit group, a plugin's owner, creator and content scan) become
-    # prefixed columns. Lists such as `limits`, `models` and `components` stay whole.
-    "rate_limits": flatten_nested,
-    "plugins": flatten_nested,
-    "plugin_marketplaces": flatten_nested,
+    "spend_limit_increase_requests": _flatten_entity_objects,
+    "rate_limits": _flatten_entity_objects,
+    "plugins": _flatten_entity_objects,
+    "plugin_marketplaces": _flatten_entity_objects,
 }
 
 

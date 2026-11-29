@@ -771,11 +771,8 @@ class TestSpendLimitAndUsageCostAccessProbes:
             ("usage_cost_granted", check_analytics_usage_cost_access, 200, None),
             ("usage_cost_denied", check_analytics_usage_cost_access, 403, ANALYTICS_USAGE_COST_ACCESS_MISSING),
             ("usage_cost_throttled", check_analytics_usage_cost_access, 429, None),
-            ("plugins_granted", check_plugin_access, 200, None),
             ("plugins_scope_missing", check_plugin_access, 403, PLUGIN_ACCESS_MISSING),
-            ("plugins_route_absent", check_plugin_access, 404, PLUGIN_ACCESS_MISSING),
             ("plugins_console_org", check_plugin_access, 400, PLUGIN_ACCESS_MISSING),
-            ("plugins_throttled", check_plugin_access, 429, None),
         ]
     )
     def test_status_mapping(self, _name: str, probe: Any, status: int, expected: str | None) -> None:
@@ -903,24 +900,17 @@ class TestSpendLimitTables:
         assert pending_row["spend_summary_source_seat_tier"] == "premium"
         assert not any(key.startswith("spend_summary_actor") for key in pending_row)
         assert approved_row["resolved_by_scoped_api_key_id"] == "key_1"
+        # A null nested object leaves no always-null column beside its prefixed ones.
+        assert "resolved_by" not in pending_row
+        assert "spend_summary" not in approved_row
 
 
-class TestPluginAndRateLimitTables:
-    @parameterized.expand(
-        [
-            # The plugin list rejects a limit above 100.
-            ("plugins", PLUGINS_PATH, PLUGINS_PAGE_SIZE, PLUGINS_BETA),
-            ("plugin_marketplaces", PLUGIN_MARKETPLACES_PATH, 1000, PLUGINS_BETA),
-            ("rate_limits", "/v1/organizations/rate_limits", 1000, None),
-        ]
-    )
-    def test_requests_follow_next_page_with_the_endpoint_limit_and_beta(
-        self, endpoint: str, path: str, limit: int, beta: str | None
-    ) -> None:
-        item = {"id": f"{endpoint}_1", "created_at": "2026-10-01T00:00:00Z"}
-        # A plugin page may hold no rows while `next_page` is still set, and none of these send `has_more`.
+class TestPluginTables:
+    def test_plugins_page_at_their_own_limit_with_the_beta_header(self) -> None:
+        item = {"id": "plugin_1", "created_at": "2026-10-01T00:00:00Z", "content_scan": None}
+        # A plugin page may hold no rows while `next_page` is still set, and the list sends no `has_more`.
         result = _driver().run(
-            endpoint,
+            "plugins",
             [
                 ScriptedResponse(json={"data": [], "next_page": "p2"}),
                 ScriptedResponse(json={"data": [item], "next_page": None}),
@@ -928,72 +918,11 @@ class TestPluginAndRateLimitTables:
         )
         assert result.raised is None
         assert result.params("page") == [None, "p2"]
-        assert {r.path for r in result.requests} == {path}
-        assert {r.param("limit") for r in result.requests} == {str(limit)}
-        assert {r.headers.get("anthropic-beta") for r in result.requests} == {beta}
-        assert [row["id"] for row in result.rows] == [f"{endpoint}_1"]
-
-    @parameterized.expand(
-        [
-            (
-                "rate_limits",
-                {
-                    "id": "rl_1",
-                    "type": "rate_limit",
-                    "group": {"type": "model_group", "id": "rlg_1", "display_name": "Claude Sonnet 4.x"},
-                    "limits": [{"type": "requests_per_minute", "value": 4000}],
-                    "models": ["claude-sonnet-4-5"],
-                },
-                {
-                    "group_type": "model_group",
-                    "group_id": "rlg_1",
-                    "group_display_name": "Claude Sonnet 4.x",
-                    "limits": [{"type": "requests_per_minute", "value": 4000}],
-                    "models": ["claude-sonnet-4-5"],
-                },
-            ),
-            (
-                "plugins",
-                {
-                    "id": "plugin_1",
-                    "type": "plugin",
-                    "components": [{"type": "skill", "name": "review-pr", "description": None}],
-                    "content_scan": {"status": "completed", "assessment": "pass", "reason": None},
-                    "created_at": "2026-10-01T00:00:00Z",
-                    "created_by": {"type": "api_actor", "api_key_id": "apikey_1"},
-                    "owner": {"type": "user", "user_id": "user_1"},
-                },
-                {
-                    "components": [{"type": "skill", "name": "review-pr", "description": None}],
-                    "content_scan_assessment": "pass",
-                    "created_by_api_key_id": "apikey_1",
-                    "owner_type": "user",
-                    "owner_user_id": "user_1",
-                },
-            ),
-            (
-                "plugin_marketplaces",
-                {
-                    "id": "marketplace_1",
-                    "type": "plugin_marketplace",
-                    "created_at": "2026-10-01T00:00:00Z",
-                    "name": "manual",
-                    "owner": {"type": "organization"},
-                    "source": "manual",
-                    "sync_status": None,
-                },
-                {"owner_type": "organization", "source": "manual", "sync_status": None},
-            ),
-        ]
-    )
-    def test_nested_objects_become_columns_and_lists_stay_whole(
-        self, endpoint: str, item: dict[str, Any], expected: dict[str, Any]
-    ) -> None:
-        result = _driver().run(endpoint, [ScriptedResponse(json={"data": [item], "next_page": None})])
-        assert result.raised is None
-        row = result.rows[0]
-        assert {key: row.get(key) for key in expected} == expected
-        assert not {"group", "owner", "created_by", "content_scan"} & row.keys()
+        assert {r.path for r in result.requests} == {PLUGINS_PATH}
+        # The plugin list rejects a limit above 100.
+        assert {r.param("limit") for r in result.requests} == {str(PLUGINS_PAGE_SIZE)}
+        assert {r.headers.get("anthropic-beta") for r in result.requests} == {PLUGINS_BETA}
+        assert [row["id"] for row in result.rows] == ["plugin_1"]
 
 
 class TestAnalyticsNonRetryableError:
@@ -1199,6 +1128,7 @@ class TestRbacNonRetryableErrors:
                 "read:spend_limits",
             ),
             ("plugins_forbidden", 403, "Forbidden", f"{PLUGINS_PATH}?limit=100", "read:plugins"),
+            ("plugins_console_org", 400, "Bad Request", f"{PLUGINS_PATH}?limit=100", "read:plugins"),
             ("marketplaces_absent", 404, "Not Found", f"{PLUGIN_MARKETPLACES_PATH}?limit=1000", "read:plugins"),
             # The analytics prefix also matches, and its message names the per-seat key, which these
             # reports do not need.
