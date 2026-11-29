@@ -17,7 +17,7 @@ export const IMAGE_FORMATS: { format: ImageFormat; label: string }[] = [
     { format: 'webp', label: '.webp' },
 ]
 
-const LEFT_OUT = `.TileActions, .${INTERACTIVE_ONLY_CLASS}, .react-resizable-handle, .TileGrid__drop-preview, .DashboardActions, [data-attr="dashboard-v2-add-tab"]`
+const LEFT_OUT = `.TileActions, .${INTERACTIVE_ONLY_CLASS}, .react-resizable-handle, .TileGrid__drop-preview, .DashboardActions, [data-attr="dashboard-v2-add-tab"], [data-attr="dashboard-v2-save-as-board"], [data-attr="dashboard-v2-save-as-board-error"]`
 const NOT_READY = `.${TILE_PLACEHOLDER_CLASS}, [aria-busy="true"]`
 const READY_TIMEOUT_MS = 20000
 const POLL_MS = 100
