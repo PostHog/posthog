@@ -20,12 +20,14 @@ import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { makeQuota } from '../utils/quotaTestUtils'
 import { parseCsvParam, parseNumericParam, parseSortParam } from '../utils/urlParams'
 import { newScanner } from './newScanner'
-import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
 import {
     buildObservationListParams,
-    goalSpendChoice,
     ObservationStatusValue,
     ObservationTriggeredByValue,
+} from './observationListParams'
+import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
+import {
+    goalSpendChoice,
     ObservationVerdictValue,
     leaveScannerEditor,
     replayScannerLogic,
