@@ -5031,7 +5031,7 @@ Today (12): `accounts`, `broadcasts`, `campaign_subscribers`, `campaigns`, `cust
 Diffed against: <https://developer.drip.com/>
 
 - [x] `GET /v2/{account_id}/campaigns/{campaign_id}/subscribers` — campaign↔subscriber membership with subscription status; campaigns and subscribers both sync with nothing joining them (high)
-- [ ] `GET /v2/{account_id}/subscribers/{id}/campaign_subscriptions` — per-subscriber campaign subscription records including started/completed state (high) — not syncable at Drip's rate limit: one request per subscriber against 3,600 requests/hour. The same campaign↔subscriber join is now covered by `campaign_subscribers`, which fans out over campaigns instead. Skipped: one request per subscriber does not fit Drip's rate limit, and `campaign_subscribers` already holds the join.
+- [ ] `GET /v2/{account_id}/subscribers/{id}/campaign_subscriptions` — per-subscriber campaign subscription records including started/completed state (high) — not syncable at Drip's rate limit: one request per subscriber against 3,600 requests/hour. The same campaign↔subscriber join is now covered by `campaign_subscribers`, which fans out over campaigns instead. Skipped: rate limit, see above.
 - [x] `GET /v2/{account_id}/tags` — account tag lookup; tags drive Drip segmentation and are entirely absent (medium)
 - [x] `GET /v2/{account_id}/custom_field_identifiers` — lookup enumerating the custom field keys present on subscriber records (medium)
 - [x] `GET /v2/{account_id}/event_actions` — lookup of custom event action names used in the account (medium) — added as `event_actions`.

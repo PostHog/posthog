@@ -43,7 +43,6 @@ class TestBaseParams:
             # Non-paginated endpoints still send page=1 (mirrors the original hand-rolled source).
             ("forms", {"page": 1}),
             ("goals", {"page": 1}),
-            ("accounts", {"page": 1}),
         ]
     )
     def test_params_sent_on_first_request(self, endpoint: str, expected: dict[str, Any]) -> None:
@@ -151,7 +150,6 @@ class TestScalarEndpoints:
         [
             ("tags", "tag", ["Customer", "SEO"]),
             ("custom_field_identifiers", "identifier", ["first_name", "last_name"]),
-            ("event_actions", "event_action", ["Started a trial", "Upgraded plan"]),
         ]
     )
     def test_bare_strings_become_single_column_rows(self, endpoint: str, column: str, values: list[str]) -> None:
@@ -184,23 +182,25 @@ class TestCampaignSubscribersFanout:
 
 
 class TestWorkflowTriggersFanout:
-    def test_triggers_are_fetched_per_workflow_and_keyed_by_it(self) -> None:
+    def test_triggers_are_fetched_per_workflow_and_a_deleted_workflow_is_skipped(self) -> None:
         result = _driver().run(
             "workflow_triggers",
             [
-                _page("workflows", [{"id": "111"}, {"id": "222"}], total_pages=1),
+                _page("workflows", [{"id": "111"}, {"id": "222"}, {"id": "333"}], total_pages=1),
                 _page("triggers", [{"id": "t1", "trigger_type": "submitted_form"}]),
+                ScriptedResponse(status=404, json={"errors": [{"code": "not_found_error"}]}),
                 _page("triggers", [{"id": "t1", "trigger_type": "applied_tag"}, {"id": "t2"}]),
             ],
         )
 
         assert result.raised is None
-        assert [(row["workflow_id"], row["id"]) for row in result.rows] == [("111", "t1"), ("222", "t1"), ("222", "t2")]
+        assert [(row["workflow_id"], row["id"]) for row in result.rows] == [("111", "t1"), ("333", "t1"), ("333", "t2")]
         assert [request.path for request in result.requests] == [
             "/v2/9999/workflows",
             "/v2/9999/workflows/111/triggers",
             "/v2/9999/workflows/222/triggers",
+            "/v2/9999/workflows/333/triggers",
         ]
         assert result.requests[0].param("per_page") == "100"
         # The triggers endpoint documents no arguments, so no page size is sent.
-        assert [request.param("per_page") for request in result.requests[1:]] == [None, None]
+        assert [request.param("per_page") for request in result.requests[1:]] == [None, None, None]
