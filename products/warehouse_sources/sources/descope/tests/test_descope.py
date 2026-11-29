@@ -34,7 +34,6 @@ class TestValidateCredentials:
 
 _PAGED_ENDPOINTS = [
     ("Users", "/v2/mgmt/user/search", "users", "userId", True),
-    # No stable order, so a saved page number would not point at the same rows on resume.
     ("ThirdPartyApplications", "/v2/mgmt/thirdparty/apps/load", "apps", "id", False),
     ("ThirdPartyConsents", "/v1/mgmt/thirdparty/consents/search", "consents", "id", False),
 ]
@@ -61,7 +60,7 @@ class TestUsersPagination:
         assert len(result.rows) == 101
         assert {(request.method, request.path) for request in result.requests} == {("POST", path)}
         assert [request.json()["page"] for request in result.requests] == [0, 1, 2]
-        # Users saves a checkpoint after each page with a next page pending; the unsorted tables save none.
+        # Checkpoint saved after each page with a next page pending, for Users only.
         expected_states = [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)] if resumable else []
         assert result.saved_states == expected_states
 

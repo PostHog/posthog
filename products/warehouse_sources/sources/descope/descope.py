@@ -285,10 +285,7 @@ def get_resource(
         return sso_applications_resource
 
     if name == "ThirdPartyApplications":
-        # The v2 operation pages through the apps; the v1 GET returns every app at once. Neither
-        # this operation nor the consent search takes a sort, so pages follow Descope's default
-        # order, and a row added or removed during the walk can shift a page boundary. That is why
-        # neither saves a page to resume from.
+        # The v2 operation pages through the apps; the v1 GET returns every app at once.
         endpoint = {
             "path": "/v2/mgmt/thirdparty/apps/load",
             "method": "POST",
@@ -307,7 +304,6 @@ def get_resource(
 
     if name == "ThirdPartyConsents":
         # Every filter is optional, so an empty filter searches the consents of all apps and users.
-        # The search takes no timestamp filter, so this table is full refresh only.
         endpoint = {
             "path": "/v1/mgmt/thirdparty/consents/search",
             "method": "POST",
@@ -460,8 +456,7 @@ def descope_source(
                 initial_paginator_state = {"page": resume_config.page}
 
         def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
-            # Only Users pages in a stable order (see DescopeResumeConfig), so only Users saves a
-            # page to resume from.
+            # Only Users pages in a stable order (see DescopeResumeConfig).
             if endpoint != "Users" or not state:
                 return
             page = state.get("page")
