@@ -611,14 +611,21 @@ def _fan_out_rows(
         for parent_page in _paged_rows(client, profile_id, _list_query(parent), parent):
             for parent_row in parent_page:
                 parent_id = parent_row.get(parent_key)
-                if parent_id is None or parent_row.get("status") in config.fan_out_skip_statuses:
-                    continue
-                path = config.path.format(parent_id=quote(str(parent_id), safe=""))
-                headers = {config.fan_out_parent_header: str(parent_id)} if config.fan_out_parent_header else None
                 found = False
-                for page in _paged_rows(client, profile_id, _list_query(config), config, path, headers):
-                    found = True
-                    yield [{**row, parent_key: parent_id} for row in page]
+                if parent_id is not None and parent_row.get("status") not in config.fan_out_skip_statuses:
+                    path = config.path.format(parent_id=quote(str(parent_id), safe=""))
+                    headers = {config.fan_out_parent_header: str(parent_id)} if config.fan_out_parent_header else None
+                    try:
+                        for page in _paged_rows(client, profile_id, _list_query(config), config, path, headers):
+                            found = True
+                            yield [{**row, parent_key: parent_id} for row in page]
+                    except requests.HTTPError as e:
+                        status = e.response.status_code if e.response is not None else None
+                        if status not in config.fan_out_skip_http_statuses:
+                            raise
+                        client.logger.warning(
+                            f"Amazon Ads skipped {config.name} for {parent_key}={parent_id}: status={status}"
+                        )
                 # Nothing is staged for this full refresh table, so a hand-off here only restarts it.
                 if not found and resumable_source_manager is not None:
                     resumable_source_manager.safe_point()

@@ -80,6 +80,8 @@ class AmazonAdsEndpointConfig:
     fan_out_parent_header: Optional[str] = None
     # Parent rows whose `status` is one of these are not read.
     fan_out_skip_statuses: tuple[str, ...] = ()
+    # Child responses with these HTTP statuses skip that parent rather than fail the table.
+    fan_out_skip_http_statuses: tuple[int, ...] = ()
 
 
 def ads_api_query(
@@ -500,6 +502,7 @@ AMAZON_ADS_ENDPOINTS: dict[str, AmazonAdsEndpointConfig] = {
     ),
     # Users are read per global account, which the users API takes in the Amazon-Ads-AccountId
     # header. A pending account is still registering and a disabled one is no longer accessible.
+    # The login can list an account without the role that reads its users, so a denial skips it.
     "account_users": AmazonAdsEndpointConfig(
         name="account_users",
         path="/users/list",
@@ -511,6 +514,7 @@ AMAZON_ADS_ENDPOINTS: dict[str, AmazonAdsEndpointConfig] = {
         fan_out_parent_key="adsAccountId",
         fan_out_parent_header="Amazon-Ads-AccountId",
         fan_out_skip_statuses=("PENDING", "DISABLED"),
+        fan_out_skip_http_statuses=(403, 404),
     ),
     # Invoices are billed per profile. Their status and remaining amounts change after they are
     # issued, and the only filter is on the invoice date, so the table is a full refresh.
