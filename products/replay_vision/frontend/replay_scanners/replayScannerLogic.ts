@@ -58,7 +58,7 @@ import {
     scannerStepUrl,
     scannerStepUrlWithParams,
 } from './scannerEditorSceneLogic'
-import { scannerWizardLogic } from './scannerWizardLogic'
+import { type scannerWizardLogicValues, scannerWizardLogic } from './scannerWizardLogic'
 import {
     MAX_CREDIT_LIMIT,
     ScannerConfig,
@@ -122,6 +122,18 @@ function freeOnlyFields(
         limit_reached: saved.limit_reached,
         limit_from_free_credits: saved.limit_from_free_credits,
         credits_used_against_limit: saved.credits_used_against_limit,
+    }
+}
+
+/** Without the wizard mounted, nothing set how the form was built, so it reads as built by hand. */
+function newScannerProvenance(
+    scannerId: string
+): Pick<scannerWizardLogicValues, 'creationMethod' | 'entryPoint' | 'goalDraftBaseline'> {
+    const wizard = scannerWizardLogic.findMounted({ id: scannerId })?.values
+    return {
+        creationMethod: wizard?.creationMethod ?? 'scratch',
+        entryPoint: wizard?.entryPoint ?? null,
+        goalDraftBaseline: wizard?.goalDraftBaseline ?? null,
     }
 }
 
@@ -459,11 +471,7 @@ export const replayScannerLogic: LogicWrapper<replayScannerLogicType> = kea<repl
                 const body = apiScanner.query == null ? omitQuery(apiScanner) : apiScanner
                 try {
                     if (props.id === 'new') {
-                        // Without the wizard mounted, nothing set how the form was built, so it reads as built by hand.
-                        const wizard = scannerWizardLogic.findMounted({ id: props.id })?.values
-                        const creationMethod = wizard?.creationMethod ?? 'scratch'
-                        const entryPoint = wizard?.entryPoint ?? null
-                        const goalDraftBaseline = wizard?.goalDraftBaseline ?? null
+                        const { creationMethod, entryPoint, goalDraftBaseline } = newScannerProvenance(props.id)
                         // Telemetry only, and only on create: the API reports it and drops it, so a
                         // saved scanner can be attributed to how it was built. An edit says nothing
                         // about that, so the update payload below leaves it out.
