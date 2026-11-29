@@ -507,9 +507,11 @@ export class HogFunctionHandler implements ActionHandler {
         }
     > {
         // The same ids the workflow run logs carry, so a run's logs and spans can be joined.
+        // Batch-triggered runs log under the batch job id, so log_source_id follows parentRunId.
         const attributes = {
             team_id: invocation.teamId,
-            log_source_id: invocation.hogFlow.id,
+            log_source_id: invocation.parentRunId ?? invocation.hogFlow.id,
+            'hog_flow.id': invocation.hogFlow.id,
             instance_id: invocation.id,
             'hog_flow.action.type': action.type,
         }

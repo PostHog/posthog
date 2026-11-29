@@ -254,7 +254,11 @@ describe('HogFunctionHandler', () => {
         expect(invocationResult.logs[0].message).toContain('[Action:function] Function completed')
     })
 
-    it('tags each step span with the ids the workflow logs carry', async () => {
+    it.each([
+        ['a directly triggered run', null],
+        ['a batch-triggered run', 'batch-job-1'],
+    ])('tags each step span with the ids the workflow logs carry for %s', async (_, parentRunId) => {
+        invocation.parentRunId = parentRunId
         const exporter = new InMemorySpanExporter()
         const provider = new NodeTracerProvider({ spanProcessors: [new SimpleSpanProcessor(exporter)] })
         provider.register()
@@ -276,7 +280,8 @@ describe('HogFunctionHandler', () => {
             for (const span of stepSpans) {
                 expect(span.attributes).toMatchObject({
                     team_id: team.id,
-                    log_source_id: invocation.hogFlow.id,
+                    log_source_id: parentRunId ?? invocation.hogFlow.id,
+                    'hog_flow.id': invocation.hogFlow.id,
                     instance_id: invocation.id,
                     'hog_flow.action.type': 'function',
                 })
