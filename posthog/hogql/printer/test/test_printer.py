@@ -1,4 +1,5 @@
 import json
+import tracemalloc
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional, cast
@@ -56,6 +57,7 @@ from posthog.hogql.errors import ExposedHogQLError, ImpossibleASTError, QueryErr
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast, to_printed_hogql
+from posthog.hogql.printer.clickhouse import PRINTED_SQL_TOO_LARGE_ERROR
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
@@ -4605,7 +4607,26 @@ class TestPrinter(BaseTest):
             with self.assertRaises(QueryError) as context:
                 self._print(nested(12))
 
-        assert str(context.exception) == "This query is too large to run. Reduce how deeply its expressions are nested."
+        assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+
+    def test_wide_query_is_rejected_before_its_printed_sql_is_built(self):
+        child = "event"
+        for _ in range(6):
+            child = f"convertCurrency({child}, 'EUR', 1)"
+        budget = 1_000_000
+        assert budget // 2 < len(self._print(f"select {child} AS c from events")) < budget
+
+        tracemalloc.start()
+        try:
+            with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", budget):
+                with self.assertRaises(QueryError) as context:
+                    self._print(f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events")
+            _, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+
+        assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
+        assert peak < 20 * budget
 
     def test_currency_conversion(self):
         printed = self._print(
