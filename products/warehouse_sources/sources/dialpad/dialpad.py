@@ -297,7 +297,7 @@ def _in_window(row: dict[str, Any], run_start: datetime, start: datetime, upper:
     ended_at = row.get("ended_at")
     if not isinstance(ended_at, datetime):
         return True
-    return (start == run_start or ended_at >= start) and (upper is None or ended_at < upper)
+    return ended_at >= start and (upper is None or ended_at < upper)
 
 
 def _digital_session_pages(
@@ -334,8 +334,9 @@ def _digital_session_pages(
     while start < end:
         window_end = saved_window_end or min(start + DIGITAL_SESSIONS_WINDOW, end)
         saved_window_end = None
-        # A session that spans two ranges is returned for both, so each range keeps only the sessions
-        # created inside it. The request starts one second early, in case the API start is exclusive.
+        # A session that spans two ranges is returned for both. Each range keeps a session created in
+        # the run when it was created inside the range, and an older session when it ended inside the
+        # range. The request starts one second early, in case the API start is exclusive.
         upper = None if window_end >= end else window_end
         next_page.clear()
         for page in client.paginate(

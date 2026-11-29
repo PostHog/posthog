@@ -402,10 +402,14 @@ def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() ->
         # Spans the boundary, so the next range returns it as well.
         {"session_id": "span", "created_at": "2026-07-16T10:30:00+00:00", "ended_at": "1784635200000"},
         {"session_id": "early_2", "created_at": "2026-07-09T00:00:00Z", "ended_at": "2026-07-12T00:00:00Z"},
+        # Both ranges include their boundary second, so both return these two.
+        {"session_id": "boundary", "created_at": "2026-07-16T11:00:00Z"},
+        {"session_id": "ended_at_boundary", "created_at": "2026-07-08T00:00:00Z", "ended_at": "2026-07-16T11:00:00Z"},
     ]
     second_window = [
         {"session_id": "span", "created_at": "2026-07-16T10:30:00+00:00", "ended_at": "1784635200000"},
         {"session_id": "boundary", "created_at": "2026-07-16T11:00:00Z"},
+        {"session_id": "ended_at_boundary", "created_at": "2026-07-08T00:00:00Z", "ended_at": "2026-07-16T11:00:00Z"},
         # Created before the run, and ended inside the second range.
         {"session_id": "late_end", "created_at": "2026-07-08T00:00:00Z", "ended_at": "2026-07-18T00:00:00Z"},
     ]
@@ -430,7 +434,15 @@ def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() ->
     result = run()
 
     assert result.raised is None
-    assert [row["session_id"] for row in result.rows] == ["early", "a", "span", "early_2", "boundary", "late_end"]
+    assert [row["session_id"] for row in result.rows] == [
+        "early",
+        "a",
+        "span",
+        "early_2",
+        "boundary",
+        "ended_at_boundary",
+        "late_end",
+    ]
     assert result.rows[2]["created_at"] == datetime(2026, 7, 16, 10, 30, tzinfo=UTC)
     assert result.rows[2]["ended_at"] == WATERMARK
     saved = DialpadResumeConfig(
@@ -448,7 +460,13 @@ def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() ->
         ("2026-07-10T10:59:59Z", "2026-07-16T11:00:00Z", "w1p2"),
         ("2026-07-16T10:59:59Z", "2026-07-21T12:00:00Z", None),
     ]
-    assert [row["session_id"] for row in resumed.rows] == ["span", "early_2", "boundary", "late_end"]
+    assert [row["session_id"] for row in resumed.rows] == [
+        "span",
+        "early_2",
+        "boundary",
+        "ended_at_boundary",
+        "late_end",
+    ]
 
     # A cursor saved in the last range of an earlier attempt keeps that range's end date, and the
     # resumed range still drops the sessions that an earlier range of the run kept.
@@ -466,4 +484,4 @@ def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() ->
         ("2026-07-16T10:59:59Z", "2026-07-21T00:00:00Z", "c9"),
         ("2026-07-20T23:59:59Z", "2026-07-21T12:00:00Z", None),
     ]
-    assert [row["session_id"] for row in resumed_last_range.rows] == ["boundary", "late_end"]
+    assert [row["session_id"] for row in resumed_last_range.rows] == ["boundary", "ended_at_boundary", "late_end"]

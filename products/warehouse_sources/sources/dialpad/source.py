@@ -60,7 +60,8 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names)
+        # Each digital sessions read repeats the sessions of its lookback, so append would store them again.
+        return build_endpoint_schemas(ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=("digital_sessions",))
 
     def validate_credentials(
         self,
