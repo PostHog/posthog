@@ -64175,6 +64175,8 @@ export namespace Schemas {
       JourneySummary: 'journey_summary',
       Journeys: 'journeys',
       JourneyDetail: 'journey_detail',
+      PageAudience: 'page_audience',
+      PageNotFoundPaths: 'page_not_found_paths',
     } as const;
 
     export interface WebAgentAnalyticsQueryResponse {
@@ -64231,6 +64233,8 @@ export namespace Schemas {
       modifiers?: HogQLQueryModifiers | null;
       offset?: number | null;
       orderBy?: (WebAnalyticsOrderByFields | WebAnalyticsOrderByDirection)[] | null;
+      /** Page keys (host plus cleaned path, as the page directory returns them) that `page_audience` and `page_not_found_paths` scope to. */
+      pageKeys?: string[] | null;
       properties: (EventPropertyFilter | PersonPropertyFilter | SessionPropertyFilter | CohortPropertyFilter)[];
       queryType: WebAgentAnalyticsQueryType;
       response?: WebAgentAnalyticsQueryResponse | null;
