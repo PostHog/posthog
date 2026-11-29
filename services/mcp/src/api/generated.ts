@@ -576,6 +576,20 @@ export namespace Schemas {
       prompts: AEOPromptImport[];
     }
 
+    export interface AEOPromptBulkSetTopicRequest {
+      /**
+         * Ids of the prompts to change, from GET aeo_prompts/. At most 500. Archived prompts are refused.
+         * @minItems 1
+         * @maxItems 500
+         */
+      prompt_ids: string[];
+      /**
+         * The topic to set. A name that matches an existing topic in another letter case takes that topic's spelling. An empty string removes the topic.
+         * @maxLength 200
+         */
+      topic: string;
+    }
+
     export interface AEOPromptCheck {
       /** The sentences of 'answer_text' that name the brand, each with its own sentiment, in answer order. 'brand_sentiment' is their average. Empty when 'brand_sentiment' is null, and on checks scored before sentences were stored. */
       brand_sentiment_sentences: AEOBrandSentimentSentence[];
@@ -1089,7 +1103,7 @@ export namespace Schemas {
          */
       previous_visibility: number | null;
       /**
-         * For the project's own brand, the share (0-1) of scored answers whose sentiment toward it was positive. Null for competitors and when nothing was scored.
+         * The share (0-1) of scored answers naming the brand whose sentences about it were positive. Null when none of them was scored yet.
          * @nullable
          */
       positive_share: number | null;
@@ -1170,6 +1184,47 @@ export namespace Schemas {
       answers: number;
       /** Whether the competitors are the ones confirmed in the brand catalog (matched by name and aliases). False means they were derived from the most cited domains. */
       competitors_confirmed: boolean;
+    }
+
+    export interface AEOPromptSetRelatedSearch {
+      /** Another web search the engines ran in the same answers, normalized the same way. */
+      query: string;
+      /** Answers that ran both searches in the window. */
+      answers: number;
+      /** Share (0-1) of the answers that ran the requested search and ran this one too. */
+      share_of_answers: number;
+    }
+
+    export interface AEOPromptSetSearchDetail {
+      /** The 10 domains cited most by the answers that ran the search, most cited first, then the best-ranked own domain when it ranks lower. 'share_of_answers' is over those answers. An answer usually runs several searches, and a citation is not tied to one of them, so a domain may come from another search of the same answer. */
+      domains: AEOPromptSetDomain[];
+      /** Up to 8 other searches the same answers ran most, most common first. */
+      related_searches: AEOPromptSetRelatedSearch[];
+      /** Up to 10 prompts whose answers ran the search, the ones that ran it most first. */
+      top_prompts: AEOPromptSetSearchPrompt[];
+      /** The search, lowercased with whitespace collapsed, as in the overview's top_searches. */
+      query: string;
+      /** First day of the window, in the project's timezone. */
+      window_from: string;
+      /** Last day of the window, in the project's timezone. */
+      window_to: string;
+      /** Answered web-search checks in the window that ran the search. The base of every share. */
+      answers: number;
+      /** Distinct prompts whose answers ran the search. */
+      prompts: number;
+      /** Of those answers, how many cited a URL on the project's own domains. */
+      cited: number;
+      /** Answer engines that ran the search, ordered by engine. */
+      engines: string[];
+      /** Distinct registrable domains those answers cited. */
+      domains_cited: number;
+      /**
+         * Place of the best-ranked own domain among the domains those answers cited, from 1. Null when none of them cited it.
+         * @nullable
+         */
+      target_rank: number | null;
+      /** The project's tracked keywords that appear in the search, alphabetical. */
+      keywords: string[];
     }
 
     export interface AEOPromptStats {
@@ -1316,6 +1371,47 @@ export namespace Schemas {
       topic: string;
       /** How many prompts in the set have this topic. */
       prompts: number;
+    }
+
+    export interface AEOPromptTopicChange {
+      /** How many prompts now have the new topic, archived prompts included. */
+      prompts: number;
+      /** How many past checks were relabeled with the new topic. Always 0 when setting a topic on chosen prompts, because their past checks keep the topic they ran with. */
+      checks: number;
+    }
+
+    export interface AEOPromptTopicMergeRequest {
+      /**
+         * The topic to merge away. Its prompts move to 'into_topic'. Letter case is ignored.
+         * @maxLength 200
+         */
+      topic: string;
+      /**
+         * The topic to keep, as listed by GET aeo_prompts/topics/. It keeps its current spelling. Letter case is ignored.
+         * @maxLength 200
+         */
+      into_topic: string;
+    }
+
+    export interface AEOPromptTopicRemoveRequest {
+      /**
+         * The topic to remove. Its prompts are kept and are left with no topic. Letter case is ignored.
+         * @maxLength 200
+         */
+      topic: string;
+    }
+
+    export interface AEOPromptTopicRenameRequest {
+      /**
+         * The topic to rename, as listed by GET aeo_prompts/topics/. Letter case is ignored.
+         * @maxLength 200
+         */
+      topic: string;
+      /**
+         * The new name. It may differ from the old one only in letter case, to fix its spelling. Fails with 409 when another topic already has the name: merge the two instead.
+         * @maxLength 200
+         */
+      new_topic: string;
     }
 
     export interface AEOPromptVersion {
@@ -10556,6 +10652,8 @@ export namespace Schemas {
     }
 
     export interface WebVitalsPathBreakdownResultItem {
+      /** Number of `$web_vitals` samples for this metric and page in the period. Unset when served from precomputed buckets. */
+      count?: number | null;
       path: string;
       value: number;
     }
@@ -10815,6 +10913,7 @@ export namespace Schemas {
       AppleAds: 'apple-ads',
       Postgresql: 'postgresql',
       AwsS3: 'aws-s3',
+      AwsWarehouseSources: 'aws-warehouse-sources',
       AwsRedshift: 'aws-redshift',
       S3Compatible: 's3-compatible',
       Snowflake: 'snowflake',
@@ -11738,6 +11837,8 @@ export namespace Schemas {
       interval?: IntervalType | null;
       kind?: 'WebVitalsPathBreakdownQuery';
       metric: WebVitalsMetric;
+      /** Drop pages with fewer samples than this in the period, so a page with a handful of slow loads does not outrank a busy page with a real problem. No floor when omitted. */
+      minSamples?: number | null;
       /** Modifiers used when performing the query */
       modifiers?: HogQLQueryModifiers | null;
       orderBy?: (WebAnalyticsOrderByFields | WebAnalyticsOrderByDirection)[] | null;
@@ -14418,6 +14519,14 @@ export namespace Schemas {
       day: number;
       /** When the server stored the person's first open of this door. Opening it again keeps this time. */
       opened_at: string;
+      /**
+         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+         * @items.minimum 1
+         * @items.maximum 24
+         */
+      ticket_days: number[];
+      /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
+      ticket_earned: boolean;
     }
 
     export interface AdventCalendarDoorOpenRequest {
@@ -14439,6 +14548,8 @@ export namespace Schemas {
          * @maximum 840
          */
       utc_offset_minutes: number;
+      /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
+      user_uuid?: string;
     }
 
     export interface AdventCalendarShare {
@@ -14489,6 +14600,12 @@ export namespace Schemas {
     export interface AdventCalendarResults {
       /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
       questions: AdventCalendarQuestionResult[];
+      /**
+         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+         * @items.minimum 1
+         * @items.maximum 24
+         */
+      ticket_days: number[];
     }
 
     /**
@@ -17150,7 +17267,7 @@ export namespace Schemas {
     export interface AnomalySearchResponse {
       /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
       scoring_enabled: boolean;
-      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. */
+      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
       watched_insights: number;
       /** Insights with at least one scored bucket in the range. Results cover only these insights. */
       insights_scored_in_range: number;
@@ -17533,15 +17650,36 @@ export namespace Schemas {
     }
 
     export interface ApproveSnapshotInput {
-      /** The snapshot identifier to approve (e.g. Storybook story id plus theme). */
+      /**
+         * The snapshot identifier, such as a Storybook story id plus theme.
+         * @maxLength 512
+         */
       identifier: string;
-      /** The content hash of the new baseline image to record for this identifier. */
-      new_hash: string;
+      /**
+         * The snapshot's `current_artifact.content_hash` on the run you pass as `id`. Null only for a `removed` snapshot, and only in a ledger-mode repo: elsewhere finalize accepts removals by itself.
+         * @maxLength 128
+         * @nullable
+         */
+      new_hash?: string | null;
+      /**
+         * Optional: the snapshot's `baseline_artifact.content_hash` on that run, or an empty string for a `new` snapshot. When given, the call is refused if the run compares against another baseline, so the decision lands only on the pair of pictures you looked at.
+         * @maxLength 128
+         * @nullable
+         */
+      old_hash?: string | null;
     }
 
     export interface ApproveRunRequestInput {
-      /** Snapshots to mark reviewed, each with `identifier` and `new_hash`. This only records the review in the database (the per-snapshot "Accept change" action) — it does not change the baseline or the GitHub gate. Commit the baseline and green the gate with the finalize endpoint. */
+      /** Snapshots to accept, each with `identifier` and `new_hash`. This only records the decision (the per-snapshot "Accept change" action). It does not change the baseline or pass the gate: the finalize endpoint does that. */
       snapshots: ApproveSnapshotInput[];
+      /**
+         * Optional: the highest decision `seq` you read on these snapshots, or 0 when you read none. The call is refused with 409 `decided_since` when someone decided on one of them after that.
+         * @minimum 0
+         * @nullable
+         */
+      expected_seq?: number | null;
+      /** Accept a snapshot someone else rejected. Only for a person who read the rejection. An agent through MCP can never accept over a rejection. */
+      override_rejection?: boolean;
     }
 
     export type AppsignalIssueSignalExtraKind = typeof AppsignalIssueSignalExtraKind[keyof typeof AppsignalIssueSignalExtraKind] | null;
@@ -18574,6 +18712,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
       readonly created_at: string;
     }
 
@@ -19375,8 +19518,10 @@ export namespace Schemas {
          * @nullable
          */
       best_holdout_score: number | null;
-      /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+      /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
       champion_promoted: boolean;
+      /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+      champion_refreshed?: boolean;
       /** Model class of the run's best model. */
       champion_model_class: string;
       /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -19912,6 +20057,8 @@ export namespace Schemas {
      * `AwsS3BatchExportInputs` in `products/batch_exports/backend/service.py`.
      */
     export interface AwsS3DestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** Name of the destination bucket. */
       bucket_name: string;
       /** Region the bucket is in (e.g. 'us-east-1'). */
@@ -20126,6 +20273,8 @@ export namespace Schemas {
      * `AzureBlobBatchExportInputs` in `products/batch_exports/backend/service.py`.
      */
     export interface AzureBlobDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** Azure Blob Storage container name. */
       container_name: string;
       /** Object key prefix applied to every exported file. */
@@ -20737,6 +20886,8 @@ export namespace Schemas {
      * `DatabricksBatchExportInputs` in `products/batch_exports/backend/service.py`.
      */
     export interface DatabricksDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** Databricks SQL warehouse HTTP path. */
       http_path: string;
       /** Unity Catalog name. */
@@ -20767,6 +20918,8 @@ export namespace Schemas {
      * `products/batch_exports/backend/service.py`.
      */
     export interface BigQueryDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** BigQuery dataset ID to write to. */
       dataset_id: string;
       /** BigQuery table ID inside the dataset. */
@@ -20790,6 +20943,8 @@ export namespace Schemas {
      * non-credential fields of `PostgresBatchExportInputs` in `products/batch_exports/backend/service.py`.
      */
     export interface PostgresDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** PostgreSQL database name to connect to. */
       database: string;
       /** PostgreSQL schema name containing the destination table. */
@@ -20817,6 +20972,8 @@ export namespace Schemas {
      * `products/batch_exports/backend/service.py`.
      */
     export interface S3CompatibleDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** Name of the destination bucket. */
       bucket_name: string;
       /** Region the bucket is in (e.g. 'us-east-1'). */
@@ -20863,6 +21020,8 @@ export namespace Schemas {
      * `products/batch_exports/backend/service.py`.
      */
     export interface SnowflakeDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** Snowflake database to write to. */
       database: string;
       /** Snowflake compute warehouse to use. */
@@ -20933,6 +21092,8 @@ export namespace Schemas {
      * `products/batch_exports/backend/service.py`.
      */
     export interface RedshiftDestinationConfig {
+      /** Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move. */
+      use_new_events_schema?: boolean;
       /** Redshift database name to connect to. */
       database: string;
       /** Redshift cluster or Serverless workgroup endpoint. Required when using an AWS Redshift integration; plain Redshift integrations store the host themselves. */
@@ -23920,6 +24081,19 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
+    }
+
     export interface BoardSummary {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
@@ -23974,10 +24148,29 @@ export namespace Schemas {
       /** The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept. */
       spec: BoardUpdateSpec;
       /**
+         * A note on what changed, kept in the history.
+         * @maxLength 1000
+         */
+      message?: string;
+      /**
          * The `version` this save is based on. When the board is at another version, nothing is saved and the response is a 409. Leave it out to save over any version.
          * @minimum 1
          */
       base_version?: number;
+    }
+
+    export interface BoardVersion {
+      /** The board's `version` after this save. */
+      version: number;
+      /** A note on what the save changed. Often empty. */
+      message: string;
+      /** When this version was saved. */
+      created_at: string;
+      /**
+         * ID of the user who saved this version.
+         * @nullable
+         */
+      created_by_id: number | null;
     }
 
     export interface BookActivityMatrixFirstUse {
@@ -24483,6 +24676,52 @@ export namespace Schemas {
       /** Status of the broadcast, such as draft or active. */
       status: string;
     }
+
+    /**
+     * * `slack_message` - Slack message
+     */
+    export type BroadcastRequestDeliveryKindEnum = typeof BroadcastRequestDeliveryKindEnum[keyof typeof BroadcastRequestDeliveryKindEnum];
+
+
+    export const BroadcastRequestDeliveryKindEnum = {
+      SlackMessage: 'slack_message',
+    } as const;
+
+    /**
+     * * `github` - Pull request comment
+     * * `slack` - Slack
+     * * `api` - API
+     * * `slack_link` - Slack link
+     */
+    export type BroadcastRequestSourceEnum = typeof BroadcastRequestSourceEnum[keyof typeof BroadcastRequestSourceEnum];
+
+
+    export const BroadcastRequestSourceEnum = {
+      Github: 'github',
+      Slack: 'slack',
+      Api: 'api',
+      SlackLink: 'slack_link',
+    } as const;
+
+    /**
+     * * `pending` - Waiting for Stamphog
+     * * `open` - Waiting for a person
+     * * `approved` - Approved by a person
+     * * `stamphog_approved` - Approved by Stamphog
+     * * `merged` - Merged
+     * * `closed` - Closed
+     */
+    export type BroadcastRequestStatusEnum = typeof BroadcastRequestStatusEnum[keyof typeof BroadcastRequestStatusEnum];
+
+
+    export const BroadcastRequestStatusEnum = {
+      Pending: 'pending',
+      Open: 'open',
+      Approved: 'approved',
+      StamphogApproved: 'stamphog_approved',
+      Merged: 'merged',
+      Closed: 'closed',
+    } as const;
 
     /**
      * * `breaking_master` - Breaking Master
@@ -25623,6 +25862,11 @@ export namespace Schemas {
       date_to: string | null;
       /** Whether the frame is the compared period. Its dates are that period's dates. */
       previous: boolean;
+      /**
+         * A Metric tile's number for the whole period, which summing the values can't always give. Null or absent for other displays.
+         * @nullable
+         */
+      total?: number | null;
     }
 
     /**
@@ -29657,6 +29901,23 @@ export namespace Schemas {
       initial_permission_mode?: InitialPermissionModeEnum;
     }
 
+    export interface ClearRunRequestInput {
+      /**
+         * Identifiers of the snapshots whose accept or reject to undo, on the run you pass as `id`.
+         * @maxItems 500
+         * @items.maxLength 512
+         */
+      identifiers: string[];
+      /**
+         * Optional: the highest decision `seq` you read on these snapshots, or 0 when you read none. The call is refused with 409 `decided_since` when someone decided on one of them after that.
+         * @minimum 0
+         * @nullable
+         */
+      expected_seq?: number | null;
+      /** Undo a rejection someone else made. Only for a person who read the rejection. Your own rejection undoes without it. An agent through MCP can never undo another user's rejection. */
+      override_rejection?: boolean;
+    }
+
     export interface CliAuthorize {
       /**
          * Most the token can spend, in USD, within the bounds `usage` reports. Omit for the default.
@@ -30201,6 +30462,58 @@ export namespace Schemas {
       readonly has_installation: boolean;
     }
 
+    export interface CodeReviewApprovalBroadcastRequestDelivery {
+      /** Where the request was posted. 'slack_message' is a message in the repository's Slack channel.
+       *
+       * * `slack_message` - Slack message */
+      readonly kind: BroadcastRequestDeliveryKindEnum;
+      /**
+         * Link that opens the posted message, as Slack returned it. Null when Slack did not return one.
+         * @nullable
+         */
+      readonly url: string | null;
+    }
+
+    export interface CodeReviewApprovalBroadcastRequest {
+      /** ID of the Broadcast request. */
+      readonly id: string;
+      /** 'pending' while auto-approval reviews the head, so nothing is posted yet. 'open' when auto-approval did not approve and the request waits for a person. 'approved' when a person approved the current head; a new push sets 'open' again. 'stamphog_approved' when auto-approval approved, so no person needs to look. 'merged' or 'closed' when the pull request merged or closed. Only 'pending', 'open' and 'approved' are active, and a pull request has at most one active request.
+       *
+       * * `pending` - Waiting for Stamphog
+       * * `open` - Waiting for a person
+       * * `approved` - Approved by a person
+       * * `stamphog_approved` - Approved by Stamphog
+       * * `merged` - Merged
+       * * `closed` - Closed */
+      readonly status: BroadcastRequestStatusEnum;
+      /** The pull request head the request follows. A push moves it. */
+      readonly head_sha: string;
+      /** Where the request came from: a pull request comment ('github'), a Slack mention ('slack') or the API ('api').
+       *
+       * * `github` - Pull request comment
+       * * `slack` - Slack
+       * * `api` - API
+       * * `slack_link` - Slack link */
+      readonly requested_via: BroadcastRequestSourceEnum;
+      /** The requester's note for the people who review, shown in Slack only. Blank when there is none. */
+      readonly note: string;
+      /** Slack display names of the people who said they will look, in the order they said it. */
+      readonly looking: readonly string[];
+      /** GitHub login of the person whose approval of the current head set 'approved'. Blank otherwise. */
+      readonly approved_by_login: string;
+      /** Where the request was posted. Empty until auto-approval does not approve. */
+      readonly deliveries: readonly CodeReviewApprovalBroadcastRequestDelivery[];
+      /**
+         * How many broadcast messages the requester caused in the 7 days up to this request's message, this one included. Counted once when the message is posted. Null until then.
+         * @nullable
+         */
+      readonly requester_card_count: number | null;
+      /** When somebody asked for people to review. */
+      readonly created_at: string;
+      /** When the request last changed. */
+      readonly updated_at: string;
+    }
+
     /**
      * One installation of the App the authorizing user can reach, offered for an explicit pick.
      */
@@ -30377,6 +30690,8 @@ export namespace Schemas {
       readonly routing_mode: RoutingModeEnum;
       /** The latest reviewer routing record of the pull request, or null when routing never wrote one: routing is off, the pull request is still a draft, or no routing event arrived yet. Use the routing runs list for the owners each run requested or cut. */
       readonly routing: CodeReviewApprovalPullRequestRouting | null;
+      /** The newest request for people to review this pull request, or null when nobody asked. Set by a review request with allow_broadcast set to true, or by `@posthog stamp --allow-broadcast`. */
+      readonly broadcast_request: CodeReviewApprovalBroadcastRequest | null;
       /** When this pull request was first captured. */
       readonly created_at: string;
       /** When this pull request was last updated. */
@@ -30429,8 +30744,14 @@ export namespace Schemas {
       readonly routing_fork_labels: CodeReviewApprovalRepositoryRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       readonly review_on_clean_external_review: boolean;
+      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
+      readonly broadcast_enabled: boolean;
+      /** Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set. */
+      readonly broadcast_slack_channel_id: string;
+      /** Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go. */
+      readonly broadcast_slack_channel_name: string;
       /**
-         * The caller's access level on the code review auto-approval resource, resolved for the team that owns this row. 'editor' can turn reviews on. 'manager' is required to turn them off or to change review_mode, trigger_label, routing_mode, routing_fork_labels or review_on_clean_external_review.
+         * The caller's access level on the code review auto-approval resource, resolved for the team that owns this row. 'editor' can turn reviews on. 'manager' is required to turn them off or to change review_mode, trigger_label, routing_mode, routing_fork_labels, review_on_clean_external_review, broadcast_enabled, broadcast_slack_channel_id or broadcast_slack_channel_name.
          * @nullable
          */
       readonly user_access_level: string | null;
@@ -30481,6 +30802,18 @@ export namespace Schemas {
       routing_fork_labels?: CodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
+      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * @maxLength 64
+         */
+      broadcast_slack_channel_id?: string;
+      /**
+         * Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go.
+         * @maxLength 255
+         */
+      broadcast_slack_channel_name?: string;
     }
 
     export interface CodeReviewApprovalRoutingFile {
@@ -40283,6 +40616,180 @@ export namespace Schemas {
     } as const;
 
     /**
+     * * `web` - Visual Review page
+     * * `api` - API key
+     * * `mcp` - Agent through MCP
+     */
+    export type DecisionChannelEnum = typeof DecisionChannelEnum[keyof typeof DecisionChannelEnum];
+
+
+    export const DecisionChannelEnum = {
+      Web: 'web',
+      Api: 'api',
+      Mcp: 'mcp',
+    } as const;
+
+    export interface DecisionRefusal {
+      /** The refused snapshot. Empty when the whole call was refused. */
+      identifier: string;
+      /** Why it was refused, such as `hash_mismatch` or `decided_by_person`. */
+      code: string;
+      /** What went wrong and what to do next. */
+      detail: string;
+      /**
+         * The `seq` of the newest decision on the snapshot, when the refusal is about it.
+         * @nullable
+         */
+      current_seq: number | null;
+    }
+
+    export interface DecisionError {
+      /** What went wrong and what to do next. */
+      detail: string;
+      /** A stable code for the error, such as `lift_commit_unknown` or `rate_limited`. */
+      code?: string;
+      /** Every refused snapshot. The call is all or nothing, so nothing was written. */
+      snapshots: DecisionRefusal[];
+    }
+
+    export interface RunProgress {
+      /** Changed, new and removed snapshots that gate the run, plus rejected quarantined ones. */
+      total: number;
+      /** Accepted, on this run or on an earlier run of the pull request. */
+      approved: number;
+      /** Accepted on an earlier commit of the pull request, and still counting because the pictures match. */
+      approved_on_earlier_commits: number;
+      /** Accepted by an agent through MCP. */
+      approved_via_mcp: number;
+      /** Rejected. Each one blocks finalize. */
+      rejected: number;
+      /** Not accepted, rejected or tolerated yet. Includes removed snapshots nobody decided on, which finalize accepts by itself. */
+      needs_review: number;
+      /** Tolerated as rendering noise. */
+      tolerated: number;
+    }
+
+    export interface HeadRun {
+      /** UUID of the run of the pull request whose verdict gates it. */
+      id: string;
+      /** The commit of that run. */
+      commit_sha: string;
+      /** The run's processing status. */
+      status: string;
+      /** Whether that run is finalized. */
+      approved: boolean;
+    }
+
+    /**
+     * * `review` - review
+     * * `observe` - observe
+     */
+    export type RunPurposeEnum = typeof RunPurposeEnum[keyof typeof RunPurposeEnum];
+
+
+    export const RunPurposeEnum = {
+      Review: 'review',
+      Observe: 'observe',
+    } as const;
+
+    /**
+     * * `ci_job` - ci_job
+     * * `commit_status` - commit_status
+     */
+    export type RunGateEnum = typeof RunGateEnum[keyof typeof RunGateEnum];
+
+
+    export const RunGateEnum = {
+      CiJob: 'ci_job',
+      CommitStatus: 'commit_status',
+    } as const;
+
+    export interface RunSummary {
+      total: number;
+      changed: number;
+      new: number;
+      removed: number;
+      unchanged: number;
+      unresolved?: number;
+      tolerated_matched?: number;
+    }
+
+    export type RunMetadata = { [key: string]: unknown };
+
+    export interface Run {
+      approved_by?: UserBasicInfo | null;
+      /** How far the review of this run got. Only on the single-run read, null in lists. */
+      progress?: RunProgress | null;
+      /** The newest run of the pull request, which finalize needs. Only on the single-run read, null in lists. */
+      head_run?: HeadRun | null;
+      /** Whether a finalize without `approve_all` would pass now: this is the pull request's newest run, it is not finalized, nothing is rejected, and every changed and new snapshot is accepted, tolerated or quarantined. A removed snapshot nobody decided on does not hold it back, because finalize accepts it. Only on the single-run read, false in lists. */
+      can_finalize?: boolean;
+      /** Why CI submitted the run. `review` runs gate the PR and need approval. `observe` runs are tracking-only, for example default-branch pushes and merge-queue runs, and can never be approved.
+       *
+       * * `review` - review
+       * * `observe` - observe */
+      readonly purpose: RunPurposeEnum;
+      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of branch/run type, a commit SHA prefix, or an exact PR number) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`.
+       *
+       * * `exact` - exact
+       * * `similar` - similar */
+      readonly search_match_type: SearchMatchTypeEnum | null;
+      /** What gates the merge for this run, fixed when the run is created. `ci_job`: the CI job that completes the run fails while snapshots are unresolved. `commit_status`: the commit status Visual Review posts is the required check, and the CI job passes on unresolved snapshots.
+       *
+       * * `ci_job` - ci_job
+       * * `commit_status` - commit_status */
+      readonly gate: RunGateEnum;
+      /** How many open approvals this run rests on have a baseline that changed after the approval, because another pull request merged a different picture for the same snapshot. A run that would pass gets a failing commit status while this is above 0. Update the branch and review the new run. Only for current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists. */
+      readonly stale_approval_count: number;
+      id: string;
+      repo_id: string;
+      status: string;
+      run_type: string;
+      commit_sha: string;
+      branch: string;
+      /** @nullable */
+      pr_number: number | null;
+      approved: boolean;
+      /** @nullable */
+      approved_at: string | null;
+      summary: RunSummary;
+      /** @nullable */
+      error_message: string | null;
+      created_at: string;
+      /** @nullable */
+      completed_at: string | null;
+      is_stale?: boolean;
+      /** @nullable */
+      superseded_by_id?: string | null;
+      metadata?: RunMetadata;
+    }
+
+    export interface DecisionResult {
+      /** The run the call was made on. */
+      run: Run;
+      /** The newest run of the pull request. A decision counts there when the pictures are the same. */
+      head_run: HeadRun;
+      /** How far the review of the newest run got after this call. */
+      progress: RunProgress;
+      /** Identifiers whose newest decision already was the one requested, so nothing was written for them and the first decider stays. */
+      already_decided: string[];
+    }
+
+    /**
+     * * `approved` - approved
+     * * `rejected` - rejected
+     * * `cleared` - cleared
+     */
+    export type DecisionStateEnum = typeof DecisionStateEnum[keyof typeof DecisionStateEnum];
+
+
+    export const DecisionStateEnum = {
+      Approved: 'approved',
+      Rejected: 'rejected',
+      Cleared: 'cleared',
+    } as const;
+
+    /**
      * * `follow` - Let each repository decide
      * * `flash` - On everywhere
      * * `off` - Off everywhere
@@ -41653,7 +42160,7 @@ export namespace Schemas {
       date_to: string;
       /** Project timezone for the period boundaries. */
       timezone: string;
-      /** True when the headline metrics, top pages and top sources exclude events from test accounts. Goal conversions include them. */
+      /** True when the headline metrics, top pages and top sources exclude events from test accounts. Follows the project's "Filter out internal and test users" default, like the query-web-* tools. Goal conversions include them either way. */
       filter_test_accounts: boolean;
       /** Metric definitions to use when you compare the digest with a direct query. */
       notes: string[];
@@ -42456,6 +42963,49 @@ export namespace Schemas {
       vulnerability_type: string | null;
       status: string | null;
       first_seen_timestamp: string | null;
+    }
+
+    /**
+     * * `before` - before
+     * * `after` - after
+     * * `both` - both
+     */
+    export type EarlierDecisionChangeEnum = typeof EarlierDecisionChangeEnum[keyof typeof EarlierDecisionChangeEnum];
+
+
+    export const EarlierDecisionChangeEnum = {
+      Before: 'before',
+      After: 'after',
+      Both: 'both',
+    } as const;
+
+    export interface EarlierSnapshotDecision {
+      /** What the earlier decision was.
+       *
+       * * `approved` - approved
+       * * `rejected` - rejected
+       * * `cleared` - cleared */
+      state: DecisionStateEnum;
+      /** Who made the earlier decision. */
+      by: UserBasicInfo | null;
+      /** How the decision reached Visual Review: `web` (the Visual Review page), `api` (an API key), or `mcp` (an agent through MCP). `mcp` comes from a marker the client sends, so it is a best effort. An accept from before decisions kept a history shows `web`.
+       *
+       * * `web` - Visual Review page
+       * * `api` - API key
+       * * `mcp` - Agent through MCP */
+      via: DecisionChannelEnum;
+      /** When the earlier decision was made. */
+      at: string;
+      /** Why the earlier picture was rejected. Empty for other decisions. */
+      reason: string;
+      /** The commit the earlier decision was made on. */
+      commit_sha: string;
+      /** Which picture changed since: `before` (the baseline, because the default branch or a pull request below changed it), `after` (the pull request's own picture), or `both`.
+       *
+       * * `before` - before
+       * * `after` - after
+       * * `both` - both */
+      changed: EarlierDecisionChangeEnum;
     }
 
     /**
@@ -49671,6 +50221,30 @@ export namespace Schemas {
     export interface EventDefinitionBasic {
       id: string;
       name: string;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenItem {
+      /** UUID of the event definition whose hidden state changed. */
+      id: string;
+      /** The event's hidden state after the update. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenRequest {
+      /**
+         * List of event definition UUIDs to update.
+         * @maxItems 500
+         */
+      ids: string[];
+      /** Target hidden state to apply to every matched event. `true` hides the events (and unverifies them, since an event cannot be both hidden and verified); `false` unhides them. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenResponse {
+      /** Events whose hidden state was changed. Events already in the target state are omitted. */
+      updated: EventDefinitionBulkUpdateHiddenItem[];
+      /** Events that were skipped (e.g. not found in this project), with a reason each. */
+      skipped: BulkUpdateTagsUUIDError[];
     }
 
     export interface EventDefinitionBulkUpdateVerifiedItem {
@@ -58024,91 +58598,60 @@ export namespace Schemas {
       VerificationComplete: 'verification_complete',
     } as const;
 
-    /**
-     * * `review` - review
-     * * `observe` - observe
-     */
-    export type RunPurposeEnum = typeof RunPurposeEnum[keyof typeof RunPurposeEnum];
-
-
-    export const RunPurposeEnum = {
-      Review: 'review',
-      Observe: 'observe',
-    } as const;
-
-    /**
-     * * `ci_job` - ci_job
-     * * `commit_status` - commit_status
-     */
-    export type RunGateEnum = typeof RunGateEnum[keyof typeof RunGateEnum];
-
-
-    export const RunGateEnum = {
-      CiJob: 'ci_job',
-      CommitStatus: 'commit_status',
-    } as const;
-
-    export interface RunSummary {
-      total: number;
-      changed: number;
-      new: number;
-      removed: number;
-      unchanged: number;
-      unresolved?: number;
-      tolerated_matched?: number;
+    export interface FinalizeApprover {
+      /** Who accepted. */
+      user: UserBasicInfo | null;
+      /** How the decision reached Visual Review: `web` (the Visual Review page), `api` (an API key), or `mcp` (an agent through MCP). `mcp` comes from a marker the client sends, so it is a best effort. An accept from before decisions kept a history shows `web`.
+       *
+       * * `web` - Visual Review page
+       * * `api` - API key
+       * * `mcp` - Agent through MCP */
+      via: DecisionChannelEnum;
+      /** How many of the run's changes this person accepted this way. */
+      count: number;
+      /** The commits of the pull request the accepts were made on. */
+      commit_shas: string[];
     }
 
-    export type RunMetadata = { [key: string]: unknown };
+    export interface RejectedSnapshotDetail {
+      /** Who rejected it. */
+      by: UserBasicInfo | null;
+      identifier: string;
+      reason: string;
+    }
 
-    export interface Run {
-      approved_by?: UserBasicInfo | null;
-      /** Why CI submitted the run. `review` runs gate the PR and need approval. `observe` runs are tracking-only, for example default-branch pushes and merge-queue runs, and can never be approved.
-       *
-       * * `review` - review
-       * * `observe` - observe */
-      readonly purpose: RunPurposeEnum;
-      /** How this row matched the `search` query parameter: `exact` (the term is a case-insensitive substring of branch/run type, a commit SHA prefix, or an exact PR number) or `similar` (a fuzzy trigram match, returned only when no exact match exists). Null when the list is not filtered by `search`.
-       *
-       * * `exact` - exact
-       * * `similar` - similar */
-      readonly search_match_type: SearchMatchTypeEnum | null;
-      /** What gates the merge for this run, fixed when the run is created. `ci_job`: the CI job that completes the run fails while snapshots are unresolved. `commit_status`: the commit status Visual Review posts is the required check, and the CI job passes on unresolved snapshots.
-       *
-       * * `ci_job` - ci_job
-       * * `commit_status` - commit_status */
-      readonly gate: RunGateEnum;
-      /** How many open approvals this run rests on have a baseline that changed after the approval, because another pull request merged a different picture for the same snapshot. A run that would pass gets a failing commit status while this is above 0. Update the branch and review the new run. Only for current `commit_status` pull request runs, and only on the single-run read: 0 elsewhere and in lists. */
-      readonly stale_approval_count: number;
-      id: string;
-      repo_id: string;
-      status: string;
-      run_type: string;
-      commit_sha: string;
-      branch: string;
-      /** @nullable */
-      pr_number: number | null;
-      approved: boolean;
-      /** @nullable */
-      approved_at: string | null;
-      summary: RunSummary;
-      /** @nullable */
-      error_message: string | null;
-      created_at: string;
-      /** @nullable */
-      completed_at: string | null;
-      is_stale?: boolean;
-      /** @nullable */
-      superseded_by_id?: string | null;
-      metadata?: RunMetadata;
+    /**
+     * Every 409 of finalize. `code` says which one, and only its own fields are present.
+     */
+    export interface FinalizeConflict {
+      /** What went wrong and what to do next. */
+      detail: string;
+      /** A stable code for the error, such as `lift_commit_unknown` or `rate_limited`. */
+      code?: string;
+      /** With `not_fully_resolved`: every rejected snapshot. It clears with a new picture, the rejecter's undo, or a person's explicit override ("accept anyway"). An agent can never clear it. */
+      rejected?: RejectedSnapshotDetail[];
+      /** With `not_fully_resolved`: every snapshot that still needs a decision. */
+      needs_review?: string[];
+      /**
+         * With `stale_run`: the pull request's newest run, which is the one to finalize, when known.
+         * @nullable
+         */
+      head_run_id?: string | null;
+      /** With `stale_run`: the commit of that newest run, when known. */
+      head_commit_sha?: string;
     }
 
     export interface FinalizeResult {
+      /** The review of the finalized run. */
+      progress?: RunProgress | null;
+      /** Who accepted the run's changes, by person and channel, most accepts first. */
+      approvers: FinalizeApprover[];
       run: Run;
       baseline_content: string;
     }
 
     export interface FinalizeRunRequestInput {
-      /** Approve every still-pending changed and new snapshot before finalizing (tolerated snapshots are left untouched). Leave false to finalize a run you've already reviewed — finalizing fails if any changed/new snapshot is still unreviewed. */
+      /** Accept every changed and new snapshot that nobody decided on before finalizing. Tolerated and quarantined snapshots are left alone, and a rejected snapshot is never accepted, so it still blocks. Leave false to finalize a run you already reviewed: finalizing fails if any change still needs review. */
       approve_all?: boolean;
       /** Whether the server commits the approved baseline to the PR branch and greens the gate (the normal path — leave true). Set false only for tooling that commits the baseline itself: the server skips the commit and returns the signed YAML in `baseline_content` instead. With false, the gate is NOT greened, `metadata.baseline_commit_sha` is absent, and no post-approval PR comment is posted. */
       commit_to_github?: boolean;
@@ -68832,6 +69375,7 @@ export namespace Schemas {
      * * `apns` - Apple Push
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
+     * * `aws-warehouse-sources` - Aws Warehouse Sources
      * * `azure-blob` - Azure Blob
      * * `bing-ads` - Bing Ads
      * * `clickup` - Clickup
@@ -68889,6 +69433,7 @@ export namespace Schemas {
       Apns: 'apns',
       AwsRedshift: 'aws-redshift',
       AwsS3: 'aws-s3',
+      AwsWarehouseSources: 'aws-warehouse-sources',
       AzureBlob: 'azure-blob',
       BingAds: 'bing-ads',
       Clickup: 'clickup',
@@ -68946,6 +69491,7 @@ export namespace Schemas {
        * * `apns` - Apple Push
        * * `aws-redshift` - Aws Redshift
        * * `aws-s3` - Aws S3
+       * * `aws-warehouse-sources` - Aws Warehouse Sources
        * * `azure-blob` - Azure Blob
        * * `bing-ads` - Bing Ads
        * * `clickup` - Clickup
@@ -69114,6 +69660,7 @@ export namespace Schemas {
        * * `apns` - Apple Push
        * * `aws-redshift` - Aws Redshift
        * * `aws-s3` - Aws S3
+       * * `aws-warehouse-sources` - Aws Warehouse Sources
        * * `azure-blob` - Azure Blob
        * * `bing-ads` - Bing Ads
        * * `clickup` - Clickup
@@ -69938,7 +70485,7 @@ export namespace Schemas {
       id: string;
       /** Library name. Unique in this project, ignoring case. */
       name: string;
-      /** True for the library new learned sources join. There is at most one. */
+      /** True when new sources learned from support tickets join this library. Several libraries can have it. */
       is_default: boolean;
       /** How many sources are in this library. */
       source_count: number;
@@ -82740,6 +83287,15 @@ export namespace Schemas {
       results: BoardSummary[];
     }
 
+    export interface PaginatedBoardVersionList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: BoardVersion[];
+    }
+
     export interface PaginatedBriefConfigList {
       count: number;
       /** @nullable */
@@ -85459,6 +86015,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly approval_dismissed_at: string | null;
+      /** The newest request for people to review this pull request, or null when nobody asked. Set by a review request with allow_broadcast set to true, or by `@posthog stamp --allow-broadcast`. It belongs to the pull request, so every run of the pull request shows it. */
+      readonly broadcast_request: CodeReviewApprovalBroadcastRequest | null;
       /** When the review run was created. */
       readonly created_at: string;
       /** When the review run was last updated. */
@@ -87416,6 +87974,35 @@ export namespace Schemas {
       results: SnapshotHistoryEntry[];
     }
 
+    export interface SnapshotDecision {
+      /** `approved`: accepted. `rejected`: rejected, which blocks finalize. `cleared`: a decision was undone, so the snapshot needs review again.
+       *
+       * * `approved` - approved
+       * * `rejected` - rejected
+       * * `cleared` - cleared */
+      state: DecisionStateEnum;
+      /** Who made the decision. */
+      by: UserBasicInfo | null;
+      /** How the decision reached Visual Review: `web` (the Visual Review page), `api` (an API key), or `mcp` (an agent through MCP). `mcp` comes from a marker the client sends, so it is a best effort. An accept from before decisions kept a history shows `web`.
+       *
+       * * `web` - Visual Review page
+       * * `api` - API key
+       * * `mcp` - Agent through MCP */
+      via: DecisionChannelEnum;
+      /** When the decision was made. */
+      at: string;
+      /** Why the snapshot was rejected. Empty for other decisions. */
+      reason: string;
+      /** The run of the pull request the decision was made on. */
+      run_id: string;
+      /** The commit of that run. */
+      commit_sha: string;
+      /** Whether the decision was made on an earlier commit of the pull request and still counts here. */
+      from_earlier_commit: boolean;
+      /** Order of the decision within the pull request. Pass the highest `seq` you read as `expected_seq` when you decide, so a decision made after your read is not replaced unseen. */
+      seq: number;
+    }
+
     export type SnapshotMetadata = { [key: string]: unknown };
 
     export interface Snapshot {
@@ -87427,6 +88014,12 @@ export namespace Schemas {
       row_shift?: RowShift | null;
       /** Whether a quarantine covered this snapshot when the run was last gated, so its diff did not block the pull request. It keeps that value after the quarantine ends or a new one starts. */
       is_quarantined?: boolean;
+      /** Where the snapshot stands in review on this run: `pending`, `approved` (accepted), `rejected` or `tolerated`, and empty for an unchanged snapshot. In ledger mode a decision made on another run of the pull request counts here while the pictures are the same. */
+      review_state: string;
+      /** The newest decision on the exact before and after pictures this snapshot shows, on any run of the pull request. Null when nobody decided on this pair. */
+      decision?: SnapshotDecision | null;
+      /** Set only when `decision` is null: the newest decision on another picture of this snapshot, which no longer applies because a picture changed. Judge the new picture like any change. */
+      earlier_decision?: EarlierSnapshotDecision | null;
       id: string;
       run_id: string;
       identifier: string;
@@ -87436,7 +88029,6 @@ export namespace Schemas {
       diff_percentage: number | null;
       /** @nullable */
       diff_pixel_count: number | null;
-      review_state: string;
       /** @nullable */
       reviewed_at: string | null;
       approved_hash: string;
@@ -92806,6 +93398,18 @@ export namespace Schemas {
       routing_fork_labels?: PatchedCodeReviewApprovalRepositoryWriteRoutingForkLabels;
       /** Whether a clean PostHog Review run on a pull request that opened or was marked ready starts a silent auto-approval review of that head, whatever review_mode says. A silent review posts only an approval: any other verdict is stored and nothing is written to the pull request. Only for review_mode 'label' in a repository where PostHog Review runs automatic reviews: 'all' refuses it, and setting review_mode to 'all' turns it off. With routing_mode 'fallback', a head waits for that silent review before routing. Defaults to false. */
       review_on_clean_external_review?: boolean;
+      /** Whether `stamp --allow-broadcast` and review requests with allow_broadcast set to true may ask people to review. When auto-approval does not approve the pull request, it posts the pull request to broadcast_slack_channel_id. Turning it on needs a channel. Defaults to false. */
+      broadcast_enabled?: boolean;
+      /**
+         * Slack channel ID, such as 'C0123456789', where auto-approval posts pull requests that need a person to review. It uses the project's Slack integration, which must be able to post in the channel. Blank when no channel is set.
+         * @maxLength 64
+         */
+      broadcast_slack_channel_id?: string;
+      /**
+         * Display name of the Slack channel in broadcast_slack_channel_id, without the '#'. Letters, digits, '-' and '_' only, up to 80 characters, like a Slack channel name. Shown in replies only, so a stale name does not change where requests go.
+         * @maxLength 255
+         */
+      broadcast_slack_channel_name?: string;
     }
 
     export interface PatchedCohort {
@@ -96503,6 +97107,8 @@ export namespace Schemas {
       source_ids?: string[];
       /** Replaces this environment's repositories in the library. Omit to leave them unchanged. Repositories only another environment allows stay. */
       repos?: string[];
+      /** Whether new sources learned from support tickets join this library. Omit to leave it unchanged. Sources that are already in the library stay. At least one library must have it. */
+      is_default?: boolean;
     }
 
     /**
@@ -98381,7 +98987,7 @@ export namespace Schemas {
       /** When enabled, a new feature flag needs at least one tag, and a tagged flag cannot lose its last one. A create that declares it comes from a survey, experiment, early access feature, product tour, or web experiment is exempt, because those forms have no tag input. The caller sets that declaration, so a flag can still be created without a tag. */
       require_tags?: boolean;
       /**
-         * Domains to block from /flags requests, up to 100. A domain also covers its subdomains. It is compared with the Origin header, or with Referer when Origin is missing or names no domain.
+         * Domains to block from /flags requests, up to 100. A domain also covers its subdomains. It is compared with Origin, or with Referer when Origin names no domain.
          * @maxItems 1000
          * @items.maxLength 2000
          */
@@ -98393,13 +98999,13 @@ export namespace Schemas {
          */
       blocked_ips?: string[];
       /**
-         * Domains allowed to make /flags requests, up to 100. When not empty, pages whose domain is not listed or is hidden get no flags. Requests with no Origin and no Referer, such as those from server-side and mobile SDKs, are not checked. Same rules as blocked_hosts, but shared hosting domains such as vercel.app are rejected. A blocked domain wins.
+         * Domains allowed to make /flags requests, up to 100. When not empty, pages whose domain is not listed or is hidden get no flags. Requests without Origin or Referer, such as from server-side and mobile SDKs, are not checked. Same rules as blocked_hosts, but shared hosts such as vercel.app are rejected. A blocked domain wins.
          * @maxItems 1000
          * @items.maxLength 2000
          */
       allowed_hosts?: string[];
       /**
-         * IP addresses or CIDR ranges allowed to make /flags requests, up to 100. When not empty, every other caller gets no flags, including servers and browsers on allowed domains. Behind a reverse proxy, the proxy's address is checked, so requests through the managed reverse proxy get no flags. Entries follow the same rules as blocked_ips. A blocked address wins.
+         * IP addresses or CIDR ranges allowed to make /flags requests, up to 100. When not empty, all other callers get no flags, even browsers on allowed domains. Add IPv6 addresses too, as callers may connect over IPv6. Behind a proxy, such as the managed reverse proxy, the proxy's address is checked. Same entry rules as blocked_ips. A blocked address wins.
          * @maxItems 1000
          * @items.maxLength 2000
          */
@@ -99249,6 +99855,7 @@ export namespace Schemas {
       marketing_analytics_config?: TeamMarketingAnalyticsConfig;
       customer_analytics_config?: TeamCustomerAnalyticsConfig;
       workflows_config?: TeamWorkflowsConfig;
+      /** A list sent replaces the saved one. Omitted fields are kept. */
       feature_flag_policy_config?: TeamFeatureFlagPolicyConfig;
       base_currency?: BaseCurrencyEnum;
       /**
@@ -100454,6 +101061,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
@@ -105844,6 +106458,7 @@ export namespace Schemas {
       marketing_analytics_config?: TeamMarketingAnalyticsConfig;
       customer_analytics_config?: TeamCustomerAnalyticsConfig;
       workflows_config?: TeamWorkflowsConfig;
+      /** A list sent replaces the saved one. Omitted fields are kept. */
       feature_flag_policy_config?: TeamFeatureFlagPolicyConfig;
       base_currency?: BaseCurrencyEnum;
       /**
@@ -106676,6 +107291,7 @@ export namespace Schemas {
       marketing_analytics_config?: TeamMarketingAnalyticsConfig;
       customer_analytics_config?: TeamCustomerAnalyticsConfig;
       workflows_config?: TeamWorkflowsConfig;
+      /** A list sent replaces the saved one. Omitted fields are kept. */
       feature_flag_policy_config?: TeamFeatureFlagPolicyConfig;
       base_currency?: BaseCurrencyEnum;
       /**
@@ -112795,6 +113411,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
     }
 
     /**
@@ -112917,6 +113538,43 @@ export namespace Schemas {
     export const RedshiftDestinationRequestTypeEnum = {
       Redshift: 'Redshift',
     } as const;
+
+    export interface RejectSnapshotInput {
+      /**
+         * The snapshot identifier, such as a Storybook story id plus theme.
+         * @maxLength 512
+         */
+      identifier: string;
+      /**
+         * The snapshot's `current_artifact.content_hash` on the run you pass as `id`. Null only for a `removed` snapshot, and only in a ledger-mode repo: elsewhere finalize accepts removals by itself.
+         * @maxLength 128
+         * @nullable
+         */
+      new_hash?: string | null;
+      /**
+         * Optional: the snapshot's `baseline_artifact.content_hash` on that run, or an empty string for a `new` snapshot. When given, the call is refused if the run compares against another baseline, so the decision lands only on the pair of pictures you looked at.
+         * @maxLength 128
+         * @nullable
+         */
+      old_hash?: string | null;
+      /**
+         * What is wrong with the new picture, so the author can fix it. Shown on the pull request.
+         * @minLength 1
+         * @maxLength 500
+         */
+      reason: string;
+    }
+
+    export interface RejectRunRequestInput {
+      /** Snapshots to reject, each with `identifier`, `new_hash` and `reason`. */
+      snapshots: RejectSnapshotInput[];
+      /**
+         * Optional: the highest decision `seq` you read on these snapshots, or 0 when you read none. The call is refused with 409 `decided_since` when someone decided on one of them after that.
+         * @minimum 0
+         * @nullable
+         */
+      expected_seq?: number | null;
+    }
 
     /**
      * Marks this actor as a group.
@@ -116857,6 +117515,13 @@ export namespace Schemas {
          * @minimum 1
          */
       pr_number: number;
+      /** Also ask people to review. Auto-approval reviews first. When it does not approve, it posts the pull request to the repository's Slack channel for people to review. When it approves, nothing is posted. The repository must have broadcasting turned on. Asking again returns the request that is already active. Only set it when the user asks for people to review. */
+      allow_broadcast?: boolean;
+      /**
+         * A short note for the people who review, shown in Slack only and never on GitHub. Needs allow_broadcast set to true. A request that is already active keeps its note.
+         * @maxLength 200
+         */
+      note?: string;
     }
 
     /**
@@ -116879,6 +117544,8 @@ export namespace Schemas {
       readonly run: ReviewRun;
       /** True when this request queued a new run. False when a queued, running, or finished run already covered the current head, which is returned instead. */
       readonly created: boolean;
+      /** The request for people to review that this request made or found active. Null unless allow_broadcast was true. */
+      readonly broadcast_request: CodeReviewApprovalBroadcastRequest | null;
     }
 
     export interface ReviewResolutionConfig {
@@ -117899,6 +118566,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -118252,6 +118926,13 @@ export namespace Schemas {
          * @maximum 20
          */
       readonly max_report_actions_per_day: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @nullable
+         */
+      readonly max_messages_per_day: number | null;
+      /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+      readonly message_cap: number;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -118937,6 +119618,136 @@ export namespace Schemas {
       teams: ScoutMemberTeam[];
       /** What the member worked on recently. Use it as context to check against the report, not as proof: general activity is not evidence that the member owns the affected work. Filled only when the call passes `search` or `team` and returns at most 10 members. Null when the member has no ready summary, or when activity summaries are not available for this project. */
       activity?: ScoutMemberActivity | null;
+    }
+
+    /**
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     */
+    export type SignalScoutMessageStatusEnum = typeof SignalScoutMessageStatusEnum[keyof typeof SignalScoutMessageStatusEnum];
+
+
+    export const SignalScoutMessageStatusEnum = {
+      Queued: 'queued',
+      Sent: 'sent',
+      DryRun: 'dry_run',
+      Dropped: 'dropped',
+    } as const;
+
+    /**
+     * * `flag_off` - Feature off
+     * * `emit_off` - Emit off
+     * * `route_removed` - Route removed
+     * * `report_missing` - Report missing
+     * * `report_hidden` - Report hidden
+     * * `no_slack_integration` - No Slack integration
+     * * `duplicate` - Duplicate
+     * * `expired` - Expired
+     * * `over_cap` - Over cap
+     */
+    export type SignalScoutMessageDropReasonEnum = typeof SignalScoutMessageDropReasonEnum[keyof typeof SignalScoutMessageDropReasonEnum];
+
+
+    export const SignalScoutMessageDropReasonEnum = {
+      FlagOff: 'flag_off',
+      EmitOff: 'emit_off',
+      RouteRemoved: 'route_removed',
+      ReportMissing: 'report_missing',
+      ReportHidden: 'report_hidden',
+      NoSlackIntegration: 'no_slack_integration',
+      Duplicate: 'duplicate',
+      Expired: 'expired',
+      OverCap: 'over_cap',
+    } as const;
+
+    /**
+     * One Slack recipient of a sent scout message.
+     */
+    export interface ScoutMessageDelivery {
+      /** `slack_dm` for a direct message to a member, `slack_channel` for a channel post.
+       *
+       * * `slack_dm` - Slack direct message
+       * * `slack_channel` - Slack channel */
+      target_type: SignalScoutMessageDeliveryTargetTypeEnum;
+      /** The Slack member or channel id the message was sent to. */
+      target_id: string;
+      /** `pending`: waiting for the delivery task. `sent`: posted. `failed`: the post failed for good.
+       *
+       * * `pending` - Pending
+       * * `sent` - Sent
+       * * `failed` - Failed */
+      status: AnnouncementDeliveryStatusEnum;
+      /**
+         * Why the post failed, for example a Slack error code. Null unless `failed`.
+         * @nullable
+         */
+      error_code: string | null;
+      /** When the delivery last changed status. */
+      updated_at: string;
+    }
+
+    /**
+     * A `SignalScoutMessage` with its deliveries, as `scout-messages-list` returns it.
+     */
+    export interface ScoutMessage {
+      /** Id of the message. */
+      message_id: string;
+      /** Id of the scout run that asked to send it. */
+      run_id: string;
+      /** Skill name of the scout that asked to send it. */
+      skill_name: string;
+      /**
+         * Id of the report the message is about. Null on a dry run, which writes no report.
+         * @nullable
+         */
+      report_id: string | null;
+      /** Key of the route the message was sent on. */
+      route: string;
+      /**
+         * The scout's stable id for the subject of the message. Null when the caller cannot read inbox reports, since the scout writes it and it can name the report's subject.
+         * @nullable
+         */
+      dedupe_key: string | null;
+      /**
+         * Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.
+         * @nullable
+         */
+      title: string | null;
+      /**
+         * Markdown body. Null when the caller cannot read inbox reports, since it describes a report.
+         * @nullable
+         */
+      body: string | null;
+      /** `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+       *
+       * * `queued` - Queued
+       * * `sent` - Sent
+       * * `dry_run` - Dry run
+       * * `dropped` - Dropped */
+      status: SignalScoutMessageStatusEnum;
+      /** Why a `dropped` message was not sent. `flag_off`: messaging was turned off. `emit_off`: the owner turned `emit` off after it was queued. `route_removed`: the route is gone. `report_missing` / `report_hidden`: the report is gone or not shown in the inbox. `no_slack_integration`: the Slack integration is gone. `duplicate`: another run sent the same route and key. `expired`: left queued too long. `over_cap`: the scout's cap was spent at send time. Null otherwise.
+       *
+       * * `flag_off` - Feature off
+       * * `emit_off` - Emit off
+       * * `route_removed` - Route removed
+       * * `report_missing` - Report missing
+       * * `report_hidden` - Report hidden
+       * * `no_slack_integration` - No Slack integration
+       * * `duplicate` - Duplicate
+       * * `expired` - Expired
+       * * `over_cap` - Over cap */
+      drop_reason: SignalScoutMessageDropReasonEnum | null;
+      /** When the scout asked to send the message. */
+      created_at: string;
+      /**
+         * When the message was sent. Null unless `sent`.
+         * @nullable
+         */
+      sent_at: string | null;
+      /** One entry per Slack recipient of a sent message. Empty for any other status. */
+      deliveries: ScoutMessageDelivery[];
     }
 
     /**
@@ -120809,13 +121620,13 @@ export namespace Schemas {
          */
       report_id?: string | null;
       /**
-         * Short plain-text title. At most 150 characters.
-         * @maxLength 150
+         * Short plain-text title. At most 80 characters.
+         * @maxLength 80
          */
       title: string;
       /**
-         * Markdown body with the links the reader needs. At most 3000 characters. A link whose label looks like an address on another host is shown as the bare URL.
-         * @maxLength 3000
+         * Markdown body with the links the reader needs. At most 500 characters. A link whose label looks like an address on another host is shown as the bare URL.
+         * @maxLength 500
          */
       body: string;
       /**
@@ -123055,6 +123866,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -124097,6 +124915,8 @@ export namespace Schemas {
     export interface SlackScoutChannelSource {
       /** Id of the Slack data warehouse source. */
       id: string;
+      /** Name that tells the project's Slack sources apart: the source's table prefix, or the date it was connected when it has no prefix. */
+      label: string;
       /** Channels the source syncs, ordered by name. */
       channels: SlackScoutChannel[];
     }
@@ -124511,6 +125331,8 @@ export namespace Schemas {
       deprecatedVersions: SourceVersionDeprecation[];
       /** Change data capture engine, which picks the CDC setup form and status panel. Null when the source has no CDC. */
       cdcEngine?: CDCEngine | null;
+      /** Whether the source can sync tables with xmin replication. Each table still needs a primary key and a physical `xmin` column, which the schema API checks per table. */
+      supportsXmin?: boolean;
       /** Credential-free documented table catalog, empty for SQL and file sources with user-defined schemas. The public endpoint sets it; the wizard omits it to keep its payload small. */
       tables?: SourceDocumentedTable[] | null;
     }
@@ -131142,12 +131964,33 @@ export namespace Schemas {
       /** Delivered sends nobody clicked and how many converted. Null without an event. */
       without_click: TransactionalEmailConversions | null;
       /**
-         * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
+         * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most, see sessions_capped_at. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
          * @nullable
          */
       sessions: number | null;
+      /**
+         * Set when the period has more clicked sends than sessions reads: sessions then counts only the newest this many clicked sends. Null when sessions covers every clicked send, or when sessions is null.
+         * @nullable
+         */
+      sessions_capped_at: number | null;
       /** Whether the project setting that tags tracked links on the sender's own domain with ph_workflow_run is on now. The tag connects a click to its session. When false, sessions is null. Set it with workflows_config.email_workflow_run_link_tag_enabled in the project settings. */
       link_tagging_enabled: boolean;
+    }
+
+    export interface TransactionalEmailImpactSession {
+      /** The session ID, the same one session recordings use. */
+      session_id: string;
+      /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
+      message_id: string;
+      /** The session's earliest pageview from a link in the sends read. */
+      first_pageview_at: string;
+    }
+
+    export interface TransactionalEmailImpactSessions {
+      /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
+      sessions: TransactionalEmailImpactSession[];
+      /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+      has_more: boolean;
     }
 
     export interface TransactionalEmailLogEvent {
@@ -140721,11 +141564,11 @@ export namespace Schemas {
      */
     domain?: string;
     /**
-     * Only list answers from this answer engine, for example 'claude-web-search'.
-     * @minLength 1
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
      * @maxLength 64
+     * @nullable
      */
-    engine?: string;
+    engine?: string | null;
     /**
      * Set to true to return each engine's answer in answer_text. Left out by default to keep pages small.
      */
@@ -140745,6 +141588,12 @@ export namespace Schemas {
      * @maxLength 1000
      */
     search?: string;
+    /**
+     * Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.
+     * @maxLength 200
+     * @nullable
+     */
+    topic?: string | null;
     /**
      * List the answers that cited this exact URL, as it appears in cited_urls or the rankings' top_pages.
      * @minLength 1
@@ -140900,6 +141749,57 @@ export namespace Schemas {
 
 
     export const AeoPromptsRankingsBranded = {
+      All: 'all',
+      Branded: 'branded',
+      NonBranded: 'non_branded',
+    } as const;
+
+    export type AeoPromptsSearchDetailParams = {
+    /**
+     * Which checks to count, by the prompt as it ran: 'all' (default), 'branded' (the prompt names the brand) or 'non_branded'. Every count, the window before included, uses the same checks. Use 'non_branded' to judge visibility, since a prompt that names the brand almost always gets an answer that mentions it. A prompt is branded when its text names the brand: the registrable name of a target domain as a word, case ignored, so 'example' and 'example.com' both name example.com. Branded prompts almost always get answers that mention the brand.
+     *
+     * * `all` - All
+     * * `branded` - Branded
+     * * `non_branded` - Non-branded
+     * @minLength 1
+     */
+    branded?: AeoPromptsSearchDetailBranded;
+    /**
+     * First day of the window. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default '-30d'. The window from date_from to date_to can cover at most 91 days.
+     * @maxLength 32
+     * @nullable
+     */
+    date_from?: string | null;
+    /**
+     * Last day of the window, included. Takes a date such as '2026-11-01' or a relative day such as '-30d' (30 days ago), '-2w', 'mStart' (first day of this month) or 'yStart'. Days are whole days in the project's timezone. Default today. A later day is read as today.
+     * @maxLength 32
+     * @nullable
+     */
+    date_to?: string | null;
+    /**
+     * Only count checks from this answer engine, for example 'claude-web-search'. Omit to count every engine.
+     * @maxLength 64
+     * @nullable
+     */
+    engine?: string | null;
+    /**
+     * The web search to describe. Case and repeated spaces are ignored, as in the overview's top_searches.
+     * @minLength 1
+     * @maxLength 1000
+     */
+    search: string;
+    /**
+     * Only count checks that ran with this prompt topic. A prompt moved to another topic keeps its past checks under the old one. An empty value counts the checks of prompts that had no topic. Omit to count every topic.
+     * @maxLength 200
+     * @nullable
+     */
+    topic?: string | null;
+    };
+
+    export type AeoPromptsSearchDetailBranded = typeof AeoPromptsSearchDetailBranded[keyof typeof AeoPromptsSearchDetailBranded];
+
+
+    export const AeoPromptsSearchDetailBranded = {
       All: 'all',
       Branded: 'branded',
       NonBranded: 'non_branded',
@@ -143715,6 +144615,18 @@ export namespace Schemas {
     } as const;
 
     export type DashboardV2BoardsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type DashboardV2BoardsVersionsListParams = {
     /**
      * Number of results to return per page.
      * @maximum 1000
@@ -149856,6 +150768,7 @@ export namespace Schemas {
      * * `apns` - Apple Push
      * * `aws-redshift` - Aws Redshift
      * * `aws-s3` - Aws S3
+     * * `aws-warehouse-sources` - Aws Warehouse Sources
      * * `azure-blob` - Azure Blob
      * * `bing-ads` - Bing Ads
      * * `clickup` - Clickup
@@ -149924,6 +150837,7 @@ export namespace Schemas {
       AppleAds: 'apple-ads',
       AwsRedshift: 'aws-redshift',
       AwsS3: 'aws-s3',
+      AwsWarehouseSources: 'aws-warehouse-sources',
       AzureBlob: 'azure-blob',
       BingAds: 'bing-ads',
       Clickup: 'clickup',
@@ -153949,6 +154863,69 @@ export namespace Schemas {
     team?: string;
     };
 
+    export type SignalsScoutMessagesListParams = {
+    /**
+     * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
+     */
+    date_from?: string;
+    /**
+     * ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.
+     */
+    date_to?: string;
+    /**
+     * Max messages to return (default 50, hard cap 200).
+     * @minimum 1
+     * @maximum 200
+     */
+    limit?: number;
+    /**
+     * Return only the messages about this report.
+     */
+    report_id?: string;
+    /**
+     * Return only the messages on this route key, from the scout config's `output_destinations.messages`.
+     * @minLength 1
+     * @maxLength 64
+     */
+    route?: string;
+    /**
+     * Return only the messages of this scout run.
+     */
+    run_id?: string;
+    /**
+     * Return only the messages of this scout, by its skill name.
+     * @minLength 1
+     * @maxLength 200
+     */
+    skill_name?: string;
+    /**
+     * Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     * @minLength 1
+     */
+    status?: SignalsScoutMessagesListStatus;
+    /**
+     * Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.
+     * @minLength 1
+     * @maxLength 200
+     */
+    text?: string;
+    };
+
+    export type SignalsScoutMessagesListStatus = typeof SignalsScoutMessagesListStatus[keyof typeof SignalsScoutMessagesListStatus];
+
+
+    export const SignalsScoutMessagesListStatus = {
+      Queued: 'queued',
+      Sent: 'sent',
+      DryRun: 'dry_run',
+      Dropped: 'dropped',
+    } as const;
+
     export type SignalsScoutNotesListParams = {
     /**
      * Truncate each note's `content` to the first N characters (a preview). Omit for the full body — use this on wide scans so stacked notes can't dominate your context.
@@ -154029,15 +155006,19 @@ export namespace Schemas {
 
     export type SignalsScoutRunsListParams = {
     /**
+     * The `run_id` of the oldest run from the prior page. Requires `date_to`. With it, runs created at exactly `date_to` are kept when their id sorts below this one, so runs that share a timestamp at a page boundary are not skipped.
+     */
+    before_id?: string;
+    /**
      * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
      */
     date_from?: string;
     /**
-     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page).
+     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page, and `before_id` to its `run_id`).
      */
     date_to?: string;
     /**
-     * Filter by emit outcome. `true` returns only runs that emitted at least one finding (`emitted_count > 0`); `false` returns only runs that emitted nothing. Omit for both.
+     * Filter by output. `true` returns only runs that emitted at least one finding, authored a report, or edited a report; `false` returns only runs that did none of those. Omit for both.
      * @nullable
      */
     emitted?: boolean | null;
@@ -154063,11 +155044,36 @@ export namespace Schemas {
      */
     skill_version?: number;
     /**
+     * Keep runs in one state: `completed`, `failed` (failed or cancelled), `running`, or `queued` (queued or not started). Omit for every state.
+     *
+     * * `completed` - Completed
+     * * `failed` - Failed or cancelled
+     * * `running` - Running
+     * * `queued` - Queued or not started
+     * @minLength 1
+     */
+    status?: SignalsScoutRunsListStatus;
+    /**
      * Case-insensitive substring match on the scout's end-of-run `summary`. Omit to skip the filter.
      * @minLength 1
      */
     text?: string;
+    /**
+     * `true` returns only runs that authored or edited an inbox report; `false` returns only runs that did neither. Omit for both.
+     * @nullable
+     */
+    touched_report?: boolean | null;
     };
+
+    export type SignalsScoutRunsListStatus = typeof SignalsScoutRunsListStatus[keyof typeof SignalsScoutRunsListStatus];
+
+
+    export const SignalsScoutRunsListStatus = {
+      Completed: 'completed',
+      Failed: 'failed',
+      Running: 'running',
+      Queued: 'queued',
+    } as const;
 
     export type SignalsScoutReportChecksListParams = {
     /**
@@ -154115,7 +155121,7 @@ export namespace Schemas {
      */
     max_age_days?: number;
     /**
-     * How many of each scout's most recent runs to return (default 25, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
+     * How many of each scout's most recent runs to return (default 100, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
      * @minimum 1
      * @maximum 100
      */
@@ -155545,6 +156551,25 @@ export namespace Schemas {
     workflow_id: string;
     };
 
+    export type TransactionalEmailLogImpactSessionsRetrieveParams = {
+    /**
+     * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
+     */
+    date_from?: string;
+    /**
+     * Only sends queued before this time. Defaults to now.
+     */
+    date_to?: string;
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string;
+    /**
+     * The workflow behind the transactional email.
+     */
+    workflow_id: string;
+    };
+
     export type TransactionalEmailLogResultsRetrieveParams = {
     /**
      * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
@@ -155988,6 +157013,15 @@ export namespace Schemas {
      * Scope to a single scanner's observations. Defaults to every scanner you can read.
      */
     scanner_id?: string;
+    };
+
+    export type VisionRequestsListParams = {
+    /**
+     * Only requests made with this `reference`. Returns the newest 20 of the last 30 days at most.
+     * @minLength 1
+     * @maxLength 200
+     */
+    reference: string;
     };
 
     export type VisionScannersListParams = {
@@ -156782,10 +157816,30 @@ export namespace Schemas {
      */
     quarantined_only?: boolean;
     /**
+     * Only snapshots in this review state on the run, after decisions made on other runs of the pull request. `pending` with `exclude_unchanged=true` lists what still needs a decision.
+     *
+     * * `pending` - pending
+     * * `approved` - approved
+     * * `tolerated` - tolerated
+     * * `rejected` - rejected
+     * @minLength 1
+     */
+    review_state?: VisualReviewRunsSnapshotsListReviewState;
+    /**
      * Return only the snapshot with this id, read from the `id` field of a snapshot in the run. Use it to fetch one snapshot without listing the whole run.
      */
     snapshot_id?: string;
     };
+
+    export type VisualReviewRunsSnapshotsListReviewState = typeof VisualReviewRunsSnapshotsListReviewState[keyof typeof VisualReviewRunsSnapshotsListReviewState];
+
+
+    export const VisualReviewRunsSnapshotsListReviewState = {
+      Pending: 'pending',
+      Approved: 'approved',
+      Tolerated: 'tolerated',
+      Rejected: 'rejected',
+    } as const;
 
     export type VisualReviewRunsToleratedHashesListParams = {
     /**
@@ -157151,11 +158205,11 @@ export namespace Schemas {
 
     export type WebAnalyticsWeeklyDigestParams = {
     /**
-     * When true (default), include period-over-period change for each metric comparing against the prior equal-length period. Set to false to skip the comparison query (faster).
+     * When true (default), include period-over-period change for each metric comparing against the `days` complete days before the window. Set to false to skip the comparison query (faster).
      */
     compare?: boolean;
     /**
-     * Lookback window in days (1–90). Defaults to 7.
+     * Number of complete days to summarize (1–90), ending yesterday in the project timezone. Defaults to 7.
      */
     days?: number;
     };

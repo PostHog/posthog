@@ -25,6 +25,7 @@ import { OBSERVE_POLL_GRACE_MS, scheduleObservationPoll, shouldPollObservations 
 import { refreshVisionQuota } from '../logics/visionQuotaLogic'
 import { getReplayVisionEditDisabledReason } from '../utils/accessControl'
 import { replayScannerLogic } from './replayScannerLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { isOffByChoice } from './scannerStatus'
 import { captureScheduleOffer } from './scheduleOffer'
 import type { ScannerFormValues } from './types'
@@ -106,6 +107,11 @@ function dominantSkip(skipCounts: BulkSkipCounts): BulkSkipOutcome {
     )
 }
 
+/** The pending session can leave the visible rows before it lands, and only a lookup that finds it releases the bridge. */
+function sessionIdsToLookUp(visibleSessionIds: string[], pendingId: string | null): string[] {
+    return pendingId && !visibleSessionIds.includes(pendingId) ? [...visibleSessionIds, pendingId] : visibleSessionIds
+}
+
 export interface ScannerRunTabLogicProps {
     scannerId: string
 }
@@ -115,7 +121,7 @@ export interface scannerRunTabLogicValues {
     scanner: ScannerFormValues // replayScannerLogic
     scannerEstimate: EstimateResponseApi | null // replayScannerLogic
     scannerEstimateLoading: boolean // replayScannerLogic
-    triggeringOnDemandObservation: boolean // replayScannerLogic
+    triggeringOnDemandObservation: boolean // scannerObservationStatsLogic
     bulkScanning: boolean
     observationBySession: Record<string, RowObservation>
     pendingId: string | null
@@ -147,13 +153,13 @@ export interface scannerRunTabLogicActions {
     ) => {
         sessionId: string
         silent: any
-    } // replayScannerLogic
+    } // scannerObservationStatsLogic
     triggerOnDemandObservationFailure: () => {
         value: true
-    } // replayScannerLogic
+    } // scannerObservationStatsLogic
     triggerOnDemandObservationSuccess: () => {
         value: true
-    } // replayScannerLogic
+    } // scannerObservationStatsLogic
     acceptScheduleOffer: () => {
         value: true
     }
@@ -221,20 +227,16 @@ export const scannerRunTabLogic = kea<scannerRunTabLogicType>([
 
     connect((props: ScannerRunTabLogicProps) => ({
         values: [
+            scannerObservationStatsLogic({ id: props.scannerId }),
+            ['triggeringOnDemandObservation'],
             replayScannerLogic({ id: props.scannerId }),
-            ['triggeringOnDemandObservation', 'scanner', 'scannerEstimate', 'scannerEstimateLoading'],
+            ['scanner', 'scannerEstimate', 'scannerEstimateLoading'],
         ],
         actions: [
+            scannerObservationStatsLogic({ id: props.scannerId }),
+            ['triggerOnDemandObservation', 'triggerOnDemandObservationSuccess', 'triggerOnDemandObservationFailure'],
             replayScannerLogic({ id: props.scannerId }),
-            [
-                'triggerOnDemandObservation',
-                'triggerOnDemandObservationSuccess',
-                'triggerOnDemandObservationFailure',
-                'loadScannerEstimate',
-                'toggleEnabled',
-                'toggleEnabledSuccess',
-                'toggleEnabledFailure',
-            ],
+            ['loadScannerEstimate', 'toggleEnabled', 'toggleEnabledSuccess', 'toggleEnabledFailure'],
         ],
     })),
 
@@ -467,7 +469,7 @@ export const scannerRunTabLogic = kea<scannerRunTabLogicType>([
 
             loadObservations: async (_, breakpoint) => {
                 const teamId = teamLogic.values.currentTeamId
-                const sessionIds = values.visibleSessionIds
+                const sessionIds = sessionIdsToLookUp(values.visibleSessionIds, values.pendingId)
                 if (!teamId || sessionIds.length === 0) {
                     actions.loadObservationsFailure() // Clear the foreground loading flag; a bare return spins forever.
                     return

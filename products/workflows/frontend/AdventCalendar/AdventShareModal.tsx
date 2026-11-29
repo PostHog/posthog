@@ -12,7 +12,7 @@ import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_LAST_DAY } from './adventContent'
 import { AdventShareCard } from './AdventShareCard'
 
-const SHARE_URL = 'https://posthog.com/workflows'
+const SHARE_URL = 'https://app.posthog.com/workflows/advent'
 
 export interface AdventShareModalProps {
     isOpen: boolean
@@ -63,7 +63,7 @@ export function AdventShareModal({ isOpen, onClose }: AdventShareModalProps): JS
             onClose={onClose}
             width={720}
             title="Share your calendar"
-            description="Post about it, or add the picture of your village to a post."
+            description="Post about it, or add this picture of your calendar to a post."
             footer={
                 <div className="flex w-full flex-wrap items-center justify-end gap-2">
                     <LemonButton

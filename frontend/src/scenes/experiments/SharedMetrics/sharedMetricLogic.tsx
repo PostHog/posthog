@@ -18,12 +18,12 @@ import { AccessControlLevel, ActivityScope, Breadcrumb, ExperimentsTabs } from '
 import type { UserBasicType } from '~/types'
 
 import type { ExperimentSavedMetricLinkedExperimentApi } from 'products/experiments/frontend/generated/api.schemas'
+import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 
 import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
 import type { ExperimentMetricUnion } from '../../../queries/schema/schema-general'
 import type { BillingType } from '../../../types'
 import { getDefaultFunnelMetric } from '../utils'
-import { sharedMetricsLogic } from './sharedMetricsLogic'
 
 export interface SharedMetricLogicProps {
     sharedMetricId?: number | null
