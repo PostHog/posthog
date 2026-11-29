@@ -1623,3 +1623,23 @@ class TestProductTableAccessLevels(BaseTest):
         with self.assertRaises(TableAccessDeniedError) as cm:
             execute_hogql_query(query="SELECT count() FROM logs", team=self.team, user=self.user)
         assert cm.exception.table_name == "logs"
+
+    @parameterized.expand(
+        [
+            ("logs_none", "logs", "none", "select * from logs limit 1", True),
+            ("logs_viewer", "logs", "viewer", "select * from logs limit 1", False),
+            ("tracing_none", "tracing", "none", "select * from posthog.trace_spans limit 1", True),
+            ("metrics_none", "metrics", "none", "select * from posthog.metric_samples limit 1", True),
+        ]
+    )
+    def test_product_access_level_is_part_of_the_query_cache_key(
+        self, _label: str, resource: str, access_level: str, sql: str, partitioned: bool
+    ) -> None:
+        from posthog.schema import HogQLQuery
+
+        from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
+
+        self._set_access(resource, access_level, OrganizationMembership.Level.MEMBER)
+        payload = HogQLQueryRunner(query=HogQLQuery(query=sql), team=self.team, user=self.user).get_cache_payload()
+
+        assert (resource in (payload.get("restricted_resources") or [])) is partitioned

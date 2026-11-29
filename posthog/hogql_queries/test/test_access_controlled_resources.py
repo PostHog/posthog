@@ -158,6 +158,19 @@ class TestQueriedAccessControlledResources(BaseTest):
     def test_hogql_query_system_scopes(self, _name, sql, expected):
         assert queried_access_controlled_resources(HogQLQuery(query=sql), self.team) == expected
 
+    @parameterized.expand(
+        [
+            ("logs", "select * from logs limit 1", {"logs"}),
+            ("posthog_logs", "select * from posthog.logs limit 1", {"logs"}),
+            ("log_attributes", "select * from log_attributes limit 1", {"logs"}),
+            ("trace_spans", "select * from posthog.trace_spans limit 1", {"tracing"}),
+            ("metric_samples", "select * from posthog.metric_samples limit 1", {"metrics"}),
+            ("events_only", "select event from events limit 1", set()),
+        ]
+    )
+    def test_hogql_query_product_table_scopes(self, _name, sql, expected):
+        assert queried_access_controlled_resources(HogQLQuery(query=sql), self.team) == expected
+
     def test_unparseable_hogql_fails_closed(self):
         assert queried_access_controlled_resources(HogQLQuery(query="select from from"), self.team) is None
 

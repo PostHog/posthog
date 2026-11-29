@@ -314,6 +314,12 @@ def queried_access_controlled_resources(
         for name in table_names:
             scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
 
+        # Product tables (logs, traces, metrics) are dropped from the catalog for members with no access
+        # to that product, so the product's access level must be part of the cache key as well.
+        for resource, product_tables in _product_resource_tables().items():
+            if table_names & set(product_tables):
+                scopes.add(resource)
+
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.
         if table_names & _DATA_CATALOG_INFORMATION_SCHEMA_TABLES:
@@ -464,6 +470,13 @@ def _hogql_contains_insight_selection(value) -> bool:
         except BaseHogQLError:
             pass
     return True
+
+
+def _product_resource_tables():
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.database import PRODUCT_RESOURCE_TABLES  # noqa: PLC0415
+
+    return PRODUCT_RESOURCE_TABLES
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:
