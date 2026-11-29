@@ -88,6 +88,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.str
 )
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 
+STRIPE_OAUTH_RECONNECT_ERROR = (
+    "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account."
+)
+
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
 STRIPE_ACCOUNT_URL = f"{STRIPE_BASE_URL}/settings/account"
 
@@ -425,6 +429,9 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "403 Client Error: Forbidden for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "Expired API Key provided": "Your Stripe credentials have expired. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
             "Invalid API Key provided": None,
+            # API v2 endpoints (the money management tables) reject a revoked or expired credential
+            # with this text instead of the v1 "Expired/Invalid API Key provided" wording.
+            "The request does not have valid authentication credentials": "Stripe rejected your credentials. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
             # Stripe rejects the request when the restricted key has an IP allowlist that doesn't
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
             # can never satisfy, so stop retrying. Match the stable phrase, not the appended IP.
@@ -466,7 +473,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "Missing integration ID": "Integration ID is not configured. Please reconnect your Stripe account.",
             "Integration not found": "The linked Stripe integration no longer exists. Please reconnect your Stripe account.",
             "Stripe access token not found": "Stripe OAuth access token is missing. Please reconnect your Stripe account.",
-            "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.": "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.",
+            STRIPE_OAUTH_RECONNECT_ERROR: STRIPE_OAUTH_RECONNECT_ERROR,
             # A table that only newer API versions serve, synced under an older pinned version.
             # The message names the versions that serve it.
             "is not available on Stripe API version": None,
@@ -515,9 +522,16 @@ If automatic creation failed with a permissions error, the fix depends on how yo
 
         integration = self.get_oauth_integration(config.auth_method.stripe_integration_id, team_id)
 
+        # A terminal integration's refresh token is dead, and a failed refresh does not raise, so
+        # stop before spending a refresh and again if this refresh made the integration terminal.
+        if integration.config.get("refresh_terminal"):
+            raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+
         oauth_integration = OauthIntegration(integration)
         if oauth_integration.access_token_expired():
             integration = oauth_integration.refresh_access_token()
+            if integration.config.get("refresh_terminal"):
+                raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
 
         if not integration.access_token:
             raise ValueError("Stripe access token not found")
@@ -598,10 +612,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 return False, "Invalid Stripe credentials"
         except StripeAuthenticationError:
             if config.auth_method.selection == "oauth":
-                return (
-                    False,
-                    "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account.",
-                )
+                return False, STRIPE_OAUTH_RECONNECT_ERROR
             # Stripe's 401 body echoes the rejected key verbatim, so interpolating `e.stripe_message`
             # leaks whatever the user pasted (often a password) into the toast and the
             # `warehouse credentials invalid` analytics event. The guidance below stands on its own.

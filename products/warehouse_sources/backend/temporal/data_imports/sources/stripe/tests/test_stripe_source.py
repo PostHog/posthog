@@ -1,3 +1,4 @@
+import time
 import shutil
 import functools
 import threading
@@ -21,6 +22,9 @@ import deltalake
 from parameterized import parameterized
 from stripe import ListObject
 from structlog.types import FilteringBoundLogger
+
+from posthog.integrations import IntegrationRecord
+from posthog.models.integration import Integration, OauthIntegration
 
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import table_from_py_list
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
@@ -116,7 +120,11 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
     NON_PARTITIONED_ENDPOINTS,
     WEBHOOK_ONLY_ENDPOINTS,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import PERMISSIONS, StripeSource
+from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
+    PERMISSIONS,
+    STRIPE_OAUTH_RECONNECT_ERROR,
+    StripeSource,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.stripe import (
     DEFAULT_LIMIT,
     SUBSCRIPTION_PAGE_LIMIT,
@@ -557,6 +565,8 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
+            # An API v2 endpoint rejects a revoked or expired credential with its own wording.
+            "AuthenticationError: Request req_abc123: The request does not have valid authentication credentials.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
@@ -612,6 +622,79 @@ class TestStripeSource:
         assert messages
         assert messages[0] is not None
         assert "secret or restricted API key" in messages[0]
+
+    def test_v2_authentication_rejection_has_actionable_message(self):
+        observed_error = (
+            "AuthenticationError: Request req_abc123: The request does not have valid authentication credentials."
+        )
+        messages = [
+            message
+            for pattern, message in self.source.get_non_retryable_errors().items()
+            if error_message_matches(observed_error, [pattern])
+        ]
+        assert messages
+        assert messages[0] is not None
+        assert "reconnect your Stripe account" in messages[0]
+
+    @staticmethod
+    def _oauth_integration(*, refreshed_seconds_ago: int, **config: Any) -> Integration:
+        return Integration(
+            kind="stripe",
+            config={"expires_in": 3600, "refreshed_at": int(time.time()) - refreshed_seconds_ago, **config},
+            sensitive_config={"access_token": "old-token", "refresh_token": "refresh-token"},
+        )
+
+    def _get_oauth_api_key(self, integration: Integration, fake_refresh: Callable[..., IntegrationRecord]) -> str:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        with (
+            mock.patch.object(self.source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh),
+        ):
+            return self.source._get_api_key(config, team_id=1)
+
+    @pytest.mark.parametrize(
+        "refreshed_seconds_ago,config,terminal_after_refresh,expect_refresh",
+        [
+            pytest.param(60, {"refresh_terminal": True}, False, False, id="terminal_with_fresh_token"),
+            pytest.param(7200, {"refresh_terminal": True}, False, False, id="terminal_with_expired_token"),
+            pytest.param(7200, {}, True, True, id="terminal_after_failed_refresh"),
+        ],
+    )
+    def test_terminal_oauth_integration_raises_reconnect_error(
+        self, refreshed_seconds_ago, config, terminal_after_refresh, expect_refresh
+    ):
+        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago, **config)
+        refreshes: list[bool] = []
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            refreshes.append(True)
+            if terminal_after_refresh:
+                oauth.integration.config["refresh_terminal"] = True
+            return oauth.integration
+
+        with pytest.raises(ValueError) as exc_info:
+            self._get_oauth_api_key(integration, fake_refresh)
+
+        assert str(exc_info.value) == STRIPE_OAUTH_RECONNECT_ERROR
+        assert error_message_matches(str(exc_info.value), self.source.get_non_retryable_errors())
+        assert bool(refreshes) is expect_refresh
+
+    @pytest.mark.parametrize(
+        "refreshed_seconds_ago,expected_token",
+        [
+            pytest.param(60, "old-token", id="fresh_token"),
+            pytest.param(7200, "new-token", id="expired_token_refreshed"),
+        ],
+    )
+    def test_live_oauth_integration_returns_current_token(self, refreshed_seconds_ago, expected_token):
+        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago)
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            oauth.integration.sensitive_config["access_token"] = "new-token"
+            oauth.integration.config["refreshed_at"] = int(time.time())
+            return oauth.integration
+
+        assert self._get_oauth_api_key(integration, fake_refresh) == expected_token
 
     @pytest.mark.parametrize(
         "other_error",
