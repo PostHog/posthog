@@ -43,6 +43,7 @@ class TestBaseParams:
             # Non-paginated endpoints still send page=1 (mirrors the original hand-rolled source).
             ("forms", {"page": 1}),
             ("goals", {"page": 1}),
+            ("accounts", {"page": 1}),
         ]
     )
     def test_params_sent_on_first_request(self, endpoint: str, expected: dict[str, Any]) -> None:
@@ -50,6 +51,18 @@ class TestBaseParams:
 
         assert result.raised is None
         assert result.queries[0] == {key: (str(value),) for key, value in expected.items()}
+
+    @parameterized.expand(
+        [
+            ("account_scoped", "subscribers", "/v2/9999/subscribers"),
+            ("token_level", "accounts", "/v2/accounts"),
+        ]
+    )
+    def test_request_path(self, _name: str, endpoint: str, expected_path: str) -> None:
+        result = _driver().run(endpoint, [_page(DRIP_ENDPOINTS[endpoint].data_key, [{"id": "1"}])])
+
+        assert result.raised is None
+        assert [request.path for request in result.requests] == [expected_path]
 
 
 class TestPagination:
@@ -73,6 +86,20 @@ class TestPagination:
         assert result.raised is None
         assert [row["id"] for row in result.rows] == list(range(140))
         assert result.params("page") == ["1", "2"]
+
+    def test_follows_total_pages_on_endpoint_without_page_size(self) -> None:
+        result = _driver().run(
+            "event_actions",
+            [
+                _page("event_actions", ["Started a trial"], total_pages=2),
+                _page("event_actions", ["Upgraded plan"], total_pages=2),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"event_action": "Started a trial"}, {"event_action": "Upgraded plan"}]
+        assert result.params("page") == ["1", "2"]
+        assert result.params("per_page") == [None, None]
 
 
 class TestValidateCredentials:
@@ -98,6 +125,8 @@ class TestDripSourceResponse:
     def test_source_response_shape(self, endpoint: str) -> None:
         if endpoint == "campaign_subscribers":
             script = [_page("campaigns", []) for _ in CAMPAIGN_SUBSCRIBER_STATUSES]
+        elif endpoint == "workflow_triggers":
+            script = [_page("workflows", [])]
         else:
             script = [_page(DRIP_ENDPOINTS[endpoint].data_key, [])]
 
@@ -122,6 +151,7 @@ class TestScalarEndpoints:
         [
             ("tags", "tag", ["Customer", "SEO"]),
             ("custom_field_identifiers", "identifier", ["first_name", "last_name"]),
+            ("event_actions", "event_action", ["Started a trial", "Upgraded plan"]),
         ]
     )
     def test_bare_strings_become_single_column_rows(self, endpoint: str, column: str, values: list[str]) -> None:
@@ -143,5 +173,34 @@ class TestCampaignSubscribersFanout:
 
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["a0", "b0", "a1", "b1", "a2", "b2"]
-        child_pages = [request.param("page") for request in result.requests if request.param("status") is not None]
-        assert child_pages == ["1", "2", "1", "2", "1", "2"]
+        child_requests = [request for request in result.requests if request.param("status") is not None]
+        assert [request.param("page") for request in child_requests] == ["1", "2", "1", "2", "1", "2"]
+        assert [request.param("status") for request in child_requests] == [
+            status for status in CAMPAIGN_SUBSCRIBER_STATUSES for _ in range(2)
+        ]
+        assert {(request.param("per_page"), request.param("direction")) for request in child_requests} == {
+            ("1000", "asc")
+        }
+
+
+class TestWorkflowTriggersFanout:
+    def test_triggers_are_fetched_per_workflow_and_keyed_by_it(self) -> None:
+        result = _driver().run(
+            "workflow_triggers",
+            [
+                _page("workflows", [{"id": "111"}, {"id": "222"}], total_pages=1),
+                _page("triggers", [{"id": "t1", "trigger_type": "submitted_form"}]),
+                _page("triggers", [{"id": "t1", "trigger_type": "applied_tag"}, {"id": "t2"}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["workflow_id"], row["id"]) for row in result.rows] == [("111", "t1"), ("222", "t1"), ("222", "t2")]
+        assert [request.path for request in result.requests] == [
+            "/v2/9999/workflows",
+            "/v2/9999/workflows/111/triggers",
+            "/v2/9999/workflows/222/triggers",
+        ]
+        assert result.requests[0].param("per_page") == "100"
+        # The triggers endpoint documents no arguments, so no page size is sent.
+        assert [request.param("per_page") for request in result.requests[1:]] == [None, None]
