@@ -658,9 +658,8 @@ def _top_domains(
     )
 
 
-# The tracked brands are the own brands and the competitors nobody ignored. `named` has a row per answered
-# check and tracked brand its text names. An answer's place for the own brand is 1 plus the competitors it
-# names before the first own brand, so several own brands count as one.
+# The tracked brands are the own brands and the competitors nobody ignored. An answer's place is 1 plus the
+# competitors it names before its first own brand, so several own brands count as one.
 _MENTION_PLACE_SQL = f"""
     WITH named AS MATERIALIZED (
         SELECT check_brand.citation_check_id AS id, brand.kind = %s AS own, check_brand.first_position
