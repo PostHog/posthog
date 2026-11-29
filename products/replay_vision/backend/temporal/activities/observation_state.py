@@ -1,4 +1,5 @@
 from collections.abc import Callable, Container
+from functools import partial
 from uuid import UUID
 
 from django.db import transaction
@@ -196,7 +197,11 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             scanner_result=inputs.scanner_result.model_dump(mode="json"),
         )
         if not updated:
-            return  # No state transition — retry against an already-terminal row.
+            # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
+            receipt = ReplayObservationUsage.objects.filter(observation_id=inputs.observation_id).first()
+            if receipt is not None:
+                transaction.on_commit(partial(_report_credits, receipt))
+            return
         # Write the usage receipt in the same transaction as the transition so a crash can't undercount.
         obs = ReplayObservation.objects.values(
             "team_id",
@@ -211,7 +216,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
         ).get(pk=inputs.observation_id)
         model = obs["scanner_snapshot__model"] or ""
         credits = observation_credits_for_model(model)
-        _, receipt_created = ReplayObservationUsage.objects.get_or_create(
+        receipt, receipt_created = ReplayObservationUsage.objects.get_or_create(
             observation_id=inputs.observation_id,
             defaults={
                 "organization_id": obs["team__organization_id"],
@@ -271,18 +276,24 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             "project": str(obs["team__uuid"]),
         },
     )
-    # Last, and off the receipt rather than the receipt being new: the transition above already
-    # committed the credits, and `record_id` deduplicates a resend, so a retry that gets this far
-    # again costs nothing. Everything that has to happen for a scan happens before this line.
+    # Last, and off the receipt rather than the receipt being new, so everything a scan needs happens before it.
+    _report_credits(receipt)
+
+
+def _report_credits(receipt: ReplayObservationUsage) -> None:
+    if receipt.team_id is None or receipt.credits is None:
+        return
+    # Every field of the record, the timestamp too, comes from the receipt, so a resend collapses onto the first send.
     report_usage(
         [
             UsageRecord(
-                record_id=str(inputs.observation_id),
+                record_id=str(receipt.observation_id),
                 producer_id="replay-vision",
-                team_id=obs["team_id"],
+                team_id=receipt.team_id,
                 usage_key="replay_vision_credits",
                 unit="credits",
-                quantity=credits,
+                quantity=receipt.credits,
+                timestamp_ms=int(receipt.created_at.timestamp() * 1000),
             )
         ],
         site="replay_vision",
