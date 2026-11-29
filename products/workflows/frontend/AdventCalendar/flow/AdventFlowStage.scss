@@ -38,6 +38,10 @@
     scrollbar-width: none;
 }
 
+.AdventFlowStage__track--opening {
+    overflow-y: hidden;
+}
+
 .AdventFlowStage__canvas {
     position: absolute;
     transform-origin: top left;
