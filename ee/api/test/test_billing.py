@@ -984,25 +984,40 @@ class TestBillingAPI(APILicensedTest):
                 {"logs_retention_custom": 0},
                 "custom_limits_usd__logs_retention_custom",
                 "billing_limit_not_supported",
+                "billing_limit_not_supported",
                 "Remove logs_retention_custom from custom_limits_usd and retry.",
             ),
             (
                 {"logs": 50001},
                 "custom_limits_usd__logs",
                 "max_value",
+                "max_value",
                 "Enter a spending limit of $50,000 or less.",
+            ),
+            (
+                {"logs": 10},
+                "custom_limits_usd__logs",
+                "limit_below_current_spend",
+                "invalid_billing_limit",
+                "Choose a limit above this month's spend.",
             ),
         ]
     )
     @patch("ee.billing.billing_manager.http_session.patch")
     def test_patch_returns_limit_validation_detail(
-        self, limits: dict[str, int], field: str, code: str, detail: str, mock_patch: MagicMock
+        self,
+        limits: dict[str, int],
+        field: str,
+        upstream_code: str,
+        expected_code: str,
+        detail: str,
+        mock_patch: MagicMock,
     ) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
         refusal = {
             "type": "validation_error",
-            "code": code,
+            "code": upstream_code,
             "attr": field,
             "detail": "Internal diagnostic",
             "extra": {"public_message": detail},
@@ -1016,7 +1031,7 @@ class TestBillingAPI(APILicensedTest):
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json() == {"type": "validation_error", "code": code, "detail": detail, "attr": field}
+        assert response.json() == {"type": "validation_error", "code": expected_code, "detail": detail, "attr": field}
 
     @parameterized.expand(
         [

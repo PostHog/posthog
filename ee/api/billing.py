@@ -176,7 +176,8 @@ def _raise_spending_limit_error(error: BillingServiceResponseError, update: dict
     submitted_field = not separator or (root == "custom_limits_usd" and isinstance(limits, dict) and key in limits)
     code = error.body.get("code")
     if submitted_field and isinstance(code, str) and code.strip() and (message := public_billing_message(error.body)):
-        raise ValidationError({field: message}, code=code) from error
+        public_code = code if code in ("billing_limit_not_supported", "max_value") else "invalid_billing_limit"
+        raise ValidationError({field: message}, code=public_code) from error
     raise ValidationError(
         {root: "Check the product key and any spending limit amount, then retry."}, code="invalid_billing_limit"
     ) from error
