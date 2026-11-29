@@ -34,7 +34,7 @@ const Matrix = ({ initialMetric }: { initialMetric: BrandTopicMetric }): JSX.Ele
 
 export const Visibility: StoryFn<typeof ContentAutopilotBrandTopicMatrix> = () => <Matrix initialMetric="visibility" />
 
-export const Position: StoryFn<typeof ContentAutopilotBrandTopicMatrix> = () => <Matrix initialMetric="position" />
+export const FirstMention: StoryFn<typeof ContentAutopilotBrandTopicMatrix> = () => <Matrix initialMetric="position" />
 
 export const Dark: StoryFn<typeof ContentAutopilotBrandTopicMatrix> = () => <Matrix initialMetric="visibility" />
 Dark.globals = { theme: 'dark' }

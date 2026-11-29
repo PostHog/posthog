@@ -113,7 +113,7 @@ export const ContentAutopilotTopicBrandModal = (): JSX.Element => {
             ),
         },
         {
-            title: 'Your position',
+            title: 'Your first mention',
             key: 'target_average_place',
             align: 'right',
             className: FROM_MD,
@@ -135,7 +135,7 @@ export const ContentAutopilotTopicBrandModal = (): JSX.Element => {
                       ),
                   },
                   {
-                      title: `${brandName} position`,
+                      title: `${brandName} first mention`,
                       key: 'brand_average_place',
                       align: 'right',
                       className: FROM_MD,
