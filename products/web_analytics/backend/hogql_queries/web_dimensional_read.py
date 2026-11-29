@@ -236,9 +236,13 @@ def _team_enrolled(runner: "DimensionalReadRunner") -> bool:
 
 
 def _dimensional_reads_disabled(runner: "DimensionalReadRunner") -> bool:
+    return _project_flag_enabled(WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG, runner)
+
+
+def _project_flag_enabled(flag: str, runner: "DimensionalReadRunner") -> bool:
     team = runner.team
     return feature_enabled_or_false(
-        WEB_ANALYTICS_DIMENSIONAL_READS_DISABLED_FLAG,
+        flag,
         str(team.uuid),
         groups={"organization": str(team.organization_id), "project": str(team.id)},
         group_properties={
@@ -286,18 +290,7 @@ def top_k_paths_requested(runner: "DimensionalReadRunner") -> bool:
     requested = web_query_modifiers.useDimensionalTopKPaths if web_query_modifiers else None
     if requested is not None:
         return requested
-    team = runner.team
-    return feature_enabled_or_false(
-        WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG,
-        str(team.uuid),
-        groups={"organization": str(team.organization_id), "project": str(team.id)},
-        group_properties={
-            "organization": {"id": str(team.organization_id)},
-            "project": {"id": str(team.id)},
-        },
-        only_evaluate_locally=True,
-        send_feature_flag_events=False,
-    )
+    return _project_flag_enabled(WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG, runner)
 
 
 def _reads_path_breakdown(runner: "DimensionalReadRunner") -> bool:
