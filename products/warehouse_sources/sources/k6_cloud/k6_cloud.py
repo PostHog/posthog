@@ -1,5 +1,5 @@
 import dataclasses
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Optional, cast
 from urllib.parse import urlencode, urljoin, urlparse
@@ -149,6 +149,24 @@ def _explode_distribution(row: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
+def _explode_labels(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Turn one `{"status": ..., "data": [<label name>, ...]}` body into one row per label."""
+    if "data" not in row:
+        raise ValueError(f"k6 Cloud: labels response for test run {row['test_run_id']} has no `data`")
+    return [
+        {"test_run_id": row["test_run_id"], "test_run_created": row["test_run_created"], "label": label}
+        for label in row["data"] or []
+    ]
+
+
+# Fan-out children whose body is one object rather than a `value` list: the whole body is read as
+# one row, then split into table rows.
+_WHOLE_BODY_ROW_MAPS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "test_run_distribution": _explode_distribution,
+    "test_run_labels": _explode_labels,
+}
+
+
 def _source_response(endpoint: str, config: K6CloudEndpointConfig, resource: Iterable[Any]) -> SourceResponse:
     return SourceResponse(
         name=endpoint,
@@ -162,10 +180,16 @@ def _source_response(endpoint: str, config: K6CloudEndpointConfig, resource: Ite
     )
 
 
-def _distribution_source(
+def _test_run_fanout_source(
     api_token: str, stack_id: str, endpoint: str, config: K6CloudEndpointConfig, team_id: int, job_id: str
 ) -> SourceResponse:
     assert config.fanout is not None
+    row_map = _WHOLE_BODY_ROW_MAPS.get(endpoint)
+    child_endpoint_extra: Endpoint = (
+        {"paginator": SinglePagePaginator()}
+        if row_map is not None
+        else {"data_selector": "value", "data_selector_required": True, "paginator": K6NextLinkPaginator()}
+    )
     resource = build_dependent_resource(
         endpoint_configs=K6_CLOUD_ENDPOINTS,
         child_endpoint=endpoint,
@@ -180,11 +204,12 @@ def _distribution_source(
             "data_selector_required": True,
             "paginator": K6NextLinkPaginator(),
         },
-        # The body is one object keyed by load zone, so no selector: the whole body is the row.
-        child_endpoint_extra={"paginator": SinglePagePaginator()},
+        child_endpoint_extra=child_endpoint_extra,
         page_size_param=None,
     )
-    return _source_response(endpoint, config, cast(Resource, resource).add_map(_explode_distribution))
+    if row_map is not None:
+        resource = cast(Resource, resource).add_map(row_map)
+    return _source_response(endpoint, config, resource)
 
 
 def k6_cloud_source(
@@ -198,7 +223,7 @@ def k6_cloud_source(
 ) -> SourceResponse:
     config = K6_CLOUD_ENDPOINTS[endpoint]
     if config.fanout is not None:
-        return _distribution_source(api_token, stack_id, endpoint, config, team_id, job_id)
+        return _test_run_fanout_source(api_token, stack_id, endpoint, config, team_id, job_id)
 
     params: dict[str, Any] = {}
     if config.paginated:

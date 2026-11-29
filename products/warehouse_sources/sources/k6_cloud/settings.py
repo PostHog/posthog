@@ -6,6 +6,9 @@ from products.warehouse_sources.sources.sdk import DependentEndpointConfig, Incr
 # $top caps at 1000 rows per page (the documented maximum).
 PAGE_SIZE = 1000
 
+# k6 serves the per-test-run metrics endpoints only on v5; v6 has no metrics API.
+METRICS_API_BASE_URL = "https://api.k6.io/cloud/v5"
+
 
 @dataclass(frozen=True)
 class K6CloudEndpointConfig:
@@ -42,6 +45,19 @@ def _created_incremental_field() -> list[IncrementalField]:
             "field_type": IncrementalFieldType.DateTime,
         }
     ]
+
+
+def _test_run_fanout() -> DependentEndpointConfig:
+    # A run that has not started (or whose data has expired) answers 404; skip it, not the sync.
+    return DependentEndpointConfig(
+        parent_name="test_runs",
+        resolve_param="test_run_id",
+        resolve_field="id",
+        include_from_parent=["id", "created"],
+        parent_field_renames={"id": "test_run_id", "created": "test_run_created"},
+        parent_params={"$top": str(PAGE_SIZE)},
+        child_response_actions=[{"status_code": 404, "action": "ignore"}],
+    )
 
 
 K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
@@ -117,15 +133,29 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         incremental_fields=[],
         paginated=False,
         should_sync_default=False,
-        fanout=DependentEndpointConfig(
-            parent_name="test_runs",
-            resolve_param="test_run_id",
-            resolve_field="id",
-            include_from_parent=["id", "created"],
-            parent_field_renames={"id": "test_run_id", "created": "test_run_created"},
-            parent_params={"$top": str(PAGE_SIZE)},
-            child_response_actions=[{"status_code": 404, "action": "ignore"}],
-        ),
+        fanout=_test_run_fanout(),
+    ),
+    # Metric metadata (name, type, origin) for each test run, the join key for metric value
+    # queries. The v5 endpoint has no time filter, so it is full refresh at one request per run.
+    "test_run_metrics": K6CloudEndpointConfig(
+        name="test_run_metrics",
+        path=f"{METRICS_API_BASE_URL}/test_runs/{{test_run_id}}/metrics",
+        primary_keys=["test_run_id", "id"],
+        partition_key="test_run_created",
+        incremental_fields=[],
+        should_sync_default=False,
+        fanout=_test_run_fanout(),
+    ),
+    # Label names on a test run's series (url, status, scenario, method, ...), one row per label.
+    "test_run_labels": K6CloudEndpointConfig(
+        name="test_run_labels",
+        path=f"{METRICS_API_BASE_URL}/test_runs/{{test_run_id}}/labels",
+        primary_keys=["test_run_id", "label"],
+        partition_key="test_run_created",
+        incremental_fields=[],
+        paginated=False,
+        should_sync_default=False,
+        fanout=_test_run_fanout(),
     ),
 }
 

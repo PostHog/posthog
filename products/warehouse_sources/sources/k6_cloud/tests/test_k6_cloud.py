@@ -137,19 +137,82 @@ class TestDistributionFanOut:
         assert [row["test_run_id"] for row in result.rows] == [1, 2]
         assert result.urls[2] == next_url
 
-    def test_success_body_without_distribution_raises(self) -> None:
+    @parameterized.expand(
+        [
+            ("distribution", "test_run_distribution", "has no `distribution`"),
+            ("labels", "test_run_labels", "has no `data`"),
+        ]
+    )
+    def test_success_body_without_required_key_raises(self, _name: str, endpoint: str, message: str) -> None:
         # A 200 without the required key is a shape change; silently emitting no rows would drop the
         # run from a full refresh.
         result = _driver().run(
-            "test_run_distribution",
+            endpoint,
             [
                 _page([{"id": 1, "created": "2026-03-04T00:00:00Z"}]),
-                ScriptedResponse(json={}),
+                ScriptedResponse(json={"status": "success"}),
             ],
         )
 
         assert isinstance(result.raised, ValueError)
-        assert "has no `distribution`" in str(result.raised)
+        assert message in str(result.raised)
+
+    @parameterized.expand(
+        [
+            (
+                "metrics",
+                "test_run_metrics",
+                [
+                    _page(
+                        [
+                            {"id": "m-1", "name": "vus", "origin": "builtin", "test_run_id": 7, "type": "gauge"},
+                            {"id": "m-2", "name": "my_trend", "origin": "custom", "test_run_id": 7, "type": "trend"},
+                        ]
+                    )
+                ],
+                "/cloud/v5/test_runs/7/metrics",
+                [
+                    {"id": "m-1", "name": "vus", "origin": "builtin", "type": "gauge"},
+                    {"id": "m-2", "name": "my_trend", "origin": "custom", "type": "trend"},
+                ],
+            ),
+            (
+                "labels",
+                "test_run_labels",
+                [ScriptedResponse(json={"status": "success", "data": ["__name__", "status", "url"]})],
+                "/cloud/v5/test_runs/7/labels",
+                [{"label": "__name__"}, {"label": "status"}, {"label": "url"}],
+            ),
+            (
+                "labels_empty_data",
+                "test_run_labels",
+                [ScriptedResponse(json={"status": "success", "data": None})],
+                "/cloud/v5/test_runs/7/labels",
+                [],
+            ),
+            (
+                "metrics_run_not_found",
+                "test_run_metrics",
+                [ScriptedResponse(status=404, json={"error": {"message": "Not found"}})],
+                "/cloud/v5/test_runs/7/metrics",
+                [],
+            ),
+        ]
+    )
+    def test_metrics_api_children_read_v5_per_test_run(
+        self,
+        _name: str,
+        endpoint: str,
+        child_responses: list[ScriptedResponse],
+        expected_child_path: str,
+        expected_rows: list[dict[str, Any]],
+    ) -> None:
+        created = "2026-03-04T00:00:00Z"
+        result = _driver().run(endpoint, [_page([{"id": 7, "created": created}]), *child_responses])
+
+        assert result.raised is None
+        assert result.paths == ["/cloud/v6/test_runs", expected_child_path]
+        assert result.rows == [{**row, "test_run_id": 7, "test_run_created": created} for row in expected_rows]
 
 
 class TestIncremental:
