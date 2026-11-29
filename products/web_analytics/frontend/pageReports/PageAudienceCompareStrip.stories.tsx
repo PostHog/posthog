@@ -55,6 +55,7 @@ function AgentsVsHumans({ compare, notFoundPaths, serverLogsMeasured }: AgentsVs
         <div className="@container/main-content flex flex-col gap-4 p-4">
             <PageAudienceCompareStrip
                 compare={compare}
+                compareLoading={false}
                 bounceRate={0.43}
                 bounceRateLoading={false}
                 serverLogsMeasured={serverLogsMeasured}

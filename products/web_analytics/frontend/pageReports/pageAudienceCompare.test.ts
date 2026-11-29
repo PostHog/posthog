@@ -68,7 +68,19 @@ describe('pageAudienceCompare', () => {
             },
         },
         {
-            name: 'a page with no traffic returns no row',
+            name: 'a page with traffic only in the previous period',
+            results: [['docs.example.com/docs/start', 0, 0, 0, 0, 0, [], 0, 0, 0, 30, 30, 12, 400]],
+            hasPrevious: true,
+            expected: {
+                humanVisitors: { current: 0, previous: 30 },
+                agentRequests: { current: 0, previous: 400 },
+                agentNames: [],
+                agentNotFound: 0,
+                ratio: null,
+            },
+        },
+        {
+            name: 'a page with no traffic in either period returns no row',
             results: [],
             hasPrevious: true,
             expected: {

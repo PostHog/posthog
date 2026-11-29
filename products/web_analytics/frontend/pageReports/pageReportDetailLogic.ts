@@ -67,6 +67,7 @@ import {
 
 import type { WebPageDirectoryValue } from '../../../../frontend/src/queries/schema/schema-general'
 import { CancellableRequest, runCancellableRequest } from './cancellableRequest'
+import { pageAudienceCompareLogic } from './pageAudienceCompareLogic'
 import {
     GoogleSearchConsoleState,
     PageHealthCard,
@@ -871,7 +872,12 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             }
         },
     })),
-    afterMount(({ actions, values }) => {
+    afterMount(({ actions, values, props, cache }) => {
+        // The comparison lives with the page report, not the AI tab, so closing and reopening
+        // the tab keeps its numbers instead of reloading them.
+        cache.disposables.add(() => pageAudienceCompareLogic(props).mount(), 'pageAudienceCompareLogic', {
+            pauseOnPageHidden: false,
+        })
         if (!values.database) {
             actions.loadDatabase({ shallow: true })
         }

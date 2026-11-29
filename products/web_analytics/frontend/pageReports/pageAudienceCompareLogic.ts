@@ -46,11 +46,12 @@ export interface pageAudienceCompareLogicValues {
     pageReportTab: PageReportTab // pageReportsLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     compare: PageAudienceCompare | null
+    compareFailed: boolean
     compareLoading: boolean
     enabled: boolean
-    failed: boolean
     loadInput: string | null
     notFoundPaths: AgentNotFoundPath[] | null
+    notFoundPathsFailed: boolean
     notFoundPathsLoading: boolean
 }
 
@@ -167,11 +168,17 @@ export const pageAudienceCompareLogic: LogicWrapper<pageAudienceCompareLogicType
         }
     }),
     reducers({
-        failed: [
+        compareFailed: [
             false,
             {
-                reload: () => false,
+                loadCompare: () => false,
                 loadCompareFailure: () => true,
+            },
+        ],
+        notFoundPathsFailed: [
+            false,
+            {
+                loadNotFoundPaths: () => false,
                 loadNotFoundPathsFailure: () => true,
             },
         ],

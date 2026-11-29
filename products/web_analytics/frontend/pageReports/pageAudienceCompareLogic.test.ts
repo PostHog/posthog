@@ -9,6 +9,7 @@ import { NodeKind, WebAgentAnalyticsQueryType } from '~/queries/schema/schema-ge
 import { initKeaTests } from '~/test/init'
 
 import { pageAudienceCompareLogic } from './pageAudienceCompareLogic'
+import { pageReportDetailLogic } from './pageReportDetailLogic'
 
 jest.mock('~/queries/query', () => ({
     performQuery: jest.fn().mockResolvedValue({ columns: [], results: [] }),
@@ -25,7 +26,8 @@ const compareQueries = (): Record<string, unknown>[] =>
 describe('pageAudienceCompareLogic', () => {
     beforeEach(() => {
         initKeaTests()
-        mockPerformQuery.mockClear()
+        mockPerformQuery.mockReset()
+        mockPerformQuery.mockResolvedValue({ columns: [], results: [] })
         pageReportsLogic.mount()
     })
 
@@ -62,5 +64,49 @@ describe('pageAudienceCompareLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(compareQueries()).toEqual([])
+    })
+
+    it('keeps the comparison when the 404 paths query fails, and retries only that query', async () => {
+        mockPerformQuery.mockImplementation(async (query) =>
+            query.queryType === WebAgentAnalyticsQueryType.PageNotFoundPaths
+                ? Promise.reject(new Error('timeout'))
+                : { columns: [], results: [] }
+        )
+        const logic = mountWith(true, PageReportTab.AI)
+
+        await expectLogic(logic)
+            .toFinishAllListeners()
+            .toMatchValues({
+                compare: expect.any(Object),
+                compareFailed: false,
+                notFoundPathsFailed: true,
+            })
+
+        mockPerformQuery.mockClear()
+        mockPerformQuery.mockResolvedValue({ columns: [], results: [] })
+        logic.actions.loadNotFoundPaths(null)
+
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ notFoundPathsFailed: false })
+        expect(compareQueries()).toEqual([
+            expect.objectContaining({ queryType: WebAgentAnalyticsQueryType.PageNotFoundPaths }),
+        ])
+    })
+
+    it('keeps its results when the AI tab is closed and opened again', async () => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.WEB_ANALYTICS_AGENTS_VS_HUMANS]: true })
+        pageReportsLogic.actions.setPageReportTab(PageReportTab.AI)
+        pageReportDetailLogic(PAGE).mount()
+        const logic = pageAudienceCompareLogic(PAGE)
+
+        await expectLogic(logic)
+            .toFinishAllListeners()
+            .toMatchValues({ compare: expect.any(Object) })
+        pageReportsLogic.actions.setPageReportTab(PageReportTab.Overview)
+        pageReportsLogic.actions.setPageReportTab(PageReportTab.AI)
+        await expectLogic(logic)
+            .toFinishAllListeners()
+            .toMatchValues({ compare: expect.any(Object) })
+
+        expect(compareQueries()).toHaveLength(2)
     })
 })

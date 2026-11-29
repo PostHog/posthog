@@ -15,8 +15,9 @@ import { splitPageKey } from './pageReportsUtils'
 export function PageAgentsVsHumans(): JSX.Element {
     const { props } = useMountedLogic(pageReportDetailLogic)
     const logic = pageAudienceCompareLogic(props)
-    const { compare, failed, notFoundPaths, notFoundPathsLoading } = useValues(logic)
-    const { reload, clickNotFoundPath } = useActions(logic)
+    const { compare, compareLoading, compareFailed, notFoundPaths, notFoundPathsLoading, notFoundPathsFailed } =
+        useValues(logic)
+    const { loadCompare, loadNotFoundPaths, clickNotFoundPath } = useActions(logic)
     const { pageMetrics, pageMetricsLoading, crawlersMeasured } = useValues(pageReportDetailLogic)
 
     return (
@@ -24,33 +25,44 @@ export function PageAgentsVsHumans(): JSX.Element {
             <SearchAndAiSectionHeading description="People counted from pageviews next to AI agents counted from server log requests, for this page and its .md version.">
                 Agents vs humans
             </SearchAndAiSectionHeading>
-            {failed ? (
-                <LemonBanner type="error" action={{ children: 'Try again', onClick: reload }}>
-                    Couldn't load the agents vs humans comparison for this page.
-                </LemonBanner>
-            ) : (
-                <div className="flex flex-col gap-4">
+            <div className="flex flex-col gap-4">
+                {compareFailed ? (
+                    <LemonBanner type="error" action={{ children: 'Try again', onClick: () => loadCompare(null) }}>
+                        Couldn't load the agents vs humans comparison for this page.
+                    </LemonBanner>
+                ) : (
                     <PageAudienceCompareStrip
                         compare={compare}
+                        compareLoading={compareLoading}
                         bounceRate={pageMetrics?.bounceRate}
                         bounceRateLoading={pageMetricsLoading}
                         serverLogsMeasured={crawlersMeasured}
                     />
-                    {crawlersMeasured === false ? null : (
-                        <PagePerformanceCard
-                            title="Where agents get stuck"
-                            footer="Paths under this page that AI agents requested and got a 404, such as a guessed .md version. Redirect or publish them so agents find the content."
-                        >
+                )}
+                {crawlersMeasured === false ? null : (
+                    <PagePerformanceCard
+                        title="Where agents get stuck"
+                        footer="Paths under this page that AI agents requested and got a 404, such as a guessed .md version. Redirect or publish them so agents find the content."
+                    >
+                        {notFoundPathsFailed ? (
+                            <LemonBanner
+                                type="error"
+                                className="m-3"
+                                action={{ children: 'Try again', onClick: () => loadNotFoundPaths(null) }}
+                            >
+                                Couldn't load the paths agents got a 404 on.
+                            </LemonBanner>
+                        ) : (
                             <AgentNotFoundPathsTable
                                 rows={notFoundPaths}
                                 loading={notFoundPathsLoading}
                                 host={splitPageKey(props.pageKey).host}
                                 onPathClick={clickNotFoundPath}
                             />
-                        </PagePerformanceCard>
-                    )}
-                </div>
-            )}
+                        )}
+                    </PagePerformanceCard>
+                )}
+            </div>
         </section>
     )
 }

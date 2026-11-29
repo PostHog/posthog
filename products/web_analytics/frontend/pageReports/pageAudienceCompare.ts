@@ -72,7 +72,7 @@ const compared = (
     previous: hasPrevious ? toNumber(row?.[`${column}_prev`]) : null,
 })
 
-/** A page with no traffic in the period returns no row, which reads as zero on both sides. */
+/** A page with no traffic in either period returns no row, which reads as zero on both sides. */
 export const parsePageAudienceCompare = (
     response: WebAgentAnalyticsQueryResponse,
     hasPrevious: boolean

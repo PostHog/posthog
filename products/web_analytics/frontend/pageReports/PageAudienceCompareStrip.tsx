@@ -15,6 +15,7 @@ const SERVER_LOGS_DOCS_URL = 'https://posthog.com/docs/web-analytics/sending-htt
 
 export interface PageAudienceCompareStripProps {
     compare: PageAudienceCompare | null
+    compareLoading: boolean
     bounceRate: number | null | undefined
     bounceRateLoading: boolean
     /** False when the project forwards no server logs, so no agent request can show up. */
@@ -36,11 +37,12 @@ const previousTooltip = (value: WebPageDirectoryValue | undefined): string | und
 
 export function PageAudienceCompareStrip({
     compare,
+    compareLoading,
     bounceRate,
     bounceRateLoading,
     serverLogsMeasured,
 }: PageAudienceCompareStripProps): JSX.Element {
-    const loading = !compare
+    const loading = compareLoading || !compare
     const ratio = compare ? formatAgentsPerHumanView(compare) : null
     const requests = compare?.agentRequests.current ?? 0
 
