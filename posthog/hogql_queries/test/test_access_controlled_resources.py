@@ -173,6 +173,21 @@ class TestQueriedAccessControlledResources(BaseTest):
                 {"logs"},
             ),
             ("cte_named_logs_over_events", "with logs as (select event from events) select * from logs", set()),
+            (
+                "logs_read_before_a_sibling_cte_named_logs",
+                "with x as (select count() as c from logs), logs as (select 1 as one) select c from x",
+                {"logs"},
+            ),
+            (
+                "root_cte_named_logs_in_every_union_branch",
+                "with logs as (select 1 as x) select x from logs union all select x from logs",
+                set(),
+            ),
+            (
+                "recursive_cte_named_logs",
+                "with recursive logs as (select 1 as n union all select n + 1 from logs where n < 3) select n from logs",
+                set(),
+            ),
         ]
     )
     def test_hogql_query_product_table_scopes(self, _name, sql, expected):

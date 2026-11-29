@@ -488,41 +488,61 @@ def _product_resources_in(select) -> set[str]:
 
 
 def _scoped_table_collector():
+    from posthog.hogql import ast  # noqa: PLC0415
     from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
 
     class ScopedTableCollector(TraversingVisitor):
-        """Collects the table names a query reads, leaving out a name only where a CTE of that name is in
-        scope. `get_table_names` drops a CTE's name everywhere in the query, but a CTE is visible only in
-        its own query and nested ones, and a non-recursive CTE body resolves before its own name exists,
-        so `WITH logs AS (SELECT * FROM logs)` still reads the real table."""
+        """Collects the table names a query reads, leaving out a name only where the resolver would bind it
+        to a CTE. `get_table_names` drops a CTE's name everywhere in the query. The resolver instead adds
+        each CTE to the scope after its body, in declaration order, so `WITH logs AS (SELECT * FROM logs)`
+        and a CTE body that reads `logs` before a sibling named `logs` both read the real table."""
 
         def __init__(self):
             super().__init__()
             self.table_names: set[str] = set()
             self._cte_scopes: list[set[str]] = []
-            self._own_cte: list[str] = []
-
-        def _is_cte(self, name: str) -> bool:
-            return name not in self._own_cte and any(name in scope for scope in self._cte_scopes)
 
         def visit_select_query(self, node):
-            self._cte_scopes.append(set(node.ctes or {}))
+            scope: set[str] = set()
+            self._cte_scopes.append(scope)
             try:
+                for name, cte in (node.ctes or {}).items():
+                    self._visit_cte_body(name, cte, scope)
+                    scope.add(name)
                 super().visit_select_query(node)
             finally:
                 self._cte_scopes.pop()
 
+        def _visit_cte_body(self, name: str, cte, scope: set[str]) -> None:
+            if cte.recursive and isinstance(cte.expr, ast.SelectSetQuery):
+                # The base case resolves first, then the recursive branches can reference the CTE itself.
+                self.visit(cte.expr.initial_select_query)
+                scope.add(name)
+            self.visit(cte.expr)
+
         def visit_cte(self, node):
-            self._own_cte.append(node.name)
+            # Bodies are visited by visit_select_query, in declaration order.
+            pass
+
+        def visit_select_set_query(self, node):
+            self.visit(node.initial_select_query)
+            # A root WITH, attached to the first branch, also applies to every later branch.
+            root = node.initial_select_query
+            while isinstance(root, ast.SelectSetQuery):
+                root = root.initial_select_query
+            self._cte_scopes.append(set(root.ctes or {}))
             try:
-                self.visit(node.expr)
+                for subsequent in node.subsequent_select_queries:
+                    self.visit(subsequent.select_query)
+                self.visit(node.limit)
+                self.visit(node.offset)
             finally:
-                self._own_cte.pop()
+                self._cte_scopes.pop()
 
         def visit_join_expr(self, node):
-            if hasattr(node.table, "chain"):
+            if isinstance(node.table, ast.Field):
                 name = ".".join(str(part) for part in node.table.chain)
-                if not self._is_cte(name):
+                if not any(name in scope for scope in self._cte_scopes):
                     self.table_names.add(name)
             else:
                 self.visit(node.table)
