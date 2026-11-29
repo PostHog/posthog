@@ -10,7 +10,7 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core.cache import cache
-from django.db import models, transaction
+from django.db import models, router, transaction
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
 from django.http.request import split_domain_port
@@ -512,7 +512,12 @@ def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
             for flag_field, flag_id in flag_ids.items()
             if flag_id is not None
         }
-        stored_survey = Survey._base_manager.only("start_date", "end_date", "archived").get(id=survey.id)
+        # The router can send an opted-in Survey read to a replica, which can't see this transaction's writes.
+        stored_survey = (
+            Survey._base_manager.using(router.db_for_write(Survey))
+            .only("start_date", "end_date", "archived")
+            .get(id=survey.id)
+        )
         should_be_active = survey_flags_should_be_active(stored_survey)
         for flag_field, flag in locked_flags.items():
             setattr(survey, flag_field, flag)
