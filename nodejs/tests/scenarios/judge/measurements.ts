@@ -937,6 +937,11 @@ const unreadVacuumOf = (taken: readonly VacuumRead[]): Measured | undefined => {
 
 type VacuumStep = { taken: Vacuumed[]; opening?: Vacuumed; closing?: Vacuumed }
 
+const lastVacuumedBy = (vacuum: readonly VacuumRead[], at: number): Vacuumed | undefined => {
+    const last = vacuum.filter((read) => read.at <= at).at(-1)
+    return last === undefined || 'error' in last ? undefined : last
+}
+
 const perVacuumStep =
     (read: (step: VacuumStep) => Measured[]): MeasurementDefinition['measure'] =>
     ({ vacuum = [], drive, steps }) =>
@@ -946,24 +951,38 @@ const perVacuumStep =
             if (unread !== undefined) {
                 return [{ key: `${scale}x`, ...unread }]
             }
-            const vacuumed = vacuumedOf(vacuum)
             const partly = vacuumedOf(taken).length < taken.length
             return read({
                 taken: vacuumedOf(taken),
-                opening: vacuumed.filter(({ at }) => at <= step.from).at(-1),
-                closing: vacuumed.find(({ at }) => at >= step.to),
+                opening: lastVacuumedBy(vacuum, step.from),
+                closing: lastVacuumedBy(vacuum, step.to),
             }).map(({ key, ...measured }) => ({
                 key: key === undefined ? `${scale}x` : `${key}_${scale}x`,
                 ...measured,
-                ...(partly ? { incomplete: true as const } : {}),
+                ...(partly && measured.unmeasured === undefined ? { incomplete: true as const } : {}),
             }))
         })
 
 const vacuumPeak = (value: (read: Vacuumed) => number | null): MeasurementDefinition['measure'] =>
     perVacuumStep(({ taken }) => [measuredOf(maxOf(taken.map((read) => value(read) ?? 0)), false)])
 
+const seesEveryBackend = (settings?: VacuumSettingsRead): boolean =>
+    settings !== undefined && !('error' in settings) && !settings.statsHidden
+
+const backendPeak =
+    (value: (read: Vacuumed) => number | null): MeasurementDefinition['measure'] =>
+    (evidence) =>
+        vacuumPeak(value)(evidence).map((measured) =>
+            seesEveryBackend(evidence.vacuumSettings) || measured.unmeasured !== undefined
+                ? measured
+                : { ...measured, incomplete: true as const }
+        )
+
 const increaseAcross = ({ taken, opening, closing }: VacuumStep, value: (read: Vacuumed) => number): Measured => {
     const [from, to] = [opening ?? taken[0], closing ?? taken.at(-1)!]
+    if (value(to) < value(from)) {
+        return { value: null, censored: true, unmeasured: 'the statistics went back in the step, as after a reset' }
+    }
     return measuredOf(value(to) - value(from), opening === undefined || closing === undefined)
 }
 
@@ -1342,13 +1361,13 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         name: 'step_xmin_age_peak',
         params: z.object({}).strict(),
         unit: 'xids',
-        measure: vacuumPeak(({ oldestXminAge }) => oldestXminAge),
+        measure: backendPeak(({ oldestXminAge }) => oldestXminAge),
     },
     {
         name: 'step_idle_in_transaction_peak_seconds',
         params: z.object({}).strict(),
         unit: 's',
-        measure: vacuumPeak(({ idleInTransactionSeconds }) => idleInTransactionSeconds),
+        measure: backendPeak(({ idleInTransactionSeconds }) => idleInTransactionSeconds),
     },
     {
         name: 'step_dead_tuples_peak',

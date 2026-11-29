@@ -1618,7 +1618,7 @@ describe('measurements', () => {
     it("counts a step's increase between the last reads at or before its start and its end, misses a failed one, and calls a counter that went back unmeasured", () => {
         const recorded = evidence({
             vacuum: Array.from({ length: 18 }, (_, i) => 5 + i * 10).map((second) =>
-                second === 175
+                second === 55 || second === 175
                     ? { at: atS(second), error: 'timeout' }
                     : vacuumAt(second, {
                           autovacuums: Math.floor(second / 10),
@@ -1646,11 +1646,11 @@ describe('measurements', () => {
                 recorded
             )
         ).toEqual([
-            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 5, incomplete: true },
-            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 6 },
+            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 4, incomplete: true },
+            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 5, incomplete: true },
             { name: 'step_autovacuums', key: '100x', unit: 'runs', value: 5, incomplete: true },
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 50, incomplete: true },
-            { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 60 },
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 40, incomplete: true },
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 50, incomplete: true },
             {
                 name: 'step_index_blocks_read',
                 key: 'jobs_dequeue_100x',

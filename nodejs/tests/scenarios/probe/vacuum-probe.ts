@@ -62,7 +62,7 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                          coalesce(pg_total_relation_size(nullif(c.reltoastrelid, 0)), 0) AS "toastBytes",
                          (SELECT coalesce(json_object_agg(i.indexrelname, pg_relation_size(i.indexrelid)), '{}')
                           FROM pg_stat_user_indexes i WHERE i.relid = s.relid) AS "indexBytes",
-                         (SELECT max(age(a.backend_xmin))
+                         (SELECT max(greatest(age(a.backend_xmin), age(a.backend_xid)))
                           FROM pg_stat_activity a
                           WHERE a.datname = current_database() AND a.backend_type = 'client backend'
                             AND a.pid <> pg_backend_pid()) AS "oldestXminAge",
