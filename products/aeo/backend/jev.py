@@ -1,7 +1,8 @@
 """Jev, PostHog's decision model, picks among options the setup steps extract; it writes no text.
 
 The `aeo-decision-model` flag turns it on per team. `shadow` keeps today's competitor suggestions and records what
-the models would have picked. `live` shows Jev's picks, falls back to today's list, and still records the others.
+the models would have picked. `live` shows Jev's picks for competitors, keywords and imported questions' topics,
+falls back to today's path, and still records the other competitor models.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from posthog.ph_client import get_feature_flag_or_none
 
 from products.ml_inference.backend.facade import api as ml_inference
 from products.ml_inference.backend.facade.contracts import (
+    ChoiceAnswer,
     DecisionAnswer,
     DecisionQuestion,
     DecisionRequest,
@@ -120,6 +122,10 @@ def ask(
 def probability(answer: DecisionAnswer) -> float:
     # A refusal counts as a no: the item is dropped rather than kept on a guess.
     return answer.probability if isinstance(answer, NoulAnswer) else 0.0
+
+
+def choice(answer: DecisionAnswer, *, min_confidence: float) -> str:
+    return answer.choice if isinstance(answer, ChoiceAnswer) and answer.confidence >= min_confidence else ""
 
 
 def with_fallback[T](run: Callable[[], T], fallback: Callable[[], T], *, team_id: int, feature: str) -> T:
