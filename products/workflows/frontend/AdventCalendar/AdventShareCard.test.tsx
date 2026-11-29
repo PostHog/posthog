@@ -1,8 +1,9 @@
-import { render, within } from '@testing-library/react'
+import { isInaccessible, render, within } from '@testing-library/react'
 
 import { ADVENT_QUESTION_DAYS, ADVENT_QUESTIONS } from './adventContent'
 import { drawAdventRewards } from './adventDraw'
 import { buildAdventGraph, openDoors } from './adventGraph'
+import { AdventPresent } from './AdventPresent'
 import { AdventShareCard } from './AdventShareCard'
 
 const REWARDS = drawAdventRewards('0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01')
@@ -45,10 +46,13 @@ describe('AdventShareCard', () => {
         )
         const graph = buildAdventGraph({ opened, answers }, 25, REWARDS)
         const { container } = render(<AdventShareCard graph={graph} openCount={opened.length} />)
+        const presentArt = render(<AdventPresent />).container.querySelector('svg')?.innerHTML
 
         const lastDoor = doorsSeen(container)[23]
         const hog = openDoors(graph).find((door) => door.day === 24)?.reward?.name
-        expect(lastDoor.querySelector('svg.AdventPresent') !== null).toBe(isPresent)
+        const dayNumber = within(lastDoor).queryByText('24')
+        expect(lastDoor.querySelector('svg')?.innerHTML).toBe(isPresent ? presentArt : undefined)
+        expect(dayNumber !== null && !isInaccessible(dayNumber)).toBe(isPresent)
         expect(lastDoor.querySelector('img')?.getAttribute('alt') ?? lastDoor.textContent).toBe(isPresent ? '24' : hog)
     })
 
