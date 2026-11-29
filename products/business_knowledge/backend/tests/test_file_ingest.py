@@ -27,16 +27,31 @@ from products.business_knowledge.backend.models import KnowledgeChunk, Knowledge
 # ---------------------------------------------------------------------------
 
 
-def _make_minimal_pdf(text: str = "Hello from page 1", encrypted: bool = False) -> bytes:
+def _make_minimal_pdf(pages: tuple[str | None, ...] = ("Hello from page 1",), encrypted: bool = False) -> bytes:
     from pypdf import PdfWriter
+    from pypdf.generic import ContentStream, DictionaryObject, NameObject
 
+    # pypdf has no high-level text API, so each text page gets a hand-written
+    # content stream drawing one line in a standard Helvetica font. None makes
+    # a blank page.
+    font = DictionaryObject(
+        {
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        }
+    )
     writer = PdfWriter()
-    writer.add_blank_page(width=612, height=792)
-    # pypdf doesn't expose a nice text-write API for new pages, so we write a
-    # second page with annotation-style text via the low-level API. For tests
-    # it's simpler to create a real PDF via reportlab, but we avoid that dep.
-    # Instead just test with the blank page — extract_text returns "".
-    # We'll test content extraction separately.
+    for text in pages:
+        page = writer.add_blank_page(width=612, height=792)
+        if text is None:
+            continue
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = ContentStream(None, writer)
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({text}) Tj ET".encode())
+        page.replace_contents(stream)
 
     buf = io.BytesIO()
     if encrypted:
@@ -215,6 +230,14 @@ class TestParseFileHappyPaths:
         assert "name: Alice" in result.content
         assert "age: 30" in result.content
         assert result.metadata["row_count"] == 2
+
+    def test_parse_pdf(self) -> None:
+        data = _make_minimal_pdf(pages=("Hello from page 1", None, "Closing page"))
+        result = parse_file(data, "guide.pdf")
+        assert result.content_type == "application/pdf"
+        assert result.title == "guide"
+        assert result.content == "[Page 1]\nHello from page 1\n\n[Page 3]\nClosing page"
+        assert result.metadata == {"source_type": "file", "file_type": "pdf", "page_count": 3}
 
     def test_parse_docx(self) -> None:
         data = _make_minimal_docx("Test paragraph")
