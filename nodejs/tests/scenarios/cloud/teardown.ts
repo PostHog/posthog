@@ -241,16 +241,16 @@ async function discoverHostVolumes(
         (await recordedHostVolumesOf(controller, profile, manifest)).map(volumeOf)
     )
     const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
-    const volumesKnown = [...inventory.values()].some(({ type }) => type === VOLUME)
-    const volumesOrKnown = (id: string): Promise<string[]> =>
+    // EC2 can answer NotFound for a host that still runs, so only the recorded ids may stand in for its volumes.
+    const volumesOf = (id: string): Promise<string[]> =>
         hostVolumesOf(controller, id).catch((error) => {
-            if (volumesKnown && notFound(error, 'InvalidInstanceID.NotFound')) {
+            if (recorded.length > 0 && notFound(error, 'InvalidInstanceID.NotFound')) {
                 return []
             }
             throw error
         })
     const live = await list('the volumes of the run host', async () =>
-        (await Promise.all(hosts.map(({ id }) => volumesOrKnown(id)))).flat().map(volumeOf)
+        (await Promise.all(hosts.map(({ id }) => volumesOf(id)))).flat().map(volumeOf)
     )
     const unrecorded = live.map(({ id }) => id).filter((id) => !recorded.some((volume) => volume.id === id))
     await recordHostVolumes(controller, profile, manifest, unrecorded).catch((error: Error) =>

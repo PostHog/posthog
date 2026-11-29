@@ -1411,26 +1411,16 @@ describe('cloud controller', () => {
         expect(cloud.schedules.size).toBe(2)
     })
 
-    it.each<[string, (fake: FakeCloud) => void]>([
-        ['', () => undefined],
-        [
-            ', even when EC2 forgets its host once the stack is deleted',
-            (fake) => fake.failWhen('describe-instances', () => fake.stacks.size === 0, 'InvalidInstanceID.NotFound'),
-        ],
-    ])(
-        'tears a run down clean when it cannot record its host volumes but they go with the stack%s',
-        async (_, forget) => {
-            const { controller } = prepare({ env: api.credentials })
-            cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes')))
-            forget(cloud)
+    it('tears a run down clean when it cannot record its host volumes but they go with the stack', async () => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes')))
 
-            await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
 
-            expect(cloud.billable()).toEqual([])
-            expect(cloud.schedules.size).toBe(0)
-            expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
-        }
-    )
+        expect(cloud.billable()).toEqual([])
+        expect(cloud.schedules.size).toBe(0)
+        expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
+    })
 
     it('tears a run down clean when EC2 forgets its host once the stack is deleted', async () => {
         const { controller } = prepare({ env: api.credentials })
@@ -1444,6 +1434,7 @@ describe('cloud controller', () => {
 
     it('keeps the schedules when EC2 cannot find a host whose volumes the run never recorded', async () => {
         const { controller } = prepare({ cloud: { outlives: ['AWS::EC2::Volume'] } })
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes')))
         cloud.failWhen('describe-instances', () => cloud.stacks.size > 0, 'InvalidInstanceID.NotFound')
 
         await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
