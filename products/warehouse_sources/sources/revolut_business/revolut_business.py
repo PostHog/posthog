@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+from functools import partial
 from typing import Any, Optional
 from urllib.parse import quote
 
@@ -174,7 +175,13 @@ def get_resource(name: str, extra_params: dict[str, Any] | None = None, merge: b
     if endpoint.parent and endpoint.parent_id_column:
         resource["include_from_parent"] = ["id"]
         resource["data_map"] = rename_parent_fields(endpoint.parent, {"id": endpoint.parent_id_column})
+    elif endpoint.dropped_fields:
+        resource["data_map"] = partial(_drop_fields, fields=endpoint.dropped_fields)
     return resource
+
+
+def _drop_fields(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    return {key: value for key, value in row.items() if key not in fields}
 
 
 def revolut_business_source(

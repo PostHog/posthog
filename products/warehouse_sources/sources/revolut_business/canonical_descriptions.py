@@ -134,7 +134,6 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "account_id": "The ID of the sender's account.",
             "amount": "The amount of money to be transferred.",
             "currency": "ISO 4217 currency code in upper case.",
-            "url": "The URL of the payout link.",
             "reference": "The reference for the payout transaction, provided by the sender.",
             "transfer_reason_code": "The reason code for the transaction.",
             "counterparty_id": "The ID of the counterparty created based on the recipient's details.",

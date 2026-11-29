@@ -30,6 +30,8 @@ class RevolutBusinessEndpoint:
     # Maps each incremental field to the query parameter that filters it from below, inclusive.
     incremental_filter_params: dict[str, str] = field(default_factory=dict)
     production_only: bool = False
+    # Fields removed from each row before it is stored.
+    dropped_fields: tuple[str, ...] = ()
 
 
 def _bare_list(path: str) -> Endpoint:
@@ -86,7 +88,15 @@ ENDPOINTS: dict[str, RevolutBusinessEndpoint] = {
     "counterparties": _created_before("/counterparties", 1000),
     "cards": _created_before("/cards", 100),
     "card_invitations": _created_before("/card-invitations", 100),
-    "payout_links": _created_before("/payout-links", 1000),
+    "payout_links": RevolutBusinessEndpoint(
+        endpoint=_bare_list("/payout-links"),
+        page_size_param="limit",
+        page_size=1000,
+        bound_param="created_before",
+        bound_field="created_at",
+        # Anyone who has an active link and the recipient name can claim the payout.
+        dropped_fields=("url",),
+    ),
     "team_members": _created_before("/team-members", 1000),
     "roles": _created_before("/roles", 1000),
     "accounting_categories": _page_token("/accounting-categories", "accounting_categories"),

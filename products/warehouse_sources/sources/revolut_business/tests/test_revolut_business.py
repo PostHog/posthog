@@ -283,3 +283,11 @@ def test_unexpected_probe_failure_is_not_a_credential_error() -> None:
     with scripted_network([ScriptedResponse(status=404, json={"code": 404, "message": "Not found"})]):
         with pytest.raises(HTTPError):
             validate_credentials("test-api-key", "production")
+
+
+def test_payout_links_drop_the_claimable_url() -> None:
+    link = {"id": "link-1", "created_at": stamp(BOUNDARY), "url": "https://example.com/claim", "state": "active"}
+    result = run("payout_links", route({"/payout-links": [ScriptedResponse(json=[link])]}))
+
+    assert result.raised is None
+    assert result.rows == [{"id": "link-1", "created_at": stamp(BOUNDARY), "state": "active"}]
