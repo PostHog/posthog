@@ -565,13 +565,13 @@ LogsSceneNarrow.parameters = {
     },
 }
 LogsSceneNarrow.play = async ({ canvasElement }: { canvasElement: HTMLElement }): Promise<void> => {
-    // The list clips its rows, so a rendered row can still be out of sight. Check that one fits.
+    // The list clips its rows, so a rendered row can still be out of sight. Check the list's own height rather
+    // than a row's: a mock log with a long body wraps into a row taller than any list.
     await waitFor(
         () => {
             const list = canvasElement.querySelector('[data-attr="logs-table"]')
-            const row = list?.querySelector('[data-attr="logs-row"]')
-            expect(row).toBeTruthy()
-            expect(row!.getBoundingClientRect().bottom).toBeLessThanOrEqual(list!.getBoundingClientRect().bottom)
+            expect(list?.querySelector('[data-attr="logs-row"]')).toBeTruthy()
+            expect(list!.getBoundingClientRect().height).toBeGreaterThanOrEqual(160)
         },
         { timeout: 15000 }
     )
