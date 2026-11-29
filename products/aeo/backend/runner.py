@@ -443,7 +443,7 @@ def _record_prompt_checks(
             except Exception as e:
                 logger.exception("aeo_check_brands_write_failed", team_id=team.id, run_id=run_id, error=str(e)[:300])
             try:
-                # Also a savepoint: the keyword match after the run writes what this left out.
+                # Also a savepoint: the checks keep a null `keywords_matched_at`, so the keyword pass writes what this left out.
                 with transaction.atomic():
                     write_check_keywords(canonical_team_id, [check.id for check in written])
             except Exception as e:

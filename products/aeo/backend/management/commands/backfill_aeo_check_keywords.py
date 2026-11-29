@@ -12,7 +12,7 @@ COMMAND_LOCK_SECONDS = 6 * 60 * 60
 
 
 class Command(BaseCommand):
-    help = "Write the keyword rows of keywords whose history was never matched against the stored answers. Safe to run again."
+    help = "Write the keyword rows of keywords whose history was never matched against the stored answers, and of checks that have none. Safe to run again."
 
     def add_arguments(self, parser: CommandParser) -> None:
         parser.add_argument("--team-id", type=int, help="Only this team. Every team with checks when left out.")
@@ -33,5 +33,6 @@ class Command(BaseCommand):
                     self.stdout.write(f"team {team_id}: the lock expired before the pass ended")
             self.stdout.write(
                 f"team {team_id}: {result.new.keywords} keywords matched over {result.new.checks} checks, "
-                f"{result.new.rows} rows"
+                f"{result.new.rows} rows; {result.unmatched.checks} checks without rows matched, "
+                f"{result.unmatched.rows} rows"
             )
