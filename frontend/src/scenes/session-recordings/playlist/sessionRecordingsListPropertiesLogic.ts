@@ -1,5 +1,6 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
+import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
 import api, { ApiError } from 'lib/api'
@@ -255,7 +256,7 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                     const newState = { ...state }
                     recordingProperties.forEach((properties) => {
                         if (properties.properties) {
-                            newState[properties.id] = properties.properties
+                            newState[properties.id] = { ...state[properties.id], ...properties.properties }
                         }
                     })
 
@@ -300,6 +301,8 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
 
     listeners(({ actions, values, cache }) => ({
         maybeLoadPropertiesForSessions: ({ sessions }) => {
+            const knownSessions: Map<string, SessionRecordingType> = (cache.knownSessions ??= new Map())
+            sessions.forEach((session) => knownSessions.set(session.id, session))
             const wantedSessionProperties = values.extraSessionProperties
             const inFlight: Map<string, string[]> | undefined = cache.inFlight
             const newSessions = sessions.filter((session) => {
@@ -313,6 +316,17 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
 
             if (newSessions.length > 0) {
                 actions.loadPropertiesForSessions(newSessions)
+            }
+        },
+    })),
+    subscriptions(({ actions, cache }) => ({
+        // the flags can answer after sessions loaded, and those sessions still lack the experiment's columns
+        featureFlags: (featureFlags: FeatureFlagsSet, oldFeatureFlags?: FeatureFlagsSet) => {
+            if (
+                oldFeatureFlags &&
+                experimentSessionProperties(featureFlags).length > experimentSessionProperties(oldFeatureFlags).length
+            ) {
+                actions.maybeLoadPropertiesForSessions([...(cache.knownSessions?.values() ?? [])])
             }
         },
     })),
