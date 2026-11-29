@@ -1513,6 +1513,7 @@ rules:
                               |OrganizationDomain
                               |OrganizationIPRestrictions
                               |OrganizationEntitlementAppliedState
+                              |OrganizationEntitlementChange
                               |OrganizationEventsRetentionConfig
                               |OrganizationExternalProjectLink
                               |OrganizationFeatureFlagsConfig
@@ -1601,6 +1602,7 @@ rules:
                         |OrganizationDomain
                         |OrganizationIPRestrictions
                         |OrganizationEntitlementAppliedState
+                        |OrganizationEntitlementChange
                         |OrganizationEventsRetentionConfig
                         |OrganizationExternalProjectLink
                         |OrganizationFeatureFlagsConfig
