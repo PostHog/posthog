@@ -64,6 +64,8 @@ class AppfiguresResumeConfig:
     # "featured", "demographics", "complementary" and "search_ads": the product id (for demographics,
     # the first product id of a chunk) to pick the fan-out back up at, with `next_page` for its page.
     product_id: str | None = None
+    # "search_ads": the day the interrupted run took its snapshot, so a resumed run keeps the same day.
+    snapshot_date: str | None = None
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -616,6 +618,10 @@ def _iter_featured(
             manager.safe_point()
 
 
+def _load_resume(manager: ResumableSourceManager[AppfiguresResumeConfig]) -> AppfiguresResumeConfig | None:
+    return manager.load_state() if manager.can_resume() else None
+
+
 @frozen
 class FanoutTarget:
     """One request series of a product fan-out, paged by `metadata.resultset`."""
@@ -632,9 +638,10 @@ def _iter_targets(
     manager: ResumableSourceManager[AppfiguresResumeConfig],
     targets: list[FanoutTarget],
     to_rows: Callable[[FanoutTarget, list[dict[str, Any]]], list[dict[str, Any]]],
+    resume: AppfiguresResumeConfig | None,
+    snapshot_date: str | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     """Walk each target's pages in turn, staging the next position before each batch it covers."""
-    resume = manager.load_state() if manager.can_resume() else None
     keys = [target.key for target in targets]
     start_index = keys.index(resume.product_id) if resume and resume.product_id in keys else 0
     resume_page = resume.next_page if resume and resume.product_id in keys else None
@@ -664,9 +671,13 @@ def _iter_targets(
                 has_next_page = False
 
             if has_next_page:
-                manager.save_state(AppfiguresResumeConfig(product_id=target.key, next_page=page + 1))
+                manager.save_state(
+                    AppfiguresResumeConfig(product_id=target.key, next_page=page + 1, snapshot_date=snapshot_date)
+                )
             elif index + 1 < len(targets):
-                manager.save_state(AppfiguresResumeConfig(product_id=targets[index + 1].key))
+                manager.save_state(
+                    AppfiguresResumeConfig(product_id=targets[index + 1].key, snapshot_date=snapshot_date)
+                )
 
             if rows:
                 yield rows
@@ -720,12 +731,17 @@ def _iter_demographics(
         logger.info("Appfigures: account has no products to estimate demographics for, skipping demographics")
         return
 
+    # Chunk from the saved product, so a catalog change since the interrupted run cannot move the
+    # chunk boundaries away from it and restart the walk.
+    resume = _load_resume(manager)
+    start = product_ids.index(resume.product_id) if resume and resume.product_id in product_ids else 0
+    remaining = product_ids[start:]
     chunk_size = config.products_per_request
     targets = [
-        FanoutTarget(key=product_ids[index], params={"products": ",".join(product_ids[index : index + chunk_size])})
-        for index in range(0, len(product_ids), chunk_size)
+        FanoutTarget(key=remaining[index], params={"products": ",".join(remaining[index : index + chunk_size])})
+        for index in range(0, len(remaining), chunk_size)
     ]
-    yield from _iter_targets(session, config, logger, manager, targets, _demographics_rows)
+    yield from _iter_targets(session, config, logger, manager, targets, _demographics_rows, resume)
 
 
 def _iter_complementary(
@@ -741,7 +757,7 @@ def _iter_complementary(
         return
 
     targets = [FanoutTarget(key=product_id, params={"product": product_id}) for product_id in product_ids]
-    yield from _iter_targets(session, config, logger, manager, targets, _complementary_rows)
+    yield from _iter_targets(session, config, logger, manager, targets, _complementary_rows, _load_resume(manager))
 
 
 def _iter_search_ads(
@@ -757,7 +773,8 @@ def _iter_search_ads(
         logger.info("Appfigures: account has no App Store products to find paid keywords for, skipping")
         return
 
-    today = datetime.now(UTC).date()
+    resume = _load_resume(manager)
+    today = date.fromisoformat(resume.snapshot_date) if resume and resume.snapshot_date else datetime.now(UTC).date()
     today_str = today.isoformat()
     window: dict[str, Any] = {"countries": ",".join(_parse_aso_countries(aso_countries))}
     if config.start_param:
@@ -770,7 +787,7 @@ def _iter_search_ads(
         ]
 
     targets = [FanoutTarget(key=product_id, params={"product": product_id, **window}) for product_id in product_ids]
-    yield from _iter_targets(session, config, logger, manager, targets, to_rows)
+    yield from _iter_targets(session, config, logger, manager, targets, to_rows, resume, snapshot_date=today_str)
 
 
 def get_rows(

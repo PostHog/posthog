@@ -439,6 +439,16 @@ class TestIterDemographics:
         ]
         assert result.saved_states == [AppfiguresResumeConfig(product_id=expected[50])]
 
+    def test_resume_chunks_from_the_saved_product(self) -> None:
+        # Product 0 joined the catalog after the interrupted run, so the old chunk boundaries moved.
+        result = _driver().run(
+            "demographics",
+            [ScriptedResponse(json=_catalog(0, 1, 2, 3, 4)), ScriptedResponse(json=_resultset_page([]))],
+            resume_state=AppfiguresResumeConfig(product_id="3"),
+        )
+        assert result.raised is None
+        assert [request.param("products") for request in result.requests[1:]] == ["3,4"]
+
 
 class TestIterComplementary:
     def test_walks_pages_per_product_with_one_row_per_app(self) -> None:
@@ -553,6 +563,22 @@ class TestIterSearchAds:
         assert [(row["date"], row["product_id"], row["keyword_id"]) for row in result.rows] == [
             ("2024-02-15", "1", "k1")
         ]
+
+    @time_machine.travel("2024-02-16 00:05", tick=False)
+    def test_resume_after_midnight_keeps_the_snapshot_day(self) -> None:
+        result = _driver("US").run(
+            "search_ads_keywords",
+            [
+                ScriptedResponse(json=_catalog(1, 2)),
+                ScriptedResponse(json=_resultset_page([{"keyword_id": "k1"}])),
+            ],
+            resume_state=AppfiguresResumeConfig(product_id="2", snapshot_date="2024-02-15"),
+        )
+        assert result.raised is None
+        assert [(request.param("product"), request.param("start")) for request in result.requests[1:]] == [
+            ("2", "2024-01-17")
+        ]
+        assert [row["date"] for row in result.rows] == ["2024-02-15"]
 
 
 class TestCheckCredentials:
