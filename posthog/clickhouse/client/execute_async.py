@@ -270,6 +270,9 @@ def execute_process_query(
         # ("You don't have access to table `X`.") and fingerprints the cache differently than the
         # request that enqueued it.
         user = _shared_link_user_for(sharing_configuration_id, team)
+    # A share revoked after this run was queued: don't run it as anyone else, so no result is stored
+    # under the share's id with a different principal's labels.
+    share_revoked = not user_id and bool(sharing_configuration_id) and user is None
 
     query_status = manager.get_query_status()
 
@@ -287,6 +290,12 @@ def execute_process_query(
 
     query_status.error = True  # Assume error in case nothing below ends up working
     query_status.complete = True
+
+    if share_revoked:
+        query_status.error_message = "This share link is no longer available."
+        query_status.end_time = datetime.datetime.now(datetime.UTC)
+        manager.store_query_status(query_status)
+        return
 
     trigger = "chained" if "chained" in (query_status.labels or []) else ""
     if trigger == "chained":
