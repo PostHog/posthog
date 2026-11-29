@@ -75,7 +75,7 @@ def _backfill_key(backfill_id: UUID) -> str:
     return f"{_BACKFILL_KEY_PREFIX}:{backfill_id}"
 
 
-def try_claim_enqueue_slot(
+def _claim(
     *,
     team_id: int,
     scanner_id: UUID,
@@ -86,7 +86,7 @@ def try_claim_enqueue_slot(
     backfill_in_flight_rows: int = 0,
     scheduled: bool = False,
 ) -> bool:
-    """Atomically claim one enqueue slot against every in-flight cap; True when the scan may start.
+    """Atomically claim one enqueue slot against every in-flight cap; True when the scan may start, raising when Redis fails.
 
     Passing `backfill_id` also holds the claim against that backfill's sub-cap, so successive ticks
     see the slots an earlier tick took before its children persisted their rows. `scheduled` claims
@@ -102,20 +102,47 @@ def try_claim_enqueue_slot(
     if backfill_id is not None:
         keys.append(_backfill_key(backfill_id))
         allowances.append(MAX_IN_FLIGHT_APPLIES_PER_BACKFILL - backfill_in_flight_rows)
+    allowed = redis.get_client().eval(
+        _CLAIM_LUA,
+        len(keys),
+        *keys,
+        time.time(),
+        workflow_id,
+        _CLAIM_TTL_SECONDS,
+        *allowances,
+    )
+    return bool(allowed)
+
+
+def _record_claim_failed_open(team_id: int) -> None:
+    record_enqueue_claim_failure("claim")
+    logger.warning("replay_vision.enqueue_claim.failed_open", team_id=team_id, exc_info=True)
+
+
+def try_claim_enqueue_slot(
+    *,
+    team_id: int,
+    scanner_id: UUID,
+    workflow_id: str,
+    team_in_flight_rows: int,
+    scanner_in_flight_rows: int,
+    backfill_id: UUID | None = None,
+    backfill_in_flight_rows: int = 0,
+    scheduled: bool = False,
+) -> bool:
     try:
-        allowed = redis.get_client().eval(
-            _CLAIM_LUA,
-            len(keys),
-            *keys,
-            time.time(),
-            workflow_id,
-            _CLAIM_TTL_SECONDS,
-            *allowances,
+        return _claim(
+            team_id=team_id,
+            scanner_id=scanner_id,
+            workflow_id=workflow_id,
+            team_in_flight_rows=team_in_flight_rows,
+            scanner_in_flight_rows=scanner_in_flight_rows,
+            backfill_id=backfill_id,
+            backfill_in_flight_rows=backfill_in_flight_rows,
+            scheduled=scheduled,
         )
-        return bool(allowed)
     except Exception:
-        record_enqueue_claim_failure("claim")
-        logger.warning("replay_vision.enqueue_claim.failed_open", team_id=team_id, exc_info=True)
+        _record_claim_failed_open(team_id)
         return True
 
 
@@ -141,16 +168,22 @@ def claim_enqueue_slot_prefix(
     retry the rest, rather than stepping over sessions that were never dispatched.
     """
     for admitted, workflow_id in enumerate(workflow_ids):
-        if not try_claim_enqueue_slot(
-            team_id=team_id,
-            scanner_id=scanner_id,
-            workflow_id=workflow_id,
-            team_in_flight_rows=team_in_flight_rows,
-            scanner_in_flight_rows=scanner_in_flight_rows,
-            backfill_id=backfill_id,
-            backfill_in_flight_rows=backfill_in_flight_rows,
-            scheduled=scheduled,
-        ):
+        try:
+            claimed = _claim(
+                team_id=team_id,
+                scanner_id=scanner_id,
+                workflow_id=workflow_id,
+                team_in_flight_rows=team_in_flight_rows,
+                scanner_in_flight_rows=scanner_in_flight_rows,
+                backfill_id=backfill_id,
+                backfill_in_flight_rows=backfill_in_flight_rows,
+                scheduled=scheduled,
+            )
+        except Exception:
+            # Admits the rest unclaimed, because each further call would wait out the same Redis timeout and overrun the activity deadline.
+            _record_claim_failed_open(team_id)
+            return len(workflow_ids)
+        if not claimed:
             return admitted
     return len(workflow_ids)
 
