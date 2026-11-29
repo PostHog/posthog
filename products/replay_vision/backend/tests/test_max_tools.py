@@ -835,14 +835,16 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         assert start.call_count == 1
         assert f"scan_id={artifact['scan_id']}" in content
 
+    @parameterized.expand([("inline", False), ("saved_scanner", True)])
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_an_inline_scan_at_the_in_flight_cap_says_so_instead_of_blaming_credits(self):
+    async def test_a_scan_at_the_in_flight_cap_says_so_instead_of_blaming_credits(self, _name, saved):
+        scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
         with (
             self._only_found("found"),
             patch("products.replay_vision.backend.scanning.MAX_IN_FLIGHT_APPLIES_PER_TEAM", 0),
         ):
-            content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], prompt="p?")
+            content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], **scanner_kwargs)
 
         assert {r["session_id"]: r["scan_outcome"] for r in artifact["results"]} == {
             "found": "skipped_limit",
@@ -852,6 +854,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         assert "1 recording(s) could not be found" in content
         assert "credit" not in content
         assert not await sync_to_async(ReplayScanner.all_origins.filter(origin="inline").exists)()
+        assert not await sync_to_async(ReplayObservationRequest.objects.unscoped().exists)()
 
     @pytest.mark.django_db
     @pytest.mark.asyncio
@@ -934,10 +937,18 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         assert earlier["scan_id"] != latest["scan_id"]
         assert latest["scanner_id"] == str(scanner.id)
 
-    @parameterized.expand([("another_project", "assistant", True), ("api_request", "project_secret_api_key", False)])
+    @parameterized.expand(
+        [
+            ("another_project", "assistant", True, False),
+            ("api_request", "project_secret_api_key", False, False),
+            ("deleted_scanner", "assistant", False, True),
+        ]
+    )
     @pytest.mark.django_db
     @pytest.mark.asyncio
-    async def test_scan_results_refuse_a_request_the_tool_did_not_make_here(self, _name, source, other_team):
+    async def test_scan_results_refuse_a_request_the_tool_did_not_make_here(
+        self, _name, source, other_team, scanner_deleted
+    ):
         team = self.team
         if other_team:
             team = await sync_to_async(Team.objects.create)(organization=self.organization, name="other")
@@ -945,7 +956,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         request = await sync_to_async(
             lambda: ReplayObservationRequest.objects.for_team(team.id).create(
                 team=team,
-                scanner=scanner,
+                scanner=None if scanner_deleted else scanner,
                 session_ids=["s1"],
                 start_outcomes=[{"session_id": "s1", "scan_outcome": "started"}],
                 source=source,
@@ -957,6 +968,33 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
 
         assert artifact == {"error": "not_found"}
         assert "s1" not in content
+
+    @pytest.mark.django_db
+    @pytest.mark.asyncio
+    async def test_scan_results_keep_a_skipped_session_skipped_when_another_scan_answered_it(self):
+        scanner = await sync_to_async(self._scanner)()
+        request = await sync_to_async(
+            lambda: ReplayObservationRequest.objects.for_team(self.team.id).create(
+                team=self.team,
+                scanner=scanner,
+                session_ids=["s1", "s2"],
+                start_outcomes=[
+                    {"session_id": "s1", "scan_outcome": "skipped_limit"},
+                    {"session_id": "s2", "scan_outcome": "started"},
+                ],
+                source="assistant",
+            )
+        )()
+        for session_id in ("s1", "s2"):
+            await sync_to_async(self._observation)(scanner, session_id, ObservationStatus.SUCCEEDED)
+
+        content, artifact = await self._tool(GetReplayVisionScanResultsTool)._arun_impl(
+            scan_id=str(request.id), session_ids=["s1"]
+        )
+
+        assert artifact["status_counts"] == {"skipped": 1}
+        assert "(session s1) skipped (skipped_limit)" in content
+        assert "s2" not in content
 
     @pytest.mark.django_db
     @pytest.mark.asyncio

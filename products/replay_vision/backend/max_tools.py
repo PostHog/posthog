@@ -42,6 +42,7 @@ from products.replay_vision.backend.models.replay_observation_request import (
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.observation_formatting import format_line, plain_snippet, read_output
 from products.replay_vision.backend.observation_requests import (
+    OBSERVED_OUTCOMES,
     InlineScanSpec,
     RequestSessionState,
     create_observation_request,
@@ -915,24 +916,7 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
         if scanner is None:
             inline = InlineScanSpec(scanner_type=inline_type, scanner_config=inline_config, model=DEFAULT_SCAN_MODEL)
         try:
-            if self._team.parent_team_id is not None:
-                # Requests live under the main environment, so a child environment's scans are read by scanner.
-                scanner, scanned = start_scans(
-                    team=self._team, user=self._user, session_ids=sessions, scanner=scanner, inline=inline
-                )
-                scan_id = scanner.id if scanner is not None else None
-            else:
-                request, _ = create_observation_request(
-                    team=self._team,
-                    user=self._user,
-                    source=ObservationRequestSource.ASSISTANT,
-                    session_ids=sessions,
-                    scanner=scanner,
-                    inline=inline,
-                    idempotency_key=None,
-                    reference="",
-                )
-                scanner, scanned, scan_id = request.scanner, request.start_outcomes, request.id
+            scanner, scanned, scan_id = self._start_sessions(sessions, scanner, inline)
         except BillingSyncPending:
             return _billing_sync_pending("Nothing started")
         results = scanned + missing_results
@@ -948,6 +932,32 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
             "scanner_id": str(scanner.id),
             "results": results,
         }
+
+    def _start_sessions(
+        self, sessions: list[str], scanner: ReplayScanner | None, inline: InlineScanSpec | None
+    ) -> tuple[ReplayScanner | None, list[dict[str, str]], str | None]:
+        """Start the scans and return (scanner, outcomes, the id the results tool reads them back by)."""
+        if self._team.parent_team_id is not None:
+            # Requests live under the main environment, so a child environment's scans are read by scanner.
+            scanner, scanned = start_scans(
+                team=self._team, user=self._user, session_ids=sessions, scanner=scanner, inline=inline
+            )
+            return scanner, scanned, str(scanner.id) if scanner is not None else None
+        request, _ = create_observation_request(
+            team=self._team,
+            user=self._user,
+            source=ObservationRequestSource.ASSISTANT,
+            session_ids=sessions,
+            scanner=scanner,
+            inline=inline,
+            idempotency_key=None,
+            reference="",
+        )
+        if any(result["scan_outcome"] in OBSERVED_OUTCOMES for result in request.start_outcomes):
+            return request.scanner, request.start_outcomes, str(request.id)
+        # A request with nothing to read back would only keep the prompt and queue sweep work.
+        request.delete()
+        return request.scanner, request.start_outcomes, str(request.scanner.id) if request.scanner is not None else None
 
 
 SCAN_RESULTS_TOOL_DESCRIPTION = """
@@ -1019,9 +1029,10 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
     def _read_request(
         self, request: ReplayObservationRequest, session_ids: list[str] | None
     ) -> tuple[str, dict[str, Any]]:
-        if request.scanner_id is not None and self._scanner_for_reading(str(request.scanner_id)) is None:
+        # The tool never hands out a request without a scanner, so a null one means the scanner was deleted.
+        if request.scanner_id is None or self._scanner_for_reading(str(request.scanner_id)) is None:
             return f"Scan {request.id} not found.", {"error": "not_found"}
-        sessions = [s for s in request_progress(request).sessions if session_ids is None or s.session_id in session_ids]
+        sessions = request_progress(request, session_ids=session_ids).sessions
         observed = [s.observation.id for s in sessions if s.observation is not None]
         readable = set(
             accessible_observations(
@@ -1036,8 +1047,8 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
         for session in sessions:
             if session.observation is not None and session.observation.id not in readable:
                 continue
-            # A lost scan's row can still say running, so the request's verdict wins over it.
-            if session.observation is not None and session.state != RequestSessionState.LOST:
+            # A lost scan's row can still say running, and a skipped session's row is another request's scan.
+            if session.observation is not None and session.state not in _REQUEST_VERDICT_STATES:
                 lines.append(_result_line(session.observation))
                 counts[str(session.observation.status)] += 1
             else:
@@ -1046,6 +1057,9 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
                 counts[session.state.value] += 1
             reported.add(session.session_id)
         return _results_reply(lines, counts, reported, session_ids)
+
+
+_REQUEST_VERDICT_STATES = frozenset({RequestSessionState.LOST, RequestSessionState.SKIPPED})
 
 
 def _result_line(observation: ReplayObservation) -> str:
