@@ -13,14 +13,20 @@ const overview = (
 
 describe('promptsOverview', () => {
     it.each([
-        ['shares of the answered checks', {}, { prompts: '42', visibility: '60%', cited: '40%', position: '#2.3' }],
+        [
+            'shares of the answered checks',
+            {},
+            1.8,
+            { prompts: '42', visibility: '60%', cited: '40%', position: '#2.3', firstMention: '#1.8' },
+        ],
         [
             'no answered checks',
             { checks: 5, failed: 5, avg_position: null },
-            { prompts: '42', visibility: '-', cited: '-', position: 'Not cited' },
+            null,
+            { prompts: '42', visibility: '-', cited: '-', position: 'Not cited', firstMention: 'Not named' },
         ],
-    ])('gives each headline tile only its value, from %s', (_name, current, tiles) => {
-        expect(overviewTiles(overview(current))).toEqual(tiles)
+    ])('gives each headline tile only its value, from %s', (_name, current, avgMentionPlace, tiles) => {
+        expect(overviewTiles({ ...overview(current), avg_mention_place: avgMentionPlace })).toEqual(tiles)
     })
 
     it('has checks only when a window has one', () => {

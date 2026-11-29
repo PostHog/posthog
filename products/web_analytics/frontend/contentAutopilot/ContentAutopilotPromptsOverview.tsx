@@ -24,7 +24,7 @@ import { ContentAutopilotPromptsTopicTable } from './ContentAutopilotPromptsTopi
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 import { ContentAutopilotStatStrip } from './ContentAutopilotStatStrip'
 import { ContentAutopilotVisibilityChart } from './ContentAutopilotVisibilityChart'
-import { POSITION_DESCRIPTION } from './promptReport'
+import { FIRST_MENTION_DESCRIPTION, POSITION_DESCRIPTION } from './promptReport'
 import { engineTopicGrid, overviewTiles } from './promptsOverview'
 import { brandedAnswersNote, segmentPrompts, sortEngines, windowRange } from './utils'
 
@@ -118,7 +118,7 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
             data-attr="content-autopilot-prompts-overview"
         >
             <ContentAutopilotStatStrip
-                className="grid-cols-2 @3xl/prompts-overview:grid-cols-4"
+                className="grid-cols-2 @3xl/prompts-overview:grid-cols-5"
                 data-attr="content-autopilot-prompts-overview-kpis"
             >
                 <ContentAutopilotKpiStat
@@ -143,11 +143,17 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
                     data-attr="content-autopilot-prompts-overview-kpi-cited"
                 />
                 <ContentAutopilotKpiStat
-                    label="Average position"
+                    label="Citation position"
                     description={`${POSITION_DESCRIPTION} ${base}`}
                     value={tiles.position}
                     onClick={() => setChartMetric('position')}
                     data-attr="content-autopilot-prompts-overview-kpi-position"
+                />
+                <ContentAutopilotKpiStat
+                    label="First mention"
+                    description={`${FIRST_MENTION_DESCRIPTION} ${base}`}
+                    value={tiles.firstMention}
+                    data-attr="content-autopilot-prompts-overview-kpi-first-mention"
                 />
             </ContentAutopilotStatStrip>
 

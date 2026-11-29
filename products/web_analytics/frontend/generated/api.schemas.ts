@@ -672,7 +672,7 @@ export interface AEOPromptEngineStatsApi {
     /** Checks where the engine did not answer. */
     failed: number
     /**
-     * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+     * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
      * @nullable
      */
     avg_position: number | null
@@ -696,7 +696,7 @@ export interface AEOPromptDailyEngineStatsApi {
     /** Checks that day where the engine did not answer. */
     failed: number
     /**
-     * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+     * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
      * @nullable
      */
     avg_position: number | null
@@ -1051,7 +1051,7 @@ export interface AEOPromptSetCountsApi {
     /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
     prompts_cited: number
     /**
-     * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+     * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
      * @nullable
      */
     avg_position: number | null
@@ -1081,7 +1081,7 @@ export interface AEOPromptSetEngineCountsApi {
     /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
     prompts_cited: number
     /**
-     * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+     * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
      * @nullable
      */
     avg_position: number | null
@@ -1113,7 +1113,7 @@ export interface AEOPromptSetTopicCountsApi {
     /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
     prompts_cited: number
     /**
-     * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+     * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
      * @nullable
      */
     avg_position: number | null
@@ -1218,6 +1218,11 @@ export interface AEOPromptSetOverviewApi {
     branded_answers: number
     /** Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers. */
     non_branded_answers: number
+    /**
+     * The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text.
+     * @nullable
+     */
+    avg_mention_place: number | null
 }
 
 export interface AEORankedBrandApi {
