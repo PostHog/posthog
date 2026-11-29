@@ -74,8 +74,8 @@ PRIMARY_KEYS: dict[str, list[str]] = {
 
 # A stable field to partition on — never the incremental cursor a user could pick (e.g. modifiedTime),
 # since that changes over time and would rewrite partitions on every sync. Endpoints absent here
-# carry no timestamp at all: permissions, groups, the analytics aggregate, projects and SSO
-# applications sync unpartitioned.
+# carry no timestamp at all: permissions, groups, the analytics aggregate and projects sync
+# unpartitioned.
 PARTITION_KEYS: dict[str, str] = {
     "Users": "createdTime",
     "Audit": "occurred",
@@ -83,6 +83,7 @@ PARTITION_KEYS: dict[str, str] = {
     "Roles": "createdTime",
     "AccessKeys": "createdTime",
     "UserHistory": "loginTime",
+    "SSOApplications": "createdTime",
     "ThirdPartyApplications": "createdTime",
     "ThirdPartyConsents": "createdTime",
 }

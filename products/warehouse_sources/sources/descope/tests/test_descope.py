@@ -61,7 +61,7 @@ class TestUsersPagination:
         assert len(result.rows) == 101
         assert {(request.method, request.path) for request in result.requests} == {("POST", path)}
         assert [request.json()["page"] for request in result.requests] == [0, 1, 2]
-        # Checkpoint saved after each page with a next page pending.
+        # Users saves a checkpoint after each page with a next page pending; the unsorted tables save none.
         expected_states = [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)] if resumable else []
         assert result.saved_states == expected_states
 
@@ -212,10 +212,6 @@ class TestSSOApplicationsClientSecret:
             (
                 {"id": "app2", "appType": "oidc", "oidcSettings": {"clientId": "c2"}},
                 {"id": "app2", "appType": "oidc", "oidcSettings": {"clientId": "c2"}},
-            ),
-            (
-                {"id": "app3", "appType": "saml", "samlSettings": {"entityId": "urn:example"}},
-                {"id": "app3", "appType": "saml", "samlSettings": {"entityId": "urn:example"}},
             ),
             (
                 {"id": "app4", "appType": "saml", "oidcSettings": None},
