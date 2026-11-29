@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC
 
 from posthog.exceptions_capture import capture_exception
-from posthog.models.integration import OauthIntegration, refresh_backoff_active
+from posthog.models.integration import OauthIntegration
 
 from products.warehouse_sources.backend.facade.source_config import (
     DataWarehouseSourceCategory,
@@ -538,12 +538,10 @@ If automatic creation failed with a permissions error, the fix depends on how yo
 
         oauth_integration = OauthIntegration(integration)
         if oauth_integration.access_token_expired():
-            # During the backoff of a failed refresh, use the old token and do not call Stripe again.
-            if not refresh_backoff_active(integration):
-                integration = oauth_integration.refresh_access_token()
-                # A failed refresh does not raise. It can make the integration terminal.
-                if integration.config.get("refresh_terminal"):
-                    raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+            integration = oauth_integration.refresh_access_token()
+            # A failed refresh does not raise. It can make the integration terminal.
+            if integration.config.get("refresh_terminal"):
+                raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
             # Stripe's 401 for a dead token is non-retryable. Raise a retryable error before it.
             if OauthIntegration(integration).access_token_expired(time_threshold=timedelta(minutes=1)):
                 raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR)
@@ -671,10 +669,11 @@ If automatic creation failed with a permissions error, the fix depends on how yo
                 "your Stripe dashboard or contact Stripe support, then reconnect.",
             )
         except ValueError as e:
-            # `_get_api_key` raises ValueError for deterministic config problems (missing API key,
-            # missing integration ID, missing access token). The user-facing wording already lives
-            # in `get_non_retryable_errors`; reuse it so this path doesn't leak the internal
-            # "Missing Stripe integration ID" string. Fall back to the raw message if unmapped.
+            # `_get_api_key` raises ValueError for config problems (missing API key, missing
+            # integration ID, missing access token) and for a failed OAuth refresh. The user-facing
+            # wording for the config problems lives in `get_non_retryable_errors`; reuse it so this
+            # path doesn't leak the internal "Missing Stripe integration ID" string. The refresh
+            # message is already user-facing, so it falls through as the raw message.
             raw = str(e)
             for pattern, friendly in self.get_non_retryable_errors().items():
                 if friendly and pattern in raw:
@@ -690,7 +689,8 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         try:
             api_key = self._get_api_key(config, team_id)
         except ValueError as e:
-            # Known credential-config issues from _get_api_key — message is curated and safe to surface.
+            # Credential-config issues and a failed OAuth refresh from _get_api_key. Each message is
+            # curated and safe to surface.
             return dict.fromkeys(endpoints, str(e))
         except Exception as e:
             # Unknown failure (OAuth refresh, integration lookup, etc.). Capture for triage but
@@ -756,7 +756,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
     ) -> WebhookDeletionResult:
         try:
             api_key = self._get_api_key(config, team_id)
-        except ValueError:
+        except ValueError as e:
+            if str(e) == STRIPE_OAUTH_REFRESH_FAILED_ERROR:
+                return WebhookDeletionResult(
+                    success=False,
+                    error="Couldn't remove the Stripe webhook because the Stripe connection couldn't be refreshed. Remove the webhook endpoint in your Stripe dashboard.",
+                )
             # Removing the endpoint is best-effort cleanup when a source is deleted, by which point
             # its OAuth integration may already be gone, leaving no key to reach Stripe. Report the
             # skip instead of raising: raising aborts the caller before it disables the hog function,
