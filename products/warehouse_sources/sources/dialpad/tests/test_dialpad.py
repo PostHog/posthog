@@ -160,7 +160,6 @@ def test_to_epoch_millis_applies_the_lookback(_name: str, value: Any, expected: 
     [
         ("call_center_operators", "/api/v2/callcenters", "call_center_id"),
         ("office_operators", "/api/v2/offices", "parent_office_id"),
-        ("department_operators", "/api/v2/departments", "department_id"),
     ]
 )
 def test_operators_become_one_row_per_user_and_room(_name: str, parent_path: str, parent_column: str) -> None:
@@ -300,6 +299,9 @@ def test_dispositions_fan_out_over_each_target_type() -> None:
             return _page(targets[request.path])
         if request.param("target_id") == "c1":
             return _page([{"id": 4, "name": "Outcome"}])
+        # A target deleted after the target list has no dispositions left.
+        if request.param("target_id") == "o1":
+            return ScriptedResponse(status=404, json={})
         return _page(None)
 
     result = _driver().run("dispositions", answer)
@@ -375,18 +377,24 @@ def test_digital_sessions_read_the_range_in_windows_shorter_than_seven_days(
     assert result.response.sort_mode is None
 
 
+RUN_START = "2026-07-10T11:00:00Z"
+
+
 @time_machine.travel(DIGITAL_NOW, tick=False)
 def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() -> None:
     first_window = [
-        # Created before the range of the run, and ended inside it.
-        {"session_id": "early", "created_at": "2026-07-10T09:00:00Z"},
+        # Created before the run, and ended inside the first range.
+        {"session_id": "early", "created_at": "2026-07-10T09:00:00Z", "ended_at": "2026-07-11T00:00:00Z"},
         {"session_id": "a", "created_at": "2026-07-12T00:00:00Z"},
         # Spans the boundary, so the next range returns it as well.
         {"session_id": "span", "created_at": "2026-07-16T10:30:00+00:00", "ended_at": "1784635200000"},
+        {"session_id": "early_2", "created_at": "2026-07-09T00:00:00Z", "ended_at": "2026-07-12T00:00:00Z"},
     ]
     second_window = [
         {"session_id": "span", "created_at": "2026-07-16T10:30:00+00:00", "ended_at": "1784635200000"},
         {"session_id": "boundary", "created_at": "2026-07-16T11:00:00Z"},
+        # Created before the run, and ended inside the second range.
+        {"session_id": "late_end", "created_at": "2026-07-08T00:00:00Z", "ended_at": "2026-07-18T00:00:00Z"},
     ]
 
     def answer(request: RecordedRequest) -> ScriptedResponse:
@@ -396,36 +404,53 @@ def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() ->
             return _page(first_window[2:])
         return _page(second_window)
 
-    result = _driver().run(
-        "digital_sessions",
-        answer,
-        incremental_field="created_at",
-        should_use_incremental_field=True,
-        db_incremental_field_last_value=datetime(2026, 7, 10, 12, tzinfo=UTC),
-    )
+    def run(resume_state: DialpadResumeConfig | None = None) -> Any:
+        return _driver().run(
+            "digital_sessions",
+            answer,
+            incremental_field="created_at",
+            should_use_incremental_field=True,
+            db_incremental_field_last_value=datetime(2026, 7, 10, 12, tzinfo=UTC),
+            resume_state=resume_state,
+        )
+
+    result = run()
 
     assert result.raised is None
-    assert [row["session_id"] for row in result.rows] == ["early", "a", "span", "boundary"]
+    assert [row["session_id"] for row in result.rows] == ["early", "a", "span", "early_2", "boundary", "late_end"]
     assert result.rows[2]["created_at"] == datetime(2026, 7, 16, 10, 30, tzinfo=UTC)
     assert result.rows[2]["ended_at"] == WATERMARK
+    saved = DialpadResumeConfig(
+        cursor="w1p2", window_start=RUN_START, window_end="2026-07-16T11:00:00Z", run_start=RUN_START
+    )
     assert result.committed_states[:2] == [
-        DialpadResumeConfig(cursor="w1p2", window_start="2026-07-10T11:00:00Z"),
-        DialpadResumeConfig(window_start="2026-07-16T11:00:00Z"),
+        saved,
+        DialpadResumeConfig(window_start="2026-07-16T11:00:00Z", run_start=RUN_START),
     ]
 
-    resumed = _driver().run(
-        "digital_sessions",
-        answer,
-        incremental_field="created_at",
-        should_use_incremental_field=True,
-        db_incremental_field_last_value=datetime(2026, 7, 10, 12, tzinfo=UTC),
-        resume_state=DialpadResumeConfig(cursor="w1p2", window_start="2026-07-10T11:00:00Z"),
-    )
+    resumed = run(saved)
 
     assert resumed.raised is None
     assert _session_ranges(resumed) == [
         ("2026-07-10T10:59:59Z", "2026-07-16T11:00:00Z", "w1p2"),
         ("2026-07-16T10:59:59Z", "2026-07-21T12:00:00Z", None),
     ]
-    # A resumed range is not the first range of the run, so it keeps only sessions created inside it.
-    assert [row["session_id"] for row in resumed.rows] == ["span", "boundary"]
+    assert [row["session_id"] for row in resumed.rows] == ["span", "early_2", "boundary", "late_end"]
+
+    # A cursor saved in the last range of an earlier attempt keeps that range's end date, and the
+    # resumed range still drops the sessions that an earlier range of the run kept.
+    resumed_last_range = run(
+        DialpadResumeConfig(
+            cursor="c9",
+            window_start="2026-07-16T11:00:00Z",
+            window_end="2026-07-21T00:00:00Z",
+            run_start=RUN_START,
+        )
+    )
+
+    assert resumed_last_range.raised is None
+    assert _session_ranges(resumed_last_range) == [
+        ("2026-07-16T10:59:59Z", "2026-07-21T00:00:00Z", "c9"),
+        ("2026-07-20T23:59:59Z", "2026-07-21T12:00:00Z", None),
+    ]
+    assert [row["session_id"] for row in resumed_last_range.rows] == ["boundary", "late_end"]

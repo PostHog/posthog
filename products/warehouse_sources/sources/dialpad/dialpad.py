@@ -35,6 +35,7 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     build_dependent_resource,
     create_auth,
+    create_response_hooks,
     format_datetime,
     make_tracked_session,
     parse_datetime_value,
@@ -49,8 +50,12 @@ class DialpadResumeConfig:
     cursor: Optional[str] = None
     # The checkpoint of a fan-out endpoint: the parents that finished, and where the current one stands.
     fanout_state: Optional[dict[str, Any]] = None
-    # The start of the digital sessions date range to read next. `cursor` is the page in that range.
+    # The digital sessions date range to read next. `cursor` is the page in that range, and
+    # `window_end` is set with it, so the cursor is replayed against the same range.
     window_start: Optional[str] = None
+    window_end: Optional[str] = None
+    # The start of the first range of the run.
+    run_start: Optional[str] = None
 
 
 def to_epoch_millis(value: Any) -> Optional[int]:
@@ -215,6 +220,8 @@ def _target_pages(
 ) -> Iterator[list[dict[str, Any]]]:
     """Read `path` once for each target of each type and each param set, and tag each row with its target."""
     client = RESTClient(base_url=DIALPAD_BASE_URL, auth=create_auth({"type": "bearer", "token": api_key}))
+    # A target deleted between the target list and its own request has nothing left to read.
+    ignore_missing_target = create_response_hooks([{"status_code": 404, "action": "ignore"}], path)
     for target_type, parent_name in targets:
         parent = DIALPAD_ENDPOINTS[parent_name]
         for target_page in client.paginate(
@@ -227,6 +234,7 @@ def _target_pages(
                         params={"target_type": target_type, "target_id": target["id"], **extra_params},
                         paginator=_cursor_paginator(),
                         data_selector="items",
+                        hooks=ignore_missing_target,
                     ):
                         if page:
                             yield [{**row, "target_type": target_type, "target_id": target["id"]} for row in page]
@@ -269,11 +277,17 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _in_window(row: dict[str, Any], lower: Optional[datetime], upper: Optional[datetime]) -> bool:
+def _in_window(row: dict[str, Any], run_start: datetime, start: datetime, upper: Optional[datetime]) -> bool:
     created_at = row.get("created_at")
     if not isinstance(created_at, datetime):
         return True
-    return (lower is None or created_at >= lower) and (upper is None or created_at < upper)
+    if created_at >= run_start:
+        return created_at >= start and (upper is None or created_at < upper)
+    # A session created before the run is returned only by the range it ended in.
+    ended_at = row.get("ended_at")
+    if not isinstance(ended_at, datetime):
+        return True
+    return (start == run_start or ended_at >= start) and (upper is None or ended_at < upper)
 
 
 def _digital_session_pages(
@@ -285,8 +299,11 @@ def _digital_session_pages(
     end = _now().replace(microsecond=0)
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     resumed_start = parse_datetime_value(resume.window_start) if resume is not None else None
+    saved_window_end: Optional[datetime] = None
     if resume is not None and resumed_start is not None:
         start, cursor = resumed_start, resume.cursor
+        run_start = parse_datetime_value(resume.run_start) or start
+        saved_window_end = parse_datetime_value(resume.window_end) if cursor else None
     else:
         start = resolve_incremental_start(
             should_use_incremental_field,
@@ -296,7 +313,7 @@ def _digital_session_pages(
             now=end,
         ).replace(microsecond=0)
         cursor = None
-    first_window_start = start if resumed_start is None else None
+        run_start = start
 
     next_page: dict[str, Optional[str]] = {}
 
@@ -305,12 +322,11 @@ def _digital_session_pages(
 
     client = RESTClient(base_url=DIALPAD_BASE_URL, auth=create_auth({"type": "bearer", "token": api_key}))
     while start < end:
-        window_end = min(start + DIGITAL_SESSIONS_WINDOW, end)
+        window_end = saved_window_end or min(start + DIGITAL_SESSIONS_WINDOW, end)
+        saved_window_end = None
         # A session that spans two ranges is returned for both, so each range keeps only the sessions
         # created inside it. The request starts one second early, in case the API start is exclusive.
-        # The first range of a run also keeps sessions created before it that ended inside it.
-        lower = None if start == first_window_start else start
-        upper = None if window_end == end else window_end
+        upper = None if window_end >= end else window_end
         next_page.clear()
         for page in client.paginate(
             path=DIGITAL_SESSIONS_PATH,
@@ -325,11 +341,18 @@ def _digital_session_pages(
         ):
             if next_page.get("cursor"):
                 resumable_source_manager.save_state(
-                    DialpadResumeConfig(cursor=next_page["cursor"], window_start=format_datetime(start))
+                    DialpadResumeConfig(
+                        cursor=next_page["cursor"],
+                        window_start=format_datetime(start),
+                        window_end=format_datetime(window_end),
+                        run_start=format_datetime(run_start),
+                    )
                 )
             elif window_end < end:
-                resumable_source_manager.save_state(DialpadResumeConfig(window_start=format_datetime(window_end)))
-            rows = [row for row in map(normalize_digital_session, page) if _in_window(row, lower, upper)]
+                resumable_source_manager.save_state(
+                    DialpadResumeConfig(window_start=format_datetime(window_end), run_start=format_datetime(run_start))
+                )
+            rows = [row for row in map(normalize_digital_session, page) if _in_window(row, run_start, start, upper)]
             if rows:
                 yield rows
             else:
