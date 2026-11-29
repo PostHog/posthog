@@ -61,6 +61,12 @@ export type State = {
     region: CloudRegion | undefined
     apiKey: ApiRedactedPersonalApiKey | undefined
     apiKeyFetchedAt: number | undefined
+    /**
+     * Set only when the credential is a project secret API key (`phs_`), which a customer's agent uses
+     * to read business knowledge. It holds the ID of the project that key was created in. Other
+     * credentials never set it: their project comes from `projectId`.
+     */
+    projectSecretKeyProjectId: string | undefined
     clientName: string | undefined
     oauthClientId: string | undefined
     mcpClientName: string | undefined
@@ -183,6 +189,8 @@ export type Tool<TSchema extends z.ZodType = z.ZodType, TResult = unknown> = {
      * nothing. PostHog's own tools leave this unset and stay Zod-derived.
      */
     rawInputSchema?: Record<string, unknown>
+    /** Short top-level field descriptions for exec `info`; each must point to `schema <tool> <field>`, which keeps the full text. */
+    infoFieldDescriptions?: Record<string, string>
     handler: (context: Context, params: z.infer<TSchema>) => Promise<TResult>
     scopes: string[]
     annotations: {
