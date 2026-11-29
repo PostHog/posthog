@@ -394,6 +394,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                     if (isBreakpoint(error)) {
                         throw error
                     }
+                    breakpoint()
                     // Only toast the initial load — background poll retries would otherwise spam one toast per tick.
                     if (!values.loadedObservation) {
                         lemonToast.error(`Failed to load observation${error.detail ? `: ${error.detail}` : ''}`)

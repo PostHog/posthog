@@ -351,8 +351,6 @@ describe('replayObservationLogic', () => {
         }
     })
 
-    // A pending or running observation reloads every few seconds. The reload re-enters the loading
-    // state, so prev/next must not fall back to a spinner that rejects clicks on every tick.
     it('keeps the settled result when a slower poll response lands after the stream completes', async () => {
         observationStatus = 'running'
         const logic = replayObservationLogic({ id: 'obs-1' })
@@ -388,6 +386,8 @@ describe('replayObservationLogic', () => {
         }
     })
 
+    // A pending or running observation reloads every few seconds. The reload re-enters the loading
+    // state, so prev/next must not fall back to a spinner that rejects clicks on every tick.
     it('keeps prev/next clickable while a background reload runs', async () => {
         router.actions.push(urls.replayVisionObservation('obs-1'), { verdict: 'yes' })
         const logic = replayObservationLogic({ id: 'obs-1' })
