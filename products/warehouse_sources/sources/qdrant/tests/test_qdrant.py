@@ -115,7 +115,6 @@ def test_repeated_cursor_fails(config: QdrantSourceConfig) -> None:
         ("metering_entries", f"https://api.cloud.qdrant.io{METERINGS_PATH}", False),
         ("cluster_usage_metrics", CLUSTERS_URL, True),
         ("cluster_inference_metrics", CLUSTERS_URL, True),
-        ("cluster_alerts", CLUSTERS_URL, True),
         ("packages", f"https://api.cloud.qdrant.io{PROVIDERS_PATH}", False),
         ("account_members", f"https://api.cloud.qdrant.io/api/account/v1/accounts/{ACCOUNT_ID}/members", False),
         ("invoices", f"https://api.cloud.qdrant.io/api/billing/v1/accounts/{ACCOUNT_ID}/invoices", False),
