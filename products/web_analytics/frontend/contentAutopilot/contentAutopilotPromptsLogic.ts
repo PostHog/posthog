@@ -82,8 +82,8 @@ const withPromptActive = (
 export interface contentAutopilotPromptsLogicValues {
     engines: AEOEngineSettingApi[] | null // aiVisibilityEnginesLogic
     filters: AiVisibilityFilters // contentAutopilotFiltersLogic
-    setupContext: AEOSetupContextApi | null // contentAutopilotSetupLogic
     workspaceTab: ContentAutopilotWorkspaceTab // contentAutopilotLogic
+    setupContext: AEOSetupContextApi | null // contentAutopilotSetupLogic
     currentTeamIdStrict: number | string // teamLogic
     addPromptsOpen: boolean
     addPromptsSubmitting: boolean
@@ -152,10 +152,10 @@ export interface contentAutopilotPromptsLogicActions {
         tab: AiVisibilityFilterTab
         topic: string | null
     } // contentAutopilotFiltersLogic
-    loadSetupContext: () => any // contentAutopilotSetupLogic
     setWorkspaceTab: (workspaceTab: ContentAutopilotWorkspaceTab) => {
         workspaceTab: ContentAutopilotWorkspaceTab
     } // contentAutopilotLogic
+    loadSetupContext: () => any // contentAutopilotSetupLogic
     addPrompts: (
         text: string,
         topic: string
