@@ -901,6 +901,8 @@ class HeadToHead:
     shared_answers: int
     own_first: int
     own_first_share: float
+    # Not shared_answers - own_first: both brands can start at one offset, and a tie is neither's lead.
+    rival_first: int
     topics: tuple[HeadToHeadTopic, ...]
 
 

@@ -451,8 +451,9 @@ tools:
             engines cite most". For set totals per engine and topic, use `aeo-prompts-overview-get`. To open the answers
             behind a domain or a page, pass it to `aeo-prompts-citations-list`. Each competitor's `head_to_head` covers
             the answers whose text names both it and the project (`shared_answers`): `own_first_share` is the share that
-            names the project first, overall and per topic. A share over few shared answers is noisy, so quote
-            `shared_answers` with it.
+            names the project first, overall and per topic, and `rival_first` counts the ones that name the competitor
+            first; an answer naming both at one offset counts for neither. A share over few shared answers is noisy, so
+            quote `shared_answers` with it.
         feature_flag: web-analytics-content-autopilot
     aeo-prompts-head-to-head-prompts-get:
         operation: aeo_prompts_head_to_head_prompts

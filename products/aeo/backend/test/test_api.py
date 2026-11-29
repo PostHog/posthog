@@ -2071,6 +2071,12 @@ class TestAEOPromptAPI(APIBaseTest):
             ("replay tools?", "claude-web-search", "Only Example."),
         ]:
             self._record_check(ids[prompt], engine, minutes_ago=10, answer_text=answer)
+        # Names that share a start, such as a brand and a longer alias, place both at one offset: a tie.
+        tie = self._record_check(
+            ids["replay tools?"], "claude-web-search", minutes_ago=10, answer_text="Example, Acme."
+        )
+        with team_scope(self.team.pk):
+            AEOCheckBrand.objects.filter(citation_check_id=tie, brand__domain="acme.com").update(first_position=0)
         # An answer that only cites the competitor has no mention order.
         self._record_check(
             ids["pricing tools?"],
@@ -2110,10 +2116,10 @@ class TestAEOPromptAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("every_check", {}, (6, 3), [("Pricing", 4, 2), ("Replay", 1, 0), ("", 1, 1)]),
-            ("one_engine", {"engine": "exa-answer"}, (1, 1), [("pricing", 1, 1)]),
-            ("one_topic", {"topic": "replay"}, (1, 0), [("Replay", 1, 0)]),
-            ("non_branded", {"branded": "non_branded"}, (5, 3), [("Pricing", 3, 2), ("Replay", 1, 0), ("", 1, 1)]),
+            ("every_check", {}, (7, 3, 3), [("Pricing", 4, 2), ("Replay", 2, 0), ("", 1, 1)]),
+            ("one_engine", {"engine": "exa-answer"}, (1, 1, 0), [("pricing", 1, 1)]),
+            ("one_topic", {"topic": "replay"}, (2, 0, 1), [("Replay", 2, 0)]),
+            ("non_branded", {"branded": "non_branded"}, (6, 3, 2), [("Pricing", 3, 2), ("Replay", 2, 0), ("", 1, 1)]),
         ]
     )
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
@@ -2121,7 +2127,7 @@ class TestAEOPromptAPI(APIBaseTest):
         self,
         _name: str,
         query: dict[str, str],
-        expected_total: tuple[int, int],
+        expected_total: tuple[int, int, int],
         expected_topics: list[tuple[str, int, int]],
     ) -> None:
         self._record_head_to_head_answers()
@@ -2132,7 +2138,11 @@ class TestAEOPromptAPI(APIBaseTest):
         assert set(brands) == {"example.com", "acme.com"}
         assert brands["example.com"]["head_to_head"] is None
         head_to_head = brands["acme.com"]["head_to_head"]
-        assert (head_to_head["shared_answers"], head_to_head["own_first"]) == expected_total
+        assert (
+            head_to_head["shared_answers"],
+            head_to_head["own_first"],
+            head_to_head["rival_first"],
+        ) == expected_total
         assert head_to_head["own_first_share"] == expected_total[1] / expected_total[0]
         assert [
             (row["topic"], row["shared_answers"], row["own_first"]) for row in head_to_head["topics"]

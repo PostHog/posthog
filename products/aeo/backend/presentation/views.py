@@ -947,6 +947,10 @@ class AEOHeadToHeadSerializer(DataclassSerializer):
             "shared_answers": {"help_text": SHARED_ANSWERS_HELP},
             "own_first": {"help_text": OWN_FIRST_HELP},
             "own_first_share": {"help_text": OWN_FIRST_SHARE_HELP},
+            "rival_first": {
+                "help_text": "Of the shared answers, those whose text names the competitor before the project's brand. "
+                "Answers that name both at the same offset count for neither brand."
+            },
         }
 
 

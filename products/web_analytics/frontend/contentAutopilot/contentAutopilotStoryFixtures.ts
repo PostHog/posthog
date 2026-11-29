@@ -630,6 +630,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
             shared_answers: 214,
             own_first: 92,
             own_first_share: 0.43,
+            rival_first: 118,
             topics: [
                 { topic: 'Session replay', shared_answers: 88, own_first: 61, own_first_share: 0.693 },
                 { topic: 'Product analytics', shared_answers: 71, own_first: 18, own_first_share: 0.254 },
@@ -652,6 +653,7 @@ const RANKED_BRANDS: AEOPromptSetRankingsApi['brands'] = [
             shared_answers: 133,
             own_first: 101,
             own_first_share: 0.759,
+            rival_first: 30,
             topics: [
                 { topic: 'Product analytics', shared_answers: 97, own_first: 80, own_first_share: 0.825 },
                 { topic: 'Pricing', shared_answers: 34, own_first: 21, own_first_share: 0.618 },

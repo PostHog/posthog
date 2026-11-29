@@ -36,11 +36,11 @@ export const ContentAutopilotHeadToHead = ({
                     {formatShare(headToHead.own_first_share)}
                 </AiVisibilityLabelledChip>
                 <AiVisibilityLabelledChip label={`${name} first`}>
-                    {formatShare(1 - headToHead.own_first_share)}
+                    {formatShare(headToHead.rival_first / headToHead.shared_answers)}
                 </AiVisibilityLabelledChip>
                 {hidden > 0 ? (
                     <Tooltip>
-                        <TooltipTrigger render={<span />}>
+                        <TooltipTrigger render={<span tabIndex={0} className="inline-flex" />}>
                             <AiVisibilityLabelledChip label="Hidden topics">{hidden}</AiVisibilityLabelledChip>
                         </TooltipTrigger>
                         <TooltipContent>

@@ -1505,6 +1505,8 @@ export interface AEOHeadToHeadApi {
     own_first: number
     /** Share (0-1) of the shared answers that name the project's brand first. */
     own_first_share: number
+    /** Of the shared answers, those whose text names the competitor before the project's brand. Answers that name both at the same offset count for neither brand. */
+    rival_first: number
 }
 
 export interface AEORankedBrandApi {
