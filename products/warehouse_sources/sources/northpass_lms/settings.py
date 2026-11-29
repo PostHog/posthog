@@ -25,6 +25,10 @@ class NorthpassEndpointConfig:
     # name under which the parent id is injected into each child row (also part of the primary key).
     fan_out_parent: Optional[str] = None
     parent_id_field: Optional[str] = None
+    # Fan-out only: resume the parent listing at its saved page instead of page one. Saves state
+    # size for a fan-out over many parents, but a parent that moves back more than one page between
+    # attempts is not read on the resume.
+    resume_parent_pagination: bool = False
     # For endpoints whose rows reference other resources only inside JSON:API `relationships`
     # (e.g. `/events` rows carry no `id` of their own): relationship name -> column name under
     # which the related resource's id is promoted to the row root. Applies to fan-out children too.
@@ -233,6 +237,7 @@ NORTHPASS_ENDPOINTS: dict[str, NorthpassEndpointConfig] = {
         primary_keys=["person_id", "id"],
         fan_out_parent="people",
         parent_id_field="person_id",
+        resume_parent_pagination=True,
         should_sync_default=False,
         description=(
             "Each learner's transcript: progress and completion of every course, learning path and "

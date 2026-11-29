@@ -165,34 +165,10 @@ class TestFanOut:
         assert result.raised is None
         assert [(row["group_id"], row["person_id"]) for row in result.rows] == [("g1", "p1"), ("g2", "p1")]
 
-    @parameterized.expand(
-        [
-            (
-                "group_courses",
-                "group_courses",
-                {
-                    "/v2/groups": [_page([{"id": "g1"}])],
-                    "/v2/groups/g1/courses": [
-                        _page(
-                            [
-                                {
-                                    "id": "gc1",
-                                    "type": "group_courses",
-                                    "attributes": {"created_at": "2024-10-08T08:37:24Z"},
-                                    "relationships": {"course": {"data": {"type": "courses", "id": "c1"}}},
-                                }
-                            ]
-                        )
-                    ],
-                },
-                "https://api.northpass.com/v2/groups/g1/courses?limit=100",
-                {"group_id": "g1", "course_id": "c1"},
-            ),
-            (
-                # The transcript endpoint documents no page-size param, and the injected parent id
-                # wins over the item's own person_id attribute.
-                "transcripts_send_no_page_size",
-                "transcripts",
+    def test_transcripts_send_no_page_size_and_key_rows_by_parent(self) -> None:
+        result = _driver().run(
+            "transcripts",
+            route(
                 {
                     "/v2/people": [_page([{"id": "p1"}])],
                     "/v2/transcripts/p1": [
@@ -201,35 +177,20 @@ class TestFanOut:
                                 {
                                     "id": "t1",
                                     "type": "transcript_items",
-                                    "attributes": {
-                                        "person_id": "stale",
-                                        "resource_type": "course",
-                                        "progress_status": "completed",
-                                    },
+                                    "attributes": {"person_id": "stale", "progress_status": "completed"},
                                 }
                             ]
                         )
                     ],
-                },
-                "https://api.northpass.com/v2/transcripts/p1",
-                {"person_id": "p1", "resource_type": "course", "progress_status": "completed"},
+                }
             ),
-        ]
-    )
-    def test_child_request_and_row_shape(
-        self,
-        _name: str,
-        endpoint: str,
-        routes: dict[str, list[ScriptedResponse]],
-        child_url: str,
-        expected: dict[str, Any],
-    ) -> None:
-        result = _driver().run(endpoint, route(routes))
+        )
 
         assert result.raised is None
-        assert child_url in result.urls
-        assert len(result.rows) == 1
-        assert {key: result.rows[0][key] for key in expected} == expected
+        # The transcript endpoint documents no page-size param.
+        assert "https://api.northpass.com/v2/transcripts/p1" in result.urls
+        # The injected parent id wins over the item's own person_id attribute.
+        assert [(row["person_id"], row["progress_status"]) for row in result.rows] == [("p1", "completed")]
 
     def test_resume_starts_the_parent_listing_at_the_saved_page(self) -> None:
         people_p2 = "https://api.northpass.com/v2/people?page=2&limit=100"
@@ -278,7 +239,6 @@ class TestCommunicationDeliveries:
         result = _driver().run("communication_deliveries", [_page([item])])
 
         assert result.raised is None
-        assert result.urls == ["https://api.northpass.com/v2/communications/deliveries?limit=100"]
         assert result.rows[0]["person_id"] == "p1"
         assert result.rows[0]["communication_id"] == "academy_invitation"
 

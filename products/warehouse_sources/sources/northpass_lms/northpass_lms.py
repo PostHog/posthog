@@ -342,10 +342,7 @@ def _fan_out_source(
             {
                 "name": endpoint,
                 "include_from_parent": ["id"],
-                # Resume the parent listing at its saved page, so the resume state keeps only the
-                # last two parent pages of finished children instead of every one. The quiz log
-                # parent dedupes attempts per run, so it keeps reading from the start.
-                "resume_parent_pagination": endpoint not in QUIZ_LOG_ENDPOINTS,
+                "resume_parent_pagination": config.resume_parent_pagination,
                 "endpoint": {
                     "path": config.path,
                     "params": {
