@@ -13,6 +13,8 @@ from datetime import datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+from django.core.exceptions import ObjectDoesNotExist
+
 from posthog.schema import (
     CachedMetricsQueryResponse,
     DashboardFilter,
@@ -100,6 +102,7 @@ from products.metrics.backend.variables import (
 
 if TYPE_CHECKING:
     from posthog.models import User
+    from posthog.models.sharing_configuration import SharingConfiguration
 
 
 # `query executed` reports a tile answered wholly from stored buckets as `derived`, the value that the precompute
@@ -109,6 +112,28 @@ _EVENT_PROVENANCE = {
     MetricQueryProvenanceMode.MIXED: "mixed",
     MetricQueryProvenanceMode.RAW: "raw",
 }
+
+
+def shared_link_creator(user: "Optional[User | SharedLinkUser]") -> "User | None":
+    # The alpha flags target people, so the anonymous viewer of a share never matches them. The share
+    # then runs with the access of the person who shared it, and a share by someone without it stays refused.
+    if isinstance(user, SharedLinkUser):
+        return _share_creator(user.sharing_configuration)
+    return None
+
+
+def _share_creator(sharing_configuration: "SharingConfiguration") -> "User | None":
+    try:
+        # shared_by has no database constraint, so it can point at a deleted user.
+        shared_by = sharing_configuration.shared_by
+    except ObjectDoesNotExist:
+        shared_by = None
+    if shared_by is not None:
+        return shared_by
+    for resource in (sharing_configuration.dashboard, sharing_configuration.insight):
+        if resource is not None and resource.created_by is not None:
+            return resource.created_by
+    return None
 
 
 class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResponse]):
@@ -157,6 +182,11 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         # renders); broaden for is_anonymous.
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is not None and not user.is_anonymous:
+            return
+        creator = shared_link_creator(user)
+        if creator is not None:
+            # The creator's metrics RBAC and source access apply too, not only their flags.
+            self.validate_query_runner_access(creator)
             return
         distinct_id = str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}")
         # Userless runs pass the metrics gate: they only ever refresh insights of teams with the flag.

@@ -44,6 +44,7 @@ from posthog.shared_link_user import SharedLinkUser
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
 from products.access_control.backend.models.access_control import AccessControl
+from products.dashboards.backend.facade.testing import create_dashboard
 from products.metrics.backend.facade.enums import AttributeScope, FilterOp, MetricAggregation, MetricType
 from products.metrics.backend.hogql_queries.metrics_query_runner import MetricsQueryRunner
 from products.metrics.backend.tests._seeder import seed_metric
@@ -362,16 +363,41 @@ class TestMetricsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             with pytest.raises(UserAccessControlError):
                 self._runner(query).validate_query_runner_access(self.user)
 
-    def test_calculate_denied_for_shared_link_viewer_without_feature_flag(self) -> None:
+    @parameterized.expand(
+        [
+            ("no_creator_is_refused", None, False, False),
+            ("creator_with_the_flag_runs", "flagged", False, True),
+            ("creator_without_the_flag_is_refused", "unflagged", False, False),
+            ("creator_denied_metrics_access_is_refused", "flagged", True, False),
+        ]
+    )
+    def test_shared_dashboard_checks_access_as_its_creator(
+        self, _name: str, creator: str | None, metrics_restricted: bool, allowed: bool
+    ) -> None:
+        if metrics_restricted:
+            AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
         # Shared-link renders execute with an anonymous SharedLinkUser, which skips
         # validate_query_runner_access — the flag gate must also hold at calculation time.
-        sharing_config = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        unflagged = User.objects.create_and_join(self.organization, "unflagged@example.com", None)
+        creator_user = {"flagged": self.user, "unflagged": unflagged}.get(creator) if creator else None
+        dashboard_id = create_dashboard(team_id=self.team.pk, created_by_id=creator_user.pk if creator_user else None)
+        sharing_config = SharingConfiguration.objects.create(team=self.team, dashboard_id=dashboard_id, enabled=True)
         query = MetricsQuery(clauses=[MetricsQueryClause(name="a", metricName="queue_depth", aggregation="sum")])
         runner = MetricsQueryRunner(query=query, team=self.team, user=cast(User, SharedLinkUser(sharing_config)))
 
-        with patch("posthoganalytics.feature_enabled", return_value=False):
-            with pytest.raises(UserAccessControlError):
-                runner.calculate()
+        def flag_targets_one_person(_flag: str, distinct_id: str, **_kwargs: object) -> bool:
+            return distinct_id == str(self.user.distinct_id)
+
+        with patch("posthoganalytics.feature_enabled", side_effect=flag_targets_one_person):
+            if allowed:
+                assert runner.calculate().results is not None
+            else:
+                with pytest.raises(UserAccessControlError):
+                    runner.calculate()
 
     def test_calculate_allowed_for_shared_link_viewer_with_feature_flag(self) -> None:
         sharing_config = SharingConfiguration.objects.create(team=self.team, enabled=True)
