@@ -26,7 +26,7 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
-from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key
+from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, try_claim_enqueue_slot
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -1722,20 +1722,8 @@ def test_sweep_tick_gates_the_candidate_query(gate: str) -> None:
 @pytest.mark.django_db(transaction=True)
 def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -> None:
     busy = _make_scanner()
-    first = ReplayScanner.objects.create(
-        team=busy.team,
-        name="first",
-        scanner_type=ScannerType.MONITOR,
-        scanner_config={"prompt": "p"},
-        primed_at=timezone.now(),
-    )
-    second = ReplayScanner.objects.create(
-        team=busy.team,
-        name="second",
-        scanner_type=ScannerType.MONITOR,
-        scanner_config={"prompt": "p"},
-        primed_at=timezone.now(),
-    )
+    first = _make_scanner(team=busy.team, name="first")
+    second = _make_scanner(team=busy.team, name="second")
     get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, first, second)))
     team_headroom = 5
     _seed_in_flight_observations(
@@ -1755,6 +1743,43 @@ def test_sweep_ticks_racing_on_one_team_admit_no_more_than_the_team_headroom() -
     assert [c.session_id for c in second_tick.dispatch.candidates] == ["sess-0", "sess-1"]
     # The refused tail sits past the watermark the workflow will advance to, so the next tick finds it.
     assert (second_tick.dispatch.keyset_end, second_tick.dispatch.keyset_session_id) == (batch[1].session_end, "sess-1")
+
+
+@pytest.mark.parametrize("rival_takes_last_slot", [True, False])
+@pytest.mark.django_db(transaction=True)
+def test_priming_refused_by_a_racing_claim_stays_armed(rival_takes_last_slot: bool) -> None:
+    busy = _make_scanner()
+    rival = _make_scanner(team=busy.team, name="rival")
+    scanner = _make_scanner(team=busy.team, name="unprimed", primed_at=None)
+    get_client().delete(_team_key(busy.team_id), *(_scanner_key(s.id) for s in (busy, rival, scanner)))
+    seeded = MAX_IN_FLIGHT_APPLIES_PER_TEAM - ON_DEMAND_RESERVED_TEAM_SLOTS - 1
+    _seed_in_flight_observations(busy, count=seeded)
+    prime = CandidateSession(session_id="prime-a", session_end=timezone.now() - dt.timedelta(hours=1))
+
+    def priming_query() -> list[CandidateSession]:
+        if rival_takes_last_slot:
+            assert try_claim_enqueue_slot(
+                team_id=busy.team_id,
+                scanner_id=rival.id,
+                workflow_id="rival-dispatch",
+                team_in_flight_rows=seeded,
+                scanner_in_flight_rows=0,
+                scheduled=True,
+            )
+        return [prime]
+
+    with _patched_queries() as (_, MockPriming), unsynced_allowance(credit_limit=1_000_000):
+        MockPriming.return_value.run.side_effect = priming_query
+        tick = sweep_scanner_tick_activity(SweepScannerInputs(scanner_id=scanner.id, team_id=scanner.team_id))
+
+    scanner.refresh_from_db()
+    if rival_takes_last_slot:
+        assert tick.dispatch is None
+        assert scanner.primed_at is None
+    else:
+        assert tick.dispatch is not None
+        assert [c.session_id for c in tick.dispatch.priming_candidates] == ["prime-a"]
+        assert scanner.primed_at is not None
 
 
 _SCANNER_SCHEDULED_CAP = MAX_IN_FLIGHT_APPLIES_PER_SCANNER - ON_DEMAND_RESERVED_SCANNER_SLOTS

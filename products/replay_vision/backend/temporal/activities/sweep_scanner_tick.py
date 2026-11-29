@@ -1,6 +1,9 @@
+from typing import Any
+
 from temporalio import activity
 
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
+from products.replay_vision.backend.models.replay_scanner import ReplayScanner
 from products.replay_vision.backend.temporal.activities.advance_scanner_watermark import advance_scanner_watermark
 from products.replay_vision.backend.temporal.activities.check_scanner_budget import check_scanner_budget
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import (
@@ -91,6 +94,7 @@ def _claim_dispatch_slots(
 ) -> FindScannerCandidatesOutput | None:
     """Claim slots so racing dispatchers see children not yet persisted, keeping the admitted prefix and stopping each watermark at it."""
     ordered = [*found.candidates, *found.deep_candidates, *found.priming_candidates]
+    # Counted again because the candidate query can outlast the claim release grace, which makes the earlier count under-count.
     with bounded_queries(COUNT_IN_FLIGHT_APPLIES_TIMEOUT, from_attempt_start=False):
         rows = count_in_flight_rows(inputs.team_id, inputs.scanner_id)
     admitted = claim_enqueue_slot_prefix(
@@ -101,37 +105,20 @@ def _claim_dispatch_slots(
         scanner_in_flight_rows=rows["scanner"],
         scheduled=True,
     )
-    if admitted == len(ordered):
-        return found
+    fast = found.candidates[:admitted]
+    deep = found.deep_candidates[: admitted - len(fast)]
+    priming = found.priming_candidates[: admitted - len(fast) - len(deep)]
+    if found.priming_candidates and not priming:
+        # The candidate query marked priming done, so re-arm it when the claim refused every priming candidate.
+        ReplayScanner.objects.filter(pk=inputs.scanner_id).update(primed_at=None)
     if admitted == 0:
         return None
 
-    fast = len(found.candidates)
-    if admitted < fast:
-        last = found.candidates[admitted - 1]
-        return found.model_copy(
-            update={
-                "candidates": found.candidates[:admitted],
-                "keyset_end": last.session_end,
-                "keyset_session_id": last.session_id,
-                "deep_candidates": [],
-                "deep_swept_through": None,
-                "deep_keyset_session_id": "",
-                "priming_candidates": [],
-            }
-        )
-    deep_admitted = admitted - fast
-    if deep_admitted < len(found.deep_candidates):
+    update: dict[str, Any] = {"candidates": fast, "deep_candidates": deep, "priming_candidates": priming}
+    if len(fast) < len(found.candidates):
+        update["keyset_end"], update["keyset_session_id"] = fast[-1].session_end, fast[-1].session_id
+    if len(deep) < len(found.deep_candidates):
         # The deep pass walks oldest first, so its last admitted candidate is a sound resume point.
-        last_deep = found.deep_candidates[deep_admitted - 1] if deep_admitted else None
-        return found.model_copy(
-            update={
-                "deep_candidates": found.deep_candidates[:deep_admitted],
-                "deep_swept_through": last_deep.session_end if last_deep else None,
-                "deep_keyset_session_id": last_deep.session_id if last_deep else "",
-                "priming_candidates": [],
-            }
-        )
-    return found.model_copy(
-        update={"priming_candidates": found.priming_candidates[: admitted - fast - len(found.deep_candidates)]}
-    )
+        update["deep_swept_through"] = deep[-1].session_end if deep else None
+        update["deep_keyset_session_id"] = deep[-1].session_id if deep else ""
+    return found.model_copy(update=update)
