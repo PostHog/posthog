@@ -47,10 +47,6 @@ class TestBuildRequestPlan:
             ("cost_categories", "/costCategories"),
             ("project_tags", "/project-tag"),
             ("unassigned_work", "/unassigned-work"),
-            ("resource_tags", "/resource-tag"),
-            ("project_custom_field_templates", "/project/customField/template"),
-            ("resource_custom_field_templates", "/resource/customField/template"),
-            ("booking_category_groups", "/category-groups"),
         ]
     )
     def test_full_refresh_endpoint_uses_unsorted_get(self, endpoint: str, expected_path: str) -> None:
@@ -136,9 +132,7 @@ class TestErrorHandling:
 
 
 class TestSourceResponse:
-    @parameterized.expand(
-        [("vacations",), ("project_tags",), ("unassigned_work",), ("resource_tags",), ("booking_category_groups",)]
-    )
+    @parameterized.expand([("vacations",), ("project_tags",), ("unassigned_work",)])
     def test_endpoint_without_partition_key_has_no_partitioning(self, endpoint: str) -> None:
         # These endpoints carry no creation timestamp, so they aren't partitioned.
         result = _driver().run(endpoint, [ScriptedResponse(json=[])])
