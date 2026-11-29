@@ -71,6 +71,7 @@ import {
 } from '../environment/roles'
 import { RESIDENT_TEAMS_FROM, cyclotronUrlOf, scratchSchema, withPostgres } from '../environment/stack'
 import { KafkaGroup, WORKFLOWS_ADAPTER, Wiring, wiringOf } from '../environment/topology'
+import * as judgeModule from '../judge/judge'
 import { JournalEntry } from '../judge/judge'
 import { DriveWindow } from '../judge/measurements'
 import { main } from '../main'
@@ -2643,14 +2644,31 @@ describe('runner through seed, drive and judge', () => {
     }, 30_000)
     it('marks every webhook row incomplete when an interrupt drops a trigger cdp-api has not answered yet', async () => {
         const interrupt = new AbortController()
+        const createJudge = judgeModule.createJudge
+        let journaled: () => void = () => undefined
+        const firstJournaled = new Promise<void>((resolve) => (journaled = resolve))
+        jest.spyOn(judgeModule, 'createJudge').mockImplementation((options) => {
+            const judge = createJudge(options)
+            return {
+                ...judge,
+                record: (unit) => {
+                    judge.record(unit)
+                    if (unit.answer.accepted) {
+                        journaled()
+                    }
+                },
+            }
+        })
         let triggers = 0
+        let answerFirst = (): void => undefined
         const intake = http.createServer((request, response) => {
             triggers += 1
             request.resume()
             if (triggers === 1) {
-                response.writeHead(200).end('{}')
-            } else {
-                interrupt.abort()
+                answerFirst = () => response.writeHead(200).end('{}')
+            } else if (triggers === 2) {
+                answerFirst()
+                void firstJournaled.then(() => interrupt.abort())
             }
         })
         await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
@@ -2677,7 +2695,13 @@ describe('runner through seed, drive and judge', () => {
                 ])
             )
             expect(result.measurements.filter(({ incomplete }) => !incomplete)).toEqual([])
+            expect(
+                result.measurements.find(
+                    ({ name, key }) => name === 'webhook_trigger_outcomes' && key === 'accepted_1x'
+                )?.value
+            ).toBe(1)
         } finally {
+            jest.mocked(judgeModule.createJudge).mockRestore()
             intake.closeAllConnections()
             await new Promise((resolve) => intake.close(resolve))
         }
