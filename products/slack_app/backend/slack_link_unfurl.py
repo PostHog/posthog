@@ -586,6 +586,10 @@ def _build_unfurl_invite(integration: WorkspaceIntegration, kind: str, channel: 
     )
 
 
+def _resource_invite(integration: WorkspaceIntegration, kind: str, channel: str) -> dict | None:
+    return None if kind == PAGE_KIND else _build_unfurl_invite(integration, kind, channel)
+
+
 def _is_normal_public_channel(slack: SlackIntegration, channel: str, cache: dict[str, bool]) -> bool:
     if channel in cache:
         return cache[channel]
@@ -1284,8 +1288,7 @@ def _unfurls(cards: dict[str, tuple[str, _UnfurlCard]], *, compact: bool, invite
         url: {"blocks": _card_blocks(card, kind=kind, url=url, compact=compact)} for url, (kind, card) in cards.items()
     }
     if invite:
-        invite_url = next(url for url, (kind, _) in cards.items() if kind != PAGE_KIND)
-        unfurls[invite_url]["blocks"].append(invite)
+        next(iter(unfurls.values()))["blocks"].append(invite)
     return unfurls
 
 
@@ -1358,24 +1361,14 @@ def start_unfurl_charts(
         logger.warning("slack_app_unfurl_charts_dispatch_failed", team_id=integration.team_id, exc_info=True)
 
 
-# An ad hoc card shows its chart only as the sole resource link, and has no card without its chart,
-# because the flag check is a network call this webhook cannot afford before it acks.
-@frozen
-class _ChartSplit:
-    with_chart: dict[str, tuple[str, _UnfurlCard]]
-    post_now: dict[str, tuple[str, _UnfurlCard]]
-
-
-def _split_adhoc_cards(cards: dict[str, tuple[str, _UnfurlCard]], skipped: list[dict[str, str]]) -> _ChartSplit:
-    adhoc = {url: entry for url, entry in cards.items() if entry[1].chart_query is not None}
-    rest = {url: entry for url, entry in cards.items() if url not in adhoc}
-    if not adhoc:
-        return _ChartSplit(with_chart={}, post_now=rest)
-    if sum(kind != PAGE_KIND for kind, _ in cards.values()) > 1:
-        skipped.extend({"kind": kind, "ref": "new", "reason": "multiple_links"} for kind, _ in adhoc.values())
-        return _ChartSplit(with_chart={}, post_now=rest)
-    skipped.extend({"kind": kind, "reason": "multiple_links"} for kind, _ in rest.values())
-    return _ChartSplit(with_chart=adhoc, post_now={})
+def _without_pages_beside_resources(
+    cards: dict[str, tuple[str, _UnfurlCard]], skipped: list[dict[str, str]]
+) -> dict[str, tuple[str, _UnfurlCard]]:
+    pages = {url: kind for url, (kind, _) in cards.items() if kind == PAGE_KIND}
+    if len(pages) == len(cards):
+        return cards
+    skipped.extend({"kind": PAGE_KIND, "ref": urlsplit(url).path, "reason": "multiple_links"} for url in pages)
+    return {url: entry for url, entry in cards.items() if url not in pages}
 
 
 def _queue_unfurl_charts(
@@ -1619,34 +1612,42 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             continue
         cards[raw_url] = (ref.kind, card)
 
-    split = _split_adhoc_cards(cards, skipped)
-    cards = split.post_now
+    cards = _without_pages_beside_resources(cards, skipped)
+
+    # A card shows a chart only when it is the only link. An ad hoc card has no card without its
+    # chart, because the flag check is a network call this webhook cannot afford before it acks.
+    adhoc = {url: entry for url, entry in cards.items() if entry[1].chart_query is not None}
+    if adhoc and len(cards) > 1:
+        skipped.extend({"kind": kind, "ref": "new", "reason": "multiple_links"} for kind, _ in adhoc.values())
+        cards = {url: entry for url, entry in cards.items() if url not in adhoc}
+        adhoc = {}
 
     logger.info(
         "slack_app_link_unfurl_result",
         team_id=team.pk,
         integration_id=integration.id,
         channel=channel,
-        unfurled=len(cards),
-        deferred=len(split.with_chart),
+        unfurled=len(cards) - len(adhoc),
+        deferred=len(adhoc),
         skipped=skipped,
     )
 
-    if split.with_chart:
-        url, (_, card) = next(iter(split.with_chart.items()))
+    if adhoc:
+        url, (_, card) = next(iter(adhoc.items()))
         _queue_unfurl_charts(
             integration=integration,
             user=user,
             event=event,
-            unfurls=_unfurls(split.with_chart, compact=False, invite=None),
+            unfurls=_unfurls(adhoc, compact=False, invite=None),
             charts=[SlackUnfurlChartRequest(url=url, query=card.chart_query, title=card.title)],
         )
+        return
 
     if not cards:
         return
 
-    resource_kind = next((kind for kind, _ in cards.values() if kind != PAGE_KIND), None)
-    invite = _build_unfurl_invite(integration, resource_kind, channel) if resource_kind else None
+    invite_kind, _ = next(iter(cards.values()))
+    invite = _resource_invite(integration, invite_kind, channel)
     kinds = sorted({kind for kind, _ in cards.values()})
     for compact in (True,) if len(cards) > 1 else (False, True):
         unfurls = _unfurls(cards, compact=compact, invite=invite)
@@ -1691,7 +1692,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             integration=integration, user=user, event=event, unfurls=unfurls, url=first_url, title=first_card.title
         )
     )
-    if shared_by_person and resource_kind:
+    if shared_by_person and invite_kind != PAGE_KIND:
         record_feature_used(integration.integration_id, slack_user_id, SlackFeature.INSIGHT_UNFURL)
     capture_slack_event(
         integration,
