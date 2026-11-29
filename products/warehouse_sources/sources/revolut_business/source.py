@@ -12,7 +12,11 @@ from products.warehouse_sources.sources.revolut_business.revolut_business import
     revolut_business_source,
     validate_credentials,
 )
-from products.warehouse_sources.sources.revolut_business.settings import ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.revolut_business.settings import (
+    ENDPOINTS,
+    INCREMENTAL_FIELDS,
+    INCREMENTAL_LOOKBACK,
+)
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
     DataWarehouseSourceCategory,
@@ -77,9 +81,14 @@ class RevolutBusinessSource(ResumableSource[RevolutBusinessSourceConfig, Revolut
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
+        incremental = [name for name, fields in INCREMENTAL_FIELDS.items() if fields]
         # Incremental runs read a lookback window again, so append would store duplicates.
         return build_endpoint_schemas(
-            ENDPOINTS, INCREMENTAL_FIELDS, names, merge_only=[name for name, f in INCREMENTAL_FIELDS.items() if f]
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            merge_only=incremental,
+            default_incremental_lookback_seconds=dict.fromkeys(incremental, int(INCREMENTAL_LOOKBACK.total_seconds())),
         )
 
     def get_endpoint_permissions(

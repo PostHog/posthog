@@ -5,12 +5,7 @@ from urllib.parse import quote
 
 from requests import HTTPError, Request, Response
 
-from products.warehouse_sources.sources.revolut_business.settings import (
-    BASE_URLS,
-    ENDPOINTS,
-    INCREMENTAL_LOOKBACK,
-    RevolutBusinessEndpoint,
-)
+from products.warehouse_sources.sources.revolut_business.settings import BASE_URLS, ENDPOINTS, RevolutBusinessEndpoint
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     BearerTokenAuth,
@@ -153,9 +148,8 @@ def incremental_params(
     param = endpoint.incremental_filter_params.get(field_name or "")
     if param is None:
         raise ValueError(f"Revolut Business cannot filter this table by `{field_name}`.")
-    start = resolve_incremental_start(
-        True, db_incremental_field_last_value, default=INCREMENTAL_LOOKBACK, lookback=INCREMENTAL_LOOKBACK
-    )
+    # The pipeline has already moved the watermark back by the schema's lookback.
+    start = resolve_incremental_start(True, db_incremental_field_last_value, default=timedelta(0))
     return {param: format_datetime(start, "iso_z_millis")}
 
 
