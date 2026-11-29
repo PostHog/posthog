@@ -193,6 +193,3 @@ class _VisionAPITestCase(APIBaseTest):
         AccessControl.objects.create(
             team=self.team, resource="replay_scanner", resource_id=str(scanner.id), access_level=access_level
         )
-
-    def _captured(self, capture: Any, event: str) -> list[dict[str, Any]]:
-        return [call.kwargs["properties"] for call in capture.call_args_list if call.kwargs.get("event") == event]
