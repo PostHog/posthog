@@ -1860,6 +1860,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         "overview",
         "search_detail",
         "rankings",
+        "topic_brand_prompts",
         "movers",
         "citations",
         "suggestion",

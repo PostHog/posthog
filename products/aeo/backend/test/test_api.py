@@ -1650,6 +1650,31 @@ class TestAEOPromptAPI(APIBaseTest):
         unranked = self.client.get(f"{self.url}topic_brand_prompts/", {"brand": "rival.io", "brand_topic": "Pricing"})
         assert unranked.status_code == status.HTTP_404_NOT_FOUND
 
+    @parameterized.expand(
+        [
+            ("read_scope", ["web_analytics:read"], status.HTTP_200_OK),
+            ("other_scope", ["insight:read"], status.HTTP_403_FORBIDDEN),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_reads_with_a_personal_api_key(
+        self, _name: str, scopes: list[str], expected: int
+    ) -> None:
+        self._record_topic_matrix_checks()
+        value = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user, label="aeo read", secure_value=hash_key_value(value), scopes=scopes
+        )
+        self.client.logout()
+
+        response = self.client.get(
+            f"{self.url}topic_brand_prompts/",
+            {"brand": "acme.io", "brand_topic": "pricing"},
+            headers={"authorization": f"Bearer {value}"},
+        )
+
+        assert response.status_code == expected, response.json()
+
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_compare_the_brand_with_competitors_from_cited_domains(self) -> None:
         ids = self._import_prompts([{"prompt": "funnels?"}, {"prompt": "replay?"}])
