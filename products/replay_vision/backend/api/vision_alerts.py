@@ -401,11 +401,12 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
             validated_data["first_enabled_at"] = timezone.now()
 
         with transaction.atomic():
-            # Locking the team row serialises concurrent creates for this team so the
-            # per-team cap can't be raced past.
-            team = Team.objects.select_for_update().get(id=validated_data["team_id"])
-            if validated_data["team_id"] not in UNCAPPED_ALERT_TEAM_IDS:
-                count = VisionAlertConfiguration.objects.for_team(validated_data["team_id"]).count()
+            # The cap counts every environment of the project, so creates from any environment serialise on the main team row.
+            effective_team_id = resolve_effective_team_id(validated_data["team_id"])
+            # nosemgrep: hot-parent-row-select-for-update -- existing cap lock, now keyed on the project's main team
+            team = Team.objects.select_for_update().get(id=effective_team_id)
+            if effective_team_id not in UNCAPPED_ALERT_TEAM_IDS:
+                count = VisionAlertConfiguration.objects.for_team(effective_team_id, canonical=True).count()
                 if count >= MAX_ALERTS_PER_TEAM:
                     raise ValidationError(f"Maximum number of alerts ({MAX_ALERTS_PER_TEAM}) reached for this team.")
             # The drain, not the scheduler, drives match alerts; only metric alerts get a schedule.

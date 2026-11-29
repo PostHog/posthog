@@ -6,7 +6,8 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import patch
 
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, connection, transaction
+from django.test.utils import CaptureQueriesContext
 
 from parameterized import parameterized
 
@@ -299,11 +300,25 @@ class TestVisionAlertControlPlane(_VisionAlertAPITestCase):
         assert body["state"] == "not_firing"
         assert body["consecutive_failures"] == 0
 
-    def test_alert_cap_enforced(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_alert_cap_enforced(self, _name: str, from_child: bool) -> None:
+        url, payload = self.base_url, self._metric_payload(name="Second")
+        if from_child:
+            child = Team.objects.create(
+                organization=self.organization, project=self.team.project, parent_team=self.team
+            )
+            url = f"/api/environments/{child.id}/vision/alerts/"
+            payload["scanner_id"] = str(self._create_scanner(team=child).id)
         with patch("products.replay_vision.backend.api.vision_alerts.MAX_ALERTS_PER_TEAM", 1):
             self._create_via_api()
-            response = self.client.post(self.base_url, self._metric_payload(name="Second"), format="json")
+            with CaptureQueriesContext(connection) as queries:
+                response = self.client.post(url, payload, format="json")
             assert response.status_code == 400
+            assert "Maximum number of alerts" in response.json()["detail"]
+        locked = [
+            q["sql"] for q in queries.captured_queries if 'FROM "posthog_team"' in q["sql"] and "FOR UPDATE" in q["sql"]
+        ]
+        assert len(locked) == 1 and f'"posthog_team"."id" = {self.team.id}' in locked[0], locked
 
 
 class TestVisionAlertDestinations(_VisionAlertAPITestCase):
