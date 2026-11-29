@@ -20,27 +20,24 @@ const POSES: Record<string, Partial<Pose>> = {
 }
 
 const DEFAULT_POSE: Pose = { height: 87, sink: 0.3, shift: 13 }
-const PORTRAIT_POSE: Pose = { height: 47, sink: 0, shift: 8 }
-const PORTRAIT_LIFT = 7
 const WIDEST_HOGGY = ADVENT_FLOW_DOOR.width * 1.8
 
 function poseOf(door: AdventDoor): Pose {
     const reward = door.reward
-    if (reward?.isPortrait) {
-        return PORTRAIT_POSE
-    }
     const pose = { ...DEFAULT_POSE, ...(reward ? POSES[reward.id] : null) }
     const aspectRatio = reward?.image.aspectRatio ?? 1
     return { ...pose, height: Math.min(pose.height, WIDEST_HOGGY / aspectRatio) }
 }
 
 function hoggyStyle(door: AdventDoor): CSSProperties {
+    if (door.reward?.isPortrait) {
+        return { left: 0, top: 0, ...ADVENT_FLOW_DOOR }
+    }
     const pose = poseOf(door)
-    const isPortrait = !!door.reward?.isPortrait
-    const width = pose.height * (isPortrait ? 1 : (door.reward?.image.aspectRatio ?? 1))
+    const width = pose.height * (door.reward?.image.aspectRatio ?? 1)
     return {
         left: (ADVENT_FLOW_DOOR.width - width) / 2 + pose.shift,
-        top: ADVENT_FLOW_DOOR.height - pose.height * (1 - pose.sink) - (isPortrait ? PORTRAIT_LIFT : 0),
+        top: ADVENT_FLOW_DOOR.height - pose.height * (1 - pose.sink),
         width,
         height: pose.height,
     }
@@ -59,7 +56,7 @@ export function AdventFlowPeek({ door, isOpening }: AdventFlowPeekProps): JSX.El
             <span className="AdventFlowPeek__window">
                 {door.reward && (
                     <span className="AdventFlowPeek__hoggy" style={hoggyStyle(door)}>
-                        <AdventRewardArt reward={door.reward} className="size-full" />
+                        <AdventRewardArt reward={door.reward} className="size-full" fillsDoor />
                     </span>
                 )}
                 <span className="AdventFlowPeek__shade" />
