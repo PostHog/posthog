@@ -45,6 +45,11 @@ class GiteaEndpointConfig:
     # Fan-out child statuses that skip the parent row at once, without retries. Use it for an
     # error Gitea returns on every attempt for some parents.
     skipped_statuses: tuple[int, ...] = ()
+    # Most pages read for each parent row of a fan-out child. None reads every page.
+    max_child_pages: Optional[int] = None
+    # Drop rows whose id an earlier page of the same run already gave. Use it where the API
+    # pages with no fixed order, so a page boundary can repeat a row.
+    dedupe_across_pages: bool = False
     # Webhook event name (the X-Gitea-Event header value) that can feed this table, if any.
     webhook_event: Optional[str] = None
     # Ordered columns (newest-first, NULLs last) ranking webhook events that share a primary
@@ -244,13 +249,17 @@ GITEA_ENDPOINTS: dict[str, GiteaEndpointConfig] = {
         # only X-Total-Count. Full refresh only: `since` filters on `created`, which a user
         # can backdate when adding time, and deleted entries drop out of the list, so an
         # incremental read would miss both. `created` never changes after the entry exists.
+        # Gitea pages this list with no ORDER BY and takes no sort param, and it always pages,
+        # so a page boundary can repeat or skip an entry when rows change during the walk.
         path="/repos/{repository}/times",
         pagination="total_count",
+        dedupe_across_pages=True,
         partition_key="created",
         incremental_fields=[],
         not_found_error=(
             "Gitea time tracking is unavailable for this repository. "
-            "Enable time tracking in the repository's issue settings, or turn off the tracked_times table."
+            "Enable time tracking on the instance and in the repository's issue settings, "
+            "or turn off the tracked_times table."
         ),
         # Gitea answers 400 "time tracking disabled" when the repository turns time tracking off.
         not_found_statuses=(400, 404),
@@ -265,18 +274,26 @@ GITEA_ENDPOINTS: dict[str, GiteaEndpointConfig] = {
         primary_keys=("pull_request_number", "filename"),
         incremental_fields=[],
         # Gitea answers 500 on every attempt when it cannot compute the diff of an old pull
-        # request (for example, a missing head ref), so skip that pull request.
+        # request (for example, a missing head ref), so skip that pull request after the
+        # adapter's short retries.
         skipped_statuses=(500,),
+        # Each page makes Gitea compute the whole diff again, so cap it at 1000 files.
+        max_child_pages=20,
+        not_found_error=(
+            "Gitea pull request files are unavailable on this instance. "
+            "Syncing pull request files needs Gitea 1.17 or later."
+        ),
     ),
     "issue_reactions": GiteaEndpointConfig(
         name="issue_reactions",
-        # Emoji reactions on each issue. Rows have no id: one user reacts with one emoji once
-        # per issue. No Link header, only X-Total-Count. A reaction does not bump the issue's
-        # updated time, so this table is full refresh only.
+        # Emoji reactions on each issue. Rows have no id. Users that a migration imported share
+        # the id -1 with distinct logins such as `alice(GitHub)`, and deleted users all show as
+        # Ghost, so the key adds the reaction time. No Link header, only X-Total-Count. A
+        # reaction does not bump the issue's updated time, so this table is full refresh only.
         path="/repos/{repository}/issues/{index}/reactions",
         parent="issues",
         parent_number_column="issue_number",
-        primary_keys=("issue_number", "user_id", "content"),
+        primary_keys=("issue_number", "user_login", "content", "created_at"),
         pagination="total_count",
         partition_key="created_at",
         incremental_fields=[],

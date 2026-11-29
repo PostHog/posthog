@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -10,6 +11,7 @@ import pyarrow as pa
 from products.warehouse_sources.sources.gitea._config import GiteaSourceConfig
 from products.warehouse_sources.sources.gitea.gitea import (
     GiteaResumeConfig,
+    GiteaRetryableError,
     _make_webhook_dedupe_transformer,
     _parse_next_url,
     create_repo_webhook,
@@ -21,6 +23,7 @@ from products.warehouse_sources.sources.gitea.gitea import (
     update_repo_webhook_events,
     validate_credentials,
 )
+from products.warehouse_sources.sources.gitea.settings import GITEA_ENDPOINTS
 from products.warehouse_sources.sources.gitea.source import GiteaSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
@@ -259,6 +262,8 @@ class TestGetRows:
             ),
             ("tags", [{"id": 3}, {"id": 2}], [{"id": 1}], {"X-Total-Count": "3"}),
             ("collaborators", [{"id": 1}, {"id": 2}], [{"id": 3}], {"X-Total-Count": "3"}),
+            # Gitea pages tracked times with no fixed order, so a page boundary can repeat an entry.
+            ("tracked_times", [{"id": 1}, {"id": 2}], [{"id": 2}, {"id": 3}], {"X-Total-Count": "3"}),
         ],
     )
     @mock.patch(f"{_MODULE}.PAGE_SIZE", 2)
@@ -279,16 +284,18 @@ class TestGetRows:
         assert result.saved_states == [GiteaResumeConfig(next_url=urls[1])]
 
     @pytest.mark.parametrize(
-        "endpoint, status, expected_error",
+        "endpoint, status, message, expected_error",
         [
-            ("workflow_runs", 404, "Gitea Actions runs are unavailable"),
-            ("workflow_jobs", 404, "Gitea Actions jobs are unavailable"),
-            ("tracked_times", 400, "Gitea time tracking is unavailable"),
-            ("tracked_times", 404, "Gitea time tracking is unavailable"),
+            ("workflow_runs", 404, "Not Found", "Gitea Actions runs are unavailable"),
+            ("workflow_jobs", 404, "Not Found", "Gitea Actions jobs are unavailable"),
+            ("tracked_times", 400, "time tracking disabled", "Gitea time tracking is unavailable"),
+            ("tracked_times", 404, "Not Found", "Gitea time tracking is unavailable"),
         ],
     )
-    def test_unavailable_endpoint_raises_specific_error(self, endpoint: str, status: int, expected_error: str) -> None:
-        result = _driver().run(endpoint, [ScriptedResponse(status=status, json={"message": "time tracking disabled"})])
+    def test_unavailable_endpoint_raises_specific_error(
+        self, endpoint: str, status: int, message: str, expected_error: str
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(status=status, json={"message": message})])
 
         assert isinstance(result.raised, ValueError)
         assert expected_error in str(result.raised)
@@ -349,17 +356,22 @@ class TestFanOut:
 
     def test_pull_request_files_page_by_link_and_skip_a_pull_request_whose_diff_fails(self) -> None:
         files_page_2 = f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50&page=2"
-        result = _driver().run(
-            "pull_request_files",
-            [
-                ScriptedResponse(json=[{"number": 1}, {"number": 2}, {"number": 3}]),
-                ScriptedResponse(json=[{"filename": "a.py"}], headers={"Link": f'<{files_page_2}>; rel="next"'}),
-                ScriptedResponse(json=[{"filename": "b.py"}]),
-                # Gitea fails the diff of some old pull requests on every attempt.
-                ScriptedResponse(status=500, json={"message": ""}),
-                ScriptedResponse(json=[{"filename": "a.py"}]),
-            ],
-        )
+        files_page_3 = f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50&page=3"
+        capped = dataclasses.replace(GITEA_ENDPOINTS["pull_request_files"], max_child_pages=2)
+        with mock.patch.dict(GITEA_ENDPOINTS, {"pull_request_files": capped}):
+            result = _driver().run(
+                "pull_request_files",
+                [
+                    ScriptedResponse(json=[{"number": 1}, {"number": 2}, {"number": 3}]),
+                    ScriptedResponse(json=[{"filename": "a.py"}], headers={"Link": f'<{files_page_2}>; rel="next"'}),
+                    # Past the page cap: the third page is never read.
+                    ScriptedResponse(json=[{"filename": "b.py"}], headers={"Link": f'<{files_page_3}>; rel="next"'}),
+                    # Gitea fails the diff of some old pull requests on every attempt. The adapter
+                    # retries it 3 times, and then the pull request is skipped.
+                    *[ScriptedResponse(status=500, json={"message": ""})] * 4,
+                    ScriptedResponse(json=[{"filename": "a.py"}]),
+                ],
+            )
 
         assert result.raised is None
         assert result.rows == [
@@ -371,9 +383,31 @@ class TestFanOut:
         assert file_urls == [
             f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50",
             files_page_2,
-            f"{BASE_URL}/api/v1/repos/{REPO}/pulls/2/files?limit=50",
+            *[f"{BASE_URL}/api/v1/repos/{REPO}/pulls/2/files?limit=50"] * 4,
             f"{BASE_URL}/api/v1/repos/{REPO}/pulls/3/files?limit=50",
         ]
+
+    @pytest.mark.parametrize(
+        "pull_request_count, child_status, expected_error, expected_message",
+        [
+            # A run of failed diffs is an outage: fail and retry rather than drop every file.
+            (10, 500, GiteaRetryableError, "for pull_request_files of 10 pull_requests in a row"),
+            # Instances before Gitea 1.17 have no files endpoint, so every pull request 404s.
+            (2, 404, ValueError, "Gitea pull request files are unavailable"),
+        ],
+    )
+    def test_pull_request_files_fail_when_every_child_fails(
+        self, pull_request_count: int, child_status: int, expected_error: type[Exception], expected_message: str
+    ) -> None:
+        def respond(request: Any) -> ScriptedResponse:
+            if "/files" in request.url:
+                return ScriptedResponse(status=child_status, json={"message": ""})
+            return ScriptedResponse(json=[{"number": number} for number in range(1, pull_request_count + 1)])
+
+        result = _driver().run("pull_request_files", respond)
+
+        assert isinstance(result.raised, expected_error)
+        assert expected_message in str(result.raised)
 
     @mock.patch(f"{_MODULE}.PAGE_SIZE", 2)
     def test_issue_reactions_page_by_total_count_and_carry_the_user(self) -> None:
