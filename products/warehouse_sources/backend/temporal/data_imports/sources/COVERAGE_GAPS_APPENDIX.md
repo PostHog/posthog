@@ -12150,7 +12150,7 @@ Re-audited 2026-11-19 against <https://docs.pypi.org/api/>: no new gaps worth a 
 
 ## Qdrant — **thin**
 
-Today (12): `account_members`, `backup_restores`, `backup_schedules`, `backups`, `cloud_provider_regions`, `cloud_providers`, `cluster_inference_metrics`, `cluster_usage_metrics`, `clusters`, `invoices`, `metering_entries`, `packages`
+Today (13): `account_members`, `backup_restores`, `backup_schedules`, `backups`, `cloud_provider_regions`, `cloud_providers`, `cluster_alerts`, `cluster_inference_metrics`, `cluster_usage_metrics`, `clusters`, `invoices`, `metering_entries`, `packages`
 
 Diffed against: <https://raw.githubusercontent.com/qdrant/qdrant-cloud-public-api/main/gen/openapiv2/qdrant/cloud/monitoring/v1/monitoring.swagger.json>
 
@@ -12160,7 +12160,7 @@ Diffed against: <https://raw.githubusercontent.com/qdrant/qdrant-cloud-public-ap
 - [x] `Cluster usage metrics (GET /api/monitoring/v1/accounts/{accountId}/cluster/{clusterId}/usage-metrics)` — measure resource utilization over time and identify capacity bottlenecks (high)
 - [x] `Metering entries (GET /api/metering/v1/accounts/{accountId}/meterings/{year}/{month})` — analyze monthly usage charges and attribute consumption to resources (high)
 - [x] `Invoices (GET /api/billing/v1/accounts/{accountId}/invoices)` — track billed spending and reconcile charges with usage (medium)
-- [ ] `Cluster alerts (GET /api/monitoring/v1/accounts/{accountId}/cluster/{clusterId}/alerts)` — analyze alert frequency, severity, and recent incidents across clusters (medium)
+- [x] `Cluster alerts (GET /api/monitoring/v1/accounts/{accountId}/cluster/{clusterId}/alerts)` — analyze alert frequency, severity, and recent incidents across clusters (medium)
 - [x] `Cluster inference metrics (GET /api/monitoring/v1/accounts/{accountId}/cluster/{clusterId}/metrics/inference)` — track model token usage for cluster inference workloads (medium)
 - [x] `Account members (GET /api/account/v1/accounts/{accountId}/members)` — analyze account membership and access alongside infrastructure inventory (medium)
 
