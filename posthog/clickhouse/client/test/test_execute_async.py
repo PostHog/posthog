@@ -890,6 +890,45 @@ class ClickhouseClientTestCase(TestCase, ClickhouseTestMixin):
         execute_process_query_mock.assert_called_once()
 
     @patch("posthog.clickhouse.client.execute_process_query")
+    def test_share_link_does_not_join_another_principals_run(self, execute_process_query_mock):
+        query = build_query("SELECT count() FROM events WHERE event = 'test_event'")
+        cache_key = "shared_cache_key"
+        share_label = "shared-link:1"
+
+        member_run = client.enqueue_process_query_task(
+            self.team, self.user.id, query, cache_key=cache_key, query_id=cache_key, _test_only_bypass_celery=True
+        )
+        share_run = client.enqueue_process_query_task(
+            self.team,
+            None,
+            query,
+            cache_key=cache_key,
+            query_id=f"{cache_key}-{share_label}",
+            labels=[share_label],
+            join_requires_label=share_label,
+            _test_only_bypass_celery=True,
+        )
+        share_rerun = client.enqueue_process_query_task(
+            self.team,
+            None,
+            query,
+            cache_key=cache_key,
+            query_id=f"{cache_key}-{share_label}",
+            labels=[share_label],
+            join_requires_label=share_label,
+            _test_only_bypass_celery=True,
+        )
+        member_rerun = client.enqueue_process_query_task(
+            self.team, self.user.id, query, cache_key=cache_key, _test_only_bypass_celery=True
+        )
+
+        # The share gets its own run and keeps joining it; the member keeps joining theirs.
+        self.assertNotEqual(member_run.id, share_run.id)
+        self.assertEqual(share_run.id, share_rerun.id)
+        self.assertEqual(member_run.id, member_rerun.id)
+        self.assertEqual(execute_process_query_mock.call_count, 2)
+
+    @patch("posthog.clickhouse.client.execute_process_query")
     def test_query_deduplication_different_cache_keys_not_deduplicated(self, execute_process_query_mock):
         """Test that queries with different cache_keys are not deduplicated."""
         query = build_query("SELECT count() FROM events WHERE event = 'test_event'")

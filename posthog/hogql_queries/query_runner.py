@@ -2380,6 +2380,13 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         # `user` is typed Optional[User] but shared renders pass a SharedLinkUser at runtime.
         principal = cast("Optional[User | SyntheticUser | SharedLinkUser]", user)
         sharing_configuration_id = principal.sharing_configuration.pk if isinstance(principal, SharedLinkUser) else None
+        # A share link may read back only runs it computed, so it neither joins nor shares another principal's run.
+        share_label = (
+            f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration_id}"
+            if sharing_configuration_id is not None
+            else None
+        )
+        default_query_id = f"{cache_manager.cache_key}-{share_label}" if share_label else cache_manager.cache_key
 
         return enqueue_process_query_task(
             team=self.team,
@@ -2390,7 +2397,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             insight_id=cache_manager.insight_id,
             dashboard_id=cache_manager.dashboard_id,
             query_json=self._query_json_with_events_schema(),
-            query_id=self.query_id or cache_manager.cache_key,  # Use cache key as query ID to avoid duplicates
+            query_id=self.query_id or default_query_id,  # Use cache key as query ID to avoid duplicates
+            join_requires_label=share_label,
             cache_key=cache_manager.cache_key,
             labels=self.async_query_status_labels(user),
             refresh_requested=refresh_requested,

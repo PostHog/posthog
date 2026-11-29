@@ -379,6 +379,10 @@ def execute_process_query(
             capture_exception(e, {"cache_key": cache_key})
 
 
+def _can_join(query_status: QueryStatus, join_requires_label: str | None) -> bool:
+    return join_requires_label is None or join_requires_label in (query_status.labels or [])
+
+
 def enqueue_process_query_task(
     team: "Team",
     user_id: Optional[int],
@@ -398,6 +402,9 @@ def enqueue_process_query_task(
     analytics_props: Optional["AnalyticsProps"] = None,
     sharing_configuration_id: Optional[int] = None,
     staff_rights_withheld: bool = False,
+    # Set for a principal that may only read back runs carrying this label (a share link). Such a
+    # caller joins only an in-flight run that carries it, and its own run isn't offered to others.
+    join_requires_label: str | None = None,
 ) -> QueryStatus:
     if not query_id:
         query_id = uuid.uuid4().hex
@@ -414,7 +421,7 @@ def enqueue_process_query_task(
             # old result and start nothing, blocking the refresh until that record expires.
             # Throttling a query that keeps failing is the query runner's job, not this one's.
             in_flight = manager.get_query_status()
-            if not in_flight.complete:
+            if not in_flight.complete and _can_join(in_flight, join_requires_label):
                 return in_flight
         except QueryNotFoundError:
             pass
@@ -424,7 +431,10 @@ def enqueue_process_query_task(
             existing_query_id = manager.get_running_query_by_cache_key(cache_key)
             if existing_query_id:
                 query_status = get_query_status(team.id, existing_query_id)
-                if not query_status.complete:
+                if not query_status.complete and not _can_join(query_status, join_requires_label):
+                    # Someone else's run this caller can't read back: leave it be and start its own.
+                    pass
+                elif not query_status.complete:
                     # Only deduplicate against a query that is still in progress
                     posthoganalytics.capture(
                         "query duplicate found",
@@ -436,8 +446,9 @@ def enqueue_process_query_task(
                         },
                     )
                     return query_status
-                # The previous task finished (or failed) — clean up the stale mapping and enqueue a new one
-                manager.unregister_cache_key_mapping(cache_key)
+                else:
+                    # The previous task finished (or failed) — clean up the stale mapping and enqueue a new one
+                    manager.unregister_cache_key_mapping(cache_key)
     except QueryNotFoundError:
         # The status for the mapped query_id expired before we could check it — clean up and re-enqueue
         if cache_key:
@@ -457,7 +468,7 @@ def enqueue_process_query_task(
     query_tags = get_query_tags().model_dump(exclude_unset=True)
     manager.store_query_status(query_status)
 
-    if cache_key:
+    if cache_key and join_requires_label is None:
         try:
             manager.register_cache_key_mapping(cache_key)
         except Exception as e:
