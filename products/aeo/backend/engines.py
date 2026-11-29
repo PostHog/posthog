@@ -686,11 +686,13 @@ class OpenAIWebSearchEngine:
             )
         except requests.RequestException as e:
             return self._check(trace_id, error=_request_error(e))
+        # Counted before the error check, because a response that ran out of budget mid-search was
+        # still billed for each search it ran.
+        billed = openai_billed_searches(body) if self.mode == CheckMode.WEB_SEARCH else None
+        self._warn_over_search_cap(billed)
         if (error := openai_response_error(body)) is not None:
-            return self._check(trace_id, error=error)
-        parsed = parse_openai_responses_citations(body)
-        self._warn_over_search_cap(parsed.billed_searches)
-        return _answered_check(self, trace_id, parsed)
+            return self._check(trace_id, error=error, billed_searches=billed)
+        return _answered_check(self, trace_id, parse_openai_responses_citations(body))
 
     def _warn_over_search_cap(self, searches: int | None) -> None:
         # OpenAI does not always enforce max_tool_calls, and each search over the cap is billed.
@@ -703,8 +705,15 @@ class OpenAIWebSearchEngine:
                 cap=MAX_WEB_SEARCHES_PER_PROMPT,
             )
 
-    def _check(self, trace_id: str, *, error: str) -> CitationCheck:
-        return CitationCheck(engine=self.name, model=self.model, mode=self.mode, trace_id=trace_id, error=error)
+    def _check(self, trace_id: str, *, error: str, billed_searches: int | None = None) -> CitationCheck:
+        return CitationCheck(
+            engine=self.name,
+            model=self.model,
+            mode=self.mode,
+            trace_id=trace_id,
+            error=error,
+            billed_searches=billed_searches,
+        )
 
 
 def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer) -> CitationCheck:
