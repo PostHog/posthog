@@ -46,10 +46,18 @@ class PennylaneEndpointConfig:
 _SKIP_DELETED_PARENT: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
 
 
-def _fanout_endpoint(path: str, scope: str, parent_name: str, parent_id_column: str) -> PennylaneEndpointConfig:
+def _fanout_endpoint(
+    path: str,
+    scope: str,
+    parent_name: str,
+    parent_id_column: str,
+    child_sort: str = "id",
+    partition_key: str | None = "created_at",
+) -> PennylaneEndpointConfig:
     return PennylaneEndpointConfig(
         path=path,
         scope=scope,
+        partition_key=partition_key,
         fanout=DependentEndpointConfig(
             parent_name=parent_name,
             resolve_param=parent_id_column,
@@ -57,7 +65,8 @@ def _fanout_endpoint(path: str, scope: str, parent_name: str, parent_id_column: 
             include_from_parent=["id"],
             parent_field_renames={"id": parent_id_column},
             parent_params={"sort": "id"},
-            child_params={"sort": "id"},
+            # Each child endpoint documents its own sort fields, and some don't offer `id`.
+            child_params={"sort": child_sort},
             child_response_actions=_SKIP_DELETED_PARENT,
         ),
         primary_keys=(parent_id_column, "id"),
@@ -96,6 +105,7 @@ ENDPOINTS: dict[str, PennylaneEndpointConfig] = {
         path="/transactions", scope="transactions:readonly", changelog_path="/changelogs/transactions"
     ),
     "bank_accounts": PennylaneEndpointConfig(path="/bank_accounts", scope="bank_accounts:readonly"),
+    "bank_establishments": PennylaneEndpointConfig(path="/bank_establishments", scope="bank_establishments:readonly"),
     "journals": PennylaneEndpointConfig(path="/journals", scope="journals:readonly", partition_key=None),
     "ledger_accounts": PennylaneEndpointConfig(
         path="/ledger_accounts", scope="ledger_accounts:readonly", page_size=1000
@@ -128,6 +138,22 @@ ENDPOINTS: dict[str, PennylaneEndpointConfig] = {
         "supplier_invoices:readonly",
         "supplier_invoices",
         "supplier_invoice_id",
+    ),
+    # Installments have no creation time, and `deadline` is the only documented sort field.
+    "customer_invoice_installments": _fanout_endpoint(
+        "/customer_invoices/{customer_invoice_id}/installments",
+        "customer_invoices:readonly",
+        "customer_invoices",
+        "customer_invoice_id",
+        child_sort="deadline",
+        partition_key=None,
+    ),
+    "customer_invoice_comments": _fanout_endpoint(
+        "/customer_invoices/{customer_invoice_id}/comments",
+        "customer_invoices:readonly",
+        "customer_invoices",
+        "customer_invoice_id",
+        child_sort="created_at",
     ),
     "customer_contacts": _fanout_endpoint(
         "/customers/{customer_id}/contacts", "customers:readonly", "customers", "customer_id"
