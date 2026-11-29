@@ -3,7 +3,7 @@ import { LemonTable, LemonTableColumns, Tooltip } from '@posthog/lemon-ui'
 import { TZLabel } from 'lib/components/TZLabel'
 import { Link } from 'lib/lemon-ui/Link'
 
-import { AgentNotFoundPath } from './pageAudienceCompare'
+import { AgentNotFoundPath, notFoundPathUrl } from './pageAudienceCompare'
 
 export interface AgentNotFoundPathsTableProps {
     rows: AgentNotFoundPath[] | null
@@ -22,22 +22,25 @@ export function AgentNotFoundPathsTable({
         {
             title: 'Path',
             key: 'path',
-            render: (_, row) => (
-                <span className="font-mono text-xs block min-w-48 max-w-120 truncate" title={row.path}>
-                    {host ? (
-                        <Link
-                            to={`https://${host}${row.path}`}
-                            target="_blank"
-                            onClick={() => onPathClick(row.path)}
-                            data-attr="page-audience-compare-not-found-path"
-                        >
-                            {row.path}
-                        </Link>
-                    ) : (
-                        row.path
-                    )}
-                </span>
-            ),
+            render: (_, row) => {
+                const url = notFoundPathUrl(host, row.path)
+                return (
+                    <span className="font-mono text-xs block min-w-48 max-w-120 truncate" title={row.path}>
+                        {url ? (
+                            <Link
+                                to={url}
+                                target="_blank"
+                                onClick={() => onPathClick(row.path)}
+                                data-attr="page-audience-compare-not-found-path"
+                            >
+                                {row.path}
+                            </Link>
+                        ) : (
+                            row.path
+                        )}
+                    </span>
+                )
+            },
         },
         {
             title: 'Agent requests',

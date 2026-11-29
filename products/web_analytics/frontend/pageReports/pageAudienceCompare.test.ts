@@ -3,6 +3,7 @@ import { NodeKind, WebAgentAnalyticsQueryType, WebPageDirectoryQuery } from '~/q
 import {
     buildPageAudienceCompareQuery,
     formatAgentsPerHumanView,
+    notFoundPathUrl,
     parseAgentNotFoundPaths,
     parsePageAudienceCompare,
 } from './pageAudienceCompare'
@@ -128,5 +129,14 @@ describe('pageAudienceCompare', () => {
                 lastSeen: '2026-08-10T12:00:00Z',
             },
         ])
+    })
+
+    it.each([
+        { host: 'docs.example.com', path: '/docs/start.md', expected: 'https://docs.example.com/docs/start.md' },
+        { host: 'docs.example.com@evil.example', path: '/docs/start.md', expected: null },
+        { host: 'docs.example.com', path: '@evil.example/x', expected: null },
+        { host: null, path: '/docs/start.md', expected: null },
+    ])('links a 404 path only on the page host ($host, $path)', ({ host, path, expected }) => {
+        expect(notFoundPathUrl(host, path)).toEqual(expected)
     })
 })

@@ -107,3 +107,16 @@ export const formatAgentsPerHumanView = (compare: PageAudienceCompare): string |
     const ratio = compare.agentRequests.current / compare.humanViews.current
     return (ratio >= 10 ? Math.round(ratio) : Math.round(ratio * 10) / 10).toLocaleString()
 }
+
+/** Null when the host would carry the link to another origin, such as `site.com@other.com`. */
+export const notFoundPathUrl = (host: string | null, path: string): string | null => {
+    if (!host || !path.startsWith('/')) {
+        return null
+    }
+    try {
+        const url = new URL(`https://${host}${path}`)
+        return url.host === host.toLowerCase() && !url.username && !url.password ? url.href : null
+    } catch {
+        return null
+    }
+}
