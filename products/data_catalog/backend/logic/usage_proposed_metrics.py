@@ -5,7 +5,7 @@ sessions. Only drafted measures get sources, so the extra read and the extra pay
 """
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -70,6 +70,7 @@ def fetch_shape_sources(
     query_hashes: set[int],
     where: str,
     parameters: dict[str, Any],
+    team_ids: Sequence[int] | None = None,
 ) -> list[ShapeSourceRow]:
     rows: list[tuple] = []
     hashes = sorted(query_hashes)
@@ -91,7 +92,7 @@ def fetch_shape_sources(
                 """,
                 {
                     **parameters,
-                    "team_id": team.id,
+                    "team_ids": tuple(team_ids or (team.id,)),
                     "window_start": window_start,
                     "window_end": window_end,
                     "query_hashes": hashes[start : start + _HASH_BATCH],
@@ -252,15 +253,31 @@ def build_proposed_metrics(
                 fingerprint_digests=[group.fingerprint_digest for group in groups],
             )
         )
-    proposals.sort(
-        key=lambda proposal: (
-            -proposal.priority,
-            -proposal.complexity,
-            -proposal.people,
-            -proposal.built,
-            -proposal.views,
-            proposal.name,
-            proposal.definition,
-        )
-    )
+    proposals.sort(key=proposal_rank)
     return proposals[:MAX_PROPOSALS]
+
+
+@frozen(order=True)
+class ProposalRank:
+    """A sort key. The counts are negated, so the largest sorts first."""
+
+    priority: float
+    complexity: int
+    people: int
+    built: int
+    views: int
+    name: str
+    definition: str
+
+
+def proposal_rank(proposal: ProposedMetric) -> ProposalRank:
+    """The list order: priority, then complexity, then the people who built it, built count and views."""
+    return ProposalRank(
+        priority=-proposal.priority,
+        complexity=-proposal.complexity,
+        people=-proposal.people,
+        built=-proposal.built,
+        views=-proposal.views,
+        name=proposal.name,
+        definition=proposal.definition,
+    )
