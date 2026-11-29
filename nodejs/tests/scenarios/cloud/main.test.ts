@@ -1340,12 +1340,6 @@ describe('cloud controller', () => {
         ['AWS::EC2::Volume', '', () => undefined, () => undefined],
         [
             'AWS::EC2::Volume',
-            ', even when its first teardown saved no receipt',
-            (fake) => fake.failWhen('put-object', (args) => args.some((arg) => arg.includes('/receipts/'))),
-            (fake) => fake.heal(),
-        ],
-        [
-            'AWS::EC2::Volume',
             ', even when the run could not record its host volumes when the stack was created',
             (fake) => {
                 let failed = false
@@ -1399,6 +1393,21 @@ describe('cloud controller', () => {
         await expect(main(['cleanup', profilePath(), leasedRunId()], controller)).resolves.toBe(2)
         await expect(main(['cleanup', profilePath(), leasedRunId()], controller)).resolves.toBe(2)
 
+        expect(cloud.schedules.size).toBe(2)
+    })
+
+    it('names a host volume that outlives the stack in a cleanup after a teardown that saved no receipt', async () => {
+        const { controller } = prepare({ cloud: { outlives: ['AWS::EC2::Volume'] } })
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/receipts/')))
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+        cloud.heal()
+        err.length = 0
+
+        await expect(main(['cleanup', profilePath(), leasedRunId()], controller)).resolves.toBe(2)
+
+        const [volume] = cloud.billable()
+        expect(volume).toMatch(/^AWS::EC2::Volume /)
+        expect(err.join('\n')).toContain(`- ${volume}`)
         expect(cloud.schedules.size).toBe(2)
     })
 

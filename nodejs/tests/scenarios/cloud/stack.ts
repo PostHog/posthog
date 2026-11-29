@@ -1,6 +1,8 @@
 import { createHash } from 'crypto'
 import path from 'path'
 
+import { parseJSON } from '~/common/utils/json-parse'
+
 import { durationMs } from '../duration'
 import { Controller } from './admission'
 import { AwsError } from './aws'
@@ -96,21 +98,64 @@ function refuseCreationNearExpiry(
 
 const HALTED = new Set(['shutting-down', 'terminated', 'stopping', 'stopped'])
 
-async function hostStateOf({ aws }: Controller, stackName: string): Promise<string | undefined> {
+type HostInstance = { State: { Name: string }; BlockDeviceMappings?: { Ebs?: { VolumeId?: string } }[] }
+
+async function hostIdOf({ aws }: Controller, stackName: string): Promise<string | undefined> {
     const { StackResources } = (await aws.call([
         'cloudformation',
         'describe-stack-resources',
         '--stack-name',
         stackName,
     ])) as { StackResources: { LogicalResourceId: string; PhysicalResourceId?: string }[] }
-    const id = StackResources.find(({ LogicalResourceId }) => LogicalResourceId === 'Host')?.PhysicalResourceId
-    if (!id) {
-        return undefined
+    return StackResources.find(({ LogicalResourceId }) => LogicalResourceId === 'Host')?.PhysicalResourceId || undefined
+}
+
+async function instanceOf({ aws }: Controller, instanceId: string): Promise<HostInstance | undefined> {
+    const { Reservations } = (await aws.call(['ec2', 'describe-instances', '--instance-ids', instanceId])) as {
+        Reservations: { Instances: HostInstance[] }[]
     }
-    const { Reservations } = (await aws.call(['ec2', 'describe-instances', '--instance-ids', id])) as {
-        Reservations: { Instances: { State: { Name: string } }[] }[]
+    return Reservations[0]?.Instances[0]
+}
+
+async function hostStateOf(controller: Controller, stackName: string): Promise<string | undefined> {
+    const id = await hostIdOf(controller, stackName)
+    return id === undefined ? undefined : (await instanceOf(controller, id))?.State.Name
+}
+
+export async function hostVolumesOf(controller: Controller, instanceId: string): Promise<string[]> {
+    try {
+        const mappings = (await instanceOf(controller, instanceId))?.BlockDeviceMappings ?? []
+        return mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [Ebs.VolumeId] : []))
+    } catch (error) {
+        if (error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound') {
+            return []
+        }
+        throw error
     }
-    return Reservations[0]?.Instances[0]?.State.Name
+}
+
+const hostVolumesKey = (manifest: Manifest): string => keyOf(manifest.runId, 'host-volumes.json')
+
+export async function recordHostVolumes(
+    controller: Controller,
+    profile: CloudProfile,
+    manifest: Manifest,
+    volumes: string[]
+): Promise<void> {
+    await evidenceOf(controller.aws, profile.baseline.evidenceBucket).put(
+        hostVolumesKey(manifest),
+        JSON.stringify(volumes)
+    )
+}
+
+export async function recordedHostVolumesOf(
+    controller: Controller,
+    profile: CloudProfile,
+    manifest: Manifest
+): Promise<string[]> {
+    const evidence = evidenceOf(controller.aws, profile.baseline.evidenceBucket)
+    const key = hostVolumesKey(manifest)
+    return (await evidence.keys(key)).includes(key) ? (parseJSON(await evidence.get(key)) as string[]) : []
 }
 
 async function waitForHost(
@@ -181,6 +226,8 @@ export async function createRunStack(
     if (status !== 'CREATE_COMPLETE') {
         throw new Error(`Stack ${manifest.stackName} ended ${status ?? 'deleted'}, not CREATE_COMPLETE.`)
     }
+    const hostId = await hostIdOf(controller, manifest.stackName)
+    await recordHostVolumes(controller, profile, manifest, hostId ? await hostVolumesOf(controller, hostId) : [])
     await waitForHost(controller, profile, manifest, signal)
     return parameters
 }

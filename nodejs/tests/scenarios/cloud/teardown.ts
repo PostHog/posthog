@@ -8,7 +8,15 @@ import { Aws, AwsError } from './aws'
 import { stopCard } from './host'
 import { Manifest, evidenceOf, keyOf, release } from './lease'
 import { CloudProfile } from './profile'
-import { POLL_MS, RUN_TAG, settledStatus, stackStatus } from './stack'
+import {
+    POLL_MS,
+    RUN_TAG,
+    hostVolumesOf,
+    recordHostVolumes,
+    recordedHostVolumesOf,
+    settledStatus,
+    stackStatus,
+} from './stack'
 
 type Resource = { type: string; id: string; madeBy?: string }
 
@@ -163,11 +171,13 @@ async function listInto(
 }
 
 async function discover(
-    { aws }: Controller,
-    { region, account }: CloudProfile,
+    controller: Controller,
+    profile: CloudProfile,
     manifest: Manifest,
     inventory: Inventory
 ): Promise<{ failures: string[]; tagged: Set<string> }> {
+    const { aws } = controller
+    const { region, account } = profile
     const failures: string[] = []
     const list = (source: string, read: () => Promise<Resource[]>): Promise<Resource[]> =>
         listInto(inventory, failures, source, read)
@@ -183,9 +193,6 @@ async function discover(
                   .filter(({ PhysicalResourceId }) => PhysicalResourceId)
                   .map(({ ResourceType, PhysicalResourceId }) => ({ type: ResourceType, id: PhysicalResourceId! }))
     })
-    for (const { id } of [...inventory.values()].filter(({ type }) => type === INSTANCE)) {
-        await list(`the volumes of host ${id}`, () => hostVolumesOf(aws, id))
-    }
     const tagged = await list(`the resources tagged ${RUN_TAG}=${manifest.runId}`, async () => {
         const { ResourceTagMappingList } = (await aws.call([
             'resourcegroupstaggingapi',
@@ -195,6 +202,7 @@ async function discover(
         ])) as { ResourceTagMappingList: { ResourceARN: string; Tags?: { Key: string }[] }[] }
         return ResourceTagMappingList.map(resourceOfTagMapping)
     })
+    await discoverHostVolumes(controller, profile, manifest, inventory, list)
     for (const { id } of [...inventory.values()].filter(({ type }) => type === CLUSTER)) {
         await list(`the secret and backups of cluster ${id}`, async () => {
             const copies = await liveClusterCopiesOf(aws, id)
@@ -217,29 +225,35 @@ export async function receiptsOf(evidence: ReturnType<typeof evidenceOf>, manife
     return receipts
 }
 
-async function leftByEarlierTeardowns(
-    evidence: ReturnType<typeof evidenceOf>,
-    manifest: Manifest
-): Promise<Resource[]> {
-    const receipts = await receiptsOf(evidence, manifest)
-    return receipts.flatMap(({ resources }) =>
-        resources.filter(leftBehind).map(({ state: _, ...resource }) => resource)
-    )
-}
-
 const SECRET = 'AWS::SecretsManager::Secret'
 const BACKUP = 'AWS::RDS::DBClusterAutomatedBackup'
 
-async function hostVolumesOf(aws: Aws, instanceId: string): Promise<Resource[]> {
-    const mappings = await orGone(
-        aws.call(['ec2', 'describe-instances', '--instance-ids', instanceId]),
-        ({ Reservations }) =>
-            (Reservations[0]?.Instances[0]?.BlockDeviceMappings ?? []) as { Ebs?: { VolumeId?: string } }[],
-        'InvalidInstanceID.NotFound'
+const volumeOf = (id: string): Resource => ({ type: VOLUME, id })
+
+async function discoverHostVolumes(
+    controller: Controller,
+    profile: CloudProfile,
+    manifest: Manifest,
+    inventory: Inventory,
+    list: (source: string, read: () => Promise<Resource[]>) => Promise<Resource[]>
+): Promise<void> {
+    const record: { volumes?: string[] } = {}
+    await list('the host volumes recorded for this run', async () => {
+        record.volumes = await recordedHostVolumesOf(controller, profile, manifest)
+        return record.volumes.map(volumeOf)
+    })
+    const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
+    const live = await list('the volumes of the run host', async () =>
+        (await Promise.all(hosts.map(({ id }) => hostVolumesOf(controller, id)))).flat().map(volumeOf)
     )
-    return mappings === GONE
-        ? []
-        : mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [{ type: VOLUME, id: Ebs.VolumeId }] : []))
+    const { volumes } = record
+    const unrecorded = live.map(({ id }) => id).filter((id) => !volumes?.includes(id))
+    if (volumes !== undefined && unrecorded.length > 0) {
+        await list('the record of the host volumes', async () => {
+            await recordHostVolumes(controller, profile, manifest, [...volumes, ...unrecorded])
+            return []
+        })
+    }
 }
 
 async function liveClusterCopiesOf(aws: Aws, clusterId: string): Promise<Resource[] | typeof GONE> {
@@ -381,9 +395,6 @@ export async function teardown(controller: Controller, profile: CloudProfile, ma
             ].map((resource) => [keyOfResource(resource), resource])
         )
         const lost: string[] = []
-        await listInto(inventory, lost, 'what earlier teardowns of this run left behind', () =>
-            leftByEarlierTeardowns(evidence, manifest)
-        )
         await stopCard(controller, profile, manifest).catch((error: Error) =>
             controller.warn(
                 `The card of run ${manifest.runId} did not finish cleanly before its stack was deleted: ${error.message}`
