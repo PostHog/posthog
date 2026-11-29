@@ -23,15 +23,19 @@ from django.db.models import (
     Aggregate,
     Avg,
     BooleanField,
+    Case,
     Count,
     Exists,
     ExpressionWrapper,
+    F,
     Max,
     Min,
     OuterRef,
     Q,
     QuerySet,
+    TextField,
     Value,
+    When,
 )
 from django.db.models.expressions import RawSQL
 from django.db.models.functions import Coalesce, Collate, Length, Lower, Substr, TruncDate
@@ -75,6 +79,7 @@ from products.aeo.backend.check_brands import catalog_identities, identity_of, m
 from products.aeo.backend.credits import raise_if_out_of_ai_credits
 from products.aeo.backend.engines import MAX_PROMPT_LENGTH, is_target_host, top_domains
 from products.aeo.backend.facade.contracts import (
+    ANSWER_SNIPPET_CHARS,
     DEFAULT_DATE_FROM,
     KEYWORD_DEFAULT_DATE_FROM,
     PROMPT_TOPIC_MAX_LENGTH,
@@ -1638,23 +1643,33 @@ _LIST_FIELDS = (
     "target_best_position",
     "top_cited_domains",
     "search_queries",
-    "answer_snippet",
-    "answer_truncated",
+    "snippet",
+    "truncated",
     "prompt_version",
     "brand_sentiment",
     "brand_sentiment_score",
     "brand_sentiment_sentences",
 )
 
-# A list page holds up to 100 checks, and an answer can run to tens of thousands of characters.
-ANSWER_SNIPPET_CHARS = 300
-
 
 def _with_answer_snippet(checks: QuerySet[AEOCitationCheck]) -> QuerySet[AEOCitationCheck]:
-    # Both read a slice of the answer, so a list never loads a long answer whole.
+    # Only a check the snippet backfill has not reached reads a slice of its answer: CASE never
+    # evaluates the slice for the others.
+    not_backfilled = Q(answer_truncated__isnull=True)
     return checks.annotate(
-        answer_snippet=Substr("answer_text", 1, ANSWER_SNIPPET_CHARS),
-        answer_truncated=GreaterThan(Length(Substr("answer_text", 1, ANSWER_SNIPPET_CHARS + 1)), ANSWER_SNIPPET_CHARS),
+        snippet=Case(
+            When(not_backfilled, then=Substr("answer_text", 1, ANSWER_SNIPPET_CHARS)),
+            default=F("answer_snippet"),
+            output_field=TextField(),
+        ),
+        truncated=Case(
+            When(
+                not_backfilled,
+                then=GreaterThan(Length(Substr("answer_text", 1, ANSWER_SNIPPET_CHARS + 1)), ANSWER_SNIPPET_CHARS),
+            ),
+            default=F("answer_truncated"),
+            output_field=BooleanField(),
+        ),
     )
 
 
@@ -1692,8 +1707,8 @@ def _check_values(row: dict[str, Any]) -> dict[str, Any]:
         "top_cited_domains": _strings(row["top_cited_domains"]),
         "search_queries": _strings(row["search_queries"]),
         "answer_text": row.get("answer_text"),
-        "answer_snippet": row["answer_snippet"],
-        "answer_truncated": bool(row["answer_truncated"]),
+        "answer_snippet": row["snippet"],
+        "answer_truncated": bool(row["truncated"]),
         "prompt_version": row["prompt_version"],
         "brand_sentiment": row["brand_sentiment"],
         "brand_sentiment_score": row["brand_sentiment_score"],

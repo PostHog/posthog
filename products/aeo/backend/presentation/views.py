@@ -36,7 +36,6 @@ from posthog.rate_limit import (
 )
 
 from products.aeo.backend.facade.api import (
-    ANSWER_SNIPPET_CHARS,
     MAX_CONSENSUS_DOMAINS,
     MAX_OVERVIEW_DOMAINS,
     MAX_OVERVIEW_SEARCHES,
@@ -76,6 +75,7 @@ from products.aeo.backend.facade.api import (
 )
 from products.aeo.backend.facade.contracts import (
     AI_VISIBILITY_ACCESS_FLAG,
+    ANSWER_SNIPPET_CHARS,
     BRAND_DOMAIN_MAX_LENGTH,
     BRAND_NAME_MAX_LENGTH,
     COMPETITOR_CANDIDATE_DAYS,

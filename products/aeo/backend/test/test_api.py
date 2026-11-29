@@ -797,6 +797,10 @@ class TestAEOPromptAPI(APIBaseTest):
         long_answer = "Example records every session. " * 2_000
         long_id = self._record_check(prompt_id, "exa-answer", minutes_ago=10, answer_text=long_answer)
         self._record_check(prompt_id, "exa-answer", minutes_ago=20, answer_text="Rival does replay.")
+        stored_id = self._record_check(prompt_id, "exa-answer", minutes_ago=30, answer_text="Rival is fine.")
+        AEOCitationCheck.objects.for_team(self.team.id).filter(id=stored_id).update(
+            answer_snippet="Stored when the check ran.", answer_truncated=True
+        )
 
         listed = self.client.get(f"{self.url}{prompt_id}/checks/").json()["results"]
         one = self.client.get(f"{self.url}{prompt_id}/checks/{long_id}/")
@@ -805,6 +809,7 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [(row["answer_text"], row["answer_snippet"], row["answer_truncated"]) for row in listed] == [
             (None, long_answer[:300], True),
             (None, "Rival does replay.", False),
+            (None, "Stored when the check ran.", True),
         ]
         assert one.status_code == status.HTTP_200_OK, one.json()
         assert (one.json()["answer_text"], one.json()["answer_truncated"]) == (long_answer, True)
