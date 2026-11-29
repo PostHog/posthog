@@ -37,16 +37,13 @@ export function writeTodayBootLayout(layout: TodayBootLayout | null): void {
     } catch {}
 }
 
-export function todaySkeletonLayoutForWindow(layout: TodayBootLayout): TodayBootLayout | null {
-    if (window.innerWidth < TODAY_PHONE_MAX_WIDTH) {
+/** Null unless this logged-in person's last visit drew the Today layout and the window is wide enough for its rail. */
+export function todayBootSkeletonLayout(): TodayBootLayout | null {
+    const layout = readTodayBootLayout()
+    if (!layout || !isLoggedInPage() || window.innerWidth < TODAY_PHONE_MAX_WIDTH) {
         return null
     }
     return window.innerWidth < TODAY_DRAWER_MAX_WIDTH ? { ...layout, sidebarWidth: 0 } : layout
-}
-
-export function todayBootSkeletonLayout(): TodayBootLayout | null {
-    const layout = readTodayBootLayout()
-    return layout && isLoggedInPage() ? todaySkeletonLayoutForWindow(layout) : null
 }
 
 /** A deferred page is only ever served to a logged-in person, and its user data has not arrived yet. */

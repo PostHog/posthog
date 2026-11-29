@@ -82,7 +82,7 @@ export function TodayFramedLayout({
                             footTile={railShape.footTile}
                         />
                         {sidebarVisible && !mobileLayout && (
-                            <TodaySidebarSkeleton className="TodayShell__sidebar--framed" width={sidebarWidth} />
+                            <TodaySidebarSkeleton className="[grid-area:left]" width={sidebarWidth} />
                         )}
                     </div>
                 }

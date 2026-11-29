@@ -1,17 +1,10 @@
-import { useValues } from 'kea'
 import { useEffect, useState } from 'react'
 
-import { FEATURE_FLAGS } from 'lib/constants'
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
 import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { TodayAppSkeleton } from '~/layout/today/skeleton/TodayAppSkeleton'
-import {
-    TODAY_BOOT_LAYOUT_DEFAULT,
-    readTodayBootLayout,
-    todaySkeletonLayoutForWindow,
-} from '~/layout/today/todayBootLayout'
+import { todayBootSkeletonLayout } from '~/layout/today/todayBootLayout'
 
 // After this long the shell is almost certainly stuck (a stale-deploy chunk that
 // never resolves), so explain the wait and offer a reload.
@@ -30,13 +23,7 @@ const RETRY_PROMPT_DELAY_MS = 8000
  */
 export function AuthenticatedShellFallback({ showSpinner }: { showSpinner: boolean }): JSX.Element {
     const [showRetryPrompt, setShowRetryPrompt] = useState(false)
-    const { featureFlags } = useValues(featureFlagLogic)
-    // A first visit under the flag has no stored shape yet, so it draws the default one.
-    const [todayLayout] = useState(() =>
-        featureFlags[FEATURE_FLAGS.TODAY_RAIL_NAV]
-            ? todaySkeletonLayoutForWindow(readTodayBootLayout() ?? TODAY_BOOT_LAYOUT_DEFAULT)
-            : null
-    )
+    const [todayLayout] = useState(todayBootSkeletonLayout)
 
     useEffect(() => {
         const retryTimer = window.setTimeout(() => setShowRetryPrompt(true), RETRY_PROMPT_DELAY_MS)
