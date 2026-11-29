@@ -8341,6 +8341,29 @@ class TestSurveyLifecycleActions(APIBaseTest):
         internal_flag.refresh_from_db()
         self.assertFalse(internal_flag.active)
 
+    def test_creating_a_running_survey_activates_its_targeting_flag(self):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/surveys/",
+            data={
+                "name": "Running at creation",
+                "type": "popover",
+                "start_date": datetime.now(UTC) - timedelta(hours=1),
+                "questions": [{"type": "open", "question": "Q?"}],
+                "targeting_flag_filters": {
+                    "groups": [
+                        {
+                            "properties": [{"key": "plan", "value": ["pro"], "operator": "exact", "type": "person"}],
+                            "rollout_percentage": None,
+                        }
+                    ]
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
+        self.assertTrue(FeatureFlag.objects.get(id=response.json()["targeting_flag"]["id"]).active)
+
     def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
         targeting_flag = FeatureFlag.objects.create(
             team=self.team, key="survey-targeting-stale", created_by=self.user, active=False

@@ -2098,6 +2098,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
         # `_create_or_update_targeting_flag` turns a gated mint into a 400 and rolls back its
         # change request in a savepoint, so `gated_atomic` has nothing to restore here.
         with transaction.atomic():
+            minted_targeting_flag = None
             if validated_data.get("targeting_flag_filters"):
                 assert_feature_flag_write_scope(
                     self.context["request"],
@@ -2105,10 +2106,10 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
                     resource_scope="survey:write",
                     team_id=self.context["team_id"],
                 )
-                targeting_feature_flag = self._create_or_update_targeting_flag(
+                minted_targeting_flag = self._create_or_update_targeting_flag(
                     None, validated_data["targeting_flag_filters"], validated_data["name"]
                 )
-                validated_data["targeting_flag_id"] = targeting_feature_flag.id
+                validated_data["targeting_flag_id"] = minted_targeting_flag.id
                 validated_data.pop("targeting_flag_filters")
 
             if "targeting_flag_filters" in validated_data:
@@ -2116,6 +2117,10 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
 
             validated_data["created_by"] = self.context["request"].user
             instance = super().create(validated_data)
+            # An attached flag keeps its owner's state until the survey's next update, but a flag minted
+            # here exists only for this survey and must match a survey created already running.
+            if minted_targeting_flag is not None:
+                sync_survey_flags_active_state(instance)
             self._add_user_survey_interacted_filters(instance)
             self._associate_actions(instance, validated_data.get("conditions"))
             self._add_internal_response_sampling_filters(instance)
