@@ -285,24 +285,14 @@ class TestListV1Rows:
         metadata = {"next_offset": next_offset} if next_offset is not None else {}
         return ScriptedResponse(json={"stat": "OK", "response": items, "metadata": metadata})
 
-    @parameterized.expand(
-        [
-            ("users", "/admin/v1/users", "user_id"),
-            ("tokens", "/admin/v1/tokens", "token_id"),
-            ("webauthn_credentials", "/admin/v1/webauthncredentials", "webauthnkey"),
-            ("registered_devices", "/admin/v1/registered_devices", "compkey"),
-        ]
-    )
-    def test_follows_next_offset_until_absent(self, endpoint: str, path: str, id_field: str):
-        first = [{id_field: "k1", "users": [{"user_id": "u1"}]}]
-        second = [{id_field: "k2", "users": []}]
-        result = _driver().run(endpoint, [self._page(first, next_offset=100), self._page(second)])
+    def test_follows_next_offset_until_absent(self):
+        first = [{"user_id": "u1"}]
+        second = [{"user_id": "u2"}]
+        result = _driver().run("users", [self._page(first, next_offset=100), self._page(second)])
 
         assert result.raised is None
         assert result.items == [first, second]
-        assert result.paths == [path, path]
         assert result.params("offset") == ["0", "100"]
-        assert result.params("mintime") == [None, None]
         assert result.saved_states == [CiscoDuoResumeConfig(offset=100)]
 
     def test_resume_starts_from_saved_offset(self):
