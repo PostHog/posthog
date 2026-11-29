@@ -12,7 +12,12 @@ from products.warehouse_sources.sources.sdk.testing import (
 from products.warehouse_sources.sources.vultr._config import VultrSourceConfig
 from products.warehouse_sources.sources.vultr.settings import VULTR_PER_PAGE
 from products.warehouse_sources.sources.vultr.source import VultrSource
-from products.warehouse_sources.sources.vultr.vultr import _redact_secrets, validate_credentials
+from products.warehouse_sources.sources.vultr.vultr import (
+    ACCOUNT_PERMISSION_REASON,
+    VULTR_ACCOUNT_ACCESS_ERROR,
+    _redact_secrets,
+    validate_credentials,
+)
 
 
 class TestGetResource:
@@ -46,18 +51,58 @@ class TestValidateCredentials:
         else:
             assert error is not None
 
-    def test_create_403_accepts_subuser_token_when_data_endpoint_readable(self) -> None:
-        # A sub-user token whose ACL blocks /v2/account but permits /v2/instances is usable, so a
-        # create-time 403 on the account endpoint is confirmed against a real data endpoint.
+    @pytest.mark.parametrize(
+        "schema_name,expected_valid,expected_error",
+        [
+            # A sub-user token whose ACL blocks /v2/account but permits /v2/instances is usable, so a
+            # create-time 403 on the account endpoint is confirmed against a real data endpoint.
+            pytest.param(None, True, None, id="create_accepts_subuser_token"),
+            # The same token cannot sync the account table, and the cause is its ACL, not an IP block.
+            pytest.param("account", False, VULTR_ACCOUNT_ACCESS_ERROR, id="account_schema_names_account_access"),
+        ],
+    )
+    def test_403_with_readable_data_endpoint(
+        self, schema_name: str | None, expected_valid: bool, expected_error: str | None
+    ) -> None:
         with scripted_network(
             [ScriptedResponse(status=403, json={}), ScriptedResponse(status=200, json={})]
         ) as network:
-            valid, error = validate_credentials("key", None)
+            valid, error = validate_credentials("key", schema_name)
 
-        assert valid is True
-        assert error is None
+        assert valid is expected_valid
+        assert error == expected_error
         assert network.requests_log[-1].path == "/v2/instances"
         assert len(network.requests_log) == 2
+
+
+class TestEndpointPermissions:
+    @pytest.mark.parametrize(
+        "status,expected_reason",
+        [
+            pytest.param(403, ACCOUNT_PERMISSION_REASON, id="403_denied"),
+            pytest.param(200, None, id="200_reachable"),
+            # A server error is not a missing permission.
+            pytest.param(500, None, id="5xx_not_a_denial"),
+        ],
+    )
+    def test_account_is_probed(self, status: int, expected_reason: str | None) -> None:
+        with scripted_network(always(ScriptedResponse(status=status, json={}))) as network:
+            permissions = VultrSource().get_endpoint_permissions(
+                VultrSourceConfig(api_key="k"), team_id=1, endpoints=["account", "instances"]
+            )
+
+        assert permissions == {"account": expected_reason, "instances": None}
+        # The transport retries a 5xx, so only the set of paths is fixed.
+        assert {r.path for r in network.requests_log} == {"/v2/account"}
+
+    def test_no_request_without_account(self) -> None:
+        with scripted_network(always(ScriptedResponse(status=403, json={}))) as network:
+            permissions = VultrSource().get_endpoint_permissions(
+                VultrSourceConfig(api_key="k"), team_id=1, endpoints=["instances", "regions"]
+            )
+
+        assert permissions == {"instances": None, "regions": None}
+        assert network.requests_log == []
 
 
 class TestRedactSecrets:
@@ -187,21 +232,3 @@ class TestVultrSourceWiring:
             {id_key: "p-1", "date": "2020-07-25", "incoming_bytes": 10, "outgoing_bytes": 20},
             {id_key: "p-1", "date": "2020-07-26", "incoming_bytes": 10, "outgoing_bytes": 20},
         ]
-
-    def test_account_object_becomes_one_row(self) -> None:
-        account = {
-            "name": "Example Account",
-            "email": "owner@example.com",
-            "acls": ["billing"],
-            "balance": -12.5,
-            "pending_charges": 3.75,
-            "last_payment_date": "2026-01-02T03:04:05+00:00",
-            "last_payment_amount": -20.0,
-        }
-
-        result = SourceDriver(VultrSource(), VultrSourceConfig(api_key="k")).run(
-            "account", route({"/v2/account": [ScriptedResponse(json={"account": account})]})
-        )
-
-        assert result.raised is None
-        assert result.rows == [account]

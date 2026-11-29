@@ -162,6 +162,11 @@ def vultr_source(
 VULTR_IP_BLOCK_ERROR = (
     "Your Vultr API key is being blocked. Check the API key's IP access control list in the Vultr customer portal."
 )
+VULTR_ACCOUNT_ACCESS_ERROR = (
+    "Your Vultr API key cannot read the account details. A sub-user key needs access to the account, "
+    "and the key's IP access control list must allow PostHog. Use a key with that access, or turn off the account table."
+)
+ACCOUNT_PERMISSION_REASON = "This API key cannot read the Vultr account details."
 
 
 def _probe(api_key: str, path: str, params: Optional[dict[str, Any]] = None) -> tuple[Optional[int], Optional[str]]:
@@ -199,9 +204,16 @@ def validate_credentials(api_key: str, schema_name: Optional[str] = None) -> tup
     if status == 401:
         return False, "Invalid Vultr API key. Generate a new key in the Vultr customer portal and try again."
     if status == 403:
-        if schema_name is None:
+        if schema_name is None or schema_name == "account":
             data_status, data_error = _probe(api_key, "/v2/instances", params={"per_page": 1})
             if data_error is None and data_status == 200:
-                return True, None
+                # The key can read data, so the 403 is a sub-user ACL, not an IP block.
+                return (True, None) if schema_name is None else (False, VULTR_ACCOUNT_ACCESS_ERROR)
         return False, VULTR_IP_BLOCK_ERROR
     return False, f"Unexpected response from Vultr (HTTP {status})."
+
+
+def account_permission(api_key: str) -> Optional[str]:
+    """The reason the key cannot sync the account table, or None. Only a 403 counts as a denial."""
+    status, _ = _probe(api_key, "/v2/account")
+    return ACCOUNT_PERMISSION_REASON if status == 403 else None

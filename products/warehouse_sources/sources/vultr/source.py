@@ -19,6 +19,8 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.vultr._config import VultrSourceConfig
 from products.warehouse_sources.sources.vultr.settings import ENDPOINTS
 from products.warehouse_sources.sources.vultr.vultr import (
+    VULTR_ACCOUNT_ACCESS_ERROR,
+    account_permission,
     validate_credentials as validate_vultr_credentials,
     vultr_source,
 )
@@ -56,7 +58,7 @@ class VultrSource(SimpleSource[VultrSourceConfig]):
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         # The first matching key gives the message, so the account-specific 403 comes before the generic one.
         return {
-            "403 Client Error: Forbidden for url: https://api.vultr.com/v2/account": "Your Vultr API key cannot read the account details. A sub-user key needs access to the account, and the key's IP access control list must allow PostHog. Use a key with that access, or turn off the account table.",
+            "403 Client Error: Forbidden for url: https://api.vultr.com/v2/account": VULTR_ACCOUNT_ACCESS_ERROR,
             "401 Client Error: Unauthorized for url": "Your Vultr API key is invalid or has been revoked. Generate a new key in the Vultr customer portal and reconnect.",
             "403 Client Error: Forbidden for url": "Your Vultr API key is being blocked. Check the API key's IP access control list in the Vultr customer portal and reconnect.",
         }
@@ -91,6 +93,15 @@ class VultrSource(SimpleSource[VultrSourceConfig]):
             schemas = [s for s in schemas if s.name in names_set]
 
         return schemas
+
+    def get_endpoint_permissions(
+        self, config: VultrSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
+    ) -> dict[str, str | None]:
+        # A sub-user key can lack account access while it reads every other endpoint.
+        permissions: dict[str, str | None] = dict.fromkeys(endpoints)
+        if "account" in permissions:
+            permissions["account"] = account_permission(config.api_key)
+        return permissions
 
     def validate_credentials(
         self, config: VultrSourceConfig, team_id: int, schema_name: Optional[str] = None, api_version: str | None = None
