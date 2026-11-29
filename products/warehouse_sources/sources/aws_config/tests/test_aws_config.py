@@ -155,6 +155,32 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "conformance_pack_name",
             20,
         ),
+        (
+            "resource_compliance",
+            "ComplianceByResources",
+            "DescribeComplianceByResource",
+            {
+                "ResourceType": "AWS::S3::Bucket",
+                "ResourceId": "example-bucket",
+                "Compliance": {"ComplianceType": "NON_COMPLIANT", "ComplianceContributorCount": {"CappedCount": 2}},
+            },
+            "resource_id",
+            100,
+        ),
+        (
+            "rule_evaluation_statuses",
+            "ConfigRulesEvaluationStatus",
+            "DescribeConfigRuleEvaluationStatus",
+            {
+                "ConfigRuleName": "example-rule",
+                "ConfigRuleArn": "arn:example:rule",
+                "LastSuccessfulEvaluationTime": 1735689600,
+                "LastFailedEvaluationTime": 1735689600.5,
+                "LastErrorCode": "AccessDenied",
+            },
+            "config_rule_arn",
+            50,
+        ),
     ],
 )
 def test_full_refresh_paginates_through_empty_and_terminal_pages(
@@ -182,6 +208,9 @@ def test_full_refresh_paginates_through_empty_and_terminal_pages(
         assert batches[0][0]["last_updated_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
     if endpoint == "rule_compliance":
         assert batches[0][0]["compliance"] == {"ComplianceType": "NON_COMPLIANT"}
+    if endpoint == "rule_evaluation_statuses":
+        assert batches[0][0]["last_successful_evaluation_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
+        assert batches[0][0]["last_failed_evaluation_time"] == dt.datetime(2025, 1, 1, 0, 0, 0, 500000, tzinfo=dt.UTC)
     for call, token in zip(session.post.call_args_list, [None, "second", "third"], strict=True):
         payload = json.loads(call.kwargs["data"])
         expected: dict[str, Any] = {}
@@ -279,7 +308,20 @@ FAN_OUT_CASES = [
             "LastUpdatedTime": 1735689600,
         },
     ),
+    (
+        "aggregate_rule_compliance",
+        ("DescribeConfigurationAggregators", "ConfigurationAggregators", "ConfigurationAggregatorName", 100),
+        ("DescribeAggregateComplianceByConfigRules", "AggregateComplianceByConfigRules"),
+        {"Limit": 1000},
+        lambda parent, index: {
+            "ConfigRuleName": "example-rule",
+            "Compliance": {"ComplianceType": "NON_COMPLIANT"},
+            "AccountId": f"account-{index}",
+            "AwsRegion": "us-west-2",
+        },
+    ),
 ]
+FAN_OUT_ROW_ID = {"aggregate_rule_compliance": ("account_id", "account-{}")}
 
 
 @pytest.mark.parametrize("endpoint,parent,child,child_params,make_item", FAN_OUT_CASES)
@@ -301,10 +343,11 @@ def test_fan_out_walks_every_parent_and_child_page(
     batches = list(cast(Iterable[Any], response.items()))
 
     rows = [row for batch in batches for row in batch]
-    assert [(row[aws_config.camel_to_snake(param)], row["resource_id"]) for row in rows] == [
-        ("a", "bucket-1"),
-        ("a", "bucket-2"),
-        ("c", "bucket-3"),
+    id_column, id_format = FAN_OUT_ROW_ID.get(endpoint, ("resource_id", "bucket-{}"))
+    assert [(row[aws_config.camel_to_snake(param)], row[id_column]) for row in rows] == [
+        ("a", id_format.format(1)),
+        ("a", id_format.format(2)),
+        ("c", id_format.format(3)),
     ]
     assert all(row.get(key) is not None for row in rows for key in response.primary_keys or [])
     if endpoint in ("rule_evaluation_results", "conformance_pack_evaluation_results"):
@@ -333,6 +376,72 @@ def test_fan_out_walks_every_parent_and_child_page(
         AwsConfigResumeConfig(complete=True),
     ]
     assert manager.safe_point.call_count == 4
+    manager.clear_state.assert_called_once()
+
+
+def remediation_configuration(rule: str) -> dict[str, Any]:
+    return {
+        "ConfigRuleName": rule,
+        "TargetType": "SSM_DOCUMENT",
+        "TargetId": "AWS-EnableS3BucketEncryption",
+        "Parameters": {"BucketName": {"ResourceValue": {"Value": "RESOURCE_ID"}}},
+        "Automatic": True,
+    }
+
+
+def test_batched_fan_out_sends_up_to_25_parents_per_request(session: MagicMock) -> None:
+    first_page = [f"rule-{index:02d}" for index in range(27)]
+    session.post.side_effect = [
+        make_response({"ConfigRules": [{"ConfigRuleName": rule} for rule in first_page], "NextToken": "parent-2"}),
+        make_response({"RemediationConfigurations": [remediation_configuration("rule-03")]}),
+        make_response({"RemediationConfigurations": []}),
+        make_response({"ConfigRules": [{"ConfigRuleName": "rule-27"}]}),
+        make_response({"RemediationConfigurations": [remediation_configuration("rule-27")]}),
+    ]
+    manager = make_manager()
+    response = aws_config_source(make_config(), CREDENTIALS, "remediation_configurations", "2014-11-12", manager)
+    rows = [row for batch in cast(Iterable[Any], response.items()) for row in batch]
+
+    # The rule name comes from each configuration, not from the first rule of the batch.
+    assert [(row["config_rule_name"], row["region"]) for row in rows] == [
+        ("rule-03", "eu-west-1"),
+        ("rule-27", "eu-west-1"),
+    ]
+    assert rows[0]["parameters"] == {"BucketName": {"ResourceValue": {"Value": "RESOURCE_ID"}}}
+    assert [
+        (call.kwargs["headers"]["X-Amz-Target"].split(".")[1], json.loads(call.kwargs["data"]))
+        for call in session.post.call_args_list
+    ] == [
+        ("DescribeConfigRules", {}),
+        ("DescribeRemediationConfigurations", {"ConfigRuleNames": first_page[:25]}),
+        ("DescribeRemediationConfigurations", {"ConfigRuleNames": first_page[25:]}),
+        ("DescribeConfigRules", {"NextToken": "parent-2"}),
+        ("DescribeRemediationConfigurations", {"ConfigRuleNames": ["rule-27"]}),
+    ]
+    assert [call.args[0] for call in manager.save_state.call_args_list] == [
+        AwsConfigResumeConfig(parent_key="rule-25"),
+        AwsConfigResumeConfig(parent_next_token="parent-2"),
+        AwsConfigResumeConfig(complete=True),
+    ]
+    manager.clear_state.assert_called_once()
+
+
+def test_batched_fan_out_resumes_at_saved_batch(session: MagicMock) -> None:
+    rules = [f"rule-{index:02d}" for index in range(27)]
+    session.post.side_effect = [
+        make_response({"ConfigRules": [{"ConfigRuleName": rule} for rule in rules]}),
+        make_response({"RemediationConfigurations": []}),
+    ]
+    manager = make_manager(AwsConfigResumeConfig(parent_key="rule-25"))
+    list(
+        cast(
+            Iterable[Any],
+            aws_config_source(make_config(), CREDENTIALS, "remediation_configurations", "2014-11-12", manager).items(),
+        )
+    )
+
+    payloads = [json.loads(call.kwargs["data"]) for call in session.post.call_args_list]
+    assert payloads[1:] == [{"ConfigRuleNames": ["rule-25", "rule-26"]}]
     manager.clear_state.assert_called_once()
 
 
@@ -690,6 +799,21 @@ def test_credential_errors_are_actionable(code: str, message: str) -> None:
             [("DescribeConfigRules", None), ("DescribeRemediationExecutionStatus", 1)],
         ),
         ("resource_evaluations", [{}], [("ListResourceEvaluations", 1)]),
+        ("resource_compliance", [{}], [("DescribeComplianceByResource", 1)]),
+        ("rule_evaluation_statuses", [{}], [("DescribeConfigRuleEvaluationStatus", 1)]),
+        (
+            "aggregate_rule_compliance",
+            [
+                {"ConfigurationAggregators": [{"ConfigurationAggregatorName": "example-aggregator"}]},
+                ScriptedResponse(status=400, json={"__type": "NoSuchConfigurationAggregatorException"}),
+            ],
+            [("DescribeConfigurationAggregators", 1), ("DescribeAggregateComplianceByConfigRules", 1)],
+        ),
+        (
+            "remediation_configurations",
+            [{"ConfigRules": [{"ConfigRuleName": "example-rule"}]}, {}],
+            [("DescribeConfigRules", None), ("DescribeRemediationConfigurations", None)],
+        ),
     ],
 )
 def test_credential_probe_reads_parent_then_one_child(
@@ -703,7 +827,12 @@ def test_credential_probe_reads_parent_then_one_child(
         for request in network.requests_log
     ] == expected
     if len(expected) == 2:
-        assert set(network.requests_log[1].json()) & {"ConfigRuleName", "ConfigurationAggregatorName", "resourceId"}
+        assert set(network.requests_log[1].json()) & {
+            "ConfigRuleName",
+            "ConfigRuleNames",
+            "ConfigurationAggregatorName",
+            "resourceId",
+        }
 
 
 def test_fan_out_access_denied_names_child_permission() -> None:
