@@ -138,6 +138,20 @@ class TestPost:
         with pytest.raises(UptimeRobotAPIError):
             self._call(_response(payload=payload))
 
+    def test_not_authorized_error_matches_non_retryable_key(self) -> None:
+        # Observed in production: a monitor-scoped key hitting an account-wide v2 endpoint
+        # (getAlertContacts/getMWindows/getPSPs). get_non_retryable_errors() matches this exact
+        # f-string, so pin it here: a format change there would silently make it retryable again.
+        payload = {
+            "stat": "fail",
+            "error": {"type": "not_authorized", "message": "You are not allowed to perform this request"},
+        }
+        with pytest.raises(
+            UptimeRobotAPIError,
+            match=r"^UptimeRobot API error \(not_authorized\): You are not allowed to perform this request$",
+        ):
+            self._call(_response(payload=payload))
+
     @parameterized.expand([("rate_limited", 429), ("server_error", 500), ("bad_gateway", 502)])
     def test_transient_statuses_raise_retryable(self, _name: str, status_code: int) -> None:
         with pytest.raises(UptimeRobotRetryableError):

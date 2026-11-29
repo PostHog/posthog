@@ -83,8 +83,8 @@ Use your account's **read-only API key**, created under [Integrations & API](htt
             # credential problem, so stop the sync.
             AUTH_ERROR_PREFIX: "Your UptimeRobot API key is invalid or has been revoked. Create a new read-only API key under Integrations & API in your UptimeRobot dashboard, then reconnect.",
             # A monitor-specific API key is only scoped to one monitor. The v3 endpoints come back as
-            # a raw HTTP 403 (bearer auth signals errors via real statuses, unlike v2 — see _get_v3's
-            # docstring); v2's getAlertContacts/getMWindows/getPSPs come back as an in-body
+            # a raw HTTP 403, because bearer auth signals errors via real statuses, unlike v2 (see
+            # _get_v3's docstring); v2's getAlertContacts/getMWindows/getPSPs come back as an in-body
             # {"stat": "fail", "error": {"type": "not_authorized", ...}} instead, since v2 always
             # answers 200 even on failure (see _post's docstring), bypassing AUTH_ERROR_PREFIX above.
             # Match the stable domain/type, not the per-request method in the URL path. Retrying
