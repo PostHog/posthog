@@ -57,6 +57,8 @@ class TestDashboardFirstLoad(ClickhouseTestMixin, APIBaseTest):
         self._add_tile(_hogql("select count() from notebook_view"))
         self._add_tile(_hogql("select * from notebook_view"))
         restricted = self._add_tile(_hogql("select count() from events where event = 'signed_up'"))
+        # The parser raises ValueError, not a HogQL error, for this join type; it must stay one error tile.
+        self._add_tile(_hogql("select 1 from events left outer semi join events as e on events.uuid = e.uuid"))
 
         self._get(dashboard_v2=False, refresh="blocking")
 

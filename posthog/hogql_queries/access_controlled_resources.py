@@ -223,7 +223,6 @@ def preload_warehouse_lookups(team_id: int, hogql_queries: Iterable[str]) -> Non
     tiles read different views and tables still spends a round trip per tile."""
     # Deferred to break the query_runner -> this module -> hogql import cycle.
     from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
-    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
     from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
     from posthog.hogql.parser import parse_select  # noqa: PLC0415
 
@@ -240,7 +239,9 @@ def preload_warehouse_lookups(team_id: int, hogql_queries: Iterable[str]) -> Non
                 continue
             try:
                 names |= set(get_table_names(parse_select(sql)))
-            except BaseHogQLError:
+            # Broad on purpose: the parser can raise ValueError or RecursionError, and this runs outside the
+            # per-tile error handling. The tile's own fingerprint reports the failure as an error tile.
+            except Exception:
                 continue
         return names - system_names
 
