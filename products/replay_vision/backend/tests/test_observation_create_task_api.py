@@ -105,3 +105,16 @@ class TestObservationCreateTask(_VisionAPITestCase):
             resp = self.client.post(session_route_url, format="json")
         self.assertEqual(resp.status_code, 403, resp.content)
         create.assert_not_called()
+
+    @parameterized.expand([(ObservationStatus.FAILED,), (ObservationStatus.RUNNING,), (ObservationStatus.INELIGIBLE,)])
+    def test_only_a_succeeded_observation_becomes_a_task(self, observation_status: str) -> None:
+        in_flight = observation_status == ObservationStatus.RUNNING
+        ReplayObservation.objects.filter(pk=self.observation.pk).update(
+            status=observation_status, scanner_result={}, completed_at=None if in_flight else timezone.now()
+        )
+        with patch(_CREATE, return_value=uuid4()) as create:
+            resp = self.client.post(self._url(), format="json")
+        self.assertEqual(resp.status_code, 400, resp.content)
+        create.assert_not_called()
+        self.observation.refresh_from_db()
+        self.assertIsNone(self.observation.created_task_id)

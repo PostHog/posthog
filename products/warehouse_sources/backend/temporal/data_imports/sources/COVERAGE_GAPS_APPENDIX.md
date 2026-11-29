@@ -640,10 +640,10 @@ Re-audited 2026-11-19 against: <https://d1y2lf8k3vrkfu.cloudfront.net/openapi/en
 - ~~`Ads API labels (POST /adsApi/v1/query/labels); Label associations (POST /adsApi/v1/query/labelObjectAssociations)`~~ — skipped: the label specs allow only the `AMAZON_DSP` ad product and need an `Amazon-Ads-AccountId` header for a DSP advertiser account, which this source does not connect to (medium)
 - [x] `SP budget rules (GET /sp/budgetRules; GET /sp/budgetRules/{budgetRuleId}/campaigns)` — budget rules and the campaigns they apply to; explains budget changes on synced campaigns (medium). Added as `sp_budget_rules` and `sp_budget_rule_campaigns` (fan-out over the rules of each profile, full refresh).
 - [x] `Sponsored TV campaigns, ad groups, ads and targets (POST /st/campaigns/list; POST /st/adGroups/list; POST /st/ads/list; POST /st/targets/list)` — fourth ad product, so spend coverage is complete for advertisers running Sponsored TV (medium). Added as `st_campaigns`, `st_ad_groups`, `st_ads` and `st_targets` (SponsoredTV_prod_3p.json, v1 media types, full refresh). The unified Ads API has no Sponsored TV ad product.
-- [ ] `Ad associations (POST /adsApi/v1/query/adAssociations)` — links ads to creatives and ad groups in the unified API (low)
-- [ ] `Brand stores and pages (POST /brand/stores/v1/stores/list; POST /brand/stores/v1/storePages/list)` — Brand Store inventory that Sponsored Brands campaigns link to (low)
-- [ ] `Audiences (POST /audiences/list)` — audience segments available for targeting (low)
-- [ ] `Account users (POST /users/list)` — users and access on an ads account (low)
+- [ ] `Ad associations (POST /adsApi/v1/query/adAssociations)` — links ads to creatives and ad groups in the unified API (low). Skipped: only the DSP spec serves it, and it requires an `Amazon-Ads-AccountId` header for a DSP advertiser account, which this source does not connect to.
+- [ ] `Brand stores and pages (POST /brand/stores/v1/stores/list; POST /brand/stores/v1/storePages/list)` — Brand Store inventory that Sponsored Brands campaigns link to (low). Skipped: the real paths are `POST /adsApi/v1/query/brandStores` and `/brandStorePages`, and both are lookups, not lists: the stores query requires exactly one store name, the pages query one store, edition and page id.
+- [ ] `Audiences (POST /audiences/list)` — audience segments available for targeting (low). Skipped: the spec authorizes it only for DSP advertiser accounts, and it lists Amazon's segment catalog, not records of the advertiser.
+- [x] `Account users (POST /users/list)` — users and access on an ads account (low). Added as `account_users` (fan-out over `ads_accounts`, with the global account id in the `Amazon-Ads-AccountId` header, full refresh). Pending and disabled accounts are not read.
 - [ ] `Attribution advertisers (GET /attribution/advertisers)` — Amazon Attribution advertisers, the parent of attribution reports (low)
 
 Note (2026-11-19): Diffed the vendor spec index toc2.json and per-entity index against the 23 tables. Sponsored Brands and Display entities come from the unified Ads API, and portfolios, history, billing and accounts are built. The biggest remaining gap is report breadth: only spCampaigns is synced, while the OfflineReport spec lists search term, advertised product and targeting types. DSP, AMC, Posts and Stores metrics were left out: they need DSP seats, rule sets or per-store POST bodies with no stable list grain. Nearly every list is a POST with profile scope headers.
@@ -4761,12 +4761,12 @@ Diffed against: <https://developers.dialpad.com/llms.txt>
 
 - [x] `Scorecards (GET /api/v2/scorecards)` — call QA scorecard definitions with questions; needs target_id and target_type and a state filter, so fan out over offices or call centers (medium)
 - [x] `Call center operators (GET /api/v2/callcenters/{id}/operators)` — who staffs each call center, fan-out over call_centers we sync (high)
-- [ ] `Department operators (GET /api/v2/departments/{id}/operators)` — department membership, fan-out over departments we sync (medium)
+- [x] `Department operators (GET /api/v2/departments/{id}/operators)` — department membership, fan-out over departments we sync (medium) — added as `department_operators`
 - [x] `Office operators (GET /api/v2/offices/{id}/operators)` — office membership, fan-out over offices we sync (medium)
 - [x] `Channel members (GET /api/v2/channels/{id}/members)` — channel membership, fan-out over channels we sync (medium)
-- [ ] `Coaching team members (GET /api/v2/coachingteams/{id}/members)` — coach and trainee membership, fan-out over coaching_teams we sync (medium)
-- [ ] `Dispositions (GET /api/v2/dispositions)` — call outcome labels; needs target_id and target_type (medium)
-- [ ] `Digital sessions (GET /api/v2/digital/sessionsdata)` — digital channel session data, the non-voice counterpart to calls (medium)
+- [x] `Coaching team members (GET /api/v2/coachingteams/{id}/members)` — coach and trainee membership, fan-out over coaching_teams we sync (medium) — added as `coaching_team_members`
+- [x] `Dispositions (GET /api/v2/dispositions)` — call outcome labels; needs target_id and target_type (medium) — added as `dispositions`, one read per office, call center and coaching team
+- [x] `Digital sessions (GET /api/v2/digital/sessionsdata)` — digital channel session data, the non-voice counterpart to calls (medium) — added as `digital_sessions`, read in 6-day ranges, incremental on `created_at`
 - [ ] `Bulk and scheduled messages (GET /api/v2/message/bulk; GET /api/v2/message/schedule)` — SMS campaign and scheduled message records (low)
 - [ ] `Custom IVRs and call routers (GET /api/v2/customivrs; GET /api/v2/callrouters)` — routing configuration lookups for call flow analysis (low)
 
@@ -6502,7 +6502,7 @@ Note: Source already does parent-child resolution (orgs -> spaces -> child resou
 
 ## Gitea — gaps
 
-Today (14): `branches`, `collaborators`, `commits`, `issue_comments`, `issue_timeline`, `issues`, `labels`, `milestones`, `pull_requests`, `releases`, `reviews`, `tags`, `workflow_jobs`, `workflow_runs`
+Today (17): `branches`, `collaborators`, `commits`, `issue_comments`, `issue_reactions`, `issue_timeline`, `issues`, `labels`, `milestones`, `pull_request_files`, `pull_requests`, `releases`, `reviews`, `tags`, `tracked_times`, `workflow_jobs`, `workflow_runs`
 
 Diffed against: <https://demo.gitea.com/swagger.v1.json>
 
@@ -6514,10 +6514,10 @@ Diffed against: <https://demo.gitea.com/swagger.v1.json>
 - [x] `/repos/{owner}/{repo}/branches` — branch inventory with protection and last-commit metadata (medium)
 - [x] `/repos/{owner}/{repo}/tags` — git tags — releases are synced but the underlying tags are not (medium)
 - [x] `/repos/{owner}/{repo}/collaborators` — lookup resolving the user IDs appearing as authors, assignees, and reviewers (medium)
-- [ ] `/repos/{owner}/{repo}/times` — tracked time entries per issue, a first-class analytical object in Gitea (medium)
-- [ ] `/repos/{owner}/{repo}/pulls/{index}/files` — per-file diff stats for PR size and code churn (medium)
-- [ ] `/repos/{owner}/{repo}/commits/{ref}/statuses` — commit status checks linking CI outcomes to commits (low)
-- [ ] `/repos/{owner}/{repo}/issues/{index}/reactions` — reaction counts as an engagement dimension on issues (low)
+- [x] `/repos/{owner}/{repo}/times` — tracked time entries per issue, a first-class analytical object in Gitea (medium)
+- [x] `/repos/{owner}/{repo}/pulls/{index}/files` — per-file diff stats for PR size and code churn (medium)
+- [ ] `/repos/{owner}/{repo}/commits/{ref}/statuses` — commit status checks linking CI outcomes to commits (low) Skipped: no repository-wide list; it needs one request per commit, and statuses change after the commit time that a commits watermark would bound.
+- [x] `/repos/{owner}/{repo}/issues/{index}/reactions` — reaction counts as an engagement dimension on issues (low)
 
 Note: Source is single-repo scoped ({repository} = owner/repo) and already has webhook ingestion (webhook_template.py). Diffed against the live Gitea 1.24 swagger spec.
 
@@ -13567,9 +13567,9 @@ Diffed against: <https://docs.sim.ai/openapi.json>
 - [x] `List Workspaces (GET /api/v2/workspaces)` — resolve workspaceId in workflows and compare automation activity across workspaces (high)
 - [x] `List Tables and List Rows (GET /api/v2/tables; GET /api/v2/tables/{tableId}/rows)` — analyze records created by automation, including enrichment outcomes attached to table rows (high)
 - [x] `List Organization Usage Events (GET /api/v2/organizations/{organizationId}/usage/events)` — measure credit consumption across workflows, chat, and other usage sources (high)
-- [ ] `List Billing Logs (GET /api/v2/billing/logs)` — reconcile credit charges with automation activity over time (medium)
-- [ ] `List Audit Logs (GET /api/v2/audit-logs)` — track changes to workflows and workspace resources for governance analysis (medium)
-- [ ] `List Workspace Members (GET /api/v2/workspaces/{workspaceId}/members)` — analyze workspace membership and inherited organization access (medium)
+- [x] `List Billing Logs (GET /api/v2/billing/logs)` — reconcile credit charges with automation activity over time (medium)
+- [x] `List Audit Logs (GET /api/v2/audit-logs)` — track changes to workflows and workspace resources for governance analysis (medium)
+- [x] `List Workspace Members (GET /api/v2/workspaces/{workspaceId}/members)` — analyze workspace membership and inherited organization access (medium)
 
 Note: Parsed every GET operation in the official OpenAPI specification and compared paths with the two static tables. Workflow versions resolve deployment identifiers already present in logs; rows and memberships require requests for each parent. Organization usage requires administrator access and Usage Monitoring; audit logs require Enterprise access. Excluded secrets, credentials, upload operations, and overlapping run lists.
 
@@ -14815,7 +14815,7 @@ Re-audited 2026-11-19 against <https://docs.telli.com/openapi-v2.json>: no new g
 
 ## Telnyx — **thin**
 
-Today (11): `AmdDetailRecords`, `ConferenceDetailRecords`, `ConferenceParticipantDetailRecords`, `Conferences`, `Connections`, `MediaStorageDetailRecords`, `MessagingDetailRecords`, `MessagingProfiles`, `PhoneNumbers`, `VerifyDetailRecords`, `WirelessUsageDetailRecords`
+Today (13): `AmdDetailRecords`, `ConferenceDetailRecords`, `ConferenceParticipantDetailRecords`, `Conferences`, `Connections`, `MediaStorageDetailRecords`, `MessagingDetailRecords`, `MessagingProfiles`, `PhoneNumbers`, `SimCards`, `VerifyDetailRecords`, `VerifyProfiles`, `WirelessUsageDetailRecords`
 
 Diffed against: <https://raw.githubusercontent.com/team-telnyx/openapi/master/openapi/spec3.json>
 
@@ -14823,10 +14823,10 @@ Diffed against: <https://raw.githubusercontent.com/team-telnyx/openapi/master/op
 - [x] `/messaging_profiles` — lookup resolving the messaging_profile_id carried by MessagingDetailRecords (high)
 - [x] `/connections (also /credential_connections, /ip_connections)` — lookup resolving the connection_id on voice/conference detail records (high)
 - [x] `/conferences` — conference metadata lookup for ConferenceDetailRecords and ConferenceParticipantDetailRecords (high)
-- [ ] `/messaging_profile_metrics` — Telnyx's headline delivery/throughput metric per profile (high)
-- [ ] `/charges_summary and /charges_breakdown` — account spend by product — turns usage records into cost analysis (high)
-- [ ] `/verify_profiles` — lookup resolving the verify profile on VerifyDetailRecords (medium)
-- [ ] `/sim_cards` — lookup resolving the SIM referenced by WirelessUsageDetailRecords (medium)
+- [ ] `/messaging_profile_metrics` — Telnyx's headline delivery/throughput metric per profile (high) Skipped: rolling-window aggregate snapshot with an untyped item schema, no record ID and no timestamp.
+- [ ] `/charges_summary and /charges_breakdown` — account spend by product — turns usage records into cost analysis (high) Skipped: one report object per required window of 31 days or less, not a paginated list, and the available history depth is not documented.
+- [x] `/verify_profiles` — lookup resolving the verify profile on VerifyDetailRecords (medium)
+- [x] `/sim_cards` — lookup resolving the SIM referenced by WirelessUsageDetailRecords (medium)
 - [ ] `/invoices` — billed amounts per period for reconciliation against usage (medium)
 - [ ] `/call_events` — voice call lifecycle events, finer-grained than conference detail records (medium)
 - [ ] `/recordings and /recording_transcriptions` — recording inventory and transcripts tied to calls already in the detail records (medium)
@@ -15893,10 +15893,10 @@ Diffed against: <https://raw.githubusercontent.com/vultr/api-postman-collection/
 - [x] `GET /v2/plans and /v2/plans-metal` — lookup resolving the plan id on every instance and bare metal, giving vCPU/RAM/price per row (high)
 - [x] `GET /v2/regions` — lookup resolving the region code carried on instances, blocks, snapshots and load balancers (high)
 - [x] `GET /v2/instances/{instance-id}/bandwidth` — daily in/out bandwidth per instance, the main usage time series for cost attribution (high)
-- [ ] `GET /v2/bare-metals/{baremetal-id}/bandwidth` — same daily usage time series for bare metal servers (medium)
-- [ ] `GET /v2/account` — account balance, pending charges and last payment — the headline billing figures (medium)
-- [ ] `GET /v2/os` — lookup resolving os_id on instances, bare metals and snapshots (medium)
-- [ ] `GET /v2/applications` — lookup resolving app_id / image_id on marketplace-deployed instances (medium)
+- [x] `GET /v2/bare-metals/{baremetal-id}/bandwidth` — same daily usage time series for bare metal servers (medium)
+- [x] `GET /v2/account` — account balance, pending charges and last payment — the headline billing figures (medium)
+- [x] `GET /v2/os` — lookup resolving os_id on instances, bare metals and snapshots (medium)
+- [x] `GET /v2/applications` — lookup resolving app_id / image_id on marketplace-deployed instances (medium)
 - [ ] `GET /v2/kubernetes/clusters/{vke-id}/node-pools` — node pool sizing and node counts under the clusters we already sync (medium)
 - [ ] `GET /v2/object-storage` — object storage subscription inventory, a billed resource class missing from the asset tables (medium)
 - [ ] `GET /v2/backups` — automatic backup inventory, a billed add-on not covered by the snapshots table (low)

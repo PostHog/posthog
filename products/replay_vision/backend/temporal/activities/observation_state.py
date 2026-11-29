@@ -16,7 +16,7 @@ from products.replay_vision.backend.distinct_ids import replay_vision_distinct_i
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.temporal.decorators import track_activity
-from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionKind
+from products.replay_vision.backend.temporal.errors import INELIGIBLE_KIND_VALUES, FailureKind
 from products.replay_vision.backend.temporal.metrics import (
     record_credits_consumed,
     record_failure_kind,
@@ -37,7 +37,6 @@ logger = structlog.get_logger(__name__)
 
 # Pre-built so the kind label can be enum-validated without recomputing per call.
 _FAILURE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in FailureKind)
-_INELIGIBLE_KIND_VALUES: frozenset[str] = frozenset(k.value for k in IneligibleSessionKind)
 
 
 def _kind_from_error_reason(error_reason: str, valid_kinds: Container[str]) -> str:
@@ -104,12 +103,6 @@ def _capture_terminal_scan(*, observation_id: UUID, status: ObservationStatus, s
             "project": str(obs["team__uuid"]),
         },
     )
-
-
-@activity.defn
-@track_activity()
-def mark_observation_running_activity(inputs: MarkObservationRunningInputs) -> None:
-    return mark_observation_running(inputs)
 
 
 def mark_observation_running(inputs: MarkObservationRunningInputs) -> None:
@@ -185,15 +178,9 @@ def mark_observation_ineligible_activity(inputs: MarkObservationIneligibleInputs
         status=ObservationStatus.INELIGIBLE,
         error_reason=inputs.error_reason,
         scanner_type=inputs.scanner_type,
-        valid_kinds=_INELIGIBLE_KIND_VALUES,
+        valid_kinds=INELIGIBLE_KIND_VALUES,
         count_kind=lambda kind: record_ineligible_kind(kind),
     )
-
-
-@activity.defn
-@track_activity()
-def mark_observation_succeeded_activity(inputs: MarkObservationSucceededInputs) -> None:
-    return mark_observation_succeeded(inputs)
 
 
 def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
