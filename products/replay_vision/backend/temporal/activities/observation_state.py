@@ -1,4 +1,5 @@
 from collections.abc import Callable, Container
+from functools import partial
 from uuid import UUID
 
 from django.db import transaction
@@ -211,7 +212,7 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
             # A retry of a scan that already succeeded resends its usage, because a worker lost after the commit never sent it.
             receipt = ReplayObservationUsage.objects.filter(observation_id=inputs.observation_id).first()
             if receipt is not None:
-                transaction.on_commit(lambda: _report_credits(receipt))
+                transaction.on_commit(partial(_report_credits, receipt))
             return
         # Write the usage receipt in the same transaction as the transition so a crash can't undercount.
         obs = ReplayObservation.objects.values(
@@ -292,6 +293,8 @@ def mark_observation_succeeded(inputs: MarkObservationSucceededInputs) -> None:
 
 
 def _report_credits(receipt: ReplayObservationUsage) -> None:
+    if receipt.team_id is None or receipt.credits is None:
+        return
     # Every field of the record, the timestamp too, comes from the receipt, so a resend collapses onto the first send.
     report_usage(
         [

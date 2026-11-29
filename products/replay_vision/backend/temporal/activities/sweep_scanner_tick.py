@@ -1,5 +1,3 @@
-from typing import Any
-
 from temporalio import activity
 
 from products.replay_vision.backend.enqueue_claims import claim_enqueue_slot_prefix
@@ -114,7 +112,7 @@ def _claim_dispatch_slots(
     if admitted == 0:
         return None
 
-    update: dict[str, Any] = {"candidates": fast, "deep_candidates": deep, "priming_candidates": priming}
+    update: dict[str, object] = {"candidates": fast, "deep_candidates": deep, "priming_candidates": priming}
     if len(fast) < len(found.candidates):
         update["keyset_end"], update["keyset_session_id"] = fast[-1].session_end, fast[-1].session_id
     if len(deep) < len(found.deep_candidates):
