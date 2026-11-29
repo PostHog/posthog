@@ -45,6 +45,8 @@ export type MetricsIngestionConsumerConfig = {
     REDIS_URL: string
     REDIS_POOL_MIN_SIZE: number
     REDIS_POOL_MAX_SIZE: number
+    QUOTA_LIMITING_REDIS_URL: string
+    QUOTA_LIMITING_REDIS_READ_MODE: string
     KAFKA_CLIENT_RACK: string | undefined
 }
 
@@ -74,6 +76,8 @@ export function getDefaultMetricsIngestionConsumerConfig(): MetricsIngestionCons
         REDIS_URL: 'redis://127.0.0.1',
         REDIS_POOL_MIN_SIZE: 1,
         REDIS_POOL_MAX_SIZE: 3,
+        QUOTA_LIMITING_REDIS_URL: '',
+        QUOTA_LIMITING_REDIS_READ_MODE: 'disabled',
         KAFKA_CLIENT_RACK: undefined,
     }
 }
