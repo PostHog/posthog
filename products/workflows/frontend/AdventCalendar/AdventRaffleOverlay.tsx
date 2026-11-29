@@ -22,7 +22,9 @@ function flightPathOf(
     present: AdventFlowNode
 ): FlightPath {
     const from = view.toStage(centerOf(source.tile))
-    const to = isColumn ? { x: from.x, y: from.y + window.innerHeight } : view.toStage(centerOf(present.tile))
+    const to = isColumn
+        ? { x: from.x, y: Math.max(0, from.y) + window.innerHeight }
+        : view.toStage(centerOf(present.tile))
     return { from: { x: from.x, y: Math.max(0, from.y) }, to }
 }
 
