@@ -735,6 +735,15 @@ const autoresearchTrainingRunsCompleteCreate = (): ToolBase<
         if (params.report_notebook_short_id !== undefined) {
             body['report_notebook_short_id'] = params.report_notebook_short_id
         }
+        if (params.verdict !== undefined) {
+            body['verdict'] = params.verdict
+        }
+        if (params.verdict_reason !== undefined) {
+            body['verdict_reason'] = params.verdict_reason
+        }
+        if (params.verdict_next_run_in_days !== undefined) {
+            body['verdict_next_run_in_days'] = params.verdict_next_run_in_days
+        }
         const result = await context.api.request<Schemas.AutoresearchTrainingRun>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/autoresearch/${encodeURIComponent(String(params.pipeline_id))}/training_runs/${encodeURIComponent(String(params.id))}/complete/`,

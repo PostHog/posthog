@@ -1019,6 +1019,9 @@ class AutoresearchTrainingRunViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewS
                 reader_summary=data.get("reader_summary"),
                 headline=data.get("headline"),
                 next_steps=data.get("next_steps"),
+                verdict=data.get("verdict"),
+                verdict_reason=data.get("verdict_reason"),
+                verdict_next_run_in_days=data.get("verdict_next_run_in_days"),
             )
         except TrainingRunNotFound:
             raise NotFound("Training run not found.")

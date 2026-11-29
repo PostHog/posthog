@@ -566,6 +566,9 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         reader_summary=row.reader_summary,
         headline=row.headline,
         next_steps=row.next_steps,
+        verdict=row.verdict,
+        verdict_reason=row.verdict_reason,
+        verdict_next_run_in_days=row.verdict_next_run_in_days,
         iterations=[_iteration_trail_entry(i) for i in row.iterations.all()],
         error=row.error,
         started_at=row.started_at,
@@ -1780,6 +1783,9 @@ def complete_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> TrainingRun:
     """Finalize a run. Promotion is server-side, so an agent cannot set the champion."""
     # Promotion imports the inference sandbox, and with it pandas and pyarrow; the router imports
@@ -1803,6 +1809,9 @@ def complete_run(
             reader_summary=reader_summary or None,
             headline=headline or None,
             next_steps=next_steps or None,
+            verdict=verdict or None,
+            verdict_reason=verdict_reason or None,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
     except PromotionError as exc:
         raise AutoresearchConflict(str(exc)) from exc
@@ -1868,6 +1877,9 @@ def training_run_history(team_id: int, pipeline_id: str | UUID, *, limit: int = 
                 iteration_count=run.iteration_count,
                 completed_at=run.completed_at,
                 summary=run.summary or None,
+                verdict=run.verdict,
+                verdict_reason=run.verdict_reason,
+                verdict_next_run_in_days=run.verdict_next_run_in_days,
                 iterations=[_iteration_trail_entry(i) for i in run.iterations.all()],
             )
             for run in runs
@@ -2293,6 +2305,7 @@ VALIDATION_ERROR_CODE_CHOICES = _AutoresearchValidationErrorCode.choices
 MODEL_ROLE_CHOICES = AutoresearchModel.Role.choices
 TRAINING_RUN_STATUS_CHOICES = AutoresearchTrainingRun.Status.choices
 KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices
+TRAINING_RUN_VERDICT_CHOICES = AutoresearchTrainingRun.Verdict.choices
 RESEARCH_INTERVAL_DAYS_CHOICES = list(_RESEARCH_INTERVAL_DAYS_CHOICES)
 TRAINING_PHASE_CHOICES = [("explore", "Explore"), ("maintain", "Maintain")]
 ITERATION_STATUS_CHOICES = AutoresearchIteration.Status.choices

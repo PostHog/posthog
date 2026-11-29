@@ -4,6 +4,7 @@ import math
 from dataclasses import replace
 from typing import Any
 
+import structlog
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field, extend_schema_serializer
 from rest_framework import serializers
 from rest_framework.fields import empty
@@ -40,6 +41,8 @@ from products.autoresearch.backend.facade.contracts import (
     TrainingTrendPoint,
 )
 
+logger = structlog.get_logger(__name__)
+
 POPULATION_KINDS = api.POPULATION_KINDS
 
 # (value, label) pairs, not bare values: drf-spectacular builds each enum component's name and
@@ -55,6 +58,7 @@ BASE_RATE_SOURCE_CHOICES = api.BASE_RATE_SOURCE_CHOICES
 LIMIT_SOURCE_CHOICES = api.LIMIT_SOURCE_CHOICES
 TRAINING_RUN_STATUS_CHOICES = api.TRAINING_RUN_STATUS_CHOICES
 KICKOFF_REASON_CHOICES = api.KICKOFF_REASON_CHOICES
+TRAINING_RUN_VERDICT_CHOICES = api.TRAINING_RUN_VERDICT_CHOICES
 RESEARCH_INTERVAL_DAYS_CHOICES = api.RESEARCH_INTERVAL_DAYS_CHOICES
 TRAINING_PHASE_CHOICES = api.TRAINING_PHASE_CHOICES
 ITERATION_STATUS_CHOICES = api.ITERATION_STATUS_CHOICES
@@ -67,6 +71,8 @@ AGENT_DESCRIPTION_MAX_LENGTH = 2000
 ITERATION_SUMMARY_MAX_LENGTH = 300
 RUN_READER_SUMMARY_MAX_LENGTH = 600
 HEADLINE_MAX_LENGTH = 60
+VERDICT_REASON_MAX_LENGTH = 300
+VERDICT_NEXT_RUN_IN_DAYS_MAX = 365
 NEXT_STEPS_MAX_ITEMS = 5
 NEXT_STEP_MAX_LENGTH = 80
 OBJECT_JSON_MAX_BYTES = 64 * 1024
@@ -258,10 +264,11 @@ class FiniteFloatField(serializers.FloatField):
         return value
 
 
-class HeadlineField(serializers.CharField):
-    """A one-line headline. Collapses whitespace and cuts to length, so a long headline never fails a run."""
+class CutTextField(serializers.CharField):
+    """Optional one-line text. Collapses whitespace and cuts to `cut_length`, so long text never fails a run."""
 
-    def __init__(self, **kwargs: Any) -> None:
+    def __init__(self, *, cut_length: int, **kwargs: Any) -> None:
+        self.cut_length = cut_length
         kwargs.setdefault("required", False)
         kwargs.setdefault("allow_null", True)
         kwargs.setdefault("allow_blank", True)
@@ -269,7 +276,55 @@ class HeadlineField(serializers.CharField):
 
     def to_internal_value(self, data: Any) -> str:
         value = " ".join(super().to_internal_value(data).split())
-        return value[:HEADLINE_MAX_LENGTH].rstrip()
+        return value[: self.cut_length].rstrip()
+
+
+class HeadlineField(CutTextField):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(cut_length=HEADLINE_MAX_LENGTH, **kwargs)
+
+
+class DropInvalidMixin(serializers.Field):
+    """Reads an invalid value as null instead of rejecting the request, so a bad verdict never fails a run."""
+
+    def to_internal_value(self, data: Any) -> Any:
+        try:
+            return super().to_internal_value(data)
+        except serializers.ValidationError:
+            logger.info("autoresearch_verdict_field_dropped", field=self.field_name)
+            return None
+
+
+class VerdictField(DropInvalidMixin, serializers.ChoiceField):
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        super().__init__(choices=TRAINING_RUN_VERDICT_CHOICES, **kwargs)
+
+    def to_internal_value(self, data: Any) -> Any:
+        return super().to_internal_value(data.strip().lower() if isinstance(data, str) else data)
+
+
+class VerdictReasonField(DropInvalidMixin, CutTextField):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(cut_length=VERDICT_REASON_MAX_LENGTH, **kwargs)
+
+
+class VerdictNextRunInDaysField(DropInvalidMixin, serializers.IntegerField):
+    """Days until the next run is worth it. Below 1 reads as null, and a longer interval is cut to the maximum."""
+
+    def __init__(self, **kwargs: Any) -> None:
+        kwargs.setdefault("required", False)
+        kwargs.setdefault("allow_null", True)
+        super().__init__(**kwargs)
+
+    def to_internal_value(self, data: Any) -> int | None:
+        if isinstance(data, bool):
+            return None
+        value = super().to_internal_value(data)
+        if value is None or value < 1:
+            return None
+        return min(value, VERDICT_NEXT_RUN_IN_DAYS_MAX)
 
 
 @extend_schema_field(
@@ -1560,6 +1615,26 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
         allow_null=True,
         help_text="Short plain-language next steps for people, at most 5. Null if not written.",
     )
+    verdict = serializers.ChoiceField(
+        choices=TRAINING_RUN_VERDICT_CHOICES,
+        read_only=True,
+        allow_null=True,
+        help_text=(
+            "The training agent's advice on what the pipeline's research should do next: continue, refresh_only, "
+            "wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the "
+            "agent gave none."
+        ),
+    )
+    verdict_reason = serializers.CharField(
+        read_only=True,
+        allow_null=True,
+        help_text="The agent's short reason for its verdict. Null when the agent gave none.",
+    )
+    verdict_next_run_in_days = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+        help_text="Days until the next research run, as the agent suggested it. Advice only. Null when not given.",
+    )
     iterations = IterationTrailSerializer(
         many=True,
         read_only=True,
@@ -1596,6 +1671,9 @@ class AutoresearchTrainingRunSerializer(DataclassSerializer):
             "reader_summary",
             "headline",
             "next_steps",
+            "verdict",
+            "verdict_reason",
+            "verdict_next_run_in_days",
             "iterations",
             "error",
             "started_at",
@@ -1691,6 +1769,21 @@ class TrainingRunHistoryEntrySerializer(serializers.Serializer):
     summary = TrainingRunSummarySerializer(
         allow_null=True,
         help_text="Distilled tier-1 summary of this run — read this first to orient. Null for older runs without one.",
+    )
+    verdict = serializers.ChoiceField(
+        choices=TRAINING_RUN_VERDICT_CHOICES,
+        allow_null=True,
+        help_text=(
+            "The verdict this run's agent gave on what research should do next: continue, refresh_only, "
+            "wait_for_outcomes or needs_attention. Null when it gave none."
+        ),
+    )
+    verdict_reason = serializers.CharField(
+        allow_null=True, help_text="Why this run's agent chose its verdict. Null when it gave none."
+    )
+    verdict_next_run_in_days = serializers.IntegerField(
+        allow_null=True,
+        help_text="Days until the next research run, as this run's agent suggested it. Null when not given.",
     )
     iterations = IterationTrailWithRecipeSerializer(
         many=True,
@@ -2435,6 +2528,29 @@ class CompleteTrainingRunSerializer(serializers.Serializer):
         help_text=(
             "Short id of the report notebook you built for this run. Stored in the run summary only if the "
             "notebook exists in this project; an unknown id is dropped and does not fail the completion."
+        ),
+    )
+    verdict = VerdictField(
+        help_text=(
+            "Your advice on what this pipeline's research should do next: 'continue' (the search still finds "
+            "gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with "
+            "retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or "
+            "'needs_attention' (the data or the definition has a problem that training cannot fix). The backend "
+            "treats it as evidence and checks it against its own data. An unknown value is dropped and does not "
+            "fail the completion."
+        ),
+    )
+    verdict_reason = VerdictReasonField(
+        help_text=(
+            f"One or two plain sentences on why you chose the verdict, at most {VERDICT_REASON_MAX_LENGTH} "
+            "characters. Longer text is cut, not rejected. Ignored without a verdict."
+        ),
+    )
+    verdict_next_run_in_days = VerdictNextRunInDaysField(
+        help_text=(
+            "Optional: in how many days the next research run is worth starting. A suggestion the backend "
+            f"clamps; a value below 1 is dropped and one above {VERDICT_NEXT_RUN_IN_DAYS_MAX} is cut. "
+            "Ignored without a verdict."
         ),
     )
 

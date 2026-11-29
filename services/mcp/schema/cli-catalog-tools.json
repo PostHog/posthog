@@ -6631,6 +6631,18 @@
                 {
                     "param": "report_notebook_short_id",
                     "key": "report_notebook_short_id"
+                },
+                {
+                    "param": "verdict",
+                    "key": "verdict"
+                },
+                {
+                    "param": "verdict_reason",
+                    "key": "verdict_reason"
+                },
+                {
+                    "param": "verdict_next_run_in_days",
+                    "key": "verdict_next_run_in_days"
                 }
             ],
             "injectBody": {},

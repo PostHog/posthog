@@ -19537,6 +19537,22 @@ export namespace Schemas {
     }
 
     /**
+     * * `continue` - Continue
+     * * `refresh_only` - Refresh only
+     * * `wait_for_outcomes` - Wait for outcomes
+     * * `needs_attention` - Needs attention
+     */
+    export type AutoresearchTrainingRunVerdictEnum = typeof AutoresearchTrainingRunVerdictEnum[keyof typeof AutoresearchTrainingRunVerdictEnum];
+
+
+    export const AutoresearchTrainingRunVerdictEnum = {
+      Continue: 'continue',
+      RefreshOnly: 'refresh_only',
+      WaitForOutcomes: 'wait_for_outcomes',
+      NeedsAttention: 'needs_attention',
+    } as const;
+
+    /**
      * Keyword arguments for the estimator's constructor; null or absent means the defaults.
      * @nullable
      */
@@ -19681,6 +19697,23 @@ export namespace Schemas {
          * @nullable
          */
       readonly next_steps: readonly string[] | null;
+      /** The training agent's advice on what the pipeline's research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Evidence only; it does not change the schedule. Null when the agent gave none.
+       *
+       * * `continue` - Continue
+       * * `refresh_only` - Refresh only
+       * * `wait_for_outcomes` - Wait for outcomes
+       * * `needs_attention` - Needs attention */
+      readonly verdict: AutoresearchTrainingRunVerdictEnum | null;
+      /**
+         * The agent's short reason for its verdict. Null when the agent gave none.
+         * @nullable
+         */
+      readonly verdict_reason: string | null;
+      /**
+         * Days until the next research run, as the agent suggested it. Advice only. Null when not given.
+         * @nullable
+         */
+      readonly verdict_next_run_in_days: number | null;
       /** Per-iteration breakdown — every recipe the agent tried this run, kept or discarded, with its model spec, holdout/train AUC, and one-line rationale. Ordered by iteration_number. */
       readonly iterations: readonly IterationTrail[];
       /** Error message if the run failed. */
@@ -32462,6 +32495,23 @@ export namespace Schemas {
       next_steps?: string[] | null;
       /** Short id of the report notebook you built for this run. Stored in the run summary only if the notebook exists in this project; an unknown id is dropped and does not fail the completion. */
       report_notebook_short_id?: string;
+      /** Your advice on what this pipeline's research should do next: 'continue' (the search still finds gains or has more to try), 'refresh_only' (the search is finished; keep the model fresh with retrains), 'wait_for_outcomes' (nothing more can be learned until realized results arrive) or 'needs_attention' (the data or the definition has a problem that training cannot fix). The backend treats it as evidence and checks it against its own data. An unknown value is dropped and does not fail the completion.
+       *
+       * * `continue` - Continue
+       * * `refresh_only` - Refresh only
+       * * `wait_for_outcomes` - Wait for outcomes
+       * * `needs_attention` - Needs attention */
+      verdict?: AutoresearchTrainingRunVerdictEnum | null;
+      /**
+         * One or two plain sentences on why you chose the verdict, at most 300 characters. Longer text is cut, not rejected. Ignored without a verdict.
+         * @nullable
+         */
+      verdict_reason?: string | null;
+      /**
+         * Optional: in how many days the next research run is worth starting. A suggestion the backend clamps; a value below 1 is dropped and one above 365 is cut. Ignored without a verdict.
+         * @nullable
+         */
+      verdict_next_run_in_days?: number | null;
     }
 
     export interface ComposeTicket {
@@ -131857,6 +131907,23 @@ export namespace Schemas {
       completed_at: string | null;
       /** Distilled tier-1 summary of this run — read this first to orient. Null for older runs without one. */
       summary: TrainingRunSummary | null;
+      /** The verdict this run's agent gave on what research should do next: continue, refresh_only, wait_for_outcomes or needs_attention. Null when it gave none.
+       *
+       * * `continue` - Continue
+       * * `refresh_only` - Refresh only
+       * * `wait_for_outcomes` - Wait for outcomes
+       * * `needs_attention` - Needs attention */
+      verdict: AutoresearchTrainingRunVerdictEnum | null;
+      /**
+         * Why this run's agent chose its verdict. Null when it gave none.
+         * @nullable
+         */
+      verdict_reason: string | null;
+      /**
+         * Days until the next research run, as this run's agent suggested it. Null when not given.
+         * @nullable
+         */
+      verdict_next_run_in_days: number | null;
       /** The iteration trail: every recipe tried, kept or discarded, with rationale and score. */
       iterations: IterationTrailWithRecipe[];
     }

@@ -384,6 +384,9 @@ def complete_training_run(
     reader_summary: str | None = None,
     headline: str | None = None,
     next_steps: list[str] | None = None,
+    verdict: str | None = None,
+    verdict_reason: str | None = None,
+    verdict_next_run_in_days: int | None = None,
 ) -> dict[str, Any]:
     """Finalize a run: pick the best iteration, decide champion vs challenger, persist the model."""
     # The TaskRun safety net calls this from a worker thread, where no request has set a
@@ -406,6 +409,9 @@ def complete_training_run(
             reader_summary=reader_summary,
             headline=headline,
             next_steps=next_steps,
+            verdict=verdict,
+            verdict_reason=verdict_reason,
+            verdict_next_run_in_days=verdict_next_run_in_days,
         )
 
 
@@ -629,6 +635,9 @@ def _finalize_under_lock(
     reader_summary: str | None,
     headline: str | None,
     next_steps: list[str] | None,
+    verdict: str | None,
+    verdict_reason: str | None,
+    verdict_next_run_in_days: int | None,
 ) -> dict[str, Any]:
     # Re-fetch under lock and re-check status inside the transaction. Both callers (the
     # complete API action and the TaskRun post_save safety net) guard on status outside
@@ -759,6 +768,12 @@ def _finalize_under_lock(
     training_run.reader_summary = reader_summary
     training_run.headline = headline
     training_run.next_steps = next_steps
+    # A reason or an interval means nothing without the verdict it explains.
+    if verdict not in AutoresearchTrainingRun.Verdict.values:
+        verdict, verdict_reason, verdict_next_run_in_days = None, None, None
+    training_run.verdict = verdict
+    training_run.verdict_reason = verdict_reason
+    training_run.verdict_next_run_in_days = verdict_next_run_in_days
     training_run.save(
         update_fields=[
             "status",
@@ -768,6 +783,9 @@ def _finalize_under_lock(
             "reader_summary",
             "headline",
             "next_steps",
+            "verdict",
+            "verdict_reason",
+            "verdict_next_run_in_days",
             "completed_at",
         ]
     )
