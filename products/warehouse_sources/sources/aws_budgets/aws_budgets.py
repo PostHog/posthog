@@ -101,6 +101,8 @@ class AwsBudgetsResumeConfig:
     next_token: Optional[str] = None
     budget_name: Optional[str] = None
     action_id: Optional[str] = None
+    # The action fan-out read every page of `action_id`, so a resume starts at the action after it.
+    action_complete: bool = False
 
 
 @dataclasses.dataclass(frozen=True)
@@ -496,9 +498,14 @@ def list_actions(
     session: requests.Session,
     credentials: Credentials,
     account_id: str,
+    resumable_source_manager: ResumableSourceManager[AwsBudgetsResumeConfig],
     logger: FilteringBoundLogger,
 ) -> list[ActionRef]:
-    """Every budget action on the account, in the order AWS lists them."""
+    """Every budget action on the account, sorted by budget name and action id.
+
+    AWS documents no listing order. A fixed order lets a resume continue after a saved action even
+    when that action was deleted between attempts.
+    """
     payload: dict[str, Any] = {"AccountId": account_id, "MaxResults": LIST_ACTIONS_PAGE_SIZE}
     actions: list[ActionRef] = []
     for body, _ in _walk_pages(session, credentials, LIST_ACTIONS_OPERATION, payload, None, logger):
@@ -507,21 +514,31 @@ def list_actions(
             action_id = action.get("ActionId")
             if isinstance(budget_name, str) and budget_name and isinstance(action_id, str) and action_id:
                 actions.append(ActionRef(budget_name=budget_name, action_id=action_id))
-    return actions
+        # Nothing is yielded or staged yet, so the committed cursor still covers every written row.
+        resumable_source_manager.safe_point()
+    return sorted(actions, key=lambda action: (action.budget_name, action.action_id))
 
 
 def action_resume_position(
     actions: list[ActionRef], resume: Optional[AwsBudgetsResumeConfig]
 ) -> tuple[int, Optional[str]]:
-    """Where to pick an action fan-out up. An action that no longer exists restarts the run."""
-    if resume is None or resume.action_id is None:
+    """Where to pick an action fan-out up in the sorted action list.
+
+    A resumed full refresh appends rather than replaces, so a resume never goes back to an action
+    before the saved one, also when the saved action no longer exists.
+    """
+    if resume is None or resume.action_id is None or resume.budget_name is None:
         return 0, None
 
+    saved = (resume.budget_name, resume.action_id)
     for index, action in enumerate(actions):
-        if action.action_id == resume.action_id and action.budget_name == resume.budget_name:
-            return index, resume.next_token
+        key = (action.budget_name, action.action_id)
+        if key == saved:
+            return (index + 1, None) if resume.action_complete else (index, resume.next_token)
+        if key > saved:
+            return index, None
 
-    return 0, None
+    return len(actions), None
 
 
 def resume_position(budgets: list[BudgetRef], resume: Optional[AwsBudgetsResumeConfig]) -> tuple[int, Optional[str]]:
@@ -632,21 +649,13 @@ def _action_history_rows(
     resumable_source_manager: ResumableSourceManager[AwsBudgetsResumeConfig],
     logger: FilteringBoundLogger,
 ) -> Iterator[list[dict[str, Any]]]:
-    actions = list_actions(session, credentials, account_id, logger)
-    if not actions:
-        resumable_source_manager.clear_state()
-        return
-
+    actions = list_actions(session, credentials, account_id, resumable_source_manager, logger)
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     index, token = action_resume_position(actions, resume)
     if resume is not None:
-        logger.debug(
-            f"Resuming AWS Budgets sync. endpoint={endpoint_config.name}, action_id={actions[index].action_id}"
-        )
+        logger.debug(f"Resuming AWS Budgets sync. endpoint={endpoint_config.name}, action_index={index}")
 
-    for position in range(index, len(actions)):
-        action = actions[position]
-        following = actions[position + 1] if position + 1 < len(actions) else None
+    for action in actions[index:]:
         payload: dict[str, Any] = {
             "AccountId": account_id,
             "BudgetName": action.budget_name,
@@ -658,19 +667,15 @@ def _action_history_rows(
             for body, next_token in _walk_pages(
                 session, credentials, endpoint_config.operation, payload, token, logger
             ):
-                # Staged before the yield it covers. After an action's last page the cursor moves
-                # to the start of the next action.
-                if next_token:
-                    resumable_source_manager.save_state(
-                        AwsBudgetsResumeConfig(
-                            next_token=next_token, budget_name=action.budget_name, action_id=action.action_id
-                        )
+                # Staged before the yield it covers.
+                resumable_source_manager.save_state(
+                    AwsBudgetsResumeConfig(
+                        next_token=next_token,
+                        budget_name=action.budget_name,
+                        action_id=action.action_id,
+                        action_complete=next_token is None,
                     )
-                elif following is not None:
-                    resumable_source_manager.save_state(
-                        AwsBudgetsResumeConfig(budget_name=following.budget_name, action_id=following.action_id)
-                    )
-
+                )
                 rows = normalize_action_history_rows(action, body)
                 if rows:
                     yield rows
@@ -682,6 +687,10 @@ def _action_history_rows(
             logger.debug(
                 f"Skipping a budget action AWS could not report on. action_id={action.action_id}, error={error}"
             )
+            resumable_source_manager.save_state(
+                AwsBudgetsResumeConfig(budget_name=action.budget_name, action_id=action.action_id, action_complete=True)
+            )
+            resumable_source_manager.safe_point()
 
         token = None
 

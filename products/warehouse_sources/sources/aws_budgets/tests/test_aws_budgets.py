@@ -1,5 +1,6 @@
 import json
 import datetime as dt
+from collections.abc import Callable, Iterator
 from typing import Any, Optional, cast
 
 import pytest
@@ -29,6 +30,15 @@ from products.warehouse_sources.sources.aws_budgets.aws_budgets import (
 )
 from products.warehouse_sources.sources.aws_budgets.source import AwsBudgetsSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager
+from products.warehouse_sources.sources.sdk.testing import (
+    DriveResult,
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    activate_safe_point,
+    scripted_network,
+    source_inputs,
+)
 
 LOGGER = structlog.get_logger()
 CREDENTIALS = Credentials("key", "secret")
@@ -390,9 +400,12 @@ class TestGetFanoutRows:
 
 ACTION_A = "11111111-1111-1111-1111-111111111111"
 ACTION_B = "22222222-2222-2222-2222-222222222222"
+ACTION_Z = "99999999-9999-9999-9999-999999999999"
 
 
-def action_history(timestamp: int, event_type: str, status: str, action_id: str = ACTION_A) -> dict[str, Any]:
+def action_history(
+    timestamp: int, event_type: str, status: str, action_id: str = ACTION_A, budget_name: str = "daily-usage"
+) -> dict[str, Any]:
     return {
         "Timestamp": timestamp,
         "EventType": event_type,
@@ -401,7 +414,7 @@ def action_history(timestamp: int, event_type: str, status: str, action_id: str 
             "Message": f"{event_type} {status}",
             "Action": {
                 "ActionId": action_id,
-                "BudgetName": "monthly-cost",
+                "BudgetName": budget_name,
                 "NotificationType": "ACTUAL",
                 "ActionType": "APPLY_IAM_POLICY",
                 "ActionThreshold": {"ActionThresholdValue": 80.0, "ActionThresholdType": "PERCENTAGE"},
@@ -415,93 +428,93 @@ def action_history(timestamp: int, event_type: str, status: str, action_id: str 
     }
 
 
-class TestGetActionHistoryRows:
-    def _run(
-        self, responses: list[Any], manager: FakeResumeManager
-    ) -> tuple[list[list[dict[str, Any]]], mock.MagicMock]:
-        with (
-            mock.patch.object(aws_budgets, "fetch_account_id", return_value=ACCOUNT_ID),
-            mock.patch.object(aws_budgets, "send_operation", side_effect=responses) as send,
-        ):
-            batches = list(
-                get_rows(
-                    credentials=CREDENTIALS,
-                    endpoint="budget_action_histories",
-                    resumable_source_manager=manager,
-                    should_use_incremental_field=False,
-                    db_incremental_field_last_value=None,
-                    logger=LOGGER,
-                )
-            )
-        return batches, send
+STS_IDENTITY = (
+    "<GetCallerIdentityResponse><GetCallerIdentityResult>"
+    f"<Account>{ACCOUNT_ID}</Account>"
+    "</GetCallerIdentityResult></GetCallerIdentityResponse>"
+).encode()
 
-    LISTED_PAGES = [
-        {"Actions": [{"ActionId": ACTION_A, "BudgetName": "monthly-cost"}], "NextToken": "actions-2"},
-        {"Actions": [{"ActionId": ACTION_B, "BudgetName": "daily-usage"}]},
+# Listed out of order: the walk sorts by budget name, so `daily-usage` comes first.
+ACTION_LISTING = {
+    None: {"Actions": [{"ActionId": ACTION_B, "BudgetName": "monthly-cost"}], "NextToken": "actions-2"},
+    "actions-2": {"Actions": [{"ActionId": ACTION_A, "BudgetName": "daily-usage"}]},
+}
+
+ACTION_HISTORIES: dict[tuple[str, Optional[str]], ScriptedResponse] = {
+    (ACTION_A, None): ScriptedResponse(
+        json={"ActionHistories": [action_history(MARCH_1, "CREATE_ACTION", "STANDBY")], "NextToken": "history-2"}
+    ),
+    (ACTION_A, "history-2"): ScriptedResponse(
+        json={"ActionHistories": [action_history(APRIL_1, "EXECUTE_ACTION", "EXECUTION_SUCCESS")]}
+    ),
+    (ACTION_B, None): ScriptedResponse(json={"ActionHistories": []}),
+}
+
+
+def budgets_vendor(
+    listing: dict[Optional[str], dict[str, Any]],
+    histories: dict[tuple[str, Optional[str]], ScriptedResponse],
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        if "x-amz-target" not in request.headers:
+            return ScriptedResponse(body=STS_IDENTITY)
+        payload = request.json()
+        operation = request.headers["x-amz-target"].rsplit(".", 1)[-1]
+        if operation == "DescribeBudgetActionsForAccount":
+            return ScriptedResponse(json=listing[payload.get("NextToken")])
+        assert operation == "DescribeBudgetActionHistories"
+        return histories[(payload["ActionId"], payload.get("NextToken"))]
+
+    return respond
+
+
+def history_requests(result: DriveResult) -> list[tuple[str, str, Optional[str]]]:
+    return [
+        (body["BudgetName"], body["ActionId"], body.get("NextToken"))
+        for request in result.requests
+        if request.headers.get("x-amz-target", "").endswith(".DescribeBudgetActionHistories")
+        for body in [request.json()]
     ]
 
-    def test_histories_are_walked_for_every_listed_action_with_the_cursor_staged_before_each_page(self) -> None:
-        manager = FakeResumeManager()
-        saved_at_yield: list[list[AwsBudgetsResumeConfig]] = []
 
-        with (
-            mock.patch.object(aws_budgets, "fetch_account_id", return_value=ACCOUNT_ID),
-            mock.patch.object(
-                aws_budgets,
-                "send_operation",
-                side_effect=[
-                    *self.LISTED_PAGES,
-                    {
-                        "ActionHistories": [action_history(MARCH_1, "CREATE_ACTION", "STANDBY")],
-                        "NextToken": "history-2",
-                    },
-                    {"ActionHistories": [action_history(APRIL_1, "EXECUTE_ACTION", "EXECUTION_SUCCESS")]},
-                    {"ActionHistories": []},
-                ],
-            ) as send,
-        ):
-            batches = []
-            for batch in get_rows(
-                credentials=CREDENTIALS,
-                endpoint="budget_action_histories",
-                resumable_source_manager=manager,
-                should_use_incremental_field=False,
-                db_incremental_field_last_value=None,
-                logger=LOGGER,
-            ):
-                saved_at_yield.append(list(manager.saved))
-                batches.append(batch)
+def action_histories_config() -> AwsBudgetsSourceConfig:
+    return AwsBudgetsSourceConfig.from_dict(
+        {"aws_access_key_id": "AKIAEXAMPLE", "aws_secret_access_key": "example-secret"}
+    )
 
-        assert [call[0][2] for call in send.call_args_list] == [
-            "DescribeBudgetActionsForAccount",
-            "DescribeBudgetActionsForAccount",
-            "DescribeBudgetActionHistories",
-            "DescribeBudgetActionHistories",
-            "DescribeBudgetActionHistories",
+
+def run_action_histories(
+    histories: dict[tuple[str, Optional[str]], ScriptedResponse] = ACTION_HISTORIES,
+    resume_state: Optional[AwsBudgetsResumeConfig] = None,
+) -> DriveResult:
+    return SourceDriver(AwsBudgetsSource(), action_histories_config()).run(
+        "budget_action_histories", budgets_vendor(ACTION_LISTING, histories), resume_state=resume_state
+    )
+
+
+class TestActionHistories:
+    def test_every_action_is_walked_in_sorted_order_with_each_cursor_committed_with_its_page(self) -> None:
+        result = run_action_histories()
+
+        assert result.raised is None
+        assert history_requests(result) == [
+            ("daily-usage", ACTION_A, None),
+            ("daily-usage", ACTION_A, "history-2"),
+            ("monthly-cost", ACTION_B, None),
         ]
-        assert send.call_args_list[1][0][3]["NextToken"] == "actions-2"
-        history_payloads = [call[0][3] for call in send.call_args_list[2:]]
-        assert [(p["BudgetName"], p["ActionId"], p.get("NextToken")) for p in history_payloads] == [
-            ("monthly-cost", ACTION_A, None),
-            ("monthly-cost", ACTION_A, "history-2"),
-            ("daily-usage", ACTION_B, None),
+        assert all(
+            "TimePeriod" not in request.json() for request in result.requests if "x-amz-target" in request.headers
+        )
+        # The last cursor marks the last action complete, so a hand-off after the final page
+        # reads nothing again on a table that a resumed full refresh appends to.
+        assert result.committed_states == [
+            AwsBudgetsResumeConfig(next_token="history-2", budget_name="daily-usage", action_id=ACTION_A),
+            AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_A, action_complete=True),
+            AwsBudgetsResumeConfig(budget_name="monthly-cost", action_id=ACTION_B, action_complete=True),
         ]
-        assert all("TimePeriod" not in p for p in history_payloads)
-
-        # Each page's cursor is already staged when the page is handed over, so a hand-off
-        # between pages neither repeats nor skips a page.
-        assert saved_at_yield == [
-            [AwsBudgetsResumeConfig(next_token="history-2", budget_name="monthly-cost", action_id=ACTION_A)],
-            [
-                AwsBudgetsResumeConfig(next_token="history-2", budget_name="monthly-cost", action_id=ACTION_A),
-                AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_B),
-            ],
-        ]
-        assert manager.cleared is True
-
-        rows = [row for batch in batches for row in batch]
-        assert rows[1] == {
-            "budget_name": "monthly-cost",
+        assert result.final_state is None
+        assert result.rows[1] == {
+            "budget_name": "daily-usage",
             "action_id": ACTION_A,
             "timestamp": dt.datetime(2024, 4, 1, tzinfo=dt.UTC),
             "event_type": "EXECUTE_ACTION",
@@ -519,60 +532,86 @@ class TestGetActionHistoryRows:
         }
 
     @pytest.mark.parametrize(
-        "resume,expected",
+        "resume_state,expected",
         [
             (
-                AwsBudgetsResumeConfig(next_token="history-7", budget_name="daily-usage", action_id=ACTION_B),
-                [("daily-usage", ACTION_B, "history-7")],
+                AwsBudgetsResumeConfig(next_token="history-2", budget_name="daily-usage", action_id=ACTION_A),
+                [("daily-usage", ACTION_A, "history-2"), ("monthly-cost", ACTION_B, None)],
             ),
             (
-                AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_B),
-                [("daily-usage", ACTION_B, None)],
+                AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_A, action_complete=True),
+                [("monthly-cost", ACTION_B, None)],
             ),
-            # A cursor from a budget fan-out, or for an action deleted since, restarts the walk.
+            (AwsBudgetsResumeConfig(budget_name="monthly-cost", action_id=ACTION_B, action_complete=True), []),
+            # An action deleted between attempts: the walk continues after its place, never before it.
+            (
+                AwsBudgetsResumeConfig(next_token="history-9", budget_name="daily-usage", action_id=ACTION_Z),
+                [("monthly-cost", ACTION_B, None)],
+            ),
+            (
+                AwsBudgetsResumeConfig(budget_name="zzz-deleted", action_id=ACTION_A, action_complete=True),
+                [],
+            ),
+            # A cursor without an action, as the budget fan-outs save, starts the walk at the beginning.
             (
                 AwsBudgetsResumeConfig(next_token="page-9", budget_name="daily-usage"),
-                [("monthly-cost", ACTION_A, None), ("daily-usage", ACTION_B, None)],
-            ),
-            (
-                AwsBudgetsResumeConfig(next_token="history-7", budget_name="monthly-cost", action_id=ACTION_B),
-                [("monthly-cost", ACTION_A, None), ("daily-usage", ACTION_B, None)],
+                [
+                    ("daily-usage", ACTION_A, None),
+                    ("daily-usage", ACTION_A, "history-2"),
+                    ("monthly-cost", ACTION_B, None),
+                ],
             ),
         ],
     )
-    def test_resuming_picks_up_at_the_saved_action_and_page(
-        self, resume: AwsBudgetsResumeConfig, expected: list[tuple[str, str, Optional[str]]]
+    def test_a_resume_continues_after_the_saved_action_and_page(
+        self, resume_state: AwsBudgetsResumeConfig, expected: list[tuple[str, str, Optional[str]]]
     ) -> None:
-        _, send = self._run(
-            [*self.LISTED_PAGES, {"ActionHistories": []}, {"ActionHistories": []}],
-            FakeResumeManager(resume),
+        result = run_action_histories(
+            {**ACTION_HISTORIES, (ACTION_A, "history-2"): ScriptedResponse(json={"ActionHistories": []})},
+            resume_state=resume_state,
         )
 
-        assert [
-            (call[0][3]["BudgetName"], call[0][3]["ActionId"], call[0][3].get("NextToken"))
-            for call in send.call_args_list[2:]
-        ] == expected
+        assert result.raised is None
+        assert history_requests(result) == expected
 
-    def test_an_action_deleted_after_listing_is_skipped_without_failing_the_sync(self) -> None:
-        batches, _ = self._run(
-            [
-                *self.LISTED_PAGES,
-                AwsBudgetsError("AWS Budgets request failed: NotFoundException - gone"),
-                {"ActionHistories": [action_history(MARCH_1, "CREATE_ACTION", "STANDBY", action_id=ACTION_B)]},
-            ],
-            FakeResumeManager(),
+    def test_a_long_action_listing_reaches_a_safe_point_after_each_page(self) -> None:
+        page_count = 5
+        listing: dict[Optional[str], dict[str, Any]] = {
+            (None if page == 0 else f"actions-{page}"): {
+                "Actions": [{"ActionId": f"{page:036d}", "BudgetName": "monthly-cost"}],
+                **({"NextToken": f"actions-{page + 1}"} if page + 1 < page_count else {}),
+            }
+            for page in range(page_count)
+        }
+        histories = {
+            (f"{page:036d}", None): ScriptedResponse(json={"ActionHistories": []}) for page in range(page_count)
+        }
+
+        source = AwsBudgetsSource()
+        inputs = source_inputs("budget_action_histories")
+        manager = source.get_resumable_source_manager(inputs)
+        with (
+            scripted_network(budgets_vendor(listing, histories)) as network,
+            activate_safe_point(network.note_progress, covers_framework_checkpoints=False),
+        ):
+            response = source.source_for_pipeline(action_histories_config(), manager, inputs)
+            items = response.items()
+            assert isinstance(items, Iterator)
+            assert list(items) == []
+            assert len(network.requests_log) == 1 + 2 * page_count
+            assert network.longest_run_without_progress <= 3
+
+    def test_an_action_deleted_after_listing_is_skipped_and_marked_complete(self) -> None:
+        not_found = ScriptedResponse(status=400, json={"__type": "NotFoundException", "message": "gone"})
+
+        result = run_action_histories({**ACTION_HISTORIES, (ACTION_A, None): not_found})
+
+        assert result.raised is None
+        assert result.rows == []
+        assert history_requests(result) == [("daily-usage", ACTION_A, None), ("monthly-cost", ACTION_B, None)]
+        assert result.committed_states[0] == AwsBudgetsResumeConfig(
+            budget_name="daily-usage", action_id=ACTION_A, action_complete=True
         )
-
-        assert [row["action_id"] for batch in batches for row in batch] == [ACTION_B]
-
-    def test_an_account_with_no_actions_makes_no_history_requests(self) -> None:
-        manager = FakeResumeManager()
-
-        batches, send = self._run([{"Actions": []}], manager)
-
-        assert batches == []
-        assert send.call_count == 1
-        assert manager.cleared is True
 
 
 class TestValidateCredentials:
