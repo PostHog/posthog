@@ -1521,6 +1521,13 @@ class AdventCalendarShare:
 
 
 @frozen
+class AdventCalendarDoorOpenResult:
+    day: int
+    opened_at: datetime
+    ticket_days: tuple[int, ...]
+
+
+@frozen
 class AdventCalendarQuestionResult:
     day: AdventCalendarDay
     answer: AdventCalendarOption | None

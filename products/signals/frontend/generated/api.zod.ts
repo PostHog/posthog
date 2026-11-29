@@ -897,9 +897,9 @@ export const signalsReportsCreateBodyMetricsItemComparisonOneLabelMax = 40
 
 export const signalsReportsCreateBodyMetricsMax = 6
 
-export const signalsReportsCreateBodySuggestedPromptsItemMax = 200
+export const signalsReportsCreateBodySuggestedPromptsItemMax = 2000
 
-export const signalsReportsCreateBodySuggestedPromptsMax = 3
+export const signalsReportsCreateBodySuggestedPromptsMax = 10
 
 export const signalsReportsCreateBodyLinksItemReasonMax = 500
 
@@ -1172,7 +1172,7 @@ export const SignalsReportsCreateBody = /* @__PURE__ */ zod
             .max(signalsReportsCreateBodySuggestedPromptsMax)
             .optional()
             .describe(
-                "Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them."
+                "Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out."
             ),
         links: zod
             .array(
@@ -2307,6 +2307,9 @@ export const signalsScoutCreateBodyConfigOneReportActionsMax = 2
 export const signalsScoutCreateBodyConfigOneMaxReportActionsPerDayMin = 0
 export const signalsScoutCreateBodyConfigOneMaxReportActionsPerDayMax = 20
 
+export const signalsScoutCreateBodyConfigOneMaxMessagesPerDayMin = 0
+export const signalsScoutCreateBodyConfigOneMaxMessagesPerDayMax = 32767
+
 export const signalsScoutCreateBodyConfigOnePrecheckQueryMax = 10000
 
 export const signalsScoutCreateBodyConfigOneRunIntervalMinutesMin = 30
@@ -2433,6 +2436,14 @@ export const SignalsScoutCreateBody = /* @__PURE__ */ zod
                     .optional()
                     .describe(
                         "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+                    ),
+                max_messages_per_day: zod
+                    .number()
+                    .min(signalsScoutCreateBodyConfigOneMaxMessagesPerDayMin)
+                    .max(signalsScoutCreateBodyConfigOneMaxMessagesPerDayMax)
+                    .nullish()
+                    .describe(
+                        'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
                     ),
                 lifecycle_locked: zod
                     .boolean()
@@ -2640,6 +2651,9 @@ export const signalsScoutConfigCreateBodyReportActionsMax = 2
 export const signalsScoutConfigCreateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigCreateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigCreateBodyMaxMessagesPerDayMin = 0
+export const signalsScoutConfigCreateBodyMaxMessagesPerDayMax = 32767
+
 export const signalsScoutConfigCreateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigCreateBodyRunIntervalMinutesMin = 30
@@ -2739,6 +2753,14 @@ export const SignalsScoutConfigCreateBody = /* @__PURE__ */ zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        max_messages_per_day: zod
+            .number()
+            .min(signalsScoutConfigCreateBodyMaxMessagesPerDayMin)
+            .max(signalsScoutConfigCreateBodyMaxMessagesPerDayMax)
+            .nullish()
+            .describe(
+                'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
             ),
         lifecycle_locked: zod
             .boolean()
@@ -2985,6 +3007,9 @@ export const signalsScoutConfigUpdateBodyReportActionsMax = 2
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMin = 0
 export const signalsScoutConfigUpdateBodyMaxReportActionsPerDayMax = 20
 
+export const signalsScoutConfigUpdateBodyMaxMessagesPerDayMin = 0
+export const signalsScoutConfigUpdateBodyMaxMessagesPerDayMax = 32767
+
 export const signalsScoutConfigUpdateBodyPrecheckQueryMax = 10000
 
 export const signalsScoutConfigUpdateBodySuggestionIdMax = 64
@@ -3215,6 +3240,14 @@ export const SignalsScoutConfigUpdateBody = /* @__PURE__ */ zod
             .optional()
             .describe(
                 "Report actions this scout may start per rolling 24 hours, across all its runs. Defaults to 3. Only the person the scout's runs act as can raise it. A project admin can lower it."
+            ),
+        max_messages_per_day: zod
+            .number()
+            .min(signalsScoutConfigUpdateBodyMaxMessagesPerDayMin)
+            .max(signalsScoutConfigUpdateBodyMaxMessagesPerDayMax)
+            .nullish()
+            .describe(
+                'Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.'
             ),
         precheck_query: zod
             .string()
@@ -3648,9 +3681,9 @@ export const signalsScoutEditReportBodyMetricsItemComparisonOneLabelMax = 40
 
 export const signalsScoutEditReportBodyMetricsMax = 6
 
-export const signalsScoutEditReportBodySuggestedPromptsItemMax = 200
+export const signalsScoutEditReportBodySuggestedPromptsItemMax = 2000
 
-export const signalsScoutEditReportBodySuggestedPromptsMax = 3
+export const signalsScoutEditReportBodySuggestedPromptsMax = 10
 
 export const signalsScoutEditReportBodyLinksItemReasonMax = 500
 
@@ -3949,7 +3982,7 @@ export const SignalsScoutEditReportBody = /* @__PURE__ */ zod
             .max(signalsScoutEditReportBodySuggestedPromptsMax)
             .nullish()
             .describe(
-                "The full set of follow-up prompts (questions or next-step actions) the report should offer above its `Ask AI` box. Replaces the report's prompts rather than adding to them, so send every one you want kept. Omit the field (or send null) to leave them untouched, and send an empty list to take them down, which is what you want once a rewrite has left them pointing at the old report."
+                "The full set of follow-up prompts (questions or next-step actions) the report should offer above its `Ask AI` box. Replaces the report's prompts rather than adding to them, so send every one you want kept. Omit the field (or send null) to leave them untouched, and send an empty list to take them down, which is what you want once a rewrite has left them pointing at the old report. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out. When every prompt you send is left out, the stored prompts stay as they were."
             ),
         links: zod
             .array(
@@ -4099,9 +4132,9 @@ export const signalsScoutEmitReportBodyMetricsItemComparisonOneLabelMax = 40
 
 export const signalsScoutEmitReportBodyMetricsMax = 6
 
-export const signalsScoutEmitReportBodySuggestedPromptsItemMax = 200
+export const signalsScoutEmitReportBodySuggestedPromptsItemMax = 2000
 
-export const signalsScoutEmitReportBodySuggestedPromptsMax = 3
+export const signalsScoutEmitReportBodySuggestedPromptsMax = 10
 
 export const signalsScoutEmitReportBodyLinksItemReasonMax = 500
 
@@ -4374,7 +4407,7 @@ export const SignalsScoutEmitReportBody = /* @__PURE__ */ zod
             .max(signalsScoutEmitReportBodySuggestedPromptsMax)
             .optional()
             .describe(
-                "Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them."
+                "Optional follow-up prompts to offer above the report's `Ask AI` box: questions to ask, or next-step actions to request (e.g. carrying out the report's recommendation). The reader clicks one to fill the box with it, then sends or edits it. Write the prompts your own research left open, phrased as the reader would send them. The report stores at most 3 unique prompts of up to 200 characters each. A prompt past those bounds is left out, not cut, and the rest of the report is stored. `quality_hints` says which bound left a prompt out."
             ),
         links: zod
             .array(
@@ -4876,16 +4909,16 @@ export const SignalsScoutReportCheckCreateBody = /* @__PURE__ */ zod
     )
 
 /**
- * Ask to message a person or channel through one of the scout config's routes (`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the message must point at a report this run wrote or edited. Nothing is posted during the run: the message is queued and sent when the run ends, and a second call with the same route and `dedupe_key` replaces it. A scout sends at most 5 messages in any 24 hours, and a route and key sent in the last 30 days is refused as a duplicate.
+ * Ask to message a person or channel through one of the scout config's routes (`output_destinations.messages`). Name the route `key`, never a recipient. Outside a dry run the message must point at a report this run wrote or edited. Nothing is posted during the run: the message is queued and sent when the run ends, and a second call with the same route and `dedupe_key` replaces it. Each scout has its own limit on messages in any 24 hours, set on its config, and a route and key sent in the last 30 days is refused as a duplicate.
  * @summary Send a message through an owner-set route
  */
 export const signalsScoutSendMessageBodyRouteMax = 64
 
 export const signalsScoutSendMessageBodyReportIdMax = 64
 
-export const signalsScoutSendMessageBodyTitleMax = 150
+export const signalsScoutSendMessageBodyTitleMax = 80
 
-export const signalsScoutSendMessageBodyBodyMax = 3000
+export const signalsScoutSendMessageBodyBodyMax = 500
 
 export const signalsScoutSendMessageBodyDedupeKeyMax = 200
 
@@ -4907,12 +4940,12 @@ export const SignalsScoutSendMessageBody = /* @__PURE__ */ zod
         title: zod
             .string()
             .max(signalsScoutSendMessageBodyTitleMax)
-            .describe('Short plain-text title. At most 150 characters.'),
+            .describe('Short plain-text title. At most 80 characters.'),
         body: zod
             .string()
             .max(signalsScoutSendMessageBodyBodyMax)
             .describe(
-                'Markdown body with the links the reader needs. At most 3000 characters. A link whose label looks like an address on another host is shown as the bare URL.'
+                'Markdown body with the links the reader needs. At most 500 characters. A link whose label looks like an address on another host is shown as the bare URL.'
             ),
         dedupe_key: zod
             .string()
