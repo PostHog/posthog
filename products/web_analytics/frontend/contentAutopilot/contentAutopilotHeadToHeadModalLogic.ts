@@ -121,16 +121,22 @@ export const contentAutopilotHeadToHeadModalLogic = kea<contentAutopilotHeadToHe
                     if (!lookup) {
                         return null
                     }
-                    const prompts = await aeoPromptsHeadToHeadPrompts(String(values.currentTeamIdStrict), {
-                        brand: lookup.domain,
-                        topic: lookup.topic,
-                        date_from: lookup.dateFrom,
-                        date_to: lookup.dateTo,
-                        branded: lookup.branded,
-                        ...(lookup.engine !== null ? { engine: lookup.engine } : {}),
-                    })
-                    breakpoint()
-                    return prompts
+                    try {
+                        const prompts = await aeoPromptsHeadToHeadPrompts(String(values.currentTeamIdStrict), {
+                            brand: lookup.domain,
+                            topic: lookup.topic,
+                            date_from: lookup.dateFrom,
+                            date_to: lookup.dateTo,
+                            branded: lookup.branded,
+                            ...(lookup.engine !== null ? { engine: lookup.engine } : {}),
+                        })
+                        breakpoint()
+                        return prompts
+                    } catch (error) {
+                        // A topic the person already left must not fail the topic they opened next.
+                        breakpoint()
+                        throw error
+                    }
                 },
             },
         ],

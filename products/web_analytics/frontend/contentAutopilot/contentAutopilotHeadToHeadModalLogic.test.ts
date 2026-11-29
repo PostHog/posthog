@@ -81,6 +81,23 @@ describe('contentAutopilotHeadToHeadModalLogic', () => {
         await expectLogic(logic).toFinishAllListeners().toMatchValues({ headToHeadPrompts: second })
     })
 
+    it('ignores the failure of a topic the person already left', async () => {
+        let rejectFirst: (error: Error) => void = () => {}
+        mockPrompts.mockImplementationOnce(() => new Promise((_, reject) => (rejectFirst = reject)))
+        const second = { ...EXAMPLE_HEAD_TO_HEAD_PROMPTS, topic: 'Pricing', prompts: [] }
+        let resolveSecond: (value: typeof second) => void = () => {}
+        mockPrompts.mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)))
+
+        logic.actions.openHeadToHead(TOPIC)
+        logic.actions.openHeadToHead({ ...TOPIC, topic: 'Pricing' })
+        rejectFirst(new Error('boom'))
+        await expectLogic(logic).delay(0).toMatchValues({ headToHeadFailed: false, headToHeadPromptsLoading: true })
+        resolveSecond(second)
+        await expectLogic(logic)
+            .toFinishAllListeners()
+            .toMatchValues({ headToHeadPrompts: second, headToHeadFailed: false })
+    })
+
     it('marks a failed load so the modal can offer a retry', async () => {
         mockPrompts.mockRejectedValue(new Error('boom'))
 
