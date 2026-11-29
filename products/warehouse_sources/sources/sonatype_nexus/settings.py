@@ -1,10 +1,12 @@
-from dataclasses import dataclass, field
+from dataclasses import field
+
+from products.warehouse_sources.sources.sdk import frozen
 
 # Nexus Repository's REST API is served per-instance under this base path.
 NEXUS_API_PATH = "/service/rest/v1"
 
 
-@dataclass
+@frozen
 class SonatypeNexusEndpointConfig:
     name: str
     path: str
