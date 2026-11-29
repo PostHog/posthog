@@ -64,17 +64,18 @@ function filtersFromUrl(searchParams: Record<string, unknown>, search: string, s
 }
 
 // pinned: `filters`, the search param and `view`, which saved links and the other lists read. The scope in the URL
-// gives way to the list's own, so clearing it removes only its param.
+// gives way to the list's own. A link can carry several scope params, of which the list reads the first, so a change
+// of scope removes them all and clearing never uncovers the next one.
 function filtersToUrl(
     { propertyFilters, search, quickFilter, scope }: ListFilters,
     urlScope: ListScope | null,
-    { searchParam }: UrlShape
+    { searchParam, scopeKinds }: UrlShape
 ): Record<string, unknown> {
     return {
         filters: propertyFilters.length > 0 ? propertyFilters : undefined,
         [searchParam]: search || undefined,
         view: quickFilter ?? undefined,
-        ...(urlScope && { [urlScope.kind]: undefined }),
+        ...(urlScope && Object.fromEntries(scopeKinds.map((kind) => [kind, undefined]))),
         ...(scope && { [scope.kind]: scope.value }),
     }
 }
