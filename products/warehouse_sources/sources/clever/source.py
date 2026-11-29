@@ -49,6 +49,7 @@ class CleverSource(ResumableSource[CleverSourceConfig, CleverResumeConfig]):
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error: Unauthorized for url: https://api.clever.com": "Clever authentication failed. Check the district bearer token and try again.",
+            "403 Client Error: Forbidden for url: https://api.clever.com": "Clever refused access to this table. The resource tables need extra scopes on your Clever app, and rostering tables need the district's Clever Secure Sync subscription. Ask Clever support to add the access, then sync again.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:

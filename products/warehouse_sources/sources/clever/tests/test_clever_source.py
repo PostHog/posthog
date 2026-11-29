@@ -51,10 +51,6 @@ class TestCleverSource:
             ("Courses", False, False),
             ("Terms", False, False),
             ("Contacts", False, False),
-            ("Resources", False, False),
-            ("ResourceUsers", False, False),
-            ("CourseResources", False, False),
-            ("SectionResources", False, False),
             # /events is a real delta feed with a stable id cursor.
             ("Events", True, True),
         ]

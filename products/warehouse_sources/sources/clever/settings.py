@@ -20,6 +20,9 @@ CLEVER_BASE_URLS: dict[str, str] = {
 # Clever's documented maximum page size (the default is 100 if omitted); requesting the max
 # means fewer round trips for a full district roster sync.
 CLEVER_PAGE_SIZE = 10000
+# A fan-out checkpoint lists the finished parents of the last two parent pages, so a smaller parent
+# page keeps each checkpoint small.
+CLEVER_FANOUT_PARENT_PAGE_SIZE = 500
 
 # Clever's event ids are ObjectIDs returned oldest-to-newest by /events, so the id itself
 # doubles as a stable incremental cursor for that endpoint (see clever.py).
@@ -89,6 +92,8 @@ CLEVER_ENDPOINTS: dict[str, CleverEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "resource"},
+            # A parent deleted after the parent page was listed answers 404. Read it as an empty child.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
         parent_key="resource",
     ),
@@ -102,6 +107,8 @@ CLEVER_ENDPOINTS: dict[str, CleverEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "course"},
+            # A parent deleted after the parent page was listed answers 404. Read it as an empty child.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
         parent_key="course",
     ),
@@ -115,6 +122,8 @@ CLEVER_ENDPOINTS: dict[str, CleverEndpointConfig] = {
             resolve_field="id",
             include_from_parent=["id"],
             parent_field_renames={"id": "section"},
+            # A parent deleted after the parent page was listed answers 404. Read it as an empty child.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
         ),
         parent_key="section",
     ),

@@ -4,7 +4,12 @@ from urllib.parse import parse_qs, urlsplit
 
 from requests import Request, Response
 
-from products.warehouse_sources.sources.clever.settings import CLEVER_ENDPOINTS, CLEVER_PAGE_SIZE, clever_base_url
+from products.warehouse_sources.sources.clever.settings import (
+    CLEVER_ENDPOINTS,
+    CLEVER_FANOUT_PARENT_PAGE_SIZE,
+    CLEVER_PAGE_SIZE,
+    clever_base_url,
+)
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     ClientConfig,
@@ -178,7 +183,9 @@ def _fan_out_resource(
     config = CLEVER_ENDPOINTS[endpoint]
     assert config.fanout is not None
     parent = CLEVER_ENDPOINTS[config.fanout.parent_name]
-    fanout = dataclasses.replace(config.fanout, parent_params=dict(parent.extra_params))
+    fanout = dataclasses.replace(
+        config.fanout, parent_params={**parent.extra_params, "limit": CLEVER_FANOUT_PARENT_PAGE_SIZE}
+    )
 
     initial_paginator_state: Optional[dict[str, Any]] = None
     if resumable_source_manager.can_resume():
