@@ -8328,6 +8328,19 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.assertEqual(self.survey.start_date, original_start)
         self.assertTrue(response.json()["internal_targeting_flag"]["active"])
 
+    def test_launch_leaves_an_archived_survey_flag_disabled(self):
+        internal_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-archived-custom", created_by=self.user, active=False, archived=True
+        )
+        self.survey.internal_targeting_flag = internal_flag
+        self.survey.save()
+
+        response = self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        internal_flag.refresh_from_db()
+        self.assertFalse(internal_flag.active)
+
     def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
         targeting_flag = FeatureFlag.objects.create(
             team=self.team, key="survey-targeting-stale", created_by=self.user, active=False

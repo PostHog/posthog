@@ -501,7 +501,8 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
 def sync_survey_flags_active_state(survey: "Survey") -> None:
     should_be_active = survey_flags_should_be_active(survey)
     for flag in (survey.targeting_flag, survey.internal_targeting_flag):
-        if flag is not None and flag.active != should_be_active:
+        # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
+        if flag is not None and not flag.archived and flag.active != should_be_active:
             flag.active = should_be_active
             # The flags may have loaded before a concurrent targeting edit committed, so writing
             # every field would put their stale filters back.
