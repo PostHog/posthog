@@ -436,8 +436,7 @@ def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger)
             continue
         except InstagramRetryableError as error:
             # Meta already refused this page, so a post it cannot serve can answer with a transient error
-            # instead of 9005. Several point at a throttle or an outage: fail so the sync retries. After a
-            # transient refusal, a degraded Meta can fail posts at random, so the skips count over the page.
+            # instead of 9005. Several point at a throttle or an outage: fail so the sync retries.
             retryable_skips += 1
             if retryable_skips >= MEDIA_MAX_RETRYABLE_SKIPS:
                 raise
