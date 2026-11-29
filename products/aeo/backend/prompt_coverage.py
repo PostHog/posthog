@@ -92,20 +92,22 @@ _PROMPT_BRANDS_SQL = f"""
 
 
 @frozen
-class _TrackedBrands:
+class TrackedBrands:
     own_domain: str | None
     own_name: str
     # Catalog id to (domain, name) of each tracked competitor.
     competitors: dict[uuid.UUID, tuple[str, str]]
 
 
-def _tracked_brands(team_id: int, window: CheckWindow, scope: CheckScope) -> _TrackedBrands:
+def tracked_brands(team_id: int, window: CheckWindow, scope: CheckScope) -> TrackedBrands:
+    """The own brand and the competitors that coverage reads. Without catalog competitors this aggregates the
+    window's citations, so a request resolves it once and passes it to each read."""
     own_domains = catalog.own_domains(team_id)
     # The competitors the rankings and the brand menu show for the same window and scope, so a gap is a gap
     # against the brands the person sees ranked.
     named = ranked_competitors(team_id, own_domains, window=window, scope=scope)
     ids = dict(AEOBrand.objects.for_team(team_id).filter(domain__in=named).values_list("domain", "id"))
-    return _TrackedBrands(
+    return TrackedBrands(
         own_domain=registrable_domain(own_domains[0].lower()) if own_domains else None,
         own_name=", ".join(brand_names(own_domains)),
         competitors={ids[domain]: (domain, name) for domain, name in named.items() if domain in ids},
@@ -131,10 +133,11 @@ def _params(
     }
 
 
-def coverage_filter(team_id: int, window: CheckWindow, *, scope: CheckScope, coverage: PromptCoverage) -> Q:
+def coverage_filter(
+    team_id: int, window: CheckWindow, *, scope: CheckScope, tracked: TrackedBrands, coverage: PromptCoverage
+) -> Q:
     """`AEOPrompt` rows whose answers in the window fall in `coverage`. A prompt with no answer there is left out.
-    `scope` picks the competitors as the rankings do; only its engine narrows the answers."""
-    tracked = _tracked_brands(team_id, window, scope)
+    `tracked` comes from `tracked_brands` for the same window and scope; only the scope's engine narrows the answers."""
     return _matching(
         _MATCHING_PROMPTS_SQL.format(having=_COVERAGE_HAVING[coverage]),
         _params(team_id, window, engine=scope.engine, brand_ids=list(tracked.competitors)),
@@ -143,18 +146,27 @@ def coverage_filter(team_id: int, window: CheckWindow, *, scope: CheckScope, cov
 
 def brand_filter(team_id: int, window: CheckWindow, *, scope: CheckScope, domain: str) -> Q:
     """`AEOPrompt` rows whose answers in the window named the catalog brand on `domain`. Any of the own domains
-    stands for the own brand. A domain outside the catalog matches nothing."""
-    domain = registrable_domain(domain.strip().lower())
-    own_domains = {registrable_domain(own.lower()) for own in catalog.own_domains(team_id)}
-    if domain in own_domains:
-        having = "bool_or(own_named)"
-        brand_ids: list[uuid.UUID] = []
-    else:
-        brand_id = AEOBrand.objects.for_team(team_id).filter(domain=domain).values_list("id", flat=True).first()
-        if brand_id is None:
-            return Q(pk__in=[])
+    stands for the own brand, as does the registrable domain the rankings show for it. A domain outside the
+    catalog matches nothing."""
+    raw = domain.strip().lower()
+    # The catalog keeps some publisher subdomains, such as news.ycombinator.com, as brands of their own.
+    catalog_domain = catalog.registrable_domain(raw if "//" in raw else f"//{raw}")
+    if catalog_domain is None:
+        return Q(pk__in=[])
+    own_domains = catalog.own_domains(team_id)
+    brand_id = (
+        None
+        if catalog_domain in own_domains
+        else AEOBrand.objects.for_team(team_id).filter(domain=catalog_domain).values_list("id", flat=True).first()
+    )
+    brand_ids: list[uuid.UUID] = []
+    if brand_id is not None:
         having = "bool_or(competitor_named)"
         brand_ids = [brand_id]
+    elif catalog_domain in own_domains or registrable_domain(raw) in {registrable_domain(own) for own in own_domains}:
+        having = "bool_or(own_named)"
+    else:
+        return Q(pk__in=[])
     return _matching(
         _MATCHING_PROMPTS_SQL.format(having=having), _params(team_id, window, engine=scope.engine, brand_ids=brand_ids)
     )
@@ -173,6 +185,7 @@ def brand_coverage(
     window: CheckWindow,
     *,
     scope: CheckScope,
+    tracked: TrackedBrands,
     exclude_own_brand: bool = False,
 ) -> dict[uuid.UUID, PromptBrandCoverage]:
     """Per prompt, who its answers in the window named. With `exclude_own_brand`, the own brand is left out of
@@ -180,7 +193,6 @@ def brand_coverage(
     no answer in the window is left out."""
     if not prompt_ids:
         return {}
-    tracked = _tracked_brands(team_id, window, scope)
     params = _params(team_id, window, engine=scope.engine, brand_ids=list(tracked.competitors), prompt_ids=prompt_ids)
     with connection.cursor() as cursor:
         cursor.execute(_PROMPT_TOTALS_SQL, params)

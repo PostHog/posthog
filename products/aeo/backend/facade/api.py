@@ -279,16 +279,28 @@ def list_prompts(
         if engine is not None:
             answered = answered.filter(engine=engine)
         prompts = prompts.filter(Exists(answered), ~Exists(answered.filter(cited=True)))
-    if coverage is not None and window is not None:
-        prompts = prompts.filter(prompt_coverage.coverage_filter(team_id, window, scope=scope, coverage=coverage))
+    tracked = (
+        prompt_coverage.tracked_brands(team_id, window, scope)
+        if window is not None and (coverage is not None or include_brand_coverage)
+        else None
+    )
+    if coverage is not None and tracked is not None and window is not None:
+        prompts = prompts.filter(
+            prompt_coverage.coverage_filter(team_id, window, scope=scope, tracked=tracked, coverage=coverage)
+        )
     if brand and window is not None:
         prompts = prompts.filter(prompt_coverage.brand_filter(team_id, window, scope=scope, domain=brand))
     page = list(prompts.order_by("topic", "-rank", "created_at", "id")[offset : offset + limit])
     coverages = (
         prompt_coverage.brand_coverage(
-            team_id, [row.id for row in page], window, scope=scope, exclude_own_brand=exclude_own_brand
+            team_id,
+            [row.id for row in page],
+            window,
+            scope=scope,
+            tracked=tracked,
+            exclude_own_brand=exclude_own_brand,
         )
-        if include_brand_coverage and window is not None
+        if include_brand_coverage and tracked is not None and window is not None
         else {}
     )
     return [
