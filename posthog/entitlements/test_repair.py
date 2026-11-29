@@ -7,6 +7,7 @@ from posthog.entitlements.contracts import EntitlementReactor, Entitlements, Ent
 from posthog.entitlements.registry import EntitlementReactorRegistry
 from posthog.models.organization import Organization
 from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
+from posthog.models.organization_entitlement_change import OrganizationEntitlementChange
 
 
 @pytest.mark.django_db
@@ -115,9 +116,18 @@ def create_organization(number: int, features: list[FeatureEntry]) -> str:
     return str(organization.id)
 
 
-def create_checkpoint(organization_id: str, reactor_key: str, snapshot: list[EntitlementSnapshotEntry]) -> None:
+def create_checkpoint(
+    organization_id: str,
+    reactor_key: str,
+    snapshot: list[EntitlementSnapshotEntry],
+    applied_version: int | None = None,
+) -> None:
     OrganizationEntitlementAppliedState.objects.create(
-        organization_id=organization_id, reactor_key=reactor_key, applied_at="2026-11-13T00:00:00Z", snapshot=snapshot
+        organization_id=organization_id,
+        reactor_key=reactor_key,
+        applied_at="2026-11-13T00:00:00Z",
+        snapshot=snapshot,
+        applied_version=applied_version,
     )
 
 
@@ -147,6 +157,30 @@ def test_rows_for_unregistered_reactors_are_not_candidates(monkeypatch) -> None:
     organization_id = create_organization(1, [{"key": "a", "limit": 2}])
     create_checkpoint(organization_id, "retired", [{"key": "a", "limit": 1, "unit": None}])
     assert walk_pages(monkeypatch, page_size=2) == ([], 0)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "applied_version, latest_changed_keys, expected_behind",
+    [
+        pytest.param(1, ["a"], True, id="lists_a_missed_change_to_its_keys"),
+        pytest.param(1, ["other"], False, id="ignores_a_newer_change_to_other_keys"),
+        pytest.param(2, ["a"], False, id="ignores_changes_already_applied"),
+    ],
+)
+def test_lists_an_organization_behind_on_the_version(
+    monkeypatch, applied_version: int, latest_changed_keys: list[str], expected_behind: bool
+) -> None:
+    organization_id = create_organization(1, [{"key": "a", "limit": 2}])
+    create_checkpoint(
+        organization_id, "fixture", [{"key": "a", "limit": 2, "unit": None}], applied_version=applied_version
+    )
+    for version, changed_keys in ((1, ["a"]), (2, latest_changed_keys)):
+        OrganizationEntitlementChange.objects.create(
+            organization_id=organization_id, version=version, changed_keys=changed_keys
+        )
+    seen, _ = walk_pages(monkeypatch, page_size=2)
+    assert seen == ([organization_id] if expected_behind else [])
 
 
 @pytest.mark.django_db

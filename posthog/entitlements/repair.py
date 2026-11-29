@@ -26,7 +26,7 @@ WITH reactors AS (
         SELECT 1 FROM reactors r
         JOIN posthog_organizationentitlementappliedstate a
             ON a.organization_id = o.id AND a.reactor_key = r.key
-        WHERE (
+        WHERE ((
             SELECT COALESCE(jsonb_agg(jsonb_build_object(
                 'key', f->'key', 'limit', f->'limit', 'unit', f->'unit'
             ) ORDER BY (f->>'key') COLLATE "C"), '[]'::jsonb)
@@ -37,6 +37,11 @@ WITH reactors AS (
                 'key', f->'key', 'limit', f->'limit', 'unit', f->'unit'
             ) ORDER BY (f->>'key') COLLATE "C"), '[]'::jsonb)
             FROM jsonb_array_elements(a.snapshot) f
+        )) OR EXISTS (
+            SELECT 1 FROM posthog_organizationentitlementchange c
+            WHERE c.organization_id = o.id
+            AND c.version > COALESCE(a.applied_version, 0)
+            AND c.changed_keys ?| ARRAY(SELECT jsonb_array_elements_text(r.feature_keys))
         )
     )
 )
