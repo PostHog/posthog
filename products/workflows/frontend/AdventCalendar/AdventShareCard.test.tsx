@@ -33,6 +33,19 @@ describe('AdventShareCard', () => {
         expect(container.querySelectorAll(INTERACTIVE)).toHaveLength(0)
     })
 
+    it.each<[string, number[], boolean]>([
+        ['a wrapped present for a closed day 24', [1, 2, 3], true],
+        ['the hog of an opened day 24', DAYS, false],
+    ])('shows %s', (_, opened, isPresent) => {
+        const graph = buildAdventGraph({ opened, answers: {} }, 25, REWARDS)
+        const { container } = render(<AdventShareCard graph={graph} openCount={opened.length} />)
+
+        const lastDoor = doorsSeen(container)[23]
+        const hog = openDoors(graph).find((door) => door.day === 24)?.reward?.name
+        expect(lastDoor.querySelector('svg') !== null).toBe(isPresent)
+        expect(lastDoor.querySelector('img')?.getAttribute('alt') ?? lastDoor.textContent).toBe(isPresent ? '24' : hog)
+    })
+
     it.each<[string, number[], Record<number, string>, [string, string][]]>([
         ['no answers panel before any question is answered', [1], {}, []],
         [
