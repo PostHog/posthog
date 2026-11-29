@@ -1653,43 +1653,36 @@ AI_CREDIT_RELOAD_CHOICE = {
 }
 
 AI_CREDIT_CALLS_THAT_NAME_THE_ORGANIZATION = [
-    (
-        "checkout",
-        "post",
-        "checkout",
-        {"amount_usd": "50"},
-        "open_ai_credit_checkout",
-        ("50.00",),
-        AI_CREDIT_CHECKOUT,
-    ),
+    ("checkout", "post", "checkout", {"amount_usd": "50"}, {"amount_usd": "50.00"}, AI_CREDIT_CHECKOUT),
     (
         "checkout_update",
         "patch",
         "checkout/pi_1",
         {"amount_usd": "50", "total_usd": "54.13", "automatic_reload": None},
-        "update_ai_credit_checkout",
-        ("pi_1", {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": None}),
+        {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": None},
         AI_CREDIT_CHECKOUT,
     ),
-    (
-        "checkout_status",
-        "get",
-        "checkout/pi_1",
-        {},
-        "ai_credit_checkout",
-        ("pi_1",),
-        AI_CREDIT_CHECKOUT,
-    ),
+    ("checkout_status", "get", "checkout/pi_1", {}, None, AI_CREDIT_CHECKOUT),
     (
         "automatic_reload",
         "patch",
         "settings/automatic_reload",
         {"low_balance_threshold_usd": "20", "target_usd": "100"},
-        "update_ai_automatic_reload",
-        ({"low_balance_threshold_usd": "20.00", "target_usd": "100.00"},),
+        {"low_balance_threshold_usd": "20.00", "target_usd": "100.00"},
         AI_CREDIT_SETTINGS_ANSWER,
     ),
 ]
+
+
+class RecordingBilling:
+    def __init__(self, body: dict[str, Any]) -> None:
+        self.body = body
+        self.requests: list[dict[str, Any]] = []
+
+    def __call__(self, method: str, url: str, **kwargs: Any) -> MagicMock:
+        self.requests.append({"method": method, "url": url, **kwargs})
+        # Billing answers a new checkout with 201, and every other AI credit call with 200.
+        return _billing_answer(201 if method == "POST" else 200, self.body)
 
 
 class TestAICreditsBillingAPI(APILicensedTest):
@@ -2011,8 +2004,7 @@ class TestAICreditsBillingAPI(APILicensedTest):
         method: str,
         path: str,
         data: dict[str, str],
-        manager_method: str,
-        forwarded: tuple[Any, ...],
+        forwarded: dict[str, Any] | None,
         answer: dict[str, Any],
         _flag: MagicMock,
     ) -> None:
@@ -2025,7 +2017,8 @@ class TestAICreditsBillingAPI(APILicensedTest):
         self.user.current_team = other_team
         self.user.save()
 
-        with patch.object(BillingManager, manager_method, return_value=answer) as manager:
+        billing = RecordingBilling(answer)
+        with patch("ee.billing.billing_manager.http_session.request", side_effect=billing):
             response = getattr(self.client, method)(
                 f"/api/billing/ai_credits/{path}",
                 {**data, "organization_id": str(self.organization.id)},
@@ -2033,7 +2026,12 @@ class TestAICreditsBillingAPI(APILicensedTest):
             )
 
         assert status.is_success(response.status_code)
-        assert manager.call_args.args == (self.organization, *forwarded)
+        (request,) = billing.requests
+        token = request["headers"]["Authorization"].removeprefix("Bearer ")
+        claims = jwt.decode(
+            token, self.license.key.split("::")[1], algorithms=["HS256"], audience="posthog:license-key"
+        )
+        assert (claims["organization_id"], request["json"]) == (str(self.organization.id), forwarded)
 
     @parameterized.expand(AI_CREDIT_CALLS_THAT_NAME_THE_ORGANIZATION)
     def test_a_call_that_names_an_organization_the_person_is_not_in_is_refused(
@@ -2042,21 +2040,20 @@ class TestAICreditsBillingAPI(APILicensedTest):
         method: str,
         path: str,
         data: dict[str, str],
-        manager_method: str,
-        _forwarded: tuple[Any, ...],
-        _answer: dict[str, Any],
+        _forwarded: dict[str, Any] | None,
+        answer: dict[str, Any],
     ) -> None:
         foreign_organization = Organization.objects.create(name="Foreign organization")
 
-        with patch.object(BillingManager, manager_method) as manager:
+        billing = RecordingBilling(answer)
+        with patch("ee.billing.billing_manager.http_session.request", side_effect=billing):
             response = getattr(self.client, method)(
                 f"/api/billing/ai_credits/{path}",
                 {**data, "organization_id": str(foreign_organization.id)},
                 content_type="application/json",
             )
 
-        assert response.status_code == status.HTTP_403_FORBIDDEN
-        manager.assert_not_called()
+        assert (response.status_code, billing.requests) == (status.HTTP_403_FORBIDDEN, [])
 
 
 class TestPartnerManagedBillingAPI(APILicensedTest):
