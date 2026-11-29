@@ -134,7 +134,10 @@ class HogInvocationResultsFiltersSerializer(serializers.Serializer):
 
     status = serializers.CharField(
         required=False,
-        help_text="Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.",
+        help_text=(
+            "Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. "
+            "For example 'failed' or 'succeeded,failed'."
+        ),
     )
     distinct_id = serializers.CharField(
         required=False,

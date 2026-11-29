@@ -35,7 +35,7 @@
             "type": "number"
         },
         "status": {
-            "description": "Comma-separated invocation statuses to include, e.g. 'failed' or 'success,failed'.",
+            "description": "Comma-separated invocation statuses to include: running, succeeded, failed, or canceled. For example 'failed' or 'succeeded,failed'.",
             "minLength": 1,
             "type": "string"
         }
