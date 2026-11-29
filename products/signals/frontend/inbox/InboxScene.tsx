@@ -330,10 +330,8 @@ export function InboxScene(): JSX.Element {
                         isn't set up, the list view itself swaps in the welcome page; the banner sits
                         above the otherwise-normal inbox when there's already work to keep. */}
                     {onboardingMode === 'banner' && <InboxOnboardingBanner />}
-                    {onboardingMode !== 'takeover' && onboardingMode !== 'pending' && <InboxGitHubIdentityBanner />}
-                    {onboardingMode !== 'takeover' && onboardingMode !== 'pending' && (
-                        <InboxValueSummary visible={!showDetail} />
-                    )}
+                    {tabUnlocked && <InboxGitHubIdentityBanner />}
+                    {tabUnlocked && <InboxValueSummary visible={!showDetail} />}
                     <InboxListView />
                 </div>
             </div>

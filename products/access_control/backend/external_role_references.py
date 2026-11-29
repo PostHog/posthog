@@ -19,7 +19,7 @@ class ExternalRoleReferenceNotFoundError(LookupError):
     """Raised when an external role reference UUID is absent or belongs to another organization."""
 
 
-def _valid_role_member_user_ids_by_role(*, role_ids: Collection[UUID]) -> dict[UUID, frozenset[int]]:
+def valid_role_member_user_ids_by_role(*, role_ids: Collection[UUID]) -> dict[UUID, frozenset[int]]:
     if not role_ids:
         return {}
     members_by_role: dict[UUID, set[int]] = defaultdict(set)
@@ -52,7 +52,7 @@ def _to_external_role_reference_dto(row: RoleExternalReference) -> contracts.Ext
 def list_organization_roles(*, organization_id: UUID | str) -> list[contracts.OrganizationRole]:
     org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
     role_rows = list(Role.objects.filter(organization_id=org_id).order_by("name", "id").values_list("id", "name"))
-    members_by_role = _valid_role_member_user_ids_by_role(role_ids=[role_id for role_id, _ in role_rows])
+    members_by_role = valid_role_member_user_ids_by_role(role_ids=[role_id for role_id, _ in role_rows])
     return [
         contracts.OrganizationRole(
             id=role_id,

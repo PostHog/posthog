@@ -759,15 +759,7 @@ def valid_role_member_user_ids(*, role_id: str | UUID) -> list[int]:
 
 def valid_role_member_user_ids_by_role(*, role_ids: Collection[UUID]) -> dict[UUID, frozenset[int]]:
     """Ids of the users each role grants access to, resolved in one query."""
-    if not role_ids:
-        return {}
-    members_by_role: dict[UUID, set[int]] = defaultdict(set)
-    rows = (
-        RoleMembership.objects.filter(role_id__in=role_ids).valid_for_authorization().values_list("role_id", "user_id")
-    )
-    for role_id, user_id in rows:
-        members_by_role[role_id].add(user_id)
-    return {role_id: frozenset(members_by_role.get(role_id, set())) for role_id in role_ids}
+    return _external_role_references.valid_role_member_user_ids_by_role(role_ids=role_ids)
 
 
 def list_organization_roles(*, organization_id: UUID | str) -> list[contracts.OrganizationRole]:

@@ -139,6 +139,33 @@ def _call_structured_anthropic(
     raise ValueError("No text block returned from identity matching model")
 
 
+def _dedupe_best_member_decisions(
+    decisions: Sequence[_LLMMemberDecision],
+    known_logins: set[str],
+) -> dict[str, _LLMMemberDecision]:
+    best_by_login: dict[str, _LLMMemberDecision] = {}
+    for decision in decisions:
+        login = decision.github_login.strip().lower()
+        if login not in known_logins:
+            continue
+        existing = best_by_login.get(login)
+        if existing is None or decision.confidence > existing.confidence:
+            best_by_login[login] = decision
+    return best_by_login
+
+
+def _is_eligible_member_proposal(
+    decision: _LLMMemberDecision,
+    valid_member_ids: frozenset[UUID],
+    rejected_ids: frozenset[UUID],
+    claimed_members: set[UUID],
+) -> bool:
+    member_id = decision.organization_member_id
+    if member_id is None or decision.confidence < MIN_PROPOSAL_CONFIDENCE:
+        return False
+    return member_id in valid_member_ids and member_id not in rejected_ids and member_id not in claimed_members
+
+
 def enforce_member_match_invariants(
     *,
     github_users: Sequence[GitHubUserDossier],
@@ -147,15 +174,8 @@ def enforce_member_match_invariants(
     rejected_by_login: Mapping[str, frozenset[UUID]],
     evaluated_by_llm: bool,
 ) -> list[MemberMatchResolution]:
-    user_by_login = {u.github_login: u for u in github_users}
-    best_by_login: dict[str, _LLMMemberDecision] = {}
-    for decision in decisions:
-        login = decision.github_login.strip().lower()
-        if login not in user_by_login:
-            continue
-        existing = best_by_login.get(login)
-        if existing is None or decision.confidence > existing.confidence:
-            best_by_login[login] = decision
+    known_logins = {u.github_login for u in github_users}
+    best_by_login = _dedupe_best_member_decisions(decisions, known_logins)
 
     # Enforce 1-to-1 bipartite assignment across logins in confidence order.
     claimed_members: set[UUID] = set()
@@ -165,45 +185,32 @@ def enforce_member_match_invariants(
         key=lambda item: (-item[1].confidence, item[0]),
     )
     for login, decision in ordered_candidates:
-        member_id = decision.organization_member_id
-        if member_id is None or decision.confidence < MIN_PROPOSAL_CONFIDENCE:
+        if not _is_eligible_member_proposal(
+            decision,
+            valid_member_ids,
+            rejected_by_login.get(login, frozenset()),
+            claimed_members,
+        ):
             continue
-        if member_id not in valid_member_ids:
-            continue
-        if member_id in rejected_by_login.get(login, frozenset()):
-            continue
-        if member_id in claimed_members:
-            continue
-        claimed_members.add(member_id)
+        assert decision.organization_member_id is not None
+        claimed_members.add(decision.organization_member_id)
         reason = _clean_reason(decision.reason) or "Matched from repository activity and profile metadata."
-        accepted_by_login[login] = (member_id, round(decision.confidence, 3), reason)
+        accepted_by_login[login] = (decision.organization_member_id, round(decision.confidence, 3), reason)
 
     resolutions: list[MemberMatchResolution] = []
     for gh_user in github_users:
         accepted = accepted_by_login.get(gh_user.github_login)
-        if accepted is not None:
-            member_id, confidence, reason = accepted
-            resolutions.append(
-                MemberMatchResolution(
-                    github_login=gh_user.github_login,
-                    github_user_id=gh_user.github_user_id,
-                    organization_member_id=member_id,
-                    confidence=confidence,
-                    reason=reason,
-                    evaluated_by_llm=evaluated_by_llm,
-                )
+        member_id, confidence, reason = accepted if accepted is not None else (None, 0.0, "")
+        resolutions.append(
+            MemberMatchResolution(
+                github_login=gh_user.github_login,
+                github_user_id=gh_user.github_user_id,
+                organization_member_id=member_id,
+                confidence=confidence,
+                reason=reason,
+                evaluated_by_llm=evaluated_by_llm,
             )
-        else:
-            resolutions.append(
-                MemberMatchResolution(
-                    github_login=gh_user.github_login,
-                    github_user_id=gh_user.github_user_id,
-                    organization_member_id=None,
-                    confidence=0.0,
-                    reason="",
-                    evaluated_by_llm=evaluated_by_llm,
-                )
-            )
+        )
     return resolutions
 
 

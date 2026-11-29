@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Sequence
+from datetime import datetime
 from uuid import UUID
 
 from django.core.cache import cache
@@ -18,23 +20,26 @@ from posthog.models.integration import GitHubIntegration
 from posthog.models.user_integration import UserIntegration
 
 from products.access_control.backend.facade import api as access_control_api
+from products.access_control.backend.facade.contracts import ExternalRoleReference
 from products.signals.backend.github_identity.contracts import GitHubMemberMappingRecord
-from products.signals.backend.github_identity.evidence import GitHubTeamSnapshot, is_bot_github_login
+from products.signals.backend.github_identity.evidence import GitHubTeamSnapshot, parse_clean_team_logins
 from products.signals.backend.github_identity.lookup import (
     confirm_member_mapping,
     reject_member_mapping,
     upsert_manual_member_mapping,
 )
-from products.signals.backend.github_identity.service import (
-    GITHUB_PROVIDER,
+from products.signals.backend.github_identity.oauth_sync import (
     IDENTITY_PAGE_SIZE,
-    evaluate_and_reconcile_org,
     integration_is_github_organization,
     integration_lacks_members_permission,
-    is_creating_synced_role,
     iter_team_github_identity_rows,
     org_github_integrations,
     seed_verified_oauth_member_mappings,
+)
+from products.signals.backend.github_identity.service import (
+    GITHUB_PROVIDER,
+    evaluate_and_reconcile_org,
+    is_creating_synced_role,
 )
 from products.signals.backend.models import GitHubMemberMapping
 
@@ -82,6 +87,89 @@ def enqueue_debounced_organization_github_identity_sync(
     return True
 
 
+def _reference_matches_deleted_team(
+    ref: ExternalRoleReference,
+    *,
+    normalized_org: str,
+    provider_role_id: str,
+    normalized_slug: str,
+) -> bool:
+    if ref.provider_organization_id.lower() != normalized_org:
+        return False
+    if ref.provider_role_id == provider_role_id:
+        return True
+    return (
+        not ref.provider_role_id.isdigit()
+        and ref.provider_role_slug is not None
+        and ref.provider_role_slug.lower() == normalized_slug
+    )
+
+
+def _mark_deleted_github_team_orphaned(
+    org_ids: Sequence[UUID],
+    *,
+    normalized_org: str,
+    provider_role_id: str,
+    normalized_slug: str,
+    orphaned_at: datetime,
+) -> None:
+    for org_id in org_ids:
+        refs = access_control_api.list_external_role_references(organization_id=org_id, provider=GITHUB_PROVIDER)
+        matching_ids = [
+            ref.id
+            for ref in refs
+            if _reference_matches_deleted_team(
+                ref,
+                normalized_org=normalized_org,
+                provider_role_id=provider_role_id,
+                normalized_slug=normalized_slug,
+            )
+        ]
+        if matching_ids:
+            access_control_api.mark_external_role_references_orphaned(
+                organization_id=org_id,
+                reference_ids=matching_ids,
+                orphaned_at=orphaned_at,
+            )
+
+
+def _reconcile_webhook_team_for_org(
+    org_id: UUID,
+    *,
+    normalized_org: str,
+    provider_role_id: str,
+    normalized_slug: str,
+    display_name: str,
+    focus_login: str | None,
+) -> None:
+    seed_verified_oauth_member_mappings(org_id)
+    record = org_github_integrations(org_id).get(normalized_org)
+    if record is None or integration_lacks_members_permission(record):
+        return
+    github = GitHubIntegration(record, source="signals_github_identity_webhook", priority=Priority.BATCH)
+    members_resp = github.list_team_members(normalized_org, normalized_slug)
+    if not members_resp.get("success"):
+        return
+    snapshot = GitHubTeamSnapshot(
+        provider_organization_id=normalized_org,
+        provider_role_id=provider_role_id,
+        slug=normalized_slug,
+        name=display_name,
+        description="",
+        member_logins=parse_clean_team_logins(members_resp.get("logins")),
+    )
+    evaluate_and_reconcile_org(
+        organization_id=org_id,
+        github_org=normalized_org,
+        github=github,
+        team_id=record.team_id,
+        snapshots=(snapshot,),
+        complete_org_team_list=False,
+        interactive=False,
+        focus_github_login=focus_login,
+    )
+
+
 def handle_github_identity_webhook(
     *,
     installation_id: str,
@@ -106,67 +194,27 @@ def handle_github_identity_webhook(
     normalized_org = github_org_login.strip().lower()
     normalized_slug = github_team_slug.strip().lower()
     provider_role_id = str(github_team_id)
-    now = timezone.now()
 
     if action == "deleted":
-        for org_id in org_ids:
-            refs = access_control_api.list_external_role_references(organization_id=org_id, provider=GITHUB_PROVIDER)
-            matching_ids = [
-                ref.id
-                for ref in refs
-                if ref.provider_organization_id.lower() == normalized_org
-                and (
-                    ref.provider_role_id == provider_role_id
-                    or (
-                        not ref.provider_role_id.isdigit() and (ref.provider_role_slug or "").lower() == normalized_slug
-                    )
-                )
-            ]
-            if matching_ids:
-                access_control_api.mark_external_role_references_orphaned(
-                    organization_id=org_id,
-                    reference_ids=matching_ids,
-                    orphaned_at=now,
-                )
+        _mark_deleted_github_team_orphaned(
+            org_ids,
+            normalized_org=normalized_org,
+            provider_role_id=provider_role_id,
+            normalized_slug=normalized_slug,
+            orphaned_at=timezone.now(),
+        )
         return
 
+    display_name = github_team_name.strip() if github_team_name.strip() else normalized_slug
+    focus_login = member_login.strip().lower() if member_login and action == "added" else None
     for org_id in org_ids:
-        seed_verified_oauth_member_mappings(org_id)
-        integrations_by_org = org_github_integrations(org_id)
-        record = integrations_by_org.get(normalized_org)
-        if record is None or integration_lacks_members_permission(record):
-            continue
-        github = GitHubIntegration(record, source="signals_github_identity_webhook", priority=Priority.BATCH)
-        members_resp = github.list_team_members(normalized_org, normalized_slug)
-        if not members_resp.get("success"):
-            continue
-        logins = tuple(
-            sorted(
-                {
-                    str(login).strip().lower()
-                    for login in (members_resp.get("logins") or [])
-                    if isinstance(login, str) and str(login).strip() and not is_bot_github_login(str(login))
-                }
-            )
-        )
-        snapshot = GitHubTeamSnapshot(
-            provider_organization_id=normalized_org,
+        _reconcile_webhook_team_for_org(
+            org_id,
+            normalized_org=normalized_org,
             provider_role_id=provider_role_id,
-            slug=normalized_slug,
-            name=github_team_name.strip() or normalized_slug,
-            description="",
-            member_logins=logins,
-        )
-        focus_login = member_login.strip().lower() if member_login and action == "added" else None
-        evaluate_and_reconcile_org(
-            organization_id=org_id,
-            github_org=normalized_org,
-            github=github,
-            team_id=record.team_id,
-            snapshots=(snapshot,),
-            complete_org_team_list=False,
-            interactive=False,
-            focus_github_login=focus_login,
+            normalized_slug=normalized_slug,
+            display_name=display_name,
+            focus_login=focus_login,
         )
 
 

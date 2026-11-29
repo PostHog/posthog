@@ -103,6 +103,17 @@ def is_bot_github_login(login: str) -> bool:
     return not normalized or normalized.endswith(_BOT_LOGIN_SUFFIXES)
 
 
+def parse_clean_team_logins(raw_logins: object) -> tuple[str, ...]:
+    if not isinstance(raw_logins, Sequence) or isinstance(raw_logins, str | bytes):
+        return ()
+    cleaned = {
+        login.strip().lower()
+        for login in raw_logins
+        if isinstance(login, str) and login.strip() and not is_bot_github_login(login)
+    }
+    return tuple(sorted(cleaned))
+
+
 def _bounded_text(raw: object, max_chars: int = 200) -> str | None:
     if not isinstance(raw, str):
         return None
@@ -162,6 +173,123 @@ def _parse_codeowners_paths_by_team(content: str, github_org: str) -> dict[str, 
     return paths_by_slug
 
 
+@frozen
+class _ContributorStat:
+    login: str
+    commit_count: int
+    display_name: str | None
+
+
+@frozen
+class _MemberActivityDigest:
+    headline: str | None
+    themes: tuple[str, ...]
+
+
+def _select_active_evidence_repos(team_id: int, github: GitHubIntegration) -> list[str]:
+    try:
+        cached_repos = github.list_all_cached_repositories()
+    except Exception:
+        logger.warning("signals.github_identity.list_repos_failed", team_id=team_id, exc_info=True)
+        return []
+    eligible = [
+        entry
+        for entry in cached_repos
+        if not entry.get("archived") and isinstance(entry.get("full_name"), str) and "/" in str(entry["full_name"])
+    ]
+    eligible.sort(key=lambda r: str(r.get("pushed_at") or ""), reverse=True)
+    return [str(entry["full_name"]).strip() for entry in eligible[:MAX_EVIDENCE_REPOSITORIES]]
+
+
+def _maybe_rebuild_repo_activity(team_id: int, normalized_repo: str) -> None:
+    try:
+        if repository_activity_needs_rebuild(team_id, normalized_repo):
+            rebuild_repository_activity(team_id, normalized_repo)
+    except Exception:
+        logger.info(
+            "signals.github_identity.sandbox_activity_rebuild_skipped",
+            team_id=team_id,
+            repository=normalized_repo,
+            exc_info=True,
+        )
+
+
+def _extract_contributor_stat(entry: object) -> _ContributorStat | None:
+    if not isinstance(entry, dict):
+        return None
+    login = str(entry.get("login") or "").strip().lower()
+    if not login or is_bot_github_login(login):
+        return None
+    count = int(entry.get("commit_count") or 0)
+    if count <= 0:
+        return None
+    raw_name = entry.get("name")
+    display_name = raw_name.strip()[:120] if isinstance(raw_name, str) and raw_name.strip() else None
+    return _ContributorStat(login=login, commit_count=count, display_name=display_name)
+
+
+def _accumulate_repo_area_activity(
+    *,
+    team_id: int,
+    normalized_repo: str,
+    areas_by_login: dict[str, Counter[str]],
+    commits_by_login: Counter[str],
+    names_by_login: dict[str, str],
+) -> None:
+    try:
+        with team_scope(team_id):
+            activity_rows = list(
+                SignalRepositoryAreaActivity.objects.filter(
+                    team_id=team_id,
+                    repository=normalized_repo,
+                    refreshed_at__isnull=False,
+                )
+            )
+    except Exception:
+        return
+
+    for row in activity_rows:
+        contributors = row.contributors if isinstance(row.contributors, list) else ()
+        for entry in contributors:
+            stat = _extract_contributor_stat(entry)
+            if stat is None:
+                continue
+            if stat.display_name is not None:
+                names_by_login.setdefault(stat.login, stat.display_name)
+            if row.area == REPO_WIDE_AREA:
+                commits_by_login[stat.login] += stat.commit_count
+            elif row.area:
+                areas_by_login[stat.login][row.area] += stat.commit_count
+
+
+def _accumulate_repo_codeowners(
+    *,
+    repo_name: str,
+    github: GitHubIntegration,
+    github_org: str,
+    owned_paths_by_team: dict[str, list[str]],
+) -> None:
+    try:
+        files = AuthenticatedRepoFiles(
+            repo_name,
+            GitHubFilesFetcher.from_integration(github, priority=github.priority),
+        )
+        files.read_all(list(CODEOWNERS_LOCATIONS))
+        content = next(
+            (text for location in CODEOWNERS_LOCATIONS if (text := files.read(location)) is not None),
+            None,
+        )
+        if not content:
+            return
+        for slug, patterns in _parse_codeowners_paths_by_team(content, github_org).items():
+            bucket = owned_paths_by_team[slug]
+            for pattern in patterns:
+                if pattern not in bucket and len(bucket) < MAX_OWNED_PATHS_PER_TEAM:
+                    bucket.append(pattern)
+    except Exception:
+        logger.info("signals.github_identity.codeowners_read_skipped", repository=repo_name, exc_info=True)
+
+
 def collect_repository_dossier_signals(
     *,
     team_id: int,
@@ -176,88 +304,27 @@ def collect_repository_dossier_signals(
     short-lived ``SLIM_BASE`` sandbox and joins it against GitHub commit attributions.
     """
     areas_by_login: dict[str, Counter[str]] = defaultdict(Counter)
-    commits_by_login: dict[str, int] = Counter()
+    commits_by_login: Counter[str] = Counter()
     names_by_login: dict[str, str] = {}
     owned_paths_by_team: dict[str, list[str]] = defaultdict(list)
 
-    try:
-        cached_repos = github.list_all_cached_repositories()
-    except Exception:
-        logger.warning("signals.github_identity.list_repos_failed", team_id=team_id, exc_info=True)
-        cached_repos = []
-
-    active_repos = [
-        str(entry["full_name"]).strip()
-        for entry in sorted(
-            (r for r in cached_repos if not r.get("archived") and isinstance(r.get("full_name"), str)),
-            key=lambda r: str(r.get("pushed_at") or ""),
-            reverse=True,
-        )
-        if "/" in str(entry["full_name"])
-    ][:MAX_EVIDENCE_REPOSITORIES]
-
-    for repo_name in active_repos:
+    for repo_name in _select_active_evidence_repos(team_id, github):
         normalized_repo = repo_name.lower()
         if allow_sandbox_rebuild:
-            try:
-                if repository_activity_needs_rebuild(team_id, normalized_repo):
-                    rebuild_repository_activity(team_id, normalized_repo)
-            except Exception:
-                logger.info(
-                    "signals.github_identity.sandbox_activity_rebuild_skipped",
-                    team_id=team_id,
-                    repository=normalized_repo,
-                    exc_info=True,
-                )
-
-        try:
-            with team_scope(team_id):
-                activity_rows = list(
-                    SignalRepositoryAreaActivity.objects.filter(
-                        team_id=team_id,
-                        repository=normalized_repo,
-                        refreshed_at__isnull=False,
-                    )
-                )
-        except Exception:
-            activity_rows = []
-
-        for row in activity_rows:
-            contributors = row.contributors if isinstance(row.contributors, list) else []
-            for entry in contributors:
-                if not isinstance(entry, dict):
-                    continue
-                login = str(entry.get("login") or "").strip().lower()
-                if not login or is_bot_github_login(login):
-                    continue
-                count = int(entry.get("commit_count") or 0)
-                if count <= 0:
-                    continue
-                if isinstance(entry.get("name"), str) and entry["name"].strip():
-                    names_by_login.setdefault(login, entry["name"].strip()[:120])
-                if row.area == REPO_WIDE_AREA:
-                    commits_by_login[login] += count
-                elif row.area:
-                    areas_by_login[login][row.area] += count
-
-        try:
-            files = AuthenticatedRepoFiles(
-                repo_name,
-                GitHubFilesFetcher.from_integration(github, priority=github.priority),
-            )
-            files.read_all(list(CODEOWNERS_LOCATIONS))
-            content = next(
-                (text for location in CODEOWNERS_LOCATIONS if (text := files.read(location)) is not None),
-                None,
-            )
-            if content:
-                for slug, patterns in _parse_codeowners_paths_by_team(content, github_org).items():
-                    bucket = owned_paths_by_team[slug]
-                    for pattern in patterns:
-                        if pattern not in bucket and len(bucket) < MAX_OWNED_PATHS_PER_TEAM:
-                            bucket.append(pattern)
-        except Exception:
-            logger.info("signals.github_identity.codeowners_read_skipped", repository=repo_name, exc_info=True)
+            _maybe_rebuild_repo_activity(team_id, normalized_repo)
+        _accumulate_repo_area_activity(
+            team_id=team_id,
+            normalized_repo=normalized_repo,
+            areas_by_login=areas_by_login,
+            commits_by_login=commits_by_login,
+            names_by_login=names_by_login,
+        )
+        _accumulate_repo_codeowners(
+            repo_name=repo_name,
+            github=github,
+            github_org=github_org,
+            owned_paths_by_team=owned_paths_by_team,
+        )
 
     return RepositoryDossierSignals(
         areas_by_login=areas_by_login,
@@ -265,6 +332,40 @@ def collect_repository_dossier_signals(
         names_by_login=names_by_login,
         owned_paths_by_team=owned_paths_by_team,
     )
+
+
+def _parse_summary_themes(raw_themes: object) -> tuple[str, ...]:
+    if not isinstance(raw_themes, list):
+        return ()
+    labels: list[str] = []
+    for item in raw_themes[:6]:
+        if isinstance(item, dict) and (label := _bounded_text(item.get("label"), 80)):
+            labels.append(label)
+    return tuple(labels)
+
+
+def _latest_activity_summaries_by_user(
+    organization_id: UUID,
+    user_ids: Sequence[int],
+) -> dict[int, _MemberActivityDigest]:
+    org_team_ids = list(Team.objects.filter(organization_id=organization_id).values_list("id", flat=True))
+    if not org_team_ids or not user_ids:
+        return {}
+    summaries_by_user: dict[int, _MemberActivityDigest] = {}
+    summary_rows = (
+        UserActivitySummary.objects.unscoped()
+        .filter(team_id__in=org_team_ids, user_id__in=list(user_ids), generated_at__isnull=False)
+        .order_by("-generated_at")
+    )
+    for srow in summary_rows:
+        if srow.user_id in summaries_by_user or not isinstance(srow.summary, dict):
+            continue
+        headline = _bounded_text(srow.summary.get("headline") or srow.summary.get("summary"), 200)
+        summaries_by_user[srow.user_id] = _MemberActivityDigest(
+            headline=headline,
+            themes=_parse_summary_themes(srow.summary.get("themes")),
+        )
+    return summaries_by_user
 
 
 def build_organization_member_dossiers(
@@ -285,34 +386,12 @@ def build_organization_member_dossiers(
         for user_id in role.member_user_ids:
             role_names_by_user[user_id].append(role.name)
 
-    org_team_ids = list(Team.objects.filter(organization_id=organization_id).values_list("id", flat=True))
-    summaries_by_user: dict[int, tuple[str | None, tuple[str, ...]]] = {}
-    if org_team_ids:
-        summary_rows = (
-            UserActivitySummary.objects.unscoped()
-            .filter(
-                team_id__in=org_team_ids,
-                user_id__in=[m.user_id for m in memberships],
-                generated_at__isnull=False,
-            )
-            .order_by("-generated_at")
-        )
-        for srow in summary_rows:
-            if srow.user_id in summaries_by_user or not isinstance(srow.summary, dict):
-                continue
-            headline = _bounded_text(srow.summary.get("headline") or srow.summary.get("summary"), 200)
-            raw_themes = srow.summary.get("themes")
-            theme_labels: list[str] = []
-            if isinstance(raw_themes, list):
-                for item in raw_themes[:6]:
-                    if isinstance(item, dict) and (label := _bounded_text(item.get("label"), 80)):
-                        theme_labels.append(label)
-            summaries_by_user[srow.user_id] = (headline, tuple(theme_labels))
-
+    summaries_by_user = _latest_activity_summaries_by_user(organization_id, [m.user_id for m in memberships])
+    default_digest = _MemberActivityDigest(headline=None, themes=())
     dossiers: list[OrganizationMemberDossier] = []
     for membership in memberships:
         user = membership.user
-        headline, activity_themes = summaries_by_user.get(user.id, (None, ()))
+        digest = summaries_by_user.get(user.id, default_digest)
         dossiers.append(
             OrganizationMemberDossier(
                 organization_member_id=membership.id,
@@ -321,8 +400,8 @@ def build_organization_member_dossiers(
                 first_name=user.first_name,
                 last_name=user.last_name,
                 role_names=tuple(sorted(role_names_by_user.get(user.id, ()))),
-                activity_headline=headline,
-                activity_themes=activity_themes,
+                activity_headline=digest.headline,
+                activity_themes=digest.themes,
             )
         )
     return dossiers

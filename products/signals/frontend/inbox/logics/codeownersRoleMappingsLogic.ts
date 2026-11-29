@@ -159,6 +159,29 @@ function compareMappingRows(a: CodeownersRoleMappingRow, b: CodeownersRoleMappin
     return a.handle.localeCompare(b.handle)
 }
 
+function buildRowFromScannedTeam(
+    scanned: CodeownersTeamApi,
+    activeRefByKey: Map<string, RoleExternalReferenceApi>
+): CodeownersRoleMappingRow {
+    const org = scanned.provider_organization_id.toLowerCase()
+    const slug = scanned.team_slug.toLowerCase()
+    const key = `${org}/${slug}`
+    const explicitReference = activeRefByKey.get(key) ?? null
+    const hasProposalOnly = explicitReference === null && scanned.match_status === 'proposed'
+    return {
+        key,
+        providerOrganizationId: org,
+        teamSlug: slug,
+        handle: `@${org}/${slug}`,
+        repositories: [...scanned.repositories],
+        explicitReference,
+        selectedRoleId: explicitReference?.role ?? null,
+        suggestedRoleId: hasProposalOnly ? scanned.likely_role_id : null,
+        suggestedRoleName: hasProposalOnly ? scanned.likely_role_name : null,
+        suggestedReason: hasProposalOnly ? scanned.match_reason : null,
+    }
+}
+
 export function mergeCodeownersMappingRows(
     scannedTeams: readonly CodeownersTeamApi[],
     references: readonly RoleExternalReferenceApi[]
@@ -167,23 +190,8 @@ export function mergeCodeownersMappingRows(
     const rowsByKey = new Map<string, CodeownersRoleMappingRow>()
 
     for (const scanned of scannedTeams) {
-        const org = scanned.provider_organization_id.toLowerCase()
-        const slug = scanned.team_slug.toLowerCase()
-        const key = `${org}/${slug}`
-        const explicitReference = activeRefByKey.get(key) ?? null
-        const hasProposalOnly = explicitReference === null && scanned.match_status === 'proposed'
-        rowsByKey.set(key, {
-            key,
-            providerOrganizationId: org,
-            teamSlug: slug,
-            handle: `@${org}/${slug}`,
-            repositories: [...scanned.repositories],
-            explicitReference,
-            selectedRoleId: explicitReference?.role ?? null,
-            suggestedRoleId: hasProposalOnly ? scanned.likely_role_id : null,
-            suggestedRoleName: hasProposalOnly ? scanned.likely_role_name : null,
-            suggestedReason: hasProposalOnly ? scanned.match_reason : null,
-        })
+        const row = buildRowFromScannedTeam(scanned, activeRefByKey)
+        rowsByKey.set(row.key, row)
     }
 
     for (const [key, ref] of activeRefByKey.entries()) {

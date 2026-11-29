@@ -10,28 +10,37 @@ _TEAM_ACTIONS = frozenset({"created", "edited", "deleted"})
 _MEMBERSHIP_ACTIONS = frozenset({"added", "removed"})
 
 
+def _resolve_webhook_installation_id(delivery: WebhookDelivery) -> str | None:
+    from_context = delivery.context.get("installation_id")
+    if from_context:
+        return from_context
+    installation = delivery.payload.get("installation")
+    raw_inst_id = installation.get("id") if isinstance(installation, Mapping) else None
+    return str(raw_inst_id) if raw_inst_id is not None else None
+
+
+def _is_supported_identity_event(event_type: str, action: str, payload: Mapping[str, object]) -> bool:
+    if event_type == "team":
+        return action in _TEAM_ACTIONS
+    if event_type == "membership":
+        return action in _MEMBERSHIP_ACTIONS and payload.get("scope") == "team"
+    return False
+
+
+def _extract_nonempty_str(mapping: Mapping[str, object], key: str) -> str | None:
+    value = mapping.get(key)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
 def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
     payload = delivery.payload
-    installation_id = delivery.context.get("installation_id")
-    if not installation_id:
-        installation = payload.get("installation")
-        raw_inst_id = installation.get("id") if isinstance(installation, Mapping) else None
-        if raw_inst_id is not None:
-            installation_id = str(raw_inst_id)
-    if not installation_id:
-        return
-
+    installation_id = _resolve_webhook_installation_id(delivery)
     action = payload.get("action")
-    if not isinstance(action, str):
+    if not installation_id or not isinstance(action, str):
         return
-
-    if delivery.event_type == "team":
-        if action not in _TEAM_ACTIONS:
-            return
-    elif delivery.event_type == "membership":
-        if action not in _MEMBERSHIP_ACTIONS or payload.get("scope") != "team":
-            return
-    else:
+    if not _is_supported_identity_event(delivery.event_type, action, payload):
         return
 
     org_data = payload.get("organization")
@@ -39,25 +48,15 @@ def _handle_github_identity_delivery(delivery: WebhookDelivery) -> None:
     if not isinstance(org_data, Mapping) or not isinstance(team_data, Mapping):
         return
 
-    github_org_login = org_data.get("login")
+    github_org_login = _extract_nonempty_str(org_data, "login")
     github_team_id = team_data.get("id")
-    github_team_slug = team_data.get("slug")
-    github_team_name = team_data.get("name") or github_team_slug
-    if (
-        not isinstance(github_org_login, str)
-        or not github_org_login.strip()
-        or not isinstance(github_team_id, int)
-        or not isinstance(github_team_slug, str)
-        or not github_team_slug.strip()
-        or not isinstance(github_team_name, str)
-    ):
+    github_team_slug = _extract_nonempty_str(team_data, "slug")
+    if not github_org_login or not isinstance(github_team_id, int) or not github_team_slug:
         return
+    github_team_name = _extract_nonempty_str(team_data, "name") or github_team_slug
 
-    member_login: str | None = None
-    if delivery.event_type == "membership":
-        member_data = payload.get("member")
-        if isinstance(member_data, Mapping) and isinstance(member_data.get("login"), str):
-            member_login = member_data["login"].strip() or None
+    member_data = payload.get("member") if delivery.event_type == "membership" else None
+    member_login = _extract_nonempty_str(member_data, "login") if isinstance(member_data, Mapping) else None
 
     enqueue_github_identity_webhook(
         installation_id=installation_id,

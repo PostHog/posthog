@@ -405,6 +405,47 @@ def likely_member(
     ).get(cleaned)
 
 
+def _backfill_oauth_github_logins(org_id: UUID, missing_user_ids: set[int]) -> dict[int, LikelyGitHubLogin]:
+    memberships = list(
+        OrganizationMembership.objects.filter(
+            organization_id=org_id,
+            user_id__in=missing_user_ids,
+            user__is_active=True,
+        )
+        .select_related("user")
+        .prefetch_related(
+            Prefetch(
+                "user__integrations",
+                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
+                to_attr="_prefetched_github_user_integrations",
+            ),
+            Prefetch("user__social_auth", UserSocialAuth.objects.filter(provider="github")),
+        )
+    )
+    team_rows_by_user: dict[int, list[object]] = {m.user_id: [] for m in memberships}
+    for integration_row in _iter_team_github_identity_rows(team_rows_by_user):
+        created_by_id = getattr(integration_row, "created_by_id", None)
+        if created_by_id in team_rows_by_user:
+            team_rows_by_user[created_by_id].append(integration_row)
+
+    backfilled: dict[int, LikelyGitHubLogin] = {}
+    for membership in memberships:
+        user = membership.user
+        user._prefetched_github_integrations = team_rows_by_user[user.id]  # type: ignore[attr-defined]
+        raw_login = user.get_github_login()
+        if raw_login:
+            backfilled[user.id] = LikelyGitHubLogin(
+                user_id=user.id,
+                user_uuid=user.uuid,
+                organization_member_id=membership.id,
+                github_login=raw_login.strip().lower(),
+                status=IdentityMatchStatus.VERIFIED,
+                confidence=1.0,
+                reason="Linked via GitHub OAuth.",
+            )
+    return backfilled
+
+
 def likely_github_logins(
     user_ids: Collection[int],
     *,
@@ -451,41 +492,7 @@ def likely_github_logins(
 
     missing_user_ids = wanted_ids - set(resolved)
     if missing_user_ids:
-        memberships = list(
-            OrganizationMembership.objects.filter(
-                organization_id=org_id,
-                user_id__in=missing_user_ids,
-                user__is_active=True,
-            )
-            .select_related("user")
-            .prefetch_related(
-                Prefetch(
-                    "user__integrations",
-                    UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
-                    to_attr="_prefetched_github_user_integrations",
-                ),
-                Prefetch("user__social_auth", UserSocialAuth.objects.filter(provider="github")),
-            )
-        )
-        team_rows_by_user: dict[int, list[object]] = {m.user_id: [] for m in memberships}
-        for integration_row in _iter_team_github_identity_rows(team_rows_by_user):
-            created_by_id = getattr(integration_row, "created_by_id", None)
-            if created_by_id in team_rows_by_user:
-                team_rows_by_user[created_by_id].append(integration_row)
-        for membership in memberships:
-            user = membership.user
-            user._prefetched_github_integrations = team_rows_by_user[user.id]  # type: ignore[attr-defined]
-            raw_login = user.get_github_login()
-            if raw_login:
-                resolved[user.id] = LikelyGitHubLogin(
-                    user_id=user.id,
-                    user_uuid=user.uuid,
-                    organization_member_id=membership.id,
-                    github_login=raw_login.strip().lower(),
-                    status=IdentityMatchStatus.VERIFIED,
-                    confidence=1.0,
-                    reason="Linked via GitHub OAuth.",
-                )
+        resolved.update(_backfill_oauth_github_logins(org_id, missing_user_ids))
 
     return resolved
 
@@ -649,6 +656,29 @@ def upsert_manual_member_mapping(
     return to_member_mapping_record(row)
 
 
+def _lock_member_mapping_for_review(
+    *,
+    organization_id: UUID | str,
+    mapping_id: UUID | str,
+    actor_user: User,
+    require_self: bool,
+    require_linked_member: bool,
+) -> GitHubMemberMapping:
+    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+    target_id = mapping_id if isinstance(mapping_id, UUID) else UUID(str(mapping_id))
+    row = (
+        GitHubMemberMapping.objects.select_for_update(of=("self",))
+        .filter(organization_id=org_id, id=target_id)
+        .select_related("organization_member__user")
+        .first()
+    )
+    if row is None or (require_linked_member and row.organization_member is None):
+        raise GitHubMemberMappingNotFoundError(str(target_id))
+    if require_self and (row.organization_member is None or row.organization_member.user_id != actor_user.id):
+        raise GitHubMemberMappingNotFoundError(str(target_id))
+    return row
+
+
 def confirm_member_mapping(
     *,
     organization_id: UUID | str,
@@ -656,20 +686,14 @@ def confirm_member_mapping(
     actor_user: User,
     require_self: bool = False,
 ) -> GitHubMemberMappingRecord:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    target_id = mapping_id if isinstance(mapping_id, UUID) else UUID(str(mapping_id))
-
     with transaction.atomic():
-        row = (
-            GitHubMemberMapping.objects.select_for_update(of=("self",))
-            .filter(organization_id=org_id, id=target_id)
-            .select_related("organization_member__user")
-            .first()
+        row = _lock_member_mapping_for_review(
+            organization_id=organization_id,
+            mapping_id=mapping_id,
+            actor_user=actor_user,
+            require_self=require_self,
+            require_linked_member=True,
         )
-        if row is None or row.organization_member is None:
-            raise GitHubMemberMappingNotFoundError(str(target_id))
-        if require_self and row.organization_member.user_id != actor_user.id:
-            raise GitHubMemberMappingNotFoundError(str(target_id))
         if row.status == GitHubMemberMapping.Status.VERIFIED:
             return to_member_mapping_record(row)
 
@@ -687,20 +711,14 @@ def reject_member_mapping(
     actor_user: User,
     require_self: bool = False,
 ) -> GitHubMemberMappingRecord:
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    target_id = mapping_id if isinstance(mapping_id, UUID) else UUID(str(mapping_id))
-
     with transaction.atomic():
-        row = (
-            GitHubMemberMapping.objects.select_for_update(of=("self",))
-            .filter(organization_id=org_id, id=target_id)
-            .select_related("organization_member__user")
-            .first()
+        row = _lock_member_mapping_for_review(
+            organization_id=organization_id,
+            mapping_id=mapping_id,
+            actor_user=actor_user,
+            require_self=require_self,
+            require_linked_member=False,
         )
-        if row is None:
-            raise GitHubMemberMappingNotFoundError(str(target_id))
-        if require_self and (row.organization_member is None or row.organization_member.user_id != actor_user.id):
-            raise GitHubMemberMappingNotFoundError(str(target_id))
         if row.status == GitHubMemberMapping.Status.VERIFIED:
             raise VerifiedGitHubMemberMappingError(
                 "A GitHub OAuth mapping cannot be rejected without disconnecting GitHub on the user account."
