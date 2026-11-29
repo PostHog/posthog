@@ -15,7 +15,6 @@ import {
     createQuotaLimiting,
 } from './quota-limiting.service'
 
-// Nothing listens on port 1, so every connection attempt fails.
 // nosemgrep: trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport
 const UNREACHABLE_COPY_URL = 'redis://127.0.0.1:1'
 const BOUND_MARGIN_MS = 750
@@ -259,8 +258,8 @@ describe('QuotaLimiting read modes', () => {
         { mode: '', url: UNREACHABLE_COPY_URL, readMode: 'disabled', errors: 1 },
         { mode: 'shadow', url: '', readMode: 'disabled', errors: 1 },
         { mode: 'live', url: '', readMode: 'disabled', errors: 1 },
-        { mode: 'shadow', url: 'redis://[broken', readMode: 'disabled', errors: 1 },
-        { mode: 'live', url: 'redis://copy:notaport', readMode: 'disabled', errors: 1 },
+        { mode: 'shadow', url: 'rediss://[broken', readMode: 'disabled', errors: 1 },
+        { mode: 'live', url: 'rediss://copy:notaport', readMode: 'disabled', errors: 1 },
     ])('read mode "$mode" with url "$url" acts as $readMode', async ({ mode, url, readMode, errors }) => {
         const quotaLimiting = createQuotaLimiting(
             { QUOTA_LIMITING_REDIS_URL: url, QUOTA_LIMITING_REDIS_READ_MODE: mode, REDIS_POOL_MAX_SIZE: 1 },
