@@ -8,7 +8,7 @@ The history covers 12 days of answers from three engines to eight prompts in thr
 prompt has a profile: how often each engine names and cites Hedgebox, and which competitors it
 names. The profiles are chosen so each question has one clear answer that a careless read gets
 wrong: Nestvault narrowly beats Hedgebox overall, Exa names Hedgebox least, two backup prompts are
-never cited, and two OpenAI checks failed and must not count as answers.
+never cited, and six OpenAI checks on backup prompts failed and must not count as answers.
 """
 
 from __future__ import annotations
@@ -86,7 +86,9 @@ class PromptProfile:
     own_page: str
     # Quarters of days on which every engine names each competitor, in the order the answer names them.
     competitors: tuple[tuple[SeedBrand, int], ...]
-    # Day indexes on which the OpenAI engine failed to answer.
+    # Day indexes on which the OpenAI engine failed to answer. They fall on days it would not have named
+    # Hedgebox, so an agent that counts them as answers gets the Backup mention rate and the competitor
+    # prompt's answer count wrong. Odd days all cite the same publisher, so the two publishers keep a clear order.
     openai_failed_days: tuple[int, ...] = ()
 
 
@@ -106,6 +108,7 @@ PROFILES: tuple[PromptProfile, ...] = (
         own_cited=(0, 0, 0),
         own_page="/backup",
         competitors=((NESTVAULT, 3), (SPARROWSYNC, 2)),
+        openai_failed_days=(1, 5, 9),
     ),
     PromptProfile(
         text="What is the cheapest encrypted cloud backup service?",
@@ -114,6 +117,7 @@ PROFILES: tuple[PromptProfile, ...] = (
         own_cited=(0, 0, 0),
         own_page="/pricing",
         competitors=((NESTVAULT, 4), (TUNDRABOX, 3)),
+        openai_failed_days=(3, 7, 11),
     ),
     PromptProfile(
         text="What is the best way to share large files with clients?",
@@ -154,7 +158,6 @@ PROFILES: tuple[PromptProfile, ...] = (
         own_cited=(0, 1, 1),
         own_page="/pricing",
         competitors=((SPARROWSYNC, 3), (NESTVAULT, 2)),
-        openai_failed_days=(5, 11),
     ),
 )
 COMPETITOR_PROMPT = PROFILES[2]
@@ -413,8 +416,9 @@ def seed_competitors_on_prompt(context: CustomPromptSandboxContext) -> dict[str,
                 f"{', '.join(f'{name} {count} of {answers}' for name, count in rest)}."
             ),
             "tolerance": (
-                "The competitors named as ahead must match exactly, and the counts within one answer. The answer "
-                "must be about this one prompt, not the topic or the whole set."
+                "The competitors named as ahead must match exactly, and the counts and the number of answers "
+                "within one. Failed checks are not answers. The answer must be about this one prompt, not the "
+                "topic or the whole set."
             ),
         },
     }
@@ -435,7 +439,7 @@ def seed_top_cited_sites(context: CustomPromptSandboxContext) -> dict[str, Any]:
             "answer": f"Sites the AI answers cite most, in order: {ranked}.",
             "tolerance": (
                 "The first three sites must appear in the same order with shares within one percentage point. "
-                "The answer must say which of them is Hedgebox's own site."
+                "If Hedgebox's own site is listed, it must be marked as ours."
             ),
         }
     }

@@ -76,10 +76,12 @@ CASES = [
         None,
         seed_competitors_on_prompt,
     ),
+    # The overview and the rankings both return the cited domains, so either answers this. Only the answer
+    # is scored.
     _case(
         "top_cited_sites_30d",
         "Which sites do AI answers cite most often for our prompts over the last 30 days?",
-        "aeo-prompts-overview-get",
+        None,
         seed_top_cited_sites,
     ),
     _case(
@@ -88,10 +90,12 @@ CASES = [
         "aeo-prompts-rankings-get",
         seed_own_cited_pages,
     ),
+    # The overview counts the uncited prompts and `aeo-prompts-list` with `needs_improvement` names them, so
+    # either can come first. Only the answer is scored.
     _case(
         "never_cited_prompts_30d",
         "How many of our tracked prompts were never cited by any AI engine in the last 30 days, and which are they?",
-        "aeo-prompts-overview-get",
+        None,
         seed_never_cited_prompts,
     ),
 ]
