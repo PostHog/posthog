@@ -70,7 +70,9 @@ describe('replayScannerLogic', () => {
     })
 
     afterEach(() => {
-        wizardLogic?.unmount()
+        if (wizardLogic?.isMounted()) {
+            wizardLogic.unmount()
+        }
         logic?.unmount()
         scannerEditorSceneLogic.unmount()
     })
@@ -189,6 +191,28 @@ describe('replayScannerLogic', () => {
                 'Scanner created. First scan in progress.',
                 expect.objectContaining({ button: expect.objectContaining({ label: 'Scan a recording now' }) })
             )
+        })
+
+        it.each([
+            ['the wizard set', true, { creation_method: 'ai', entry_point: 'replay_filters' }],
+            ['no wizard mounted', false, { creation_method: 'scratch', entry_point: null }],
+        ])('the create request carries how the form was built, with %s', async (_, wizardMounted, expected) => {
+            let body: Record<string, unknown> = {}
+            createSpy.mockImplementation(async ({ request }: { request: Request }) => {
+                body = await request.json()
+                return [201, { id: 'created-scanner' }]
+            })
+            if (wizardMounted) {
+                wizardLogic.actions.setCreationMethod('ai')
+                wizardLogic.actions.setEntryPoint('replay_filters')
+            } else {
+                wizardLogic.unmount()
+            }
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+            expect(body).toMatchObject(expected)
         })
     })
 

@@ -1,12 +1,17 @@
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
+import { urls } from 'scenes/urls'
+
 import { useMocks } from '~/mocks/jest'
+import { NodeKind } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
 import { ScannerModelEnumApi } from '../generated/api.schemas'
 import { replayScannerLogic } from './replayScannerLogic'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
 import { scannerEstimateLogic } from './scannerEstimateLogic'
+import { scannerWizardLogic } from './scannerWizardLogic'
 
 describe('scannerEstimateLogic', () => {
     let logic: ReturnType<typeof replayScannerLogic.build>
@@ -175,6 +180,36 @@ describe('scannerEstimateLogic', () => {
             expect(estimateSpy).toHaveBeenCalledTimes(1)
             reader.unmount()
             pageLogic.unmount()
+        })
+
+        it('prices the drafted form once an AI draft lands on the overview', async () => {
+            const draftedQuery = { kind: NodeKind.RecordingsQuery, filter_test_accounts: true }
+            useMocks({
+                post: {
+                    '/api/projects/:team/vision/scanners/draft/': () => [
+                        200,
+                        {
+                            name: 'Drafted',
+                            scanner_type: 'monitor',
+                            scanner_config: { prompt: 'Anything odd?' },
+                            query: draftedQuery,
+                            sampling_rate: 0.25,
+                        },
+                    ],
+                },
+            })
+            const wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
+            estimateLogic.mount()
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+            await expectLogic(estimateLogic, () =>
+                wizardLogic.actions.draftScannerFromGoal({ goal: 'find rage clicks', spend: { freeOnly: true } })
+            ).toDispatchActions(['loadScannerEstimate', 'loadScannerEstimateSuccess'])
+            // The first request already prices the draft, because the wizard fills the form before this logic counts it.
+            const body = await (estimateSpy.mock.calls[0] as any)[0].request.json()
+            expect(body).toMatchObject({ query: draftedQuery, sampling_rate: 0.25 })
+            estimateLogic.unmount()
+            wizardLogic.unmount()
         })
     })
 

@@ -37,30 +37,18 @@ jest.mock('lib/forms/scrollToFormError', () => ({
 
 describe('scannerWizardLogic', () => {
     let logic: ReturnType<typeof scannerWizardLogic.build>
-    let observeSpy: jest.Mock
-    let retrySpy: jest.Mock
     let createSpy: jest.Mock
     let draftSpy: jest.Mock
 
     beforeEach(() => {
-        observeSpy = jest.fn(() => [202, { workflow_id: 'wf-test' }])
-        retrySpy = jest.fn(() => [202, { workflow_id: 'wf-retry' }])
         createSpy = jest.fn(() => [201, { id: 'created-scanner' }])
         draftSpy = jest.fn(() => [200, {}])
         useMocks({
             get: {
                 '/api/projects/:team/vision/scanners/:id/': () => [404, {}],
-                '/api/projects/:team/vision/scanners/:id/observations/': { results: [] },
-                '/api/projects/:team/vision/scanners/:id/observations/stats/': {
-                    status_counts: { total: 0, succeeded: 0, failed: 0, ineligible: 0, in_flight: 0 },
-                    coverage: { recent_sessions: 0, total_sessions: 0, recent_days: 14 },
-                    available_tags: [],
-                },
             },
             post: {
                 '/api/projects/:team/vision/scanners/': createSpy,
-                '/api/projects/:team/vision/scanners/:id/observe/': observeSpy,
-                '/api/projects/:team/vision/observations/:id/retry/': retrySpy,
                 '/api/projects/:team/vision/scanners/draft/': draftSpy,
             },
         })
