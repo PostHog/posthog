@@ -2240,7 +2240,7 @@ class AEOBrandViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         return Response(AEOBrandSerializer(brand).data)
 
 
-_CONSUMER_INSTRUCTIONS_HELP = "Send a fixed, neutral instruction to answer as a consumer chat assistant: thorough and well structured. It names no product or brand."
+_CONSUMER_INSTRUCTIONS_HELP = "Send a fixed instruction to answer as a consumer chat assistant: thorough, well structured, and naming the specific tools that fit a question about software. It names no brand, but answers name more tools, so every brand's mention rate rises."
 _USER_COUNTRY_HELP = "Two-letter country code (ISO 3166-1) sent as the web search's approximate location, for example 'US'. Null sends no location."
 _SEARCH_CONTEXT_SIZE_HELP = "How much search context the engine reads per search: 'low', 'medium' or 'high'. Null leaves the provider's default."
 

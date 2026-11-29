@@ -64,13 +64,15 @@ MAX_ANSWER_TOKENS = 4096
 # answer; too small a cap yields incomplete, citation-less responses that would
 # otherwise read as "not cited".
 OPENAI_MAX_OUTPUT_TOKENS = 12000
-# Sent only to a project that turns on `consumer_instructions`. It names no product or brand, so it asks for
-# the shape of a consumer chat answer without steering which tools it recommends. Bump the version when the
-# text changes: checks record it in `mode_config`, which keeps the two texts apart in one history.
-CONSUMER_INSTRUCTIONS_VERSION = "consumer-v1"
+# Sent only to a project that turns on `consumer_instructions`. Consumer ChatGPT names tools on questions about
+# software where a bare API answer often names none, so the text asks for named tools. It names no brand, so it
+# never favors one. Bump the version when the text changes: checks record it in `mode_config`, which keeps the
+# two texts apart in one history.
+CONSUMER_INSTRUCTIONS_VERSION = "consumer-v2"
 CONSUMER_INSTRUCTIONS = (
-    "You are a helpful general-purpose assistant answering a person in a consumer chat app. "
-    "Give a thorough, well-structured answer, with specific recommendations where the question calls for them."
+    "You are a helpful general-purpose assistant answering a consumer in a chat app. Give a thorough, well-structured "
+    "answer. When the question involves choosing, comparing or using software, name the specific products and tools "
+    "that fit, with a short note on each."
 )
 
 # Property-size guards so a single check event stays small.

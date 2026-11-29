@@ -479,7 +479,7 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
             EngineOptions(consumer_instructions=True),
             CONSUMER_INSTRUCTIONS,
             {"type": "web_search"},
-            {"instructions": "consumer-v1"},
+            {"instructions": "consumer-v2"},
         ),
         (
             "user_country",
