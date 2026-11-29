@@ -33,7 +33,10 @@ REQUEST_TIMEOUT_SECONDS = 60
 class K6CloudResumeConfig:
     # Absolute `@nextLink` URL to fetch next. The server encodes the original filter and
     # `$skip` offset into it, so resuming replays exactly where we stopped.
-    next_url: str
+    next_url: Optional[str] = None
+    # Per-test-run tables: the `build_dependent_resource` checkpoint (finished runs, the run in
+    # progress and the parent `test_runs` page).
+    fanout_state: Optional[dict[str, Any]] = None
 
 
 def _get_headers(api_token: str, stack_id: str) -> dict[str, str]:
@@ -181,9 +184,21 @@ def _source_response(endpoint: str, config: K6CloudEndpointConfig, resource: Ite
 
 
 def _test_run_fanout_source(
-    api_token: str, stack_id: str, endpoint: str, config: K6CloudEndpointConfig, team_id: int, job_id: str
+    api_token: str,
+    stack_id: str,
+    endpoint: str,
+    config: K6CloudEndpointConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
 ) -> SourceResponse:
     assert config.fanout is not None
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+
+    def save_fanout_state(state: Optional[dict[str, Any]]) -> None:
+        if state:
+            resumable_source_manager.save_state(K6CloudResumeConfig(fanout_state=state))
+
     row_map = _WHOLE_BODY_ROW_MAPS.get(endpoint)
     child_endpoint_extra: Endpoint = (
         {"paginator": SinglePagePaginator()}
@@ -206,6 +221,10 @@ def _test_run_fanout_source(
         },
         child_endpoint_extra=child_endpoint_extra,
         page_size_param=None,
+        resume_hook=save_fanout_state,
+        initial_paginator_state=resume.fanout_state if resume else None,
+        # The parent paginator pins a resumed `next_url` to the k6 origin in `set_resume_state`.
+        resume_parent_pagination=True,
     )
     if row_map is not None:
         resource = cast(Resource, resource).add_map(row_map)
@@ -223,7 +242,7 @@ def k6_cloud_source(
 ) -> SourceResponse:
     config = K6_CLOUD_ENDPOINTS[endpoint]
     if config.fanout is not None:
-        return _test_run_fanout_source(api_token, stack_id, endpoint, config, team_id, job_id)
+        return _test_run_fanout_source(api_token, stack_id, endpoint, config, team_id, job_id, resumable_source_manager)
 
     params: dict[str, Any] = {}
     if config.paginated:

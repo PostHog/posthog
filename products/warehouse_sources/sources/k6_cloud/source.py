@@ -32,6 +32,8 @@ class K6CloudSource(ResumableSource[K6CloudSourceConfig, K6CloudResumeConfig]):
     codebase_detection = detect(env=("^(K6_CLOUD|K6CLOUD)_",))
 
     lists_tables_without_credentials = True  # static endpoint catalog — safe for public docs
+    # The version of the resource endpoints. The `test_run_metrics` and `test_run_labels` tables call
+    # `/cloud/v5`, because k6 serves its metrics API only on v5.
     supported_versions = ("v6",)
     default_version = "v6"
     api_docs_url = "https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/"

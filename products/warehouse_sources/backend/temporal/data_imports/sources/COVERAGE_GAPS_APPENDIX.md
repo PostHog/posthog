@@ -8269,7 +8269,7 @@ Re-audited 2026-11-19 against <https://developers.justsift.com>: no new gaps wor
 
 ## K6Cloud — gaps
 
-Today (7): `labels`, `load_tests`, `load_zones`, `projects`, `schedules`, `test_run_distribution`, `test_runs`
+Today (9): `labels`, `load_tests`, `load_zones`, `projects`, `schedules`, `test_run_distribution`, `test_run_labels`, `test_run_metrics`, `test_runs`
 
 Diffed against: <https://api.k6.io/cloud/v6/openapi>
 

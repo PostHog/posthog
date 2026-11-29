@@ -254,13 +254,48 @@ class TestResume:
         # The first (only) request goes straight to the saved next link, not the base path.
         assert result.urls == [resume_url]
 
-    def test_rejects_poisoned_resume_url(self) -> None:
-        # Resume state is loaded from Redis; a poisoned next link must not leak credentials off-origin.
+    def test_fan_out_resumes_at_saved_parent_page_and_skips_finished_runs(self) -> None:
+        parent_url = "https://api.k6.io/cloud/v6/test_runs?$skip=1000&$top=1000"
         result = _driver().run(
-            "test_runs",
-            [],
-            resume_state=K6CloudResumeConfig(next_url="https://evil.example.com/steal"),
+            "test_run_metrics",
+            [
+                _page([{"id": 2, "created": "2026-03-05T00:00:00Z"}, {"id": 3, "created": "2026-03-06T00:00:00Z"}]),
+                _page([{"id": "m-3", "name": "vus", "origin": "builtin", "test_run_id": 3, "type": "gauge"}]),
+            ],
+            resume_state=K6CloudResumeConfig(
+                fanout_state={
+                    "completed": ["https://api.k6.io/cloud/v5/test_runs/2/metrics"],
+                    "current": None,
+                    "child_state": None,
+                    "parent": {"next_url": parent_url},
+                }
+            ),
         )
+
+        assert result.raised is None
+        assert result.urls == [parent_url, "https://api.k6.io/cloud/v5/test_runs/3/metrics"]
+        assert [row["id"] for row in result.rows] == ["m-3"]
+
+    @parameterized.expand(
+        [
+            ("listing", "test_runs", K6CloudResumeConfig(next_url="https://evil.example.com/steal")),
+            (
+                "fan_out_parent",
+                "test_run_metrics",
+                K6CloudResumeConfig(
+                    fanout_state={
+                        "completed": [],
+                        "current": None,
+                        "child_state": None,
+                        "parent": {"next_url": "https://evil.example.com/steal"},
+                    }
+                ),
+            ),
+        ]
+    )
+    def test_rejects_poisoned_resume_url(self, _name: str, endpoint: str, resume_state: K6CloudResumeConfig) -> None:
+        # Resume state is loaded from Redis; a poisoned next link must not leak credentials off-origin.
+        result = _driver().run(endpoint, [], resume_state=resume_state)
 
         assert isinstance(result.raised, ValueError)
         assert result.requests == []
