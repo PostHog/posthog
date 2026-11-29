@@ -12,6 +12,7 @@ from rest_framework.exceptions import Throttled
 from posthog.schema import MaxRecordingUniversalFilters
 
 from posthog.clickhouse.client.connection import ClickHouseUser
+from posthog.dataclasses import frozen
 from posthog.event_usage import EventSource, report_user_action
 from posthog.exceptions import QuotaLimitExceeded
 from posthog.models.scoping import team_scope
@@ -916,9 +917,10 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
         if scanner is None:
             inline = InlineScanSpec(scanner_type=inline_type, scanner_config=inline_config, model=DEFAULT_SCAN_MODEL)
         try:
-            scanner, scanned, scan_id = self._start_sessions(sessions, scanner, inline)
+            start = self._start_sessions(sessions, scanner, inline)
         except BillingSyncPending:
             return _billing_sync_pending("Nothing started")
+        scanner, scanned = start.scanner, start.outcomes
         results = scanned + missing_results
         if scanner is None:
             # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
@@ -927,22 +929,21 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
             record_scanner_limit_reached("max_tool")
         started = sum(result["scan_outcome"] == "started" for result in scanned)
         summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))
-        return f"scan_id={scan_id}\n{summary}", {
-            "scan_id": str(scan_id),
+        return f"scan_id={start.scan_id}\n{summary}", {
+            "scan_id": str(start.scan_id),
             "scanner_id": str(scanner.id),
             "results": results,
         }
 
     def _start_sessions(
         self, sessions: list[str], scanner: ReplayScanner | None, inline: InlineScanSpec | None
-    ) -> tuple[ReplayScanner | None, list[dict[str, str]], str | None]:
-        """Start the scans and return (scanner, outcomes, the id the results tool reads them back by)."""
+    ) -> "_ScanStart":
         if self._team.parent_team_id is not None:
             # Requests live under the main environment, so a child environment's scans are read by scanner.
             scanner, scanned = start_scans(
                 team=self._team, user=self._user, session_ids=sessions, scanner=scanner, inline=inline
             )
-            return scanner, scanned, str(scanner.id) if scanner is not None else None
+            return _ScanStart.by_scanner(scanner, scanned)
         request, _ = create_observation_request(
             team=self._team,
             user=self._user,
@@ -954,10 +955,22 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
             reference="",
         )
         if any(result["scan_outcome"] in OBSERVED_OUTCOMES for result in request.start_outcomes):
-            return request.scanner, request.start_outcomes, str(request.id)
+            return _ScanStart(scanner=request.scanner, outcomes=request.start_outcomes, scan_id=str(request.id))
         # A request with nothing to read back would only keep the prompt and queue sweep work.
         request.delete()
-        return request.scanner, request.start_outcomes, str(request.scanner.id) if request.scanner is not None else None
+        return _ScanStart.by_scanner(request.scanner, request.start_outcomes)
+
+
+@frozen
+class _ScanStart:
+    scanner: ReplayScanner | None
+    outcomes: list[dict[str, str]]
+    # What the results tool reads the scans back by: a request id, or a scanner id when no request is kept.
+    scan_id: str | None
+
+    @classmethod
+    def by_scanner(cls, scanner: ReplayScanner | None, outcomes: list[dict[str, str]]) -> "_ScanStart":
+        return cls(scanner=scanner, outcomes=outcomes, scan_id=str(scanner.id) if scanner is not None else None)
 
 
 SCAN_RESULTS_TOOL_DESCRIPTION = """
