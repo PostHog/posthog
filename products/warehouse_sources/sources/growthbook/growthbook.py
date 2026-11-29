@@ -146,8 +146,9 @@ def growthbook_source(
             }
         ],
     }
+    resumable = endpoint.paginated and not endpoint.newest_first
     initial_state: dict[str, Any] | None = None
-    if endpoint.paginated and resumable_source_manager.can_resume():
+    if resumable and resumable_source_manager.can_resume():
         resume = resumable_source_manager.load_state()
         if resume is not None:
             initial_state = {"cursor": resume.next_offset}
@@ -161,9 +162,20 @@ def growthbook_source(
         inputs.team_id,
         inputs.job_id,
         None,
-        resume_hook=save_checkpoint if endpoint.paginated else None,
+        resume_hook=save_checkpoint if resumable else None,
         initial_paginator_state=initial_state,
     )
+    if endpoint.newest_first:
+        # A row created mid-run pushes the row at a page boundary onto the next page as well.
+        seen: set[str] = set()
+
+        def first_sighting(row: dict[str, Any]) -> bool:
+            if row["id"] in seen:
+                return False
+            seen.add(row["id"])
+            return True
+
+        resource.add_filter(first_sighting)
     return SourceResponse(
         name=inputs.schema_name,
         items=lambda: resource,
@@ -173,5 +185,5 @@ def growthbook_source(
         partition_format="month" if endpoint.partition_key else None,
         partition_size=1 if endpoint.partition_key else None,
         sort_mode=None,
-        supports_resume=endpoint.paginated,
+        supports_resume=resumable,
     )

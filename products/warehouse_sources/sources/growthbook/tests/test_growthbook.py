@@ -159,3 +159,31 @@ def test_contextual_bandit_results_fan_out_per_bandit(config: GrowthBookSourceCo
     ]
     assert result.queries == [{}, {}, {}, {}]
     assert result.committed_states == []
+
+
+@pytest.mark.parametrize(
+    ("schema_name", "path"),
+    [("feature_revisions", "/v2/feature-revisions"), ("saved_group_revisions", "/v1/saved-groups-revisions")],
+)
+def test_newest_first_revisions_restart_and_drop_repeated_rows(
+    config: GrowthBookSourceConfig, schema_name: str, path: str
+) -> None:
+    first_page = [{"id": "rev_new"}, {"id": "rev_middle"}]
+    # A revision created between the two requests pushes rev_middle onto the second page too.
+    second_page = [{"id": "rev_middle"}, {"id": "rev_old"}]
+    result = SourceDriver(GrowthBookSource(), config).run(
+        schema_name,
+        route(
+            {
+                path: [
+                    ScriptedResponse(json={"revisions": first_page, "hasMore": True, "nextOffset": 2}),
+                    ScriptedResponse(json={"revisions": second_page, "hasMore": False, "nextOffset": None}),
+                ]
+            }
+        ),
+        resume_state=GrowthBookResumeConfig(next_offset=50),
+    )
+    assert result.raised is None
+    assert [row["id"] for row in result.rows] == ["rev_new", "rev_middle", "rev_old"]
+    assert result.params("offset") == ["0", "2"]
+    assert result.saved_states == []

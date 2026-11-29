@@ -11,13 +11,14 @@ from products.warehouse_sources.sources.sdk import SourceInputs, UnknownResource
 
 
 @pytest.mark.parametrize(
-    ("status", "schema_name", "expected", "message"),
+    ("status", "schema_name", "path", "selector", "expected", "message"),
     [
-        (200, None, True, None),
-        (401, None, False, "invalid or expired"),
-        (403, None, True, None),
-        (403, "projects", False, "read access"),
-        (200, "projects", True, None),
+        (200, None, "v2/features", "features", True, None),
+        (401, None, "v2/features", "features", False, "invalid or expired"),
+        (403, None, "v2/features", "features", True, None),
+        (403, "projects", "v1/projects", "projects", False, "read access"),
+        (200, "projects", "v1/projects", "projects", True, None),
+        (403, "contextual_bandit_results", "v1/contextual-bandits", "contextualBandits", False, "read access"),
     ],
 )
 def test_credential_probe_status_mapping(
@@ -25,11 +26,11 @@ def test_credential_probe_status_mapping(
     http: responses.RequestsMock,
     status: int,
     schema_name: str | None,
+    path: str,
+    selector: str,
     expected: bool,
     message: str | None,
 ) -> None:
-    path = "v1/projects" if schema_name else "v2/features"
-    selector = schema_name or "features"
     http.add(
         responses.GET,
         f"https://api.growthbook.io/api/{path}",
@@ -43,7 +44,8 @@ def test_credential_probe_status_mapping(
     else:
         assert error is None
     assert len(http.calls) == 1
-    assert parse_qs(urlsplit(http.calls[0].request.url).query)["limit"] == ["1"]
+    if schema_name != "contextual_bandit_results":
+        assert parse_qs(urlsplit(http.calls[0].request.url).query)["limit"] == ["1"]
     assert http.calls[0].request.headers["Authorization"] == "Bearer secret_test_growthbook"
 
 
@@ -110,11 +112,3 @@ def test_unknown_table_rejected_without_http(
     with pytest.raises(UnknownResourceError):
         GrowthBookSource().source_for_pipeline(config, manager, inputs)
     assert not http.calls
-
-
-def test_fan_out_table_probes_its_parent_list(config: GrowthBookSourceConfig, http: responses.RequestsMock) -> None:
-    http.add(responses.GET, "https://api.growthbook.io/api/v1/contextual-bandits", status=403, json={"message": "No"})
-    valid, error = GrowthBookSource().validate_credentials(config, 123, "contextual_bandit_results")
-    assert valid is False
-    assert error is not None and "read access" in error
-    assert len(http.calls) == 1
