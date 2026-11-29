@@ -172,6 +172,7 @@ class TestQueriedAccessControlledResources(BaseTest):
                 "select body from logs union all (with logs as (select 'x' as body) select body from logs)",
                 {"logs"},
             ),
+            ("cte_named_logs_over_events", "with logs as (select event from events) select * from logs", set()),
         ]
     )
     def test_hogql_query_product_table_scopes(self, _name, sql, expected):

@@ -1290,9 +1290,11 @@ class Database(BaseModel):
 
     # These are the tables exposed via SQL editor autocomplete and data management
     def get_posthog_table_names(self, include_hidden: bool = False) -> list[str]:
+        # Product tables removed for a member without access to the product are no longer root children.
+        root_children = self.tables.children
         if include_hidden:
-            root_keys = set(ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys())
-            posthog_node = self.tables.children.get("posthog")
+            root_keys = {name for name in ROOT_TABLES__DO_NOT_ADD_ANY_MORE.keys() if name in root_children}
+            posthog_node = root_children.get("posthog")
             if posthog_node and posthog_node.children:
                 posthog_only_keys = {f"posthog.{k}" for k in posthog_node.children.keys() if k not in root_keys}
             else:
@@ -1300,13 +1302,8 @@ class Database(BaseModel):
             return sorted(root_keys | posthog_only_keys)
 
         return [
-            "events",
-            "groups",
-            "persons",
-            "sessions",
-            "logs",
-            *self.get_system_table_names(),
-        ]
+            name for name in ("events", "groups", "persons", "sessions", "logs") if name in root_children
+        ] + self.get_system_table_names()
 
     def get_system_table_names(self) -> list[str]:
         system_tables = self.tables.children.get("system")

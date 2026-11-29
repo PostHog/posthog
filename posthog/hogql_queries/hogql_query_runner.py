@@ -47,7 +47,6 @@ from posthog.event_usage import AnalyticsProps
 from posthog.hogql_queries.access_controlled_resources import (
     PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX,
     queried_access_controlled_resources,
-    queried_product_resources,
 )
 from posthog.hogql_queries.paginators import OFFSET_NEEDS_DEFAULT_ROW_LIMIT_MESSAGE, HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import CACHE_ENTRY_FRESHNESS_KEY, AnalyticsQueryRunner, ExecutionMode
@@ -337,11 +336,14 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         return labels or None
 
     def _queried_product_resources(self) -> set[str]:
-        product_resources = set(PRODUCT_RESOURCE_TABLES)
-        # The full walk also follows saved views; it gives up on some queries, so fall back to the names in the SQL.
+        # A direct connection reads the external source, never the PostHog product tables.
+        if self.query.connectionId:
+            return set()
+        product_resources: set[str] = set(PRODUCT_RESOURCE_TABLES)
         resources = queried_access_controlled_resources(self.query, self.team, modifiers=self.modifiers)
+        # When the walk gives up, a saved view may still read a product table, so require every product.
         if resources is None:
-            return queried_product_resources(self.query.query)
+            return product_resources
         return resources & product_resources
 
     def run(

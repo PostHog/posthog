@@ -478,11 +478,7 @@ def _product_resource_tables():
 
 
 def _product_resources_in(select) -> set[str]:
-    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
-
-    # Match against every name the query reads, before CTE names are subtracted: a CTE body resolves
-    # before its own name is in scope, so `WITH logs AS (SELECT * FROM logs)` still reads the real table.
-    collector = TableCollector()
+    collector = _scoped_table_collector()
     collector.visit(select)
     return {
         resource
@@ -491,20 +487,51 @@ def _product_resources_in(select) -> set[str]:
     }
 
 
+def _scoped_table_collector():
+    from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
+
+    class ScopedTableCollector(TraversingVisitor):
+        """Collects the table names a query reads, leaving out a name only where a CTE of that name is in
+        scope. `get_table_names` drops a CTE's name everywhere in the query, but a CTE is visible only in
+        its own query and nested ones, and a non-recursive CTE body resolves before its own name exists,
+        so `WITH logs AS (SELECT * FROM logs)` still reads the real table."""
+
+        def __init__(self):
+            super().__init__()
+            self.table_names: set[str] = set()
+            self._cte_scopes: list[set[str]] = []
+            self._own_cte: list[str] = []
+
+        def _is_cte(self, name: str) -> bool:
+            return name not in self._own_cte and any(name in scope for scope in self._cte_scopes)
+
+        def visit_select_query(self, node):
+            self._cte_scopes.append(set(node.ctes or {}))
+            try:
+                super().visit_select_query(node)
+            finally:
+                self._cte_scopes.pop()
+
+        def visit_cte(self, node):
+            self._own_cte.append(node.name)
+            try:
+                self.visit(node.expr)
+            finally:
+                self._own_cte.pop()
+
+        def visit_join_expr(self, node):
+            if hasattr(node.table, "chain"):
+                name = ".".join(str(part) for part in node.table.chain)
+                if not self._is_cte(name):
+                    self.table_names.add(name)
+            else:
+                self.visit(node.table)
+            self.visit(node.next_join)
+
+    return ScopedTableCollector()
+
+
 PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX = "hogql-product-table:"
-
-
-def queried_product_resources(sql: str) -> set[str]:
-    """The products (logs, tracing, metrics) whose tables a raw HogQL query reads by name. Unparseable
-    SQL reads nothing, since it can't run."""
-    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
-    from posthog.hogql.parser import parse_select  # noqa: PLC0415
-
-    try:
-        select = parse_select(sql)
-    except BaseHogQLError:
-        return set()
-    return _product_resources_in(select)
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:
