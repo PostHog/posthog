@@ -203,11 +203,6 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         activityScope: ActivityScope.EXPERIMENT,
         iconType: 'experiment',
     },
-    [Scene.ExperimentsSharedMetric]: {
-        projectBased: true,
-        name: '',
-        activityScope: ActivityScope.EXPERIMENT,
-    },
     [Scene.ExperimentsSharedMetrics]: {
         projectBased: true,
         name: 'Shared metrics',
