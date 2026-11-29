@@ -13,6 +13,8 @@ from datetime import datetime
 from functools import cached_property, partial
 from typing import TYPE_CHECKING, Any, Optional, cast
 
+from django.core.exceptions import ObjectDoesNotExist
+
 from posthog.schema import (
     CachedMetricsQueryResponse,
     DashboardFilter,
@@ -100,6 +102,7 @@ from products.metrics.backend.variables import (
 
 if TYPE_CHECKING:
     from posthog.models import User
+    from posthog.models.sharing_configuration import SharingConfiguration
 
 
 # `query executed` reports a tile answered wholly from stored buckets as `derived`, the value that the precompute
@@ -109,6 +112,30 @@ _EVENT_PROVENANCE = {
     MetricQueryProvenanceMode.MIXED: "mixed",
     MetricQueryProvenanceMode.RAW: "raw",
 }
+
+
+def alpha_gate_distinct_id(user: "Optional[User | SharedLinkUser]", team_id: int) -> str:
+    # The alpha flags target people, so the anonymous viewer of a share never matches them. The
+    # share then runs as the person who shared it, and a share by someone without the flag stays refused.
+    if isinstance(user, SharedLinkUser):
+        creator = _share_creator(user.sharing_configuration)
+        if creator is not None:
+            return str(creator.distinct_id)
+    return str(getattr(user, "distinct_id", None) or f"shared-viewer-{team_id}")
+
+
+def _share_creator(sharing_configuration: "SharingConfiguration") -> "User | None":
+    try:
+        # shared_by has no database constraint, so it can point at a deleted user.
+        shared_by = sharing_configuration.shared_by
+    except ObjectDoesNotExist:
+        shared_by = None
+    if shared_by is not None:
+        return shared_by
+    for resource in (sharing_configuration.dashboard, sharing_configuration.insight):
+        if resource is not None and resource.created_by is not None:
+            return resource.created_by
+    return None
 
 
 class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResponse]):
@@ -158,7 +185,7 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is not None and not user.is_anonymous:
             return
-        distinct_id = str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}")
+        distinct_id = alpha_gate_distinct_id(user, self.team.pk)
         # Userless runs pass the metrics gate: they only ever refresh insights of teams with the flag.
         if user is not None and not posthog_feature_flag_enabled(
             METRICS_FEATURE_FLAG,
