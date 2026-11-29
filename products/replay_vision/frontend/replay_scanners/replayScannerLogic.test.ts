@@ -1,8 +1,7 @@
-import { MOCK_DEFAULT_TEAM, MOCK_TEAM_ID } from 'lib/api.mock'
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
-import posthog from 'posthog-js'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -12,22 +11,11 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
-import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
-import { initKeaTests } from '~/test/init'
 
-import { visionQuotaLogic } from '../logics/visionQuotaLogic'
-import { makeQuota } from '../utils/quotaTestUtils'
-import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
+import { setUpNewScannerTest } from './newScannerTestUtils'
 import { leaveScannerEditor, replayScannerLogic, shouldGuardScannerNavigation } from './replayScannerLogic'
-import { readScannerDraft, writeScannerDraft } from './scannerDraft'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
 import { scannerEstimateLogic } from './scannerEstimateLogic'
-import type { ScannerHandoffFromFilters } from './scannerHandoffFromFilters'
-import {
-    consumeScannerHandoffIntent,
-    markScannerGoalDraftIntent,
-    markScannerHandoffIntent,
-} from './scannerHandoffIntent'
 import { scannerObservationsLogic } from './scannerObservationsLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 import { scannerWizardLogic } from './scannerWizardLogic'
@@ -43,16 +31,12 @@ describe('replayScannerLogic', () => {
     let observeSpy: jest.Mock
     let retrySpy: jest.Mock
     let createSpy: jest.Mock
-    let draftSpy: jest.Mock
 
     beforeEach(() => {
         observeSpy = jest.fn(() => [202, { workflow_id: 'wf-test' }])
         retrySpy = jest.fn(() => [202, { workflow_id: 'wf-retry' }])
-        createSpy = jest.fn(() => [201, { id: 'created-scanner' }])
-        draftSpy = jest.fn(() => [200, {}])
-        useMocks({
+        ;({ createSpy } = setUpNewScannerTest({
             get: {
-                '/api/projects/:team/vision/scanners/:id/': () => [404, {}],
                 '/api/projects/:team/vision/scanners/:id/observations/': { results: [] },
                 '/api/projects/:team/vision/scanners/:id/observations/stats/': {
                     status_counts: { total: 0, succeeded: 0, failed: 0, ineligible: 0, in_flight: 0 },
@@ -61,17 +45,10 @@ describe('replayScannerLogic', () => {
                 },
             },
             post: {
-                '/api/projects/:team/vision/scanners/': createSpy,
                 '/api/projects/:team/vision/scanners/:id/observe/': observeSpy,
                 '/api/projects/:team/vision/observations/:id/retry/': retrySpy,
-                '/api/projects/:team/vision/scanners/draft/': draftSpy,
             },
-        })
-        // The draft layer persists form edits to localStorage and the cross-product hand-off
-        // marker to sessionStorage; without a reset, one test's state bleeds into the next.
-        localStorage.clear()
-        sessionStorage.clear()
-        initKeaTests()
+        }))
         logic = replayScannerLogic({ id: 'new' })
         logic.mount()
         // The new-scanner path always mounts the wizard, which loads the form.
@@ -87,240 +64,6 @@ describe('replayScannerLogic', () => {
         }
         logic?.unmount()
         scannerEditorSceneLogic.unmount()
-    })
-
-    describe('draftScannerFromGoal', () => {
-        it('drops a stale draft when the user has left the overview mid-request', async () => {
-            draftSpy.mockImplementation(() => {
-                // Simulate building by hand while the model call is still in flight.
-                logic.actions.setScannerValue('name', 'My own scanner')
-                router.actions.push(urls.replayVisionScannerConfigure('new'))
-                return [
-                    200,
-                    { name: 'Stale', description: '', scanner_type: 'classifier', scanner_config: { prompt: 'x' } },
-                ]
-            })
-            router.actions.push(urls.replayVisionScannerGoal('new'))
-
-            await expectLogic(logic, () =>
-                wizardLogic.actions.draftScannerFromGoal({
-                    goal: 'understand what users come here to do',
-                    spend: { monthlyCreditBudget: 2500 },
-                })
-            ).toFinishAllListeners()
-
-            expect(logic.values.scanner).toMatchObject({ name: 'My own scanner', scanner_type: 'monitor' })
-            expect(router.values.location.pathname).toContain(urls.replayVisionScannerConfigure('new'))
-        })
-
-        it('keeps the form untouched when drafting fails', async () => {
-            draftSpy.mockReturnValue([503, { detail: 'model down' }])
-
-            await expectLogic(wizardLogic, () =>
-                wizardLogic.actions.draftScannerFromGoal({
-                    goal: 'find rage clicks',
-                    spend: { monthlyCreditBudget: 2500 },
-                })
-            )
-                .toDispatchActions(['draftScannerFromGoalFailure'])
-                .toFinishAllListeners()
-
-            expect(wizardLogic.values.goalDraft).toBeNull()
-            expect(logic.values.scanner).toMatchObject({
-                name: 'MockHog App + Marketing monitor',
-                scanner_type: 'monitor',
-            })
-        })
-
-        // Documented precedence with the ?filters= deep link (a fully built query): filters win,
-        // the free-text goal is dropped, regardless of which entry point built the URL.
-        it('an explicit ?filters= param outranks the goal prefill and drops it', async () => {
-            router.actions.push(urls.replayVisionScannerGoal('new'), {
-                filters: JSON.stringify({ kind: 'RecordingsQuery' }),
-                goal: 'find rage clicks in checkout',
-            })
-
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-
-            expect(wizardLogic.values.goalDraftInput).toEqual('')
-            expect(draftSpy).not.toHaveBeenCalled()
-        })
-
-        // A ?goal= link (e.g. crafted or shared) must not spend the user's AI allowance on its own;
-        // it only prefills the box for an explicit click.
-        it('an in-session draft intent starts the draft once, while a ?draft= link never does', async () => {
-            router.actions.push(urls.replayVisionScannerGoal('new'), { goal: 'crafted', draft: true })
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            expect(draftSpy).not.toHaveBeenCalled()
-
-            markScannerGoalDraftIntent({ goal: 'tell me what to watch' })
-            router.actions.push(urls.replayVisionScannerGoal('new'))
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            expect(wizardLogic.values.goalDraftInput).toEqual('tell me what to watch')
-            expect(draftSpy).toHaveBeenCalledTimes(1)
-
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            expect(draftSpy).toHaveBeenCalledTimes(1)
-        })
-
-        it('a draft intent from the replay filters drafts against its query and spend, and a retry keeps the query', async () => {
-            const captureSpy = jest.spyOn(posthog, 'capture')
-            const query: RecordingsQuery = {
-                kind: NodeKind.RecordingsQuery,
-                filter_test_accounts: true,
-                experiment_exposure: { experiment_id: 11, variant: 'test' },
-            }
-            markScannerGoalDraftIntent({
-                goal: 'find rage clicks',
-                query,
-                spend: { monthlyCreditBudget: 900 },
-                source: 'replay_filters',
-            })
-            router.actions.push(urls.replayVisionScannerGoal('new'))
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            await expectLogic(logic, () =>
-                wizardLogic.actions.draftScannerFromGoal({
-                    goal: 'find rage clicks',
-                    spend: { monthlyCreditBudget: 900 },
-                })
-            ).toFinishAllListeners()
-
-            const bodies = await Promise.all(
-                (draftSpy.mock.calls as unknown as [{ request: Request }][]).map(([{ request }]) => request.json())
-            )
-            expect(bodies).toEqual([
-                expect.objectContaining({ query, monthly_credit_budget: 900 }),
-                expect.objectContaining({ query }),
-            ])
-            expect(captureSpy).toHaveBeenCalledWith(
-                'replay_vision_scanner_creation_started',
-                expect.objectContaining({ creation_method: 'ai', entry_point: 'replay_filters' })
-            )
-        })
-
-        it('prefills both goal budget inputs at the org free credits until the person edits them', () => {
-            const popover = replayFiltersScannerLogic()
-            popover.mount()
-            visionQuotaLogic.actions.loadQuotaSuccess(makeQuota({ free_monthly_credits: 1000 }))
-
-            const prefilled = [wizardLogic.values.goalBudgetInput, popover.values.budget]
-            wizardLogic.actions.setGoalBudgetInput(4000)
-            popover.actions.setBudget(null)
-
-            expect([...prefilled, wizardLogic.values.goalBudgetInput, popover.values.budget]).toEqual([
-                1000,
-                1000,
-                4000,
-                null,
-            ])
-            popover.unmount()
-        })
-
-        // A click in the consent dialog closes both popovers before the confirm button's own click.
-        it.each([
-            ['once the person confirms, even after the dialog closes the popovers', true, 1],
-            ['never, when the person dismisses before confirming', false, 0],
-        ])('a filters draft that waits on AI consent starts %s', async (_, confirmed, drafts) => {
-            const popover = replayFiltersScannerLogic()
-            popover.mount()
-            const handoff = { chosenQuery: { kind: NodeKind.RecordingsQuery } } as ScannerHandoffFromFilters
-            popover.actions.setGoal('find rage clicks')
-            popover.actions.requestConsent({ freeOnly: true })
-            popover.actions.setPopoverOpen(false)
-            popover.actions.cancelConsent()
-            if (confirmed) {
-                popover.actions.confirmConsent(handoff, { freeOnly: true })
-            }
-            // Past the plain intent's lifetime, as after an SSO reauthentication round trip.
-            const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60 * 1000)
-            try {
-                router.actions.push(urls.replayVisionScannerGoal('new'))
-                await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            } finally {
-                clock.mockRestore()
-            }
-
-            expect(draftSpy).toHaveBeenCalledTimes(drafts)
-            popover.unmount()
-        })
-
-        // A value the create API rejects would block the save, so it is dropped rather than sent.
-        it.each([
-            ['a valid slug', 'replay_upsell_player', 'replay_upsell_player'],
-            ['an invalid value', 'Replay-Upsell', null],
-        ])('an ?entry_point= param with %s reaches the creation-started event', async (_, param, expected) => {
-            const captureSpy = jest.spyOn(posthog, 'capture')
-            router.actions.push(urls.replayVisionScannerGoal('new'), { entry_point: param })
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            wizardLogic.actions.startFromScratch()
-
-            expect(captureSpy).toHaveBeenCalledWith(
-                'replay_vision_scanner_creation_started',
-                expect.objectContaining({ creation_method: 'scratch', entry_point: expected })
-            )
-            expect(router.values.searchParams.entry_point).toBeUndefined()
-        })
-
-        it('a draft intent older than a minute is dropped', async () => {
-            const now = Date.now()
-            const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now)
-            markScannerGoalDraftIntent({ goal: 'tell me what to watch' })
-            nowSpy.mockReturnValue(now + 61_000)
-            router.actions.push(urls.replayVisionScannerGoal('new'))
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            nowSpy.mockRestore()
-
-            expect(wizardLogic.values.goalDraftInput).toBeFalsy()
-            expect(draftSpy).not.toHaveBeenCalled()
-        })
-
-        it('a bare ?goal= param prefills the input without auto-starting the draft', async () => {
-            router.actions.push(urls.replayVisionScannerGoal('new'), { goal: 'find rage clicks in checkout' })
-
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-
-            expect(wizardLogic.values.goalDraftInput).toEqual('find rage clicks in checkout')
-            expect(draftSpy).not.toHaveBeenCalled()
-            expect(router.values.searchParams.goal).toBeUndefined()
-        })
-
-        // A cross-product entry point (e.g. "scan this error's recordings" in error tracking)
-        // hands over a whole prefilled scanner via one-shot sessionStorage, so customer text in
-        // the name and prompt never enters the URL. It expresses fresh intent like the experiment
-        // deep link, so it outranks a saved draft, but must not delete that draft.
-        it('consumes a scanner hand-off: seeds the wizard over a saved draft, one-shot, draft intact', async () => {
-            writeScannerDraft(MOCK_TEAM_ID, { ...logic.values.scanner!, name: 'My saved work' })
-            markScannerHandoffIntent({
-                source: 'error_tracking',
-                scanner: {
-                    name: 'Error tracking: TypeError',
-                    scanner_type: 'summarizer',
-                    scanner_config: { prompt: 'Watch each recording around the error.', length: 'medium' },
-                    query: {
-                        kind: NodeKind.RecordingsQuery,
-                        events: [{ id: '$exception', name: '$exception', type: 'events' }],
-                    },
-                    sampling_rate: 1.0,
-                    credit_limit: 5000,
-                    credit_limit_enabled: true,
-                },
-            })
-            router.actions.push(urls.replayVisionScannerOverview('new'))
-
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-
-            expect(logic.values.scanner).toMatchObject({
-                name: 'Error tracking: TypeError',
-                scanner_type: 'summarizer',
-                scanner_config: { prompt: 'Watch each recording around the error.', length: 'medium' },
-                query: expect.objectContaining({ events: [expect.objectContaining({ id: '$exception' })] }),
-                sampling_rate: 1.0,
-                credit_limit: 5000,
-                credit_limit_enabled: true,
-            })
-            expect(consumeScannerHandoffIntent()).toBeNull()
-            expect(readScannerDraft(MOCK_TEAM_ID)?.scanner.name).toEqual('My saved work')
-        })
     })
 
     describe('setScannerType', () => {
@@ -437,6 +180,28 @@ describe('replayScannerLogic', () => {
                 'Scanner created. First scan in progress.',
                 expect.objectContaining({ button: expect.objectContaining({ label: 'Scan a recording now' }) })
             )
+        })
+
+        it.each([
+            ['the wizard set', true, { creation_method: 'ai', entry_point: 'replay_filters' }],
+            ['no wizard mounted', false, { creation_method: 'scratch', entry_point: null }],
+        ])('the create request carries how the form was built, with %s', async (_, wizardMounted, expected) => {
+            let body: Record<string, unknown> = {}
+            createSpy.mockImplementation(async ({ request }: { request: Request }) => {
+                body = await request.json()
+                return [201, { id: 'created-scanner' }]
+            })
+            if (wizardMounted) {
+                wizardLogic.actions.setCreationMethod('ai')
+                wizardLogic.actions.setEntryPoint('replay_filters')
+            } else {
+                wizardLogic.unmount()
+            }
+            router.actions.push('/replay-vision/new/budget')
+            scannerEditorSceneLogic.actions.setStep('budget')
+            logic.actions.setScannerValues({ name: 'Test scanner', scanner_config: { prompt: 'Q?' } })
+            await expectLogic(logic, () => logic.actions.submitScanner()).toFinishAllListeners()
+            expect(body).toMatchObject(expected)
         })
     })
 
