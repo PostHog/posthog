@@ -1485,8 +1485,8 @@ class TestObservationStateActivities:
             side_effect=lose_the_first_send,
         ):
             with pytest.raises(RuntimeError):
-                mark_observation_succeeded_activity(inputs)
-            mark_observation_succeeded_activity(inputs)
+                mark_observation_succeeded(inputs)
+            mark_observation_succeeded(inputs)
 
         lost, resent = sent
         assert resent == lost
