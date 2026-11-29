@@ -5,9 +5,9 @@ import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { NodeKind } from '~/queries/schema/schema-general'
-import { initKeaTests } from '~/test/init'
 
 import { ScannerModelEnumApi } from '../generated/api.schemas'
+import { setUpNewScannerTest } from './newScannerTestUtils'
 import { replayScannerLogic } from './replayScannerLogic'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
 import { scannerEstimateLogic } from './scannerEstimateLogic'
@@ -18,14 +18,7 @@ describe('scannerEstimateLogic', () => {
     let estimateLogic: ReturnType<typeof scannerEstimateLogic.build>
 
     beforeEach(() => {
-        useMocks({
-            get: {
-                '/api/projects/:team/vision/scanners/:id/': () => [404, {}],
-            },
-        })
-        localStorage.clear()
-        sessionStorage.clear()
-        initKeaTests()
+        setUpNewScannerTest()
         logic = replayScannerLogic({ id: 'new' })
         logic.mount()
         scannerEditorSceneLogic.mount()

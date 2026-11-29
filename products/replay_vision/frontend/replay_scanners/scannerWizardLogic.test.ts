@@ -12,12 +12,12 @@ import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
-import { initKeaTests } from '~/test/init'
 
 import { ScannerModelEnumApi } from '../generated/api.schemas'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { makeQuota } from '../utils/quotaTestUtils'
 import { newScanner } from './newScanner'
+import { setUpNewScannerTest } from './newScannerTestUtils'
 import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
 import { replayScannerLogic } from './replayScannerLogic'
 import { readScannerDraft, writeScannerDraft } from './scannerDraft'
@@ -41,22 +41,7 @@ describe('scannerWizardLogic', () => {
     let draftSpy: jest.Mock
 
     beforeEach(() => {
-        createSpy = jest.fn(() => [201, { id: 'created-scanner' }])
-        draftSpy = jest.fn(() => [200, {}])
-        useMocks({
-            get: {
-                '/api/projects/:team/vision/scanners/:id/': () => [404, {}],
-            },
-            post: {
-                '/api/projects/:team/vision/scanners/': createSpy,
-                '/api/projects/:team/vision/scanners/draft/': draftSpy,
-            },
-        })
-        // The draft layer persists form edits to localStorage and the cross-product hand-off
-        // marker to sessionStorage; without a reset, one test's state bleeds into the next.
-        localStorage.clear()
-        sessionStorage.clear()
-        initKeaTests()
+        ;({ createSpy, draftSpy } = setUpNewScannerTest())
         logic = scannerWizardLogic({ id: 'new' })
         logic.mount()
         // The submit handler reads the wizard step from scannerEditorSceneLogic, so mount it too.

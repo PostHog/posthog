@@ -11,8 +11,8 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
-import { initKeaTests } from '~/test/init'
 
+import { setUpNewScannerTest } from './newScannerTestUtils'
 import { leaveScannerEditor, replayScannerLogic, shouldGuardScannerNavigation } from './replayScannerLogic'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
 import { scannerEstimateLogic } from './scannerEstimateLogic'
@@ -31,16 +31,12 @@ describe('replayScannerLogic', () => {
     let observeSpy: jest.Mock
     let retrySpy: jest.Mock
     let createSpy: jest.Mock
-    let draftSpy: jest.Mock
 
     beforeEach(() => {
         observeSpy = jest.fn(() => [202, { workflow_id: 'wf-test' }])
         retrySpy = jest.fn(() => [202, { workflow_id: 'wf-retry' }])
-        createSpy = jest.fn(() => [201, { id: 'created-scanner' }])
-        draftSpy = jest.fn(() => [200, {}])
-        useMocks({
+        ;({ createSpy } = setUpNewScannerTest({
             get: {
-                '/api/projects/:team/vision/scanners/:id/': () => [404, {}],
                 '/api/projects/:team/vision/scanners/:id/observations/': { results: [] },
                 '/api/projects/:team/vision/scanners/:id/observations/stats/': {
                     status_counts: { total: 0, succeeded: 0, failed: 0, ineligible: 0, in_flight: 0 },
@@ -49,17 +45,10 @@ describe('replayScannerLogic', () => {
                 },
             },
             post: {
-                '/api/projects/:team/vision/scanners/': createSpy,
                 '/api/projects/:team/vision/scanners/:id/observe/': observeSpy,
                 '/api/projects/:team/vision/observations/:id/retry/': retrySpy,
-                '/api/projects/:team/vision/scanners/draft/': draftSpy,
             },
-        })
-        // The draft layer persists form edits to localStorage and the cross-product hand-off
-        // marker to sessionStorage; without a reset, one test's state bleeds into the next.
-        localStorage.clear()
-        sessionStorage.clear()
-        initKeaTests()
+        }))
         logic = replayScannerLogic({ id: 'new' })
         logic.mount()
         // The new-scanner path always mounts the wizard, which loads the form.
