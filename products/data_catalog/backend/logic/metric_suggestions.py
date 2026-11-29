@@ -181,6 +181,11 @@ async def suggest_metrics_for_team(
     stored = await database_sync_to_async(stored_drafts, thread_sensitive=False)(
         team_id, [group.fingerprint_digest for group in candidates]
     )
+    # The fold can take long. A team whose organization withdrew consent or signed a BAA in that time gets no
+    # model call and no write.
+    if not await database_sync_to_async(team_may_compute, thread_sensitive=False)(team_id):
+        logger.info("data_catalog_proposed_metrics_team_skipped_before_drafts", team_id=team_id)
+        return SuggestionRun(skipped=True)
     async with build_async_anthropic_client(
         ai_product="data_catalog_proposed_metrics_drafts",
         team_id=team_id,
