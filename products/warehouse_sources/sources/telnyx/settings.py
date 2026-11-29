@@ -150,6 +150,28 @@ TELNYX_ENDPOINTS: dict[str, TelnyxEndpoint] = {
         path="/v2/conferences",
         page_size=250,
     ),
+    "VerifyProfiles": TelnyxEndpoint(
+        name="VerifyProfiles",
+        table_name="verify_profiles",
+        record_type=None,
+        primary_key=["id"],
+        partition_key="created_at",
+        path="/v2/verify_profiles",
+        # The spec documents only a default page size of 25, and no `sort` or default order.
+        # Neither was checked against the live API.
+        page_size=25,
+    ),
+    # The only documented `sort` is current-period data usage, which changes mid-sync, so send none.
+    # The default order is not documented and was not checked against the live API.
+    "SimCards": TelnyxEndpoint(
+        name="SimCards",
+        table_name="sim_cards",
+        record_type=None,
+        primary_key=["id"],
+        partition_key="created_at",
+        path="/v2/sim_cards",
+        page_size=250,
+    ),
 }
 
 ENDPOINTS: tuple[str, ...] = tuple(TELNYX_ENDPOINTS.keys())

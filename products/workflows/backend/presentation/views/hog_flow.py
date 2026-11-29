@@ -215,6 +215,7 @@ from products.workflows.backend.facade.contracts import (
     Workflow,
     WorkflowAccessDenied,
     WorkflowActor,
+    WorkflowArchived,
     WorkflowBatchJobNotFound,
     WorkflowDraftChanged,
     WorkflowDraftExists,
@@ -871,6 +872,11 @@ def _looks_like_uuid(value: str) -> bool:
         return False
 
 
+def _entry_attempt_id(result: WorkflowWriteResult) -> Optional[str]:
+    entry_attempt_id = result.current.get("entry_attempt_id")
+    return str(entry_attempt_id) if entry_attempt_id else None
+
+
 def _parse_uuid_or_none(value: Any) -> Optional[uuid_mod.UUID]:
     try:
         return uuid_mod.UUID(str(value))
@@ -1100,6 +1106,9 @@ WORKFLOW_SAVE_ACTIONS = frozenset({"create", "update", "partial_update", "graph"
 
 def _with_default_senders_on_new_email_steps(data: Any, instance: Any, context: dict) -> Any:
     actions = data.get("actions") if isinstance(data, dict) else None
+    # The move to the test sender drops this field, so a bad value must be refused before it can be dropped.
+    if isinstance(actions, list):
+        _refuse_a_non_boolean_run_link_tag(actions)
     get_team = context.get("get_team")
     user = getattr(context.get("request"), "user", None)
     if (
@@ -1159,6 +1168,19 @@ def _with_default_senders_on_new_email_steps(data: Any, instance: Any, context: 
     if not moved:
         return data
     return {**data, "actions": converted}
+
+
+def _refuse_a_non_boolean_run_link_tag(actions: list) -> None:
+    for step_action in actions:
+        if not isinstance(step_action, dict):
+            continue
+        config = step_action.get("config")
+        if (
+            isinstance(config, dict)
+            and (step_action.get("type") == "function_email" or config.get("template_id") == "template-email")
+            and not isinstance(config.get("run_link_tag_enabled", True), bool)
+        ):
+            raise serializers.ValidationError({"run_link_tag_enabled": "Must be true or false."})
 
 
 def _has_no_sender(action: dict) -> bool:
@@ -1889,6 +1911,11 @@ class HogFlowActionSerializer(serializers.Serializer):
             "function_email also accepts tracking_enabled?: <bool> (default true) - when false, no open "
             "pixel is injected, links are not rewritten, and the send skips ESP-level open/click tracking, "
             "so opens and clicks are not recorded for that step (delivery/bounce/unsubscribe still are). "
+            "function_email also accepts run_link_tag_enabled?: <bool> (default true) - when false, tracked "
+            "link clicks in that email are not connected to the sessions they start. The project setting "
+            "workflows_config.email_workflow_run_link_tag_enabled turns it off for every email. "
+            "function_email also accepts click_tracking_enabled?: <bool> (defaults to false when sensitive is true, "
+            "true otherwise) to override link click tracking without turning off opens. "
             "function_push also accepts sensitive?: <bool> (default false) - when true, the notification is "
             "still sent but PostHog keeps no copy of its title, subtitle, body or image, and the run keeps "
             "no variables, so it can't be rerun. "
@@ -2546,6 +2573,14 @@ class HogFlowActionSerializer(serializers.Serializer):
             fixed_template_id = _FIXED_TEMPLATE_IDS.get(data.get("type", ""))
             if fixed_template_id:
                 template_id = _apply_fixed_template_id(config, template_id, fixed_template_id, strict=strict)
+            _refuse_a_non_boolean_run_link_tag([data])
+            if data.get("type") == "function_email":
+                if "click_tracking_enabled" in config:
+                    click_tracking = config["click_tracking_enabled"]
+                    if click_tracking is None:
+                        config.pop("click_tracking_enabled")
+                    elif not isinstance(click_tracking, bool):
+                        raise serializers.ValidationError({"config": {"click_tracking_enabled": "Must be a boolean."}})
             # After the fixed-id coercion, so a library UUID sent as template_id (the dominant
             # authoring mistake) lands in template_uuid first and still gets materialized.
             if data.get("type") == "function_email" and config.get("template_uuid"):
@@ -2580,6 +2615,7 @@ class HogFlowActionSerializer(serializers.Serializer):
 
                 function_inputs_context = {
                     "function_type": template.type,
+                    "in_workflow": True,
                     "is_dwh_source": self.context.get("is_dwh_source", False),
                     # The existing (decrypted) secret inputs for this action, so a resent
                     # {"secret": true} marker recovers the stored value instead of wiping it.
@@ -3567,8 +3603,9 @@ class TeamEmailReputationResponseSerializer(serializers.Serializer):
         read_only=True,
         help_text=(
             "Sending health across every project in this PostHog region over the last 30 whole days, which "
-            "all send through the same infrastructure. Null when AWS is unreachable or has no data, or "
-            "while the feature is not yet released to this project."
+            "all send through the same infrastructure. Null when AWS is unreachable or has no data, when "
+            "the region sent too few emails for its totals to stay private, or while the feature is not "
+            "yet released to this project."
         ),
     )
 
@@ -3903,6 +3940,12 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
         write_only=True,
         help_text="The record another product's entry point started this workflow from, as '<kind>:<id>'. "
         "Set only when creating a workflow. Filter the list with `?source_record=`.",
+    )
+    entry_attempt_id = serializers.UUIDField(
+        required=False,
+        allow_null=True,
+        write_only=True,
+        help_text="The call-to-action impression this workflow started from. Set only when creating a workflow.",
     )
     name = serializers.CharField(
         max_length=400, required=False, allow_null=True, allow_blank=True, help_text="Workflow name."
@@ -4268,6 +4311,7 @@ class HogFlowSerializer(HogFlowMinimalSerializer):
             "status",
             "origin_product",
             "source_record",
+            "entry_attempt_id",
             "created_at",
             "created_by",
             "updated_at",
@@ -4573,7 +4617,9 @@ class HogFlowUpdateSerializer(HogFlowSerializer):
 
     class Meta(HogFlowSerializer.Meta):
         # Set on create only.
-        fields = [field for field in HogFlowSerializer.Meta.fields if field != "source_record"]
+        fields = [
+            field for field in HogFlowSerializer.Meta.fields if field not in ("source_record", "entry_attempt_id")
+        ]
 
     def validate(self, data: dict) -> dict:
         instance = cast(Optional[WorkflowEditState], self.instance)
@@ -4608,17 +4654,24 @@ def set_workflow_enabled(*, team_id: int, user_id: int, workflow_id: uuid_mod.UU
     )
     target = HogFlowState.ACTIVE if enabled else HogFlowState.DRAFT
     if hog_flow.status != target:
-        validated_data: dict[str, Any] = {"status": target}
-        if enabled:
+
+        def _validate_locked(locked: WorkflowEditState) -> dict[str, Any] | None:
+            if locked.status == HogFlowState.ARCHIVED:
+                raise WorkflowArchived()
+            if locked.status == target:
+                return None
+            if not enabled:
+                return {"status": target}
             serializer = HogFlowSerializer(
-                hog_flow,
+                locked,
                 data={"status": target},
                 partial=True,
                 context={"team_id": team_id, "get_team": lambda: team},
             )
             serializer.is_valid(raise_exception=True)
-            validated_data = dict(serializer.validated_data)
-        save_validated_workflow(team_id=team_id, hog_flow_id=hog_flow.id, validated_data=validated_data)
+            return dict(serializer.validated_data)
+
+        save_validated_workflow(team_id=team_id, hog_flow_id=hog_flow.id, validate=_validate_locked)
     return str(target)
 
 
@@ -4763,8 +4816,8 @@ class HogFlowActionEmailUpdateSerializer(serializers.Serializer):
         default=False,
         help_text=(
             "With sender 'sandbox': drop the settings the PostHog test sender can't keep (custom from address or "
-            "name, several senders, replyTo, cc, bcc, turned-off tracking, UTM tags). Without it, the switch "
-            "is refused and the error lists them, so confirm with the user before setting it."
+            "name, several senders, replyTo, cc, bcc, turned-off tracking, turned-off run_link_tag_enabled, UTM tags). "
+            "Without it, the switch is refused and the error lists them, so confirm with the user before setting it."
         ),
     )
 
@@ -4824,11 +4877,21 @@ def _email_step_sender_ids(action: dict) -> list[str | None]:
 
 
 def _refuse_unusable_email_senders(actions: list[dict], *, team_id: int) -> None:
+    # The opt-out keeps a senderless step off the test sender, so without this every send of it would fail.
+    problems: list[str] = [
+        f'The "{step_action.get("name") or "Email"}" step has no sender, so its emails would fail. Choose a verified sender.'
+        for step_action in actions
+        if step_action.get("type") == "function_email"
+        and isinstance(step_action.get("config"), dict)
+        and step_action["config"].get("run_link_tag_enabled") is False
+        and not _email_step_sender_ids(step_action)
+    ]
     named = [(step_action, _email_step_sender_ids(step_action)) for step_action in actions]
     if not any(sender_ids for _, sender_ids in named):
+        if problems:
+            raise serializers.ValidationError({"actions": " ".join(problems)})
         return
     verification = own_sender_verification(team_id)
-    problems: list[str] = []
     for step_action, sender_ids in named:
         for sender_id in sender_ids:
             if sender_id is not None and verification.get(sender_id):
@@ -5005,7 +5068,7 @@ class HogFlowTestConfigurationSerializer(HogFlowSerializer):
     # Generated clients validate this override against its schema, and a response-only field there would
     # make them reject an override that omits it.
     class Meta(HogFlowSerializer.Meta):
-        fields = [name for name in HogFlowSerializer.Meta.fields if name != "warnings"]
+        fields = [name for name in HogFlowSerializer.Meta.fields if name not in ("warnings", "entry_attempt_id")]
 
 
 class HogFlowInvocationSerializer(serializers.Serializer):
@@ -6486,6 +6549,7 @@ class HogFlowViewSet(
             {
                 "edges_count": len(serializer.instance.edges or []),
                 "actions_count": len(serializer.instance.actions or []),
+                "entry_attempt_id": _entry_attempt_id(result),
             },
         )
 
@@ -6577,6 +6641,7 @@ class HogFlowViewSet(
                 {
                     "edges_count": len(serializer.instance.edges or []),
                     "actions_count": len(serializer.instance.actions or []),
+                    "entry_attempt_id": _entry_attempt_id(result),
                 },
             )
 

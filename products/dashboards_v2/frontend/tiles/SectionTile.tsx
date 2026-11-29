@@ -1,18 +1,34 @@
 import './SectionTile.css'
 
 import clsx from 'clsx'
-import { type ReactNode, useCallback, useState } from 'react'
+import { type ReactNode, useCallback, useMemo, useState } from 'react'
 
 import { IconChevronRight } from '@posthog/icons'
-import { Button, Card, CardContent, CardHeader, CardTitle, Input } from '@posthog/quill'
+import {
+    AlertDialog,
+    AlertDialogClose,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    Button,
+    Card,
+    CardContent,
+    CardHeader,
+    CardTitle,
+    Input,
+} from '@posthog/quill'
 
-import { useDashboard } from '../dashboard/dashboardContext'
-import { GRID, type SectionWidget, type Tile, spanPx } from '../dashboard/document/dashboardTypes'
+import { useDashboard } from '../dashboard/core/dashboardContext'
+import { GRID, type SectionPanel, type Tile, isSection, spanPx } from '../dashboard/document/dashboardTypes'
+import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
-import { showsBorder } from '../presentation/tileAppearance'
+import { TileActions } from './core/TileActions'
+import { showsBorder, tileBackgroundStyle } from './core/tileAppearance'
+import { TileContextMenu, hasTileMenu } from './core/TileContextMenu'
 import { AddTileMenu } from './menu/AddTileMenu'
-import { TileActions } from './menu/TileActions'
-import { TileContextMenu, hasTileMenu, useSectionActions } from './menu/TileContextMenu'
+import { useSectionActions, useSectionPlacementActions } from './menu/tileMenuActions'
 
 export type SectionGridProps = {
     gridId: string
@@ -25,14 +41,14 @@ export type SectionGridProps = {
 
 export function SectionTile({
     id,
-    widget,
+    panel,
     layout,
     editable,
     onSectionRows,
     renderGrid,
 }: {
     id: string
-    widget: SectionWidget
+    panel: SectionPanel
     /** The section's width in grid columns, and the width of one column in pixels. */
     layout: { columns: number; columnPx: number }
     editable: boolean
@@ -41,9 +57,12 @@ export function SectionTile({
     renderGrid: (grid: SectionGridProps) => ReactNode
 }): JSX.Element {
     const { onEdit, onSectionFoldedChange, can } = useDashboard()
-    const collapsed = !!widget.collapsed
+    const collapsed = !!panel.collapsed
     const [draft, setDraft] = useState<string | null>(null)
-    const actions = useSectionActions(id, widget, () => setDraft(widget.title))
+    const ownActions = useSectionActions(id, panel, () => setDraft(panel.title))
+    const [confirmingRemove, setConfirmingRemove] = useState(false)
+    const placementActions = useSectionPlacementActions(id, panel, () => setConfirmingRemove(true))
+    const actions = useMemo(() => [...ownActions, ...placementActions], [ownActions, placementActions])
     const hasMenu = hasTileMenu(actions)
     const showAdd = can('addTile')
 
@@ -53,58 +72,94 @@ export function SectionTile({
                 id,
                 rows === null
                     ? null
-                    : Math.max(widget.minRows ?? 0, GRID.sectionChromeRows + Math.max(GRID.emptySectionRows, rows))
+                    : Math.max(panel.minRows ?? 0, GRID.sectionChromeRows + Math.max(GRID.emptySectionRows, rows))
             ),
-        [id, onSectionRows, widget.minRows]
+        [id, onSectionRows, panel.minRows]
     )
 
     const emptyLabel = editable ? 'Drag tiles here' : 'No tiles'
 
     return (
-        <TileContextMenu actions={actions}>
-            <Section border={showsBorder(widget)}>
-                <SectionHeader
-                    actions={
-                        (showAdd || hasMenu) && (
-                            <TileActions menu={hasMenu}>{showAdd && <AddTileMenu gridId={id} />}</TileActions>
-                        )
-                    }
-                >
-                    <SectionTitle
-                        title={widget.title}
-                        collapsed={collapsed}
-                        canEdit={can('updateSection')}
-                        onToggle={() => onSectionFoldedChange(id, !collapsed)}
-                        onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
-                        draft={draft}
-                        onDraftChange={setDraft}
-                    />
-                    <SectionCount count={widget.tiles.length} />
-                </SectionHeader>
-                {!collapsed && (
-                    <SectionBody emptyLabel={widget.tiles.length === 0 ? emptyLabel : null}>
-                        {renderGrid({
-                            gridId: id,
-                            tiles: widget.tiles,
-                            cols: layout.columns,
-                            width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
-                            editable,
-                            onLiveRows,
-                        })}
-                    </SectionBody>
-                )}
-            </Section>
-        </TileContextMenu>
+        <>
+            {/* Outside the menu's trigger, so a right-click in the dialog does not open the section's menu. */}
+            <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
+                <AlertDialogContent data-attr="dashboard-v2-section-remove-confirm">
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Remove this section and its tiles?</AlertDialogTitle>
+                        <AlertDialogDescription>{removeWarning(panel)}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+                        <AlertDialogClose
+                            render={<Button variant="destructive-outline" />}
+                            data-attr="dashboard-v2-section-remove-confirm-button"
+                            onClick={() => onEdit({ edit: 'removeTile', id })}
+                        >
+                            Remove section
+                        </AlertDialogClose>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+            <TileContextMenu actions={actions}>
+                <Section border={showsBorder(panel)} backgroundColor={panel.appearance?.backgroundColor}>
+                    <SectionHeader
+                        actions={
+                            (showAdd || hasMenu) && (
+                                <TileActions menu={hasMenu}>{showAdd && <AddTileMenu gridId={id} />}</TileActions>
+                            )
+                        }
+                    >
+                        <SectionTitle
+                            title={panel.title}
+                            collapsed={collapsed}
+                            canEdit={can('updateSection')}
+                            onToggle={() => onSectionFoldedChange(id, !collapsed)}
+                            onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
+                            draft={draft}
+                            onDraftChange={setDraft}
+                        />
+                        <SectionCount count={panel.tiles.length} />
+                    </SectionHeader>
+                    {!collapsed && (
+                        <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
+                            {renderGrid({
+                                gridId: id,
+                                tiles: panel.tiles,
+                                cols: layout.columns,
+                                width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
+                                editable,
+                                onLiveRows,
+                            })}
+                        </SectionBody>
+                    )}
+                </Section>
+            </TileContextMenu>
+        </>
     )
 }
 
+function removeWarning(panel: SectionPanel): string {
+    const count = everyTile(panel.tiles).filter((tile) => !isSection(tile)).length
+    const tiles = count === 1 ? 'the 1 tile' : `the ${count} tiles`
+    return `This removes "${panel.title}" and ${tiles} in it from the dashboard.`
+}
+
 /** A section is a quill card, so it reads like a tile that holds tiles. */
-export function Section({ border = true, children }: { border?: boolean; children: ReactNode }): JSX.Element {
+export function Section({
+    border = true,
+    backgroundColor,
+    children,
+}: {
+    border?: boolean
+    backgroundColor?: string
+    children: ReactNode
+}): JSX.Element {
     return (
         <Card
             size="sm"
             role="group"
             className={border ? 'SectionTile' : 'SectionTile SectionTile--no-border'}
+            style={tileBackgroundStyle(backgroundColor)}
             data-attr="dashboard-v2-section"
         >
             {children}

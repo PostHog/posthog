@@ -24,13 +24,15 @@ const tracked: TransactionalEmailImpactApi = {
     untracked: 0,
     clicks_untracked: 0,
     window_days: 7,
-    sessions: null,
+    sessions: 220,
+    sessions_capped_at: null,
     link_tagging_enabled: true,
     after_click: null,
     without_click: null,
 }
 
 const someUntracked: TransactionalEmailImpactApi = { ...tracked, untracked: 1200 }
+const untagged: TransactionalEmailImpactApi = { ...tracked, sessions: null, link_tagging_enabled: false }
 
 const meta: Meta = {
     title: 'Products/Workflows/EmailImpactTab',
@@ -77,6 +79,12 @@ const Template: StoryFn<{
                 ]
             },
         },
+        patch: {
+            '/api/organizations/:organization_id/projects/:id/': async ({ request }: { request: Request }) => {
+                const { workflows_config } = (await request.json()) as Partial<typeof team>
+                return [200, { ...team, workflows_config: { ...team.workflows_config, ...workflows_config } }]
+            },
+        },
     })
     const { loadCurrentTeamSuccess } = useActions(teamLogic)
     const { setEvent } = useActions(emailImpactLogic({ workflowId: WORKFLOW_ID }))
@@ -103,7 +111,7 @@ export const NoSessionReplay = Template.bind({})
 NoSessionReplay.args = { impact: tracked, event: 'plan upgraded', replay: false }
 
 export const LinkTaggingOff = Template.bind({})
-LinkTaggingOff.args = { impact: tracked, event: 'plan upgraded', linkTagging: false }
+LinkTaggingOff.args = { impact: untagged, event: 'plan upgraded', linkTagging: false }
 
 export const SensitiveEmail = Template.bind({})
-SensitiveEmail.args = { impact: tracked, event: 'plan upgraded', linkTagging: false, sensitive: true }
+SensitiveEmail.args = { impact: untagged, event: 'plan upgraded', linkTagging: false, sensitive: true }
