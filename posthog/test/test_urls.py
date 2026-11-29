@@ -154,13 +154,12 @@ class TestUrls(APIBaseTest):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.redirect_chain[-1][0], f"/login?next={request_path}")
-        html = response.content.decode()
-        for tag in [
-            '<meta property="og:title" content="A very merry PostHog">',
-            '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
-            '<meta property="og:image" content="https://app.example.com/static/workflows/advent-link-preview.png">',
+        for key, calendar_value in [
+            ("og_title", "A very merry PostHog"),
+            ("og_url", "https://app.posthog.com/workflows/advent"),
+            ("preview_image_url", "https://app.example.com/static/workflows/advent-link-preview.png"),
         ]:
-            self.assertEqual(tag in html, previews_the_calendar)
+            self.assertEqual(response.context.get(key) == calendar_value, previews_the_calendar)
 
     @parameterized.expand(
         [
