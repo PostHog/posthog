@@ -24,7 +24,10 @@ _TEAM_HEARTBEAT = timedelta(minutes=30)
 
 @workflow.defn(name=PROPOSED_METRICS_WORKFLOW_NAME)
 class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
-    """One team at a time. A team that fails does not stop the others. A compute list that cannot be read fails the run."""
+    """One team at a time. A team that fails does not stop the others. A compute list that cannot be read fails the run.
+
+    Each run reads the compute list once and runs only the eligible teams, also when the input names the teams.
+    """
 
     inputs_cls = ProposedMetricsInput
     inputs_optional = True
@@ -32,15 +35,21 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
     @workflow.run
     async def run(self, input: ProposedMetricsInput | None = None) -> dict[str, int]:
         input = input or ProposedMetricsInput()
-        team_ids = input.team_ids
-        if team_ids is None:
-            team_ids = await workflow.execute_activity(
-                list_proposed_metrics_teams, start_to_close_timeout=_LIST_TIMEOUT, retry_policy=_LIST_RETRY_POLICY
-            )
+        eligible = await workflow.execute_activity(
+            list_proposed_metrics_teams, start_to_close_timeout=_LIST_TIMEOUT, retry_policy=_LIST_RETRY_POLICY
+        )
+        requested = eligible if input.team_ids is None else input.team_ids
+        # The eligible list holds only project teams, so a requested child environment drops out here as well.
+        allowed = set(eligible)
+        team_ids = [team_id for team_id in requested if team_id in allowed]
+        for team_id in requested:
+            if team_id not in allowed:
+                workflow.logger.info("data_catalog_proposed_metrics_team_not_eligible", extra={"team_id": team_id})
         window_end = workflow.now()
         window_start = window_end - timedelta(days=input.lookback_days)
 
-        suggested = skipped = failed = draft_failures = 0
+        suggested = failed = draft_failures = 0
+        skipped = len(requested) - len(team_ids)
         for team_id in team_ids:
             try:
                 result = await workflow.execute_activity(
@@ -63,7 +72,7 @@ class DataCatalogProposedMetricsWorkflow(PostHogWorkflow):
             else:
                 suggested += 1
         return {
-            "teams": len(team_ids),
+            "teams": len(requested),
             "suggested": suggested,
             "skipped": skipped,
             "failed": failed,
