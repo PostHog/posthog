@@ -1212,8 +1212,6 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
         # marked here: renaming "Google Analytics 4" gives Google those mentions back.
         if neighbours := overlapping_brands([before], catalog_identities(brand.team_id)):
             mark_brands_stale(brand.team_id, neighbours)
-    # A new name or alias changes which answers name the brand, and a new kind or status changes the
-    # mention place of the answers that name it. Either changes the brand's key.
     if changed:
         _enrich_check_brands_on_commit(brand.team_id)
     return _to_brand(brand)

@@ -684,19 +684,7 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
     stale = [(brand, identity) for brand, identity in catalog if identity.key != brand.mentions_key]
     if not stale:
         return ResolveResult(checks=0, brands=0, rows=0)
-    # A brand that starts a pass for a new identity can take mentions from the brands whose names overlap
-    # its own, since the longest name wins, so those brands resolve their history again too.
-    starting = [identity for brand, identity in stale if brand.mentions_resolving_key != identity.key]
-    stale_ids = {identity.brand_id for _, identity in stale}
-    neighbours = overlapping_brands(
-        starting, [identity for _, identity in catalog if identity.brand_id not in stale_ids]
-    )
-    if neighbours:
-        mark_brands_stale(team_id, neighbours)
-        for brand, identity in catalog:
-            if brand.id in neighbours:
-                brand.mentions_resolving_key = None
-                stale.append((brand, identity))
+    stale += _stale_neighbours(team_id, catalog, stale)
     groups: dict[_ResumePoint | None, list[BrandIdentity]] = {}
     for brand, identity in stale:
         resume = None
@@ -756,6 +744,26 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
     if read:
         bump_data_version_on_commit(team_id)
     return ResolveResult(checks=read, brands=len(stale), rows=written)
+
+
+def _stale_neighbours(
+    team_id: int, catalog: list[tuple[AEOBrand, BrandIdentity]], stale: list[tuple[AEOBrand, BrandIdentity]]
+) -> list[tuple[AEOBrand, BrandIdentity]]:
+    """The brands to resolve again because a stale brand that starts a pass for a new identity has a name
+    that overlaps theirs: the longest name wins, so it can take their mentions. They are marked stale, so
+    a pass that stops early still resolves them later."""
+    starting = [identity for brand, identity in stale if brand.mentions_resolving_key != identity.key]
+    stale_ids = {identity.brand_id for _, identity in stale}
+    neighbours = overlapping_brands(
+        starting, [identity for _, identity in catalog if identity.brand_id not in stale_ids]
+    )
+    if not neighbours:
+        return []
+    mark_brands_stale(team_id, neighbours)
+    found = [(brand, identity) for brand, identity in catalog if brand.id in neighbours]
+    for brand, _ in found:
+        brand.mentions_resolving_key = None
+    return found
 
 
 def _term_words(identity: BrandIdentity) -> list[tuple[str, ...]]:

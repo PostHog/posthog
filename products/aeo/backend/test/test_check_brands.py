@@ -506,7 +506,6 @@ class TestResolveCheckBrands(BaseTest):
         check = self._check(answer_text="Acme ([acme.com](https://acme.com/a))")
         with patch.object(check_brands, "MATCHER_VERSION", check_brands.MATCHER_VERSION - 1):
             enrich_check_brands(self.team.id)
-        # A row the earlier matcher wrote: the citation link counted as the first mention.
         AEOCheckBrand.objects.for_team(self.team.id).update(first_position=6)
 
         assert has_stale_brands(self.team.id)

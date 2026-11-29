@@ -77,7 +77,6 @@ export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<Overvie
         visibility: share(current.mentioned),
         cited: share(current.cited),
         position: current.avg_position === null ? 'Not cited' : positionLabel(current.avg_position),
-        // With no competitors every answer that names the brand is at #1, which says nothing.
         mentionPlace:
             overview.tracked_competitors === 0
                 ? '-'
