@@ -28,6 +28,7 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
         shownCheck,
         shownAnswerMentions,
         shownAnswerBody,
+        shownAnswerState,
         competitorBrands,
         competitorBrandsLoading,
         competitorBrandsFailed,
@@ -36,7 +37,7 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
         latestChecksFailed,
         promptId,
     } = useValues(contentAutopilotPromptDetailLogic)
-    const { selectEngine, loadAeoPromptLatestChecks, loadCompetitorBrands } = useActions(
+    const { selectEngine, loadAeoPromptLatestChecks, loadCompetitorBrands, loadShownAnswer } = useActions(
         contentAutopilotPromptDetailLogic
     )
 
@@ -126,6 +127,8 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                                               : 'loading'
                                     }
                                     onRetryCompetitors={() => loadCompetitorBrands()}
+                                    answer={shownAnswerState}
+                                    onRetryAnswer={() => loadShownAnswer(shownCheck)}
                                 />
                             </div>
 

@@ -52,7 +52,6 @@ export interface contentAutopilotCitationsModalLogicValues {
     citationsFailed: boolean
     citationsLoading: boolean
     fullAnswers: Record<string, string>
-    fullAnswersLoading: boolean
     hasMoreCitations: boolean
     isOwnPage: boolean
     lookup: CitationsLookup | null
@@ -93,24 +92,15 @@ export interface contentAutopilotCitationsModalLogicActions {
             value: true
         }
     }
-    loadFullAnswer: (citation: AEOPromptCitationApi) => AEOPromptCitationApi
-    loadFullAnswerFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
+    loadFullAnswer: (citation: AEOPromptCitationApi) => {
+        citation: AEOPromptCitationApi
     }
     loadFullAnswerSuccess: (
-        fullAnswers: {
-            [x: string]: string
-        },
-        payload?: AEOPromptCitationApi
+        checkId: string,
+        answerText: string
     ) => {
-        fullAnswers: {
-            [x: string]: string
-        }
-        payload?: AEOPromptCitationApi
+        answerText: string
+        checkId: string
     }
     loadMoreCitations: () => {
         value: true
@@ -174,6 +164,8 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
         loadMoreCitations: true,
         openCitationPrompt: (promptId: string) => ({ promptId }),
         expandCitation: (citation: AEOPromptCitationApi) => ({ citation }),
+        loadFullAnswer: (citation: AEOPromptCitationApi) => ({ citation }),
+        loadFullAnswerSuccess: (checkId: string, answerText: string) => ({ checkId, answerText }),
     }),
     reducers({
         lookup: [
@@ -197,10 +189,15 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
             openCitations: () => null,
             closeCitations: () => null,
         },
-        fullAnswers: {
-            openCitations: () => ({}),
-            closeCitations: () => ({}),
-        },
+        // The whole answer of each expanded row, by check id: a row only carries the start of it.
+        fullAnswers: [
+            {} as Record<string, string>,
+            {
+                openCitations: () => ({}),
+                closeCitations: () => ({}),
+                loadFullAnswerSuccess: (state, { checkId, answerText }) => ({ ...state, [checkId]: answerText }),
+            },
+        ],
     }),
     loaders(({ values }) => {
         const fetchPage = async (offset: number): Promise<PaginatedAEOPromptCitationListApi | null> => {
@@ -240,21 +237,6 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
                     },
                 },
             ],
-            // The whole answer of each expanded row, by check id: a row only carries the start of it.
-            fullAnswers: [
-                {} as Record<string, string>,
-                {
-                    loadFullAnswer: async (citation: AEOPromptCitationApi, breakpoint) => {
-                        const check = await aeoPromptsCheckRetrieve(
-                            String(values.currentTeamIdStrict),
-                            citation.prompt_id,
-                            citation.id
-                        )
-                        breakpoint()
-                        return { ...values.fullAnswers, [citation.id]: check.answer_text ?? '' }
-                    },
-                },
-            ],
         }
     }),
     selectors({
@@ -270,10 +252,36 @@ export const contentAutopilotCitationsModalLogic = kea<contentAutopilotCitations
                     !!citations?.results.some((citation) => citation.target_urls.includes(lookup.value))),
         ],
     }),
-    listeners(({ actions, values }) => ({
+    listeners(({ actions, values, cache }) => ({
         expandCitation: ({ citation }) => {
-            if (citation.answer_truncated && !(citation.id in values.fullAnswers)) {
+            cache.pendingAnswers ??= new Set<string>()
+            if (
+                citation.answer_truncated &&
+                !(citation.id in values.fullAnswers) &&
+                !cache.pendingAnswers.has(citation.id)
+            ) {
                 actions.loadFullAnswer(citation)
+            }
+        },
+        // Each row loads on its own, so expanding a second row never cancels the first. An answer that comes
+        // back after the modal closed or moved to another lookup is dropped.
+        loadFullAnswer: async ({ citation }) => {
+            const lookup = values.lookup
+            cache.pendingAnswers ??= new Set<string>()
+            cache.pendingAnswers.add(citation.id)
+            try {
+                const check = await aeoPromptsCheckRetrieve(
+                    String(values.currentTeamIdStrict),
+                    citation.prompt_id,
+                    citation.id
+                )
+                if (values.lookup === lookup) {
+                    actions.loadFullAnswerSuccess(citation.id, check.answer_text ?? '')
+                }
+            } catch {
+                // The row keeps its snippet, and expanding it again retries.
+            } finally {
+                cache.pendingAnswers.delete(citation.id)
             }
         },
         openCitations: ({ lookup, source }) => {

@@ -98,6 +98,29 @@ describe('contentAutopilotCitationsModalLogic', () => {
         expect(logic.values.fullAnswers).toEqual({ [cutShort.id]: EXAMPLE_FULL_CHECK.answer_text })
     })
 
+    it('keeps the whole answer of every row expanded while another one loads', async () => {
+        mockCitations.mockImplementation((_, params) => page(params?.offset ?? 0, 10))
+        const first = EXAMPLE_PROMPT_CITATIONS[0]
+        const second = { ...first, id: '00000000-0000-4000-8000-000000000405' }
+        const resolvers: Record<string, () => void> = {}
+        mockCheckRetrieve.mockImplementation(
+            (_team, _prompt, checkId) =>
+                new Promise((resolve) => {
+                    resolvers[checkId] = () => resolve({ ...EXAMPLE_FULL_CHECK, id: checkId, answer_text: checkId })
+                })
+        )
+        logic.actions.openCitations(OWN_PAGE, 'rankings-pages')
+        await expectLogic(logic).toFinishAllListeners()
+
+        logic.actions.expandCitation(first)
+        logic.actions.expandCitation(second)
+        resolvers[first.id]()
+        resolvers[second.id]()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.fullAnswers).toEqual({ [first.id]: first.id, [second.id]: second.id })
+    })
+
     it('drops the previous lookup and ignores its late answer', async () => {
         let resolveFirst: (value: Awaited<ReturnType<typeof aeoPromptsCitations>>) => void = () => {}
         mockCitations

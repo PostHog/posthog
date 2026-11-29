@@ -201,6 +201,46 @@ describe('contentAutopilotPromptDetailLogic', () => {
         expect(logic.values.shownCheck?.id).toBe(EXAMPLE_PROMPT_CHECKS[1].id)
     })
 
+    it('keeps the shown answer whole when an answer it left behind loads late', async () => {
+        logic.actions.openPromptDetail(PROMPT.id)
+        await expectLogic(logic).toFinishAllListeners()
+        const latest = EXAMPLE_PROMPT_CHECKS[0]
+        const older = { ...latest, id: '00000000-0000-4000-8000-000000000406' }
+        let resolveOlder: () => void = () => {}
+        mockCheckRetrieve.mockImplementationOnce(
+            () => new Promise((resolve) => (resolveOlder = () => resolve({ ...EXAMPLE_FULL_CHECK, id: older.id })))
+        )
+
+        logic.actions.selectCheck(older)
+        logic.actions.selectEngine(latest.engine)
+        resolveOlder()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.shownCheck?.id).toBe(latest.id)
+        expect(logic.values.shownAnswerText).toBe(EXAMPLE_FULL_CHECK.answer_text)
+    })
+
+    it('tells a whole answer that is still loading or failed apart from one that names no brand', async () => {
+        let failLatest: () => void = () => {}
+        mockCheckRetrieve.mockImplementationOnce(
+            () => new Promise((_, reject) => (failLatest = () => reject(new ApiError('Server error', 500))))
+        )
+        logic.actions.openPromptDetail(PROMPT.id)
+        await expectLogic(logic).toDispatchActions(['loadShownAnswer'])
+        expect(logic.values).toMatchObject({ shownAnswerState: 'loading', shownAnswerMentions: null })
+
+        failLatest()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.shownAnswerState).toBe('failed')
+
+        logic.actions.loadShownAnswer(EXAMPLE_PROMPT_CHECKS[0])
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values).toMatchObject({
+            shownAnswerState: 'ready',
+            shownAnswerText: EXAMPLE_FULL_CHECK.answer_text,
+        })
+    })
+
     it('ignores responses for a prompt the user already left', async () => {
         const other = EXAMPLE_PROMPTS[1]
         let resolveFirstPrompt: (value: typeof PROMPT) => void = () => {}

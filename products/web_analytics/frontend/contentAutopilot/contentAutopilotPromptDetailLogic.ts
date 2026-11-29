@@ -30,7 +30,7 @@ import type {
 } from 'products/web_analytics/frontend/generated/api.schemas'
 
 import { aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
-import { AnswerBrand, AnswerMentions, answerMentions } from './answerMentions'
+import { AnswerBrand, AnswerMentions, MentionSourceState, answerMentions } from './answerMentions'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import type { ContentAutopilotWorkspaceTab } from './contentAutopilotLogic'
 import { contentAutopilotPromptsLogic } from './contentAutopilotPromptsLogic'
@@ -82,6 +82,8 @@ export interface contentAutopilotPromptDetailLogicValues {
     consensusMatrix: PromptConsensusMatrix | null
     detailError: ContentAutopilotPromptDetailError | null
     engines: string[]
+    fullAnswerStatus: Record<string, 'failed' | 'loading'>
+    fullAnswers: Record<string, string>
     lastCheckedAt: string | null
     latestChecks: Record<string, AEOPromptCheckApi>
     latestChecksFailed: boolean
@@ -100,13 +102,12 @@ export interface contentAutopilotPromptDetailLogicValues {
     selectedEngine: string | null
     sentimentQuery: DataVisualizationNode | null
     sentimentSummary: PromptSentimentSummary | null
-    shownAnswer: AEOPromptCheckApi | null
     shownAnswerBody: {
         sentences: AEOPromptCheckApi['brand_sentiment_sentences']
         text: string
     }
-    shownAnswerLoading: boolean
     shownAnswerMentions: AnswerMentions | null
+    shownAnswerState: MentionSourceState
     shownAnswerText: string | null
     shownCheck: AEOPromptCheckApi | null
     sourcesQuery: DataTableNode | null
@@ -252,20 +253,18 @@ export interface contentAutopilotPromptDetailLogicActions {
         competitorBrands: AEOBrandApi[]
         payload?: any
     }
-    loadShownAnswer: (check: AEOPromptCheckApi) => AEOPromptCheckApi
-    loadShownAnswerFailure: (
-        error: string,
-        errorObject?: any
-    ) => {
-        error: string
-        errorObject?: any
+    loadShownAnswer: (check: AEOPromptCheckApi) => {
+        check: AEOPromptCheckApi
+    }
+    loadShownAnswerFailure: (checkId: string) => {
+        checkId: string
     }
     loadShownAnswerSuccess: (
-        shownAnswer: AEOPromptCheckApi | null,
-        payload?: AEOPromptCheckApi
+        checkId: string,
+        answerText: string
     ) => {
-        shownAnswer: AEOPromptCheckApi | null
-        payload?: AEOPromptCheckApi
+        answerText: string
+        checkId: string
     }
     openPromptDetail: (promptId: string) => {
         promptId: string
@@ -337,7 +336,12 @@ export interface contentAutopilotPromptDetailLogicMeta {
             latestChecks: Record<string, AEOPromptCheckApi>
         ) => AEOPromptCheckApi | null
         answerBrands: (stats: AEOPromptStatsApi | null, competitorBrands: AEOBrandApi[] | null) => AnswerBrand[]
-        shownAnswerText: (shownCheck: AEOPromptCheckApi | null, shownAnswer: AEOPromptCheckApi | null) => string | null
+        shownAnswerText: (shownCheck: AEOPromptCheckApi | null, fullAnswers: any) => string | null
+        shownAnswerState: (
+            shownCheck: AEOPromptCheckApi | null,
+            shownAnswerText: string | null,
+            fullAnswerStatus: any
+        ) => MentionSourceState
         shownAnswerBody: (
             shownCheck: AEOPromptCheckApi | null,
             shownAnswerText: string | null
@@ -406,6 +410,9 @@ export const contentAutopilotPromptDetailLogic = kea<contentAutopilotPromptDetai
         setChecksPage: (page: number) => ({ page }),
         setVisibilityMetric: (metric: PromptOutcomeMetric) => ({ metric }),
         setReportTab: (tab: PromptReportTab) => ({ tab }),
+        loadShownAnswer: (check: AEOPromptCheckApi) => ({ check }),
+        loadShownAnswerSuccess: (checkId: string, answerText: string) => ({ checkId, answerText }),
+        loadShownAnswerFailure: (checkId: string) => ({ checkId }),
     }),
     loaders(({ values }) => ({
         prompt: [
@@ -471,24 +478,6 @@ export const contentAutopilotPromptDetailLogic = kea<contentAutopilotPromptDetai
                 },
             },
         ],
-        // The shown check with its whole answer: a list row only carries the start of it.
-        shownAnswer: [
-            null as AEOPromptCheckApi | null,
-            {
-                loadShownAnswer: async (check: AEOPromptCheckApi, breakpoint) => {
-                    if (!values.promptId) {
-                        return null
-                    }
-                    const full = await aeoPromptsCheckRetrieve(
-                        String(values.currentTeamIdStrict),
-                        values.promptId,
-                        check.id
-                    )
-                    breakpoint()
-                    return full
-                },
-            },
-        ],
         checks: [
             null as PaginatedAEOPromptCheckListApi | null,
             {
@@ -507,6 +496,28 @@ export const contentAutopilotPromptDetailLogic = kea<contentAutopilotPromptDetai
         ],
     })),
     reducers({
+        // The whole answer of each check shown so far, by check id: a list row only carries the start of it.
+        fullAnswers: [
+            {} as Record<string, string>,
+            {
+                openPromptDetail: () => ({}),
+                closePromptDetail: () => ({}),
+                loadShownAnswerSuccess: (state, { checkId, answerText }) => ({ ...state, [checkId]: answerText }),
+            },
+        ],
+        fullAnswerStatus: [
+            {} as Record<string, 'loading' | 'failed'>,
+            {
+                openPromptDetail: () => ({}),
+                closePromptDetail: () => ({}),
+                loadShownAnswer: (state, { check }) => ({ ...state, [check.id]: 'loading' }),
+                loadShownAnswerSuccess: (state, { checkId }) => {
+                    const { [checkId]: _, ...rest } = state
+                    return rest
+                },
+                loadShownAnswerFailure: (state, { checkId }) => ({ ...state, [checkId]: 'failed' }),
+            },
+        ],
         competitorBrandsFailed: [
             false,
             {
@@ -674,16 +685,29 @@ export const contentAutopilotPromptDetailLogic = kea<contentAutopilotPromptDetai
         ],
         // Null until the whole answer of a truncated check has loaded.
         shownAnswerText: [
-            (s) => [s.shownCheck, s.shownAnswer],
-            (shownCheck: AEOPromptCheckApi | null, shownAnswer: AEOPromptCheckApi | null): string | null => {
+            (s) => [s.shownCheck, s.fullAnswers],
+            (shownCheck: AEOPromptCheckApi | null, fullAnswers: Record<string, string>): string | null => {
                 if (!shownCheck) {
                     return null
                 }
                 if (!shownCheck.answer_truncated) {
                     return shownCheck.answer_snippet ?? ''
                 }
-                return shownAnswer?.id === shownCheck.id ? (shownAnswer.answer_text ?? '') : null
+                return fullAnswers[shownCheck.id] ?? null
             },
+        ],
+        shownAnswerState: [
+            (s) => [s.shownCheck, s.shownAnswerText, s.fullAnswerStatus],
+            (
+                shownCheck: AEOPromptCheckApi | null,
+                shownAnswerText: string | null,
+                fullAnswerStatus: Record<string, 'loading' | 'failed'>
+            ): MentionSourceState =>
+                shownAnswerText !== null
+                    ? 'ready'
+                    : shownCheck && fullAnswerStatus[shownCheck.id] === 'failed'
+                      ? 'failed'
+                      : 'loading',
         ],
         // Until the whole answer loads, its start shows without the scored sentences, whose offsets can point past it.
         shownAnswerBody: [
@@ -769,12 +793,33 @@ export const contentAutopilotPromptDetailLogic = kea<contentAutopilotPromptDetai
     sharedListeners(({ actions, values }) => ({
         loadShownAnswerIfTruncated: () => {
             const check = values.shownCheck
-            if (check?.answer_truncated && values.shownAnswer?.id !== check.id) {
+            if (
+                check?.answer_truncated &&
+                !(check.id in values.fullAnswers) &&
+                !(check.id in values.fullAnswerStatus)
+            ) {
                 actions.loadShownAnswer(check)
             }
         },
     })),
     listeners(({ actions, values, sharedListeners }) => ({
+        // Each check loads on its own, so a slow answer never cancels or replaces the one shown now.
+        loadShownAnswer: async ({ check }) => {
+            const promptId = values.promptId
+            if (!promptId) {
+                return
+            }
+            try {
+                const full = await aeoPromptsCheckRetrieve(String(values.currentTeamIdStrict), promptId, check.id)
+                if (values.promptId === promptId) {
+                    actions.loadShownAnswerSuccess(check.id, full.answer_text ?? '')
+                }
+            } catch {
+                if (values.promptId === promptId) {
+                    actions.loadShownAnswerFailure(check.id)
+                }
+            }
+        },
         selectCheck: sharedListeners.loadShownAnswerIfTruncated,
         selectEngine: sharedListeners.loadShownAnswerIfTruncated,
         loadAeoPromptLatestChecksSuccess: sharedListeners.loadShownAnswerIfTruncated,
