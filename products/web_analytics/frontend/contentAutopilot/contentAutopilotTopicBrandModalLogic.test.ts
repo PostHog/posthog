@@ -82,6 +82,23 @@ describe('contentAutopilotTopicBrandModalLogic', () => {
         await expectLogic(logic).toFinishAllListeners().toMatchValues({ topicBrandPrompts: second })
     })
 
+    it('ignores the failure of a cell the person already left', async () => {
+        let rejectFirst: (error: Error) => void = () => {}
+        mockPrompts.mockImplementationOnce(() => new Promise((_, reject) => (rejectFirst = reject)))
+        const second = { ...EXAMPLE_TOPIC_BRAND_PROMPTS, domain: 'metrics.example.net', prompts: [] }
+        let resolveSecond: (value: typeof second) => void = () => {}
+        mockPrompts.mockImplementationOnce(() => new Promise((resolve) => (resolveSecond = resolve)))
+
+        logic.actions.openTopicBrand(CELL, 'visibility')
+        logic.actions.openTopicBrand({ ...CELL, domain: 'metrics.example.net' }, 'visibility')
+        rejectFirst(new Error('boom'))
+        await expectLogic(logic).delay(0).toMatchValues({ topicBrandFailed: false, topicBrandPromptsLoading: true })
+        resolveSecond(second)
+        await expectLogic(logic)
+            .toFinishAllListeners()
+            .toMatchValues({ topicBrandPrompts: second, topicBrandFailed: false })
+    })
+
     it('marks a failed load so the modal can offer a retry', async () => {
         mockPrompts.mockRejectedValue(new Error('boom'))
 

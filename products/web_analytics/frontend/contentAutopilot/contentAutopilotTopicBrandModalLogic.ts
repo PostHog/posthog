@@ -131,17 +131,23 @@ export const contentAutopilotTopicBrandModalLogic = kea<contentAutopilotTopicBra
                     if (!lookup) {
                         return null
                     }
-                    const prompts = await aeoPromptsTopicBrandPrompts(String(values.currentTeamIdStrict), {
-                        brand: lookup.domain,
-                        brand_topic: lookup.topic,
-                        date_from: lookup.dateFrom,
-                        date_to: lookup.dateTo,
-                        branded: lookup.branded,
-                        ...(lookup.engine !== null ? { engine: lookup.engine } : {}),
-                        ...(lookup.rankingsTopic !== null ? { topic: lookup.rankingsTopic } : {}),
-                    })
-                    breakpoint()
-                    return prompts
+                    try {
+                        const prompts = await aeoPromptsTopicBrandPrompts(String(values.currentTeamIdStrict), {
+                            brand: lookup.domain,
+                            brand_topic: lookup.topic,
+                            date_from: lookup.dateFrom,
+                            date_to: lookup.dateTo,
+                            branded: lookup.branded,
+                            ...(lookup.engine !== null ? { engine: lookup.engine } : {}),
+                            ...(lookup.rankingsTopic !== null ? { topic: lookup.rankingsTopic } : {}),
+                        })
+                        breakpoint()
+                        return prompts
+                    } catch (error) {
+                        // A cell the person already left must not fail the cell they opened next.
+                        breakpoint()
+                        throw error
+                    }
                 },
             },
         ],
