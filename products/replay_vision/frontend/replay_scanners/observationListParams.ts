@@ -21,7 +21,7 @@ const OBSERVATION_VERDICT_VALUES: readonly ObservationVerdictValue[] = ['yes', '
 /** Newest first: the sort the table falls back to, and the one the URL leaves out. */
 export const DEFAULT_OBSERVATIONS_SORT: ObservationsSorting = { columnKey: 'created_at', order: -1 }
 
-export interface ObservationListParams {
+interface ObservationListParams {
     limit?: number
     offset?: number
     status?: string
@@ -54,27 +54,57 @@ const RESULT_ORDER_KEY_BY_TYPE: Partial<Record<ScannerType, string>> = {
     monitor: 'result_verdict',
 }
 
-export function resolveOrderByKey(columnKey: string, scannerType: ScannerType | undefined): string | null {
+function resolveOrderByKey(columnKey: string, scannerType: ScannerType | undefined): string | null {
     if (columnKey === 'result') {
         return (scannerType && RESULT_ORDER_KEY_BY_TYPE[scannerType]) ?? null
     }
     return STATIC_ORDER_KEYS[columnKey] ?? null
 }
 
-export interface ObservationFilterValues {
-    observationStatusFilter: ObservationStatusValue[]
-    observationTriggeredByFilter: ObservationTriggeredByValue[]
-    observationVerdictFilter: ObservationVerdictValue[]
-    observationTagFilter: string[]
-    observationMinScoreFilter: number | null
-    observationMaxScoreFilter: number | null
-    observationSubjectFilter: string
-    observationDateFrom: string | null
-    observationDateTo: string | null
-    observationBackfillFilter: string | null
-    observationVariantFilter: string | null
-    observationWatchGroupFilter: string | null
-    observationWatchCategoryFilter: string | null
+export interface ObservationTableFilters {
+    status: ObservationStatusValue[]
+    triggeredBy: ObservationTriggeredByValue[]
+    verdict: ObservationVerdictValue[]
+    tags: string[]
+    minScore: number | null
+    maxScore: number | null
+    subject: string
+    dateFrom: string | null
+    dateTo: string | null
+    backfillId: string | null
+    variant: string | null
+    watchGroup: string | null
+    watchCategory: string | null
+}
+
+export const DEFAULT_OBSERVATION_TABLE_FILTERS: ObservationTableFilters = {
+    status: [],
+    triggeredBy: [],
+    verdict: [],
+    tags: [],
+    minScore: null,
+    maxScore: null,
+    subject: '',
+    dateFrom: null,
+    dateTo: null,
+    backfillId: null,
+    variant: null,
+    watchGroup: null,
+    watchCategory: null,
+}
+
+export interface ObservationTableState {
+    filters: ObservationTableFilters
+    sort: ObservationsSorting | null
+    page: number
+}
+
+const TYPED_FILTER_KEYS: ReadonlySet<keyof ObservationTableFilters> = new Set(['subject', 'minScore', 'maxScore'])
+
+/** Free-text and number inputs change on every keystroke, so their requests wait for typing to pause. */
+export function isTypedFilterChange(filters: Partial<ObservationTableFilters>): boolean {
+    const keys = Object.keys(filters) as (keyof ObservationTableFilters)[]
+    return keys.length > 0 && keys.every((key) => TYPED_FILTER_KEYS.has(key))
 }
 
 type ObservationFilterParamKeys =
@@ -92,49 +122,49 @@ type ObservationFilterParamKeys =
     | 'watch_group'
     | 'watch_category'
 
-export type ObservationFilterParams = Pick<ObservationListParams, ObservationFilterParamKeys>
+type ObservationFilterParams = Pick<ObservationListParams, ObservationFilterParamKeys>
 
 /** The filter (non-pagination, non-sort) params shared by the list/stats endpoints and the URL query string. */
-export function observationFilterParams(values: ObservationFilterValues): ObservationFilterParams {
+export function observationFilterParams(filters: ObservationTableFilters): ObservationFilterParams {
     const params: ObservationFilterParams = {}
-    if (values.observationStatusFilter.length > 0) {
-        params.status = values.observationStatusFilter.join(',')
+    if (filters.status.length > 0) {
+        params.status = filters.status.join(',')
     }
-    if (values.observationTriggeredByFilter.length > 0) {
-        params.triggered_by = values.observationTriggeredByFilter.join(',')
+    if (filters.triggeredBy.length > 0) {
+        params.triggered_by = filters.triggeredBy.join(',')
     }
-    if (values.observationVerdictFilter.length > 0) {
-        params.verdict = values.observationVerdictFilter.join(',')
+    if (filters.verdict.length > 0) {
+        params.verdict = filters.verdict.join(',')
     }
-    if (values.observationTagFilter.length > 0) {
-        params.tags = values.observationTagFilter.join(',')
+    if (filters.tags.length > 0) {
+        params.tags = filters.tags.join(',')
     }
-    if (values.observationMinScoreFilter !== null) {
-        params.min_score = values.observationMinScoreFilter
+    if (filters.minScore !== null) {
+        params.min_score = filters.minScore
     }
-    if (values.observationMaxScoreFilter !== null) {
-        params.max_score = values.observationMaxScoreFilter
+    if (filters.maxScore !== null) {
+        params.max_score = filters.maxScore
     }
-    if (values.observationSubjectFilter.trim()) {
-        params.recording_subject = values.observationSubjectFilter.trim()
+    if (filters.subject.trim()) {
+        params.recording_subject = filters.subject.trim()
     }
-    if (values.observationDateFrom) {
-        params.date_from = values.observationDateFrom
+    if (filters.dateFrom) {
+        params.date_from = filters.dateFrom
     }
-    if (values.observationDateTo) {
-        params.date_to = values.observationDateTo
+    if (filters.dateTo) {
+        params.date_to = filters.dateTo
     }
-    if (values.observationBackfillFilter) {
-        params.backfill_id = values.observationBackfillFilter
+    if (filters.backfillId) {
+        params.backfill_id = filters.backfillId
     }
-    if (values.observationVariantFilter) {
-        params.variant = values.observationVariantFilter
+    if (filters.variant) {
+        params.variant = filters.variant
     }
-    if (values.observationWatchGroupFilter) {
-        params.watch_group = values.observationWatchGroupFilter
+    if (filters.watchGroup) {
+        params.watch_group = filters.watchGroup
     }
-    if (values.observationWatchCategoryFilter) {
-        params.watch_category = values.observationWatchCategoryFilter
+    if (filters.watchCategory) {
+        params.watch_category = filters.watchCategory
     }
     return params
 }
@@ -144,51 +174,46 @@ export function observationFilterParams(values: ObservationFilterValues): Observ
  * the observation detail links both build from this, so the view a reader returns to via "back" is by
  * construction the same one the list URL writes.
  */
-export function observationListUrlParams(
-    values: ObservationFilterValues & { observationsSort: ObservationsSorting | null; observationsPage: number }
-): Record<string, string | number> {
-    const params: Record<string, string | number> = { ...observationFilterParams(values) }
-    const sort = serializeSortParam(values.observationsSort, DEFAULT_OBSERVATIONS_SORT)
-    if (sort) {
-        params.sort = sort
+export function observationListUrlParams({
+    filters,
+    sort,
+    page,
+}: ObservationTableState): Record<string, string | number> {
+    const params: Record<string, string | number> = { ...observationFilterParams(filters) }
+    const sortParam = serializeSortParam(sort, DEFAULT_OBSERVATIONS_SORT)
+    if (sortParam) {
+        params.sort = sortParam
     }
-    if (values.observationsPage > 1) {
-        params.page = values.observationsPage
+    if (page > 1) {
+        params.page = page
     }
     return params
 }
 
 /** Translate kea filter + sort state into the query params accepted by the list and stats endpoints. */
 export function buildObservationListParams(
-    values: ObservationFilterValues & {
-        observationsSort: ObservationsSorting | null
-        scanner: ReplayScanner | null
-    },
+    { filters, sort, scanner }: Pick<ObservationTableState, 'filters' | 'sort'> & { scanner: ReplayScanner | null },
     limit?: number,
     offset?: number
 ): ObservationListParams {
-    const params: ObservationListParams = { ...observationFilterParams(values) }
+    const params: ObservationListParams = { ...observationFilterParams(filters) }
     if (limit !== undefined) {
         params.limit = limit
     }
     if (offset !== undefined && offset > 0) {
         params.offset = offset
     }
-    if (values.observationsSort) {
-        const orderKey = resolveOrderByKey(values.observationsSort.columnKey, values.scanner?.scanner_type)
+    if (sort) {
+        const orderKey = resolveOrderByKey(sort.columnKey, scanner?.scanner_type)
         if (orderKey) {
-            params.order_by = values.observationsSort.order === -1 ? `-${orderKey}` : orderKey
+            params.order_by = sort.order === -1 ? `-${orderKey}` : orderKey
         }
     }
     return params
 }
-export type ObservationListUrlState = ObservationFilterValues & {
-    observationsSort: ObservationsSorting
-    observationsPage: number
-}
 
 /** The inverse of observationListUrlParams: reads the table's filter + sort + page back out of the URL. */
-export function parseObservationListUrl(searchParams: Record<string, any>): ObservationListUrlState {
+export function parseObservationListUrl(searchParams: Record<string, any>): ObservationTableState {
     const pageRaw = Number(searchParams.page ?? 1)
     const page = Number.isFinite(pageRaw) ? Math.max(1, pageRaw) : 1
     const sort = parseSortParam(searchParams.sort) ?? DEFAULT_OBSERVATIONS_SORT
@@ -216,20 +241,22 @@ export function parseObservationListUrl(searchParams: Record<string, any>): Obse
     const watchCategory =
         watchGroup && typeof searchParams.watch_category === 'string' ? searchParams.watch_category : null
     return {
-        observationsPage: page,
-        observationsSort: sort,
-        observationStatusFilter: status,
-        observationTriggeredByFilter: triggeredBy,
-        observationVerdictFilter: verdict,
-        observationTagFilter: tags,
-        observationMinScoreFilter: minScore,
-        observationMaxScoreFilter: maxScore,
-        observationSubjectFilter: subject,
-        observationDateFrom: dateFrom,
-        observationDateTo: dateTo,
-        observationBackfillFilter: backfillId,
-        observationVariantFilter: variant,
-        observationWatchGroupFilter: watchGroup,
-        observationWatchCategoryFilter: watchCategory,
+        page,
+        sort,
+        filters: {
+            status,
+            triggeredBy,
+            verdict,
+            tags,
+            minScore,
+            maxScore,
+            subject,
+            dateFrom,
+            dateTo,
+            backfillId,
+            variant,
+            watchGroup,
+            watchCategory,
+        },
     }
 }

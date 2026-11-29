@@ -20,15 +20,10 @@ import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { makeQuota } from '../utils/quotaTestUtils'
 import { parseCsvParam, parseNumericParam, parseSortParam } from '../utils/urlParams'
 import { newScanner } from './newScanner'
-import {
-    buildObservationListParams,
-    ObservationStatusValue,
-    ObservationTriggeredByValue,
-} from './observationListParams'
+import { buildObservationListParams, DEFAULT_OBSERVATION_TABLE_FILTERS } from './observationListParams'
 import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
 import {
     goalSpendChoice,
-    ObservationVerdictValue,
     leaveScannerEditor,
     replayScannerLogic,
     shouldGuardScannerNavigation,
@@ -1528,30 +1523,19 @@ describe('replayScannerLogic', () => {
         const monitorScanner = { scanner_type: 'monitor' } as ReplayScanner
         const scorerScanner = { scanner_type: 'scorer' } as ReplayScanner
         const classifierScanner = { scanner_type: 'classifier' } as ReplayScanner
-        const emptyValues = {
-            observationStatusFilter: [] as ObservationStatusValue[],
-            observationTriggeredByFilter: [] as ObservationTriggeredByValue[],
-            observationVerdictFilter: [] as ObservationVerdictValue[],
-            observationTagFilter: [] as string[],
-            observationMinScoreFilter: null as number | null,
-            observationMaxScoreFilter: null as number | null,
-            observationSubjectFilter: '',
-            observationDateFrom: null as string | null,
-            observationDateTo: null as string | null,
-            observationBackfillFilter: null as string | null,
-            observationVariantFilter: null as string | null,
-            observationWatchGroupFilter: null as string | null,
-            observationWatchCategoryFilter: null as string | null,
-            observationsSort: null,
-            scanner: null,
-        }
+        const emptyValues = { filters: DEFAULT_OBSERVATION_TABLE_FILTERS, sort: null, scanner: null }
 
         it('returns empty params when no filters, sort, or pagination', () => {
             expect(buildObservationListParams({ ...emptyValues })).toEqual({})
         })
 
         it('passes the backfill filter as backfill_id', () => {
-            expect(buildObservationListParams({ ...emptyValues, observationBackfillFilter: 'bf-1' })).toEqual({
+            expect(
+                buildObservationListParams({
+                    ...emptyValues,
+                    filters: { ...DEFAULT_OBSERVATION_TABLE_FILTERS, backfillId: 'bf-1' },
+                })
+            ).toEqual({
                 backfill_id: 'bf-1',
             })
         })
@@ -1564,10 +1548,13 @@ describe('replayScannerLogic', () => {
         it('CSV-joins each filter array', () => {
             const params = buildObservationListParams({
                 ...emptyValues,
-                observationStatusFilter: ['failed', 'succeeded'],
-                observationTriggeredByFilter: ['on_demand'],
-                observationVerdictFilter: ['yes', 'inconclusive'],
-                observationTagFilter: ['onboarding', 'support'],
+                filters: {
+                    ...DEFAULT_OBSERVATION_TABLE_FILTERS,
+                    status: ['failed', 'succeeded'],
+                    triggeredBy: ['on_demand'],
+                    verdict: ['yes', 'inconclusive'],
+                    tags: ['onboarding', 'support'],
+                },
             })
             expect(params.status).toBe('failed,succeeded')
             expect(params.triggered_by).toBe('on_demand')
@@ -1576,14 +1563,18 @@ describe('replayScannerLogic', () => {
         })
 
         it('passes score bounds only when set, including a zero bound', () => {
-            expect(buildObservationListParams({ ...emptyValues, observationMinScoreFilter: 7 })).toEqual({
+            expect(
+                buildObservationListParams({
+                    ...emptyValues,
+                    filters: { ...DEFAULT_OBSERVATION_TABLE_FILTERS, minScore: 7 },
+                })
+            ).toEqual({
                 min_score: 7,
             })
             expect(
                 buildObservationListParams({
                     ...emptyValues,
-                    observationMinScoreFilter: 0,
-                    observationMaxScoreFilter: 3.5,
+                    filters: { ...DEFAULT_OBSERVATION_TABLE_FILTERS, minScore: 0, maxScore: 3.5 },
                 })
             ).toEqual({ min_score: 0, max_score: 3.5 })
         })
@@ -1591,8 +1582,7 @@ describe('replayScannerLogic', () => {
         it('passes date range only when set', () => {
             const params = buildObservationListParams({
                 ...emptyValues,
-                observationDateFrom: '-7d',
-                observationDateTo: '2026-07-01',
+                filters: { ...DEFAULT_OBSERVATION_TABLE_FILTERS, dateFrom: '-7d', dateTo: '2026-07-01' },
             })
             expect(params).toEqual({ date_from: '-7d', date_to: '2026-07-01' })
         })
@@ -1604,7 +1594,7 @@ describe('replayScannerLogic', () => {
             const params = buildObservationListParams({
                 ...emptyValues,
                 scanner,
-                observationsSort: { columnKey: 'result', order: 1 },
+                sort: { columnKey: 'result', order: 1 },
             })
             expect(params.order_by).toBe(expected)
         })
@@ -1613,36 +1603,33 @@ describe('replayScannerLogic', () => {
             const params = buildObservationListParams({
                 ...emptyValues,
                 scanner: classifierScanner,
-                observationsSort: { columnKey: 'result', order: 1 },
+                sort: { columnKey: 'result', order: 1 },
             })
             expect(params.order_by).toBeUndefined()
         })
 
         it('prefixes order_by with a minus sign for descending sort', () => {
-            const params = buildObservationListParams({
-                ...emptyValues,
-                observationsSort: { columnKey: 'created_at', order: -1 },
-            })
+            const params = buildObservationListParams({ ...emptyValues, sort: { columnKey: 'created_at', order: -1 } })
             expect(params.order_by).toBe('-created_at')
         })
 
         it('maps version column to scanner_version', () => {
-            const params = buildObservationListParams({
-                ...emptyValues,
-                observationsSort: { columnKey: 'version', order: 1 },
-            })
+            const params = buildObservationListParams({ ...emptyValues, sort: { columnKey: 'version', order: 1 } })
             expect(params.order_by).toBe('scanner_version')
         })
 
         it('passes recording_subject trimmed when set', () => {
-            const params = buildObservationListParams({ ...emptyValues, observationSubjectFilter: '  acme  ' })
+            const params = buildObservationListParams({
+                ...emptyValues,
+                filters: { ...DEFAULT_OBSERVATION_TABLE_FILTERS, subject: '  acme  ' },
+            })
             expect(params.recording_subject).toBe('acme')
         })
 
         it('maps recording_subject column to recording_subject_email', () => {
             const params = buildObservationListParams({
                 ...emptyValues,
-                observationsSort: { columnKey: 'recording_subject', order: 1 },
+                sort: { columnKey: 'recording_subject', order: 1 },
             })
             expect(params.order_by).toBe('recording_subject_email')
         })
@@ -1775,7 +1762,7 @@ describe('replayScannerLogic', () => {
             await expectLogic(scannedLogic, () => {
                 scannedLogic.actions.setObservationsActive(false)
                 scannedLogic.actions.refreshObservations()
-                scannedLogic.actions.setObservationStatusFilter(['succeeded'])
+                scannedLogic.actions.setObservationFilters({ status: ['succeeded'] })
             }).toFinishAllListeners()
             expect(observationRequests).toHaveLength(2)
 
@@ -1792,16 +1779,25 @@ describe('replayScannerLogic', () => {
         })
 
         it.each([
-            ['status', (l: typeof scannedLogic) => l.actions.setObservationStatusFilter(['failed'])],
-            ['backfill', (l: typeof scannedLogic) => l.actions.setObservationBackfillFilter('backfill-1')],
-            ['variant', (l: typeof scannedLogic) => l.actions.setObservationVariantFilter('variant-1')],
-            ['watch group', (l: typeof scannedLogic) => l.actions.setObservationWatchGroupFilter('group-1')],
+            ['status', (l: typeof scannedLogic) => l.actions.setObservationFilters({ status: ['failed'] })],
+            ['backfill', (l: typeof scannedLogic) => l.actions.setObservationFilters({ backfillId: 'backfill-1' })],
+            ['variant', (l: typeof scannedLogic) => l.actions.setObservationFilters({ variant: 'variant-1' })],
+            ['watch group', (l: typeof scannedLogic) => l.actions.setObservationFilters({ watchGroup: 'group-1' })],
         ])('changing the %s filter resets the page to 1', async (_, applyFilter) => {
             scannedLogic.actions.setObservationsPage(5)
             expect(scannedLogic.values.observationsPage).toBe(5)
             await expectLogic(scannedLogic, () => {
                 applyFilter(scannedLogic)
             }).toMatchValues({ observationsPage: 1 })
+        })
+
+        it('drops the watch category from the URL along with its watch group', async () => {
+            router.actions.push(urls.replayVision('sid'), { watch_group: 'group-1', watch_category: 'bug' })
+            await expectLogic(scannedLogic, () =>
+                scannedLogic.actions.setObservationFilters({ watchGroup: null })
+            ).toFinishAllListeners()
+            expect(router.values.searchParams.watch_group).toBeUndefined()
+            expect(router.values.searchParams.watch_category).toBeUndefined()
         })
 
         it('changing sort resets page back to 1', async () => {
@@ -1813,7 +1809,7 @@ describe('replayScannerLogic', () => {
 
         it('writes non-default state into the URL search params', async () => {
             await expectLogic(scannedLogic, () => {
-                scannedLogic.actions.setObservationStatusFilter(['failed', 'succeeded'])
+                scannedLogic.actions.setObservationFilters({ status: ['failed', 'succeeded'] })
                 scannedLogic.actions.setObservationsPage(3)
             }).toFinishAllListeners()
             expect(router.values.searchParams.status).toBe('failed,succeeded')
@@ -1822,15 +1818,15 @@ describe('replayScannerLogic', () => {
 
         it('round-trips score bounds through the URL without swapping min and max', async () => {
             await expectLogic(scannedLogic, () => {
-                scannedLogic.actions.setObservationScoreRange(3, 8)
+                scannedLogic.actions.setObservationFilters({ minScore: 3, maxScore: 8 })
             }).toFinishAllListeners()
             expect(String(router.values.searchParams.min_score)).toBe('3')
             expect(String(router.values.searchParams.max_score)).toBe('8')
 
             router.actions.push(urls.replayVision('sid'), { min_score: 7, max_score: 9 })
             await expectLogic(scannedLogic).toFinishAllListeners()
-            expect(scannedLogic.values.observationMinScoreFilter).toBe(7)
-            expect(scannedLogic.values.observationMaxScoreFilter).toBe(9)
+            expect(scannedLogic.values.observationFilters.minScore).toBe(7)
+            expect(scannedLogic.values.observationFilters.maxScore).toBe(9)
         })
 
         it('drops default state from the URL', async () => {
@@ -2037,9 +2033,9 @@ describe('replayScannerLogic', () => {
                 })
                 router.actions.push(urls.replayVision('sid'), params!)
                 await expectLogic(sidLogic).toFinishAllListeners()
-                expect(sidLogic.values.observationDateFrom).toBe('2026-05-04')
-                expect(sidLogic.values.observationDateTo).toBe('2026-05-04')
-                expect(sidLogic.values.observationVerdictFilter).toEqual(['yes'])
+                expect(sidLogic.values.observationFilters.dateFrom).toBe('2026-05-04')
+                expect(sidLogic.values.observationFilters.dateTo).toBe('2026-05-04')
+                expect(sidLogic.values.observationFilters.verdict).toEqual(['yes'])
             } finally {
                 sidLogic.unmount()
             }
@@ -2054,7 +2050,7 @@ describe('replayScannerLogic', () => {
             try {
                 router.actions.push(urls.replayVision('sid'), { tab: 'observations', variant: '__unattributed__' })
                 await expectLogic(sidLogic).toFinishAllListeners()
-                expect(sidLogic.values.observationVariantFilter).toBe('__unattributed__')
+                expect(sidLogic.values.observationFilters.variant).toBe('__unattributed__')
 
                 await expectLogic(sidLogic, () => sidLogic.actions.loadObservations()).toFinishAllListeners()
                 const url = new URL((listSpy.mock.calls.at(-1) as any)[0].request.url)
