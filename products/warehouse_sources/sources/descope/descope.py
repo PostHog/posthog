@@ -285,7 +285,9 @@ def get_resource(
         return sso_applications_resource
 
     if name == "ThirdPartyApplications":
-        # The v2 operation pages through the apps; the v1 GET returns every app at once.
+        # The v2 operation pages through the apps; the v1 GET returns every app at once. Neither
+        # this operation nor the consent search takes a sort, so pages follow Descope's default
+        # order, and a row added or removed during the walk can shift a page boundary.
         endpoint = {
             "path": "/v2/mgmt/thirdparty/apps/load",
             "method": "POST",

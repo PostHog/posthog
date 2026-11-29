@@ -32,28 +32,41 @@ class TestValidateCredentials:
         assert network.requests_log[0].headers["authorization"] == "Bearer P2abc:mgmt-key"
 
 
+_PAGED_ENDPOINTS = [
+    ("Users", "/v2/mgmt/user/search", "users", "userId"),
+    ("ThirdPartyApplications", "/v2/mgmt/thirdparty/apps/load", "apps", "id"),
+    ("ThirdPartyConsents", "/v1/mgmt/thirdparty/consents/search", "consents", "id"),
+]
+
+
 class TestUsersPagination:
-    def test_paginates_via_page_number_in_json_body(self) -> None:
-        full_page = [{"userId": f"u{i}"} for i in range(100)]
+    @pytest.mark.parametrize("endpoint, path, selector, id_field", _PAGED_ENDPOINTS)
+    def test_paginates_via_page_number_in_json_body(
+        self, endpoint: str, path: str, selector: str, id_field: str
+    ) -> None:
+        full_page = [{id_field: f"r{i}"} for i in range(100)]
         # PageNumberPaginator only stops on a fully empty page, so a short (but non-empty)
         # second page still triggers a third, empty request before pagination ends.
         result = _driver().run(
-            "Users",
+            endpoint,
             [
-                _response({"users": full_page}),
-                _response({"users": [{"userId": "last"}]}),
-                _response({"users": []}),
+                _response({selector: full_page}),
+                _response({selector: [{id_field: "last"}]}),
+                _response({selector: []}),
             ],
         )
 
         assert result.raised is None
         assert len(result.rows) == 101
+        assert {(request.method, request.path) for request in result.requests} == {("POST", path)}
         assert [request.json()["page"] for request in result.requests] == [0, 1, 2]
+        assert {request.json()["limit"] for request in result.requests} == {100}
         # Checkpoint saved after each page with a next page pending.
         assert result.saved_states == [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)]
 
-    def test_resumes_from_saved_page(self) -> None:
-        result = _driver().run("Users", [_response({"users": []})], resume_state=DescopeResumeConfig(page=3))
+    @pytest.mark.parametrize("endpoint, path, selector, id_field", _PAGED_ENDPOINTS)
+    def test_resumes_from_saved_page(self, endpoint: str, path: str, selector: str, id_field: str) -> None:
+        result = _driver().run(endpoint, [_response({selector: []})], resume_state=DescopeResumeConfig(page=3))
 
         assert result.raised is None
         assert result.requests[0].json()["page"] == 3
@@ -185,22 +198,14 @@ class TestAnalyticsFetch:
         assert result.rows[0]["id"] != result.rows[1]["id"]
 
 
-class TestSinglePageLookups:
-    @pytest.mark.parametrize(
-        "endpoint, method, path, payload",
-        [
-            ("Projects", "POST", "/v1/mgmt/projects/list", {"projects": [{"id": "P2abc", "name": "Production"}]}),
-            ("SSOApplications", "GET", "/v1/mgmt/sso/idp/apps/load", {"apps": [{"id": "app1", "appType": "saml"}]}),
-        ],
-    )
-    def test_reads_the_lookup_in_one_request(
-        self, endpoint: str, method: str, path: str, payload: dict[str, Any]
-    ) -> None:
-        result = _driver().run(endpoint, [_response(payload)])
+class TestProjectsFetch:
+    def test_posts_the_project_list_in_one_request(self) -> None:
+        projects = [{"id": "P2abc", "name": "Production"}]
+        result = _driver().run("Projects", [_response({"projects": projects})])
 
         assert result.raised is None
-        assert [(request.method, request.path) for request in result.requests] == [(method, path)]
-        assert result.rows == next(iter(payload.values()))
+        assert [(request.method, request.path) for request in result.requests] == [("POST", "/v1/mgmt/projects/list")]
+        assert result.rows == projects
 
 
 class TestSSOApplicationsClientSecret:
@@ -229,43 +234,7 @@ class TestSSOApplicationsClientSecret:
         result = _driver().run("SSOApplications", [_response({"apps": [app]})])
 
         assert result.raised is None
-        assert result.rows == [expected]
-
-
-class TestThirdPartyPagination:
-    @pytest.mark.parametrize(
-        "endpoint, path, selector",
-        [
-            ("ThirdPartyApplications", "/v2/mgmt/thirdparty/apps/load", "apps"),
-            ("ThirdPartyConsents", "/v1/mgmt/thirdparty/consents/search", "consents"),
-        ],
-    )
-    def test_walks_pages_in_the_json_body_and_checkpoints(self, endpoint: str, path: str, selector: str) -> None:
-        result = _driver().run(
-            endpoint,
-            [
-                _response({selector: [{"id": f"r{i}"} for i in range(100)], "total": 101}),
-                _response({selector: [{"id": "last"}], "total": 101}),
-                _response({selector: [], "total": 101}),
-            ],
-        )
-
-        assert result.raised is None
-        assert len(result.rows) == 101
-        assert {(request.method, request.path) for request in result.requests} == {("POST", path)}
-        assert [request.json() for request in result.requests] == [
-            {"limit": 100, "page": 0},
-            {"limit": 100, "page": 1},
-            {"limit": 100, "page": 2},
+        assert [(request.method, request.path) for request in result.requests] == [
+            ("GET", "/v1/mgmt/sso/idp/apps/load")
         ]
-        assert result.saved_states == [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)]
-
-    @pytest.mark.parametrize(
-        "endpoint, selector",
-        [("ThirdPartyApplications", "apps"), ("ThirdPartyConsents", "consents")],
-    )
-    def test_resumes_from_saved_page(self, endpoint: str, selector: str) -> None:
-        result = _driver().run(endpoint, [_response({selector: []})], resume_state=DescopeResumeConfig(page=5))
-
-        assert result.raised is None
-        assert result.requests[0].json()["page"] == 5
+        assert result.rows == [expected]
