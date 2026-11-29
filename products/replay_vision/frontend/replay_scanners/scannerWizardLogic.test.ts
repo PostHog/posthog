@@ -11,15 +11,24 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
+import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 
 import { ScannerModelEnumApi } from '../generated/api.schemas'
+import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { makeQuota } from '../utils/quotaTestUtils'
 import { newScanner } from './newScanner'
 import { setUpNewScannerTest } from './newScannerTestUtils'
+import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
 import { replayScannerLogic } from './replayScannerLogic'
 import { readScannerDraft, writeScannerDraft } from './scannerDraft'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
 import { scannerEstimateLogic } from './scannerEstimateLogic'
+import type { ScannerHandoffFromFilters } from './scannerHandoffFromFilters'
+import {
+    consumeScannerHandoffIntent,
+    markScannerGoalDraftIntent,
+    markScannerHandoffIntent,
+} from './scannerHandoffIntent'
 import { goalSpendChoice, scannerWizardLogic } from './scannerWizardLogic'
 
 jest.mock('lib/forms/scrollToFormError', () => ({
@@ -456,6 +465,232 @@ describe('scannerWizardLogic', () => {
 
             expect(logic.values.scanner).toMatchObject({ name: 'Dead ends', scanner_type: 'monitor' })
             expect(logic.values.experimentContext).toBeNull()
+        })
+
+        it('drops a stale draft when the user has left the overview mid-request', async () => {
+            draftSpy.mockImplementation(() => {
+                // Simulate building by hand while the model call is still in flight.
+                logic.actions.setScannerValue('name', 'My own scanner')
+                router.actions.push(urls.replayVisionScannerConfigure('new'))
+                return [
+                    200,
+                    { name: 'Stale', description: '', scanner_type: 'classifier', scanner_config: { prompt: 'x' } },
+                ]
+            })
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+
+            await expectLogic(logic, () =>
+                logic.actions.draftScannerFromGoal({
+                    goal: 'understand what users come here to do',
+                    spend: { monthlyCreditBudget: 2500 },
+                })
+            ).toFinishAllListeners()
+
+            expect(logic.values.scanner).toMatchObject({ name: 'My own scanner', scanner_type: 'monitor' })
+            expect(router.values.location.pathname).toContain(urls.replayVisionScannerConfigure('new'))
+        })
+
+        it('keeps the form untouched when drafting fails', async () => {
+            draftSpy.mockReturnValue([503, { detail: 'model down' }])
+
+            await expectLogic(logic, () =>
+                logic.actions.draftScannerFromGoal({ goal: 'find rage clicks', spend: { monthlyCreditBudget: 2500 } })
+            )
+                .toDispatchActions(['draftScannerFromGoalFailure'])
+                .toFinishAllListeners()
+
+            expect(logic.values.goalDraft).toBeNull()
+            expect(logic.values.scanner).toMatchObject({
+                name: 'MockHog App + Marketing monitor',
+                scanner_type: 'monitor',
+            })
+        })
+
+        // Documented precedence with the ?filters= deep link (a fully built query): filters win,
+        // the free-text goal is dropped, regardless of which entry point built the URL.
+        it('an explicit ?filters= param outranks the goal prefill and drops it', async () => {
+            router.actions.push(urls.replayVisionScannerGoal('new'), {
+                filters: JSON.stringify({ kind: 'RecordingsQuery' }),
+                goal: 'find rage clicks in checkout',
+            })
+
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+
+            expect(logic.values.goalDraftInput).toEqual('')
+            expect(draftSpy).not.toHaveBeenCalled()
+        })
+
+        // A ?goal= link (e.g. crafted or shared) must not spend the user's AI allowance on its own;
+        // it only prefills the box for an explicit click.
+        it('an in-session draft intent starts the draft once, while a ?draft= link never does', async () => {
+            router.actions.push(urls.replayVisionScannerGoal('new'), { goal: 'crafted', draft: true })
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            expect(draftSpy).not.toHaveBeenCalled()
+
+            markScannerGoalDraftIntent({ goal: 'tell me what to watch' })
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            expect(logic.values.goalDraftInput).toEqual('tell me what to watch')
+            expect(draftSpy).toHaveBeenCalledTimes(1)
+
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            expect(draftSpy).toHaveBeenCalledTimes(1)
+        })
+
+        it('a draft intent from the replay filters drafts against its query and spend, and a retry keeps the query', async () => {
+            const captureSpy = jest.spyOn(posthog, 'capture')
+            const query: RecordingsQuery = {
+                kind: NodeKind.RecordingsQuery,
+                filter_test_accounts: true,
+                experiment_exposure: { experiment_id: 11, variant: 'test' },
+            }
+            markScannerGoalDraftIntent({
+                goal: 'find rage clicks',
+                query,
+                spend: { monthlyCreditBudget: 900 },
+                source: 'replay_filters',
+            })
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            await expectLogic(logic, () =>
+                logic.actions.draftScannerFromGoal({ goal: 'find rage clicks', spend: { monthlyCreditBudget: 900 } })
+            ).toFinishAllListeners()
+
+            const bodies = await Promise.all(
+                (draftSpy.mock.calls as unknown as [{ request: Request }][]).map(([{ request }]) => request.json())
+            )
+            expect(bodies).toEqual([
+                expect.objectContaining({ query, monthly_credit_budget: 900 }),
+                expect.objectContaining({ query }),
+            ])
+            expect(captureSpy).toHaveBeenCalledWith(
+                'replay_vision_scanner_creation_started',
+                expect.objectContaining({ creation_method: 'ai', entry_point: 'replay_filters' })
+            )
+        })
+
+        it('prefills both goal budget inputs at the org free credits until the person edits them', () => {
+            const popover = replayFiltersScannerLogic()
+            popover.mount()
+            visionQuotaLogic.actions.loadQuotaSuccess(makeQuota({ free_monthly_credits: 1000 }))
+
+            const prefilled = [logic.values.goalBudgetInput, popover.values.budget]
+            logic.actions.setGoalBudgetInput(4000)
+            popover.actions.setBudget(null)
+
+            expect([...prefilled, logic.values.goalBudgetInput, popover.values.budget]).toEqual([
+                1000,
+                1000,
+                4000,
+                null,
+            ])
+            popover.unmount()
+        })
+
+        // A click in the consent dialog closes both popovers before the confirm button's own click.
+        it.each([
+            ['once the person confirms, even after the dialog closes the popovers', true, 1],
+            ['never, when the person dismisses before confirming', false, 0],
+        ])('a filters draft that waits on AI consent starts %s', async (_, confirmed, drafts) => {
+            const popover = replayFiltersScannerLogic()
+            popover.mount()
+            const handoff = { chosenQuery: { kind: NodeKind.RecordingsQuery } } as ScannerHandoffFromFilters
+            popover.actions.setGoal('find rage clicks')
+            popover.actions.requestConsent({ freeOnly: true })
+            popover.actions.setPopoverOpen(false)
+            popover.actions.cancelConsent()
+            if (confirmed) {
+                popover.actions.confirmConsent(handoff, { freeOnly: true })
+            }
+            // Past the plain intent's lifetime, as after an SSO reauthentication round trip.
+            const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60 * 1000)
+            try {
+                router.actions.push(urls.replayVisionScannerGoal('new'))
+                await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            } finally {
+                clock.mockRestore()
+            }
+
+            expect(draftSpy).toHaveBeenCalledTimes(drafts)
+            popover.unmount()
+        })
+
+        // A value the create API rejects would block the save, so it is dropped rather than sent.
+        it.each([
+            ['a valid slug', 'replay_upsell_player', 'replay_upsell_player'],
+            ['an invalid value', 'Replay-Upsell', null],
+        ])('an ?entry_point= param with %s reaches the creation-started event', async (_, param, expected) => {
+            const captureSpy = jest.spyOn(posthog, 'capture')
+            router.actions.push(urls.replayVisionScannerGoal('new'), { entry_point: param })
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            logic.actions.startFromScratch()
+
+            expect(captureSpy).toHaveBeenCalledWith(
+                'replay_vision_scanner_creation_started',
+                expect.objectContaining({ creation_method: 'scratch', entry_point: expected })
+            )
+            expect(router.values.searchParams.entry_point).toBeUndefined()
+        })
+
+        it('a draft intent older than a minute is dropped', async () => {
+            const now = Date.now()
+            const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(now)
+            markScannerGoalDraftIntent({ goal: 'tell me what to watch' })
+            nowSpy.mockReturnValue(now + 61_000)
+            router.actions.push(urls.replayVisionScannerGoal('new'))
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            nowSpy.mockRestore()
+
+            expect(logic.values.goalDraftInput).toBeFalsy()
+            expect(draftSpy).not.toHaveBeenCalled()
+        })
+
+        it('a bare ?goal= param prefills the input without auto-starting the draft', async () => {
+            router.actions.push(urls.replayVisionScannerGoal('new'), { goal: 'find rage clicks in checkout' })
+
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+
+            expect(logic.values.goalDraftInput).toEqual('find rage clicks in checkout')
+            expect(draftSpy).not.toHaveBeenCalled()
+            expect(router.values.searchParams.goal).toBeUndefined()
+        })
+
+        // A cross-product entry point (e.g. "scan this error's recordings" in error tracking)
+        // hands over a whole prefilled scanner via one-shot sessionStorage, so customer text in
+        // the name and prompt never enters the URL. It expresses fresh intent like the experiment
+        // deep link, so it outranks a saved draft, but must not delete that draft.
+        it('consumes a scanner hand-off: seeds the wizard over a saved draft, one-shot, draft intact', async () => {
+            writeScannerDraft(MOCK_TEAM_ID, { ...logic.values.scanner!, name: 'My saved work' })
+            markScannerHandoffIntent({
+                source: 'error_tracking',
+                scanner: {
+                    name: 'Error tracking: TypeError',
+                    scanner_type: 'summarizer',
+                    scanner_config: { prompt: 'Watch each recording around the error.', length: 'medium' },
+                    query: {
+                        kind: NodeKind.RecordingsQuery,
+                        events: [{ id: '$exception', name: '$exception', type: 'events' }],
+                    },
+                    sampling_rate: 1.0,
+                    credit_limit: 5000,
+                    credit_limit_enabled: true,
+                },
+            })
+            router.actions.push(urls.replayVisionScannerOverview('new'))
+
+            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+
+            expect(logic.values.scanner).toMatchObject({
+                name: 'Error tracking: TypeError',
+                scanner_type: 'summarizer',
+                scanner_config: { prompt: 'Watch each recording around the error.', length: 'medium' },
+                query: expect.objectContaining({ events: [expect.objectContaining({ id: '$exception' })] }),
+                sampling_rate: 1.0,
+                credit_limit: 5000,
+                credit_limit_enabled: true,
+            })
+            expect(consumeScannerHandoffIntent()).toBeNull()
+            expect(readScannerDraft(MOCK_TEAM_ID)?.scanner.name).toEqual('My saved work')
         })
     })
 
