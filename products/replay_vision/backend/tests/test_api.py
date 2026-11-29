@@ -40,11 +40,9 @@ from products.cohorts.backend.models.cohort import Cohort
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.activity_log_config import replay_scanner_machine_fields
+from products.replay_vision.backend.api.scanners.highlight_feed import HighlightFeedQuerySerializer
 from products.replay_vision.backend.api.scanners.scanner_fields import ScannerScopeField
-from products.replay_vision.backend.api.scanners.scanner_serializer import (
-    HighlightFeedQuerySerializer,
-    ReplayScannerSerializer,
-)
+from products.replay_vision.backend.api.scanners.scanner_serializer import ReplayScannerSerializer
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
 from products.replay_vision.backend.core.constants import (
@@ -5634,7 +5632,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
                 obs = self._succeeded_observation(scanner, f"{prefix}-{index}", index, self._monitor_result("yes"))
                 set_rank(obs, category="failure", contrast=top - index / 100, group=None)
 
-        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.HIGHLIGHT_FEED_CANDIDATE_CAP", 2):
+        with patch("products.replay_vision.backend.api.scanners.highlight_feed.HIGHLIGHT_FEED_CANDIDATE_CAP", 2):
             items = self.client.get(self.feed_url).json()["results"]
         picked = {item["observation"]["session_id"] for item in items if item["reason"]["kind"] == "embedding_pick"}
         self.assertEqual(picked, {"busy-0", "quiet-0"})
@@ -5656,7 +5654,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
             root_id = root_id or str(obs.id)
 
         with (
-            patch("products.replay_vision.backend.api.scanners.scanner_serializer.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
+            patch("products.replay_vision.backend.api.scanners.highlight_feed.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
             patch("products.replay_vision.backend.watch_rank.HIGHLIGHT_PICK_GROUP_CANDIDATES", group_candidates),
         ):
             items = self.client.get(self.feed_url).json()["results"]
