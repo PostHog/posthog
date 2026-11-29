@@ -310,7 +310,9 @@ const ROOTS = [
         root: 'src/scenes/web-analytics/WebAnalyticsScene.tsx',
         label: 'web analytics scene',
         // 2026-11-10: 7.80 MiB, stable CSS included. ~2% headroom.
-        budgetBytes: 8_342_000,
+        // 2026-11-29: 7.96 MiB (8_342_000 -> 8_358_000). AI visibility prompt gaps, snippets and benchmark
+        // fixes add about 9 KiB to this scene. We raised the budget instead of lazy-loading them.
+        budgetBytes: 8_358_000,
         forbidden: [
             QUILL_UMBRELLA_DIST,
             ...RICH_TEXT_STACK,
