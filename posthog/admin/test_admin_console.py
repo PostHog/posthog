@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import FunctionType, SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import time_machine
 from posthog.test.base import BaseTest
@@ -20,12 +20,14 @@ from django.contrib.auth.models import Group
 from django.contrib.messages.storage.cookie import CookieStorage
 from django.core.cache import caches
 from django.core.exceptions import PermissionDenied
+from django.db import connection
 from django.db.models import PROTECT, Model
 from django.db.models.signals import post_delete, post_save
 from django.http import HttpRequest, HttpResponse
 from django.template.loader import render_to_string
 from django.test import Client, RequestFactory, SimpleTestCase, override_settings
-from django.urls import URLResolver, resolve
+from django.test.utils import CaptureQueriesContext
+from django.urls import URLResolver, resolve, reverse
 from django.urls.exceptions import Resolver404
 from django.urls.resolvers import RegexPattern
 from django.utils import timezone
@@ -49,14 +51,16 @@ from posthog.admin.console.panels import (
     MAX_FACTS_PER_PANEL,
     Fact,
     Gate,
+    Handoff,
     Operation,
     Owner,
     Panel,
     ReasonForm,
     Tone,
 )
-from posthog.admin.console.records import RECORD_TYPES
+from posthog.admin.console.records import RECORD_TYPES, RecordLink
 from posthog.admin.console.registry import ConsoleRegistry, console
+from posthog.admin.console.related import RELATED_PREVIEW_SIZE, RelatedRecords
 from posthog.admin.console.results import (
     CACHE_ALIAS as RESULTS_CACHE_ALIAS,
     KEY_COOKIE,
@@ -86,6 +90,7 @@ from posthog.admin.console.tools import (
     Table,
     TableSelect,
     ToolOperation,
+    ToolPlace,
 )
 from posthog.admin.console.urls import moved_url_patterns
 from posthog.admin.console.user_panels import is_acting_as
@@ -337,6 +342,16 @@ class TestAdminConsoleContract(SimpleTestCase):
                 "needs a title",
             ),
             (
+                "header_operation_without_a_form",
+                lambda: Operation(key="log-in", label="Log in", handler=lambda request, obj, form: None, header=True),
+                "needs a form",
+            ),
+            (
+                "panel_key_that_would_shadow_related_lists",
+                lambda: ConsoleRegistry().register_panel(type("P", (_DuplicatePanel,), {"key": "related"})),
+                "URL segment of related lists",
+            ),
+            (
                 "tool_group_outside_the_navigation",
                 lambda: ConsoleRegistry().register_tool(type("T", (_Tool,), {"group": "Misc"})),
                 "not one of",
@@ -480,6 +495,13 @@ class TestAdminConsoleContract(SimpleTestCase):
                 "must not set",
             ),
             (
+                "tool_place_step_off_site",
+                lambda: ToolPlace(
+                    record_type="team", record=Team(), steps=(RecordLink(label="Docs", href="//example.com/phish"),)
+                ),
+                "starts with /",
+            ),
+            (
                 "decision_skip_link_off_site",
                 lambda: replace(DECISION, skip_href="//example.com/phish"),
                 "starts with /",
@@ -488,6 +510,25 @@ class TestAdminConsoleContract(SimpleTestCase):
                 "download_name_that_would_break_the_header",
                 lambda: Download(filename='certificate".json', content_type="application/json", content="{}"),
                 "only letters",
+            ),
+            *[
+                (f"handoff_to_{name}", lambda url=url: Handoff(url=url, tool="Viewer"), "must be an https URL")
+                for name, url in (
+                    ("a_script_url", "javascript:alert(1)"),
+                    ("plain_http_off_this_machine", "http://viewer.example.com/"),
+                    ("a_relative_path", "/viewer"),
+                )
+            ],
+            (
+                "handoff_operation_with_a_form",
+                lambda: Operation(
+                    key="open",
+                    label="Open in viewer",
+                    handler=lambda request, obj, form: None,
+                    form_class=forms.Form,
+                    handoff=Handoff(url="https://viewer.example.com/", tool="Viewer"),
+                ),
+                "takes no form",
             ),
         ]
     )
@@ -527,6 +568,25 @@ class TestAdminConsoleContract(SimpleTestCase):
 
         assert len(facts) == expected_facts
         assert (facts[-1].label == "More limits") == mentions_more
+
+
+class TestAdminConsoleRelations(SimpleTestCase):
+    @parameterized.expand(
+        [
+            (f"{record_type.key}_{relation.key}", record_type.key, relation.key)
+            for record_type in RECORD_TYPES.values()
+            for relation in record_type.relations()
+        ]
+    )
+    def test_a_relation_targets_a_record_type_whose_inverse_leads_back(self, _name: str, record: str, key: str) -> None:
+        relation = RECORD_TYPES[record].relation(key)
+        assert relation is not None
+        assert relation.target in RECORD_TYPES, f"{record} relation {key!r} targets unknown {relation.target!r}"
+        if relation.inverse is None:
+            return
+        inverse = RECORD_TYPES[relation.target].relation(relation.inverse)
+        assert inverse is not None, f"{relation.target} has no relation {relation.inverse!r} back to {record}"
+        assert inverse.target == record and inverse.inverse == key
 
 
 class TestAdminConsoleTheme(SimpleTestCase):
@@ -685,10 +745,11 @@ class TestAdminConsoleMovedUrls(SimpleTestCase):
     @parameterized.expand([(moved.old_path, moved) for moved in console.moved() if isinstance(moved, MovedPage)])
     def test_an_old_page_url_lands_on_its_registered_tool(self, _name: str, moved: MovedPage) -> None:
         old_path, values = _sample_path(moved.old_path)
-
-        response = self._get(f"{old_path}?from=ticket")
-
         target = moved.url.format(**values)
+        overrides = "".join(f"&{name}=other" for name, _value in parse_qsl(urlsplit(target).query))
+
+        response = self._get(f"{old_path}?from=ticket{overrides}")
+
         assert response.status_code == 302
         assert response["Location"] == target + ("&" if "?" in target else "?") + "from=ticket"
         if target == CONSOLE_HOME:
@@ -932,16 +993,57 @@ class TestAdminConsoleViews(BaseTest):
         User.objects.create_and_join(self.organization, "bob@example.com", None, last_name="Smith")
         other = Organization.objects.create(name="Another organization")
         User.objects.create_and_join(other, "alice@other.example.com", None, first_name="Alice")
-        organization_page = self.client.get(f"/admin/console/organizations/{self.organization.pk}/").content.decode()
-        members_url = f"/admin/console/tools/organization-members/?organization={self.organization.pk}"
-        assert f'href="{members_url}"' in organization_page
 
         response = self.client.get(
-            "/admin/console/tools/organization-members/", {"organization": str(self.organization.pk), "search": search}
+            "/admin/console/tools/organization-members/",
+            {"organization": str(self.organization.pk), "search": search, "page": "1"},
+            follow=True,
         )
 
+        assert response.redirect_chain[-1][0].startswith(
+            f"/admin/console/organizations/{self.organization.pk}/related/members/"
+        )
+        assert "page=1" in response.redirect_chain[-1][0]
         table = next(block for block in response.context["page"].blocks if isinstance(block, Table))
         assert {row.cells[0].text for row in table.rows if isinstance(row, Row)} == expected_emails
+
+    def test_every_relation_previews_the_first_rows_of_its_full_list_and_links_back(self) -> None:
+        for number in range(RELATED_PREVIEW_SIZE + 2):
+            User.objects.create_and_join(self.organization, f"member{number}@example.com", None)
+        Team.objects.create(organization=self.organization, project=self.project, name="Staging")
+        # Same name as the user's own organization, so a link that matched by name would land on the wrong one.
+        twin = Organization.objects.create(name=self.organization.name)
+        OrganizationMembership.objects.create(organization=twin, user=self.user)
+        records = {"organization": self.organization, "project": self.project, "team": self.team, "user": self.user}
+
+        for record, obj in records.items():
+            for preview in self.client.get(RECORD_TYPES[record].url(obj)).context["related"]:
+                relation = preview.relation
+                full = self.client.get(preview.all_url).context["page"]
+                table = next(block for block in full.blocks if isinstance(block, Table))
+                hrefs = [row.cells[0].href for row in table.rows if isinstance(row, Row)]
+                assert [link.href for link in preview.links] == hrefs[:RELATED_PREVIEW_SIZE], (record, relation.key)
+                assert preview.total == len(hrefs), (record, relation.key)
+                if relation.inverse is None:
+                    continue
+                for href in hrefs:
+                    back = self.client.get(f"{href}related/{relation.inverse}/").context["page"]
+                    back_table = next(block for block in back.blocks if isinstance(block, Table))
+                    back_hrefs = [row.cells[0].href for row in back_table.rows if isinstance(row, Row)]
+                    assert RECORD_TYPES[record].url(obj) in back_hrefs, (record, relation.key, href)
+
+    def test_related_previews_load_their_rows_without_a_query_per_row(self) -> None:
+        def preview_queries() -> int:
+            with CaptureQueriesContext(connection) as queries:
+                RelatedRecords(RECORD_TYPES["organization"], self.organization).previews()
+            return len(queries)
+
+        one_member = preview_queries()
+        for number in range(RELATED_PREVIEW_SIZE * 3):
+            User.objects.create_and_join(self.organization, f"member{number}@example.com", None)
+
+        # Past the preview size, the members relation counts the rest with one more query.
+        assert preview_queries() == one_member + 1
 
     @parameterized.expand([("team",), ("project",), ("user",)])
     def test_django_admin_page_points_moved_actions_to_registered_panels(self, record: str) -> None:
@@ -968,6 +1070,30 @@ class TestAdminConsoleViews(BaseTest):
 
         assert response.status_code == 302
         assert response["Location"] == expected
+
+    @parameterized.expand(
+        [
+            ("record_type_without_a_list", "/admin/console/teams/?q=hedgebox", "/admin/console/?q=hedgebox"),
+            ("record_type_with_a_list", "/admin/console/deletion-requests/", "/admin/console/tools/deletion-requests/"),
+            ("related_lists", "/admin/console/teams/{team}/related/", "/admin/console/teams/{team}/"),
+            (
+                "panel_with_a_ticket",
+                "/admin/console/teams/{team}/{panel}/?ticket=t-1",
+                "/admin/console/teams/{team}/?ticket=t-1#panel-{panel}",
+            ),
+            ("results", "/admin/console/results/", "/admin/console/"),
+        ]
+    )
+    def test_a_console_url_cut_short_leads_to_its_nearest_page(self, _name: str, path: str, expected: str) -> None:
+        names = {"team": self.team.pk, "panel": console.panels_for("team")[0].key}
+
+        response = self.client.get(path.format(**names), follow=True)
+
+        assert response.redirect_chain[-1][0] == expected.format(**names)
+        assert response.status_code == 200
+
+    def test_a_url_cut_after_an_unknown_panel_stays_missing(self) -> None:
+        assert self.client.get(f"/admin/console/teams/{self.team.pk}/no-such-panel/").status_code == 404
 
     @parameterized.expand(
         [
@@ -1064,6 +1190,44 @@ class TestAdminConsoleViews(BaseTest):
         assert 'data-pending-label="Loading..."' in content and "Show details" in content
         assert 'value="2026-10-22"' in content and "Preview" in content
         assert re.search(r'<input type="hidden" name="step" value="details"', content)
+
+    @parameterized.expand([("for_its_record", "subject"), ("inside_its_record", "place"), ("without_a_record", None)])
+    def test_a_tool_about_one_record_leads_back_through_that_record(self, _name: str, scope: str | None) -> None:
+        step = RecordLink(label="Checkout test", href="/admin/console/tools/team-report/?item=1")
+        team_pk = self.team.pk
+        attributes: dict[str, object] = {"subject": "team", "page": lambda self, request: Page(blocks=())}
+        if scope == "place":
+            attributes = {
+                **attributes,
+                "subject": None,
+                "place": lambda self, request: ToolPlace.under("team", team_pk, (step,)),
+            }
+        tool = type("TeamReport", (_Tool,), attributes)()
+        url = tool.url_for(self.team) if scope == "subject" else f"/admin/console/tools/{tool.key}/"
+
+        with patch.object(console, "get_tool", return_value=tool):
+            response = self.client.get(url)
+
+        crumbs = [crumb.href for crumb in response.context["place_crumbs"]]
+        if scope is None:
+            assert crumbs == [] and "/admin/console/tools/#tools-infrastructure" in response.content.decode()
+            return
+        assert crumbs == [
+            f"/admin/console/organizations/{self.organization.pk}/",
+            f"/admin/console/projects/{self.project.pk}/",
+            f"/admin/console/teams/{self.team.pk}/",
+            *([step.href] if scope == "place" else []),
+        ]
+
+    def test_a_tool_looks_its_record_up_once_per_request(self) -> None:
+        tool = type("TeamReport", (_Tool,), {"subject": "team"})()
+        request = RequestFactory().get(tool.url_for(self.team))
+
+        with CaptureQueriesContext(connection) as queries:
+            first, second = tool.subject_of(request), tool.subject_of(request)
+
+        assert first == second == self.team
+        assert len(queries) == 1
 
     def test_a_decision_runs_its_operation_in_one_click_and_returns_to_the_next_item(self) -> None:
         _DecidingTool.decided = []
@@ -1672,6 +1836,38 @@ class TestAdminConsoleViews(BaseTest):
         assert activity_visibility_manager.is_restricted(log, restrict_for_staff=True)
 
 
+class TestAdminConsoleDuringImpersonation(BaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.user.is_staff = True
+        self.user.save()
+        self.customer = User.objects.create_and_join(self.organization, "customer@example.com", None)
+        self.client.force_login(self.user)
+
+    @parameterized.expand([("read_only", "true"), ("read_write", "false")])
+    @patch("posthog.admin.console.redis_tool.get_client")
+    @patch("posthog.admin.console.redis_tool.log_activity")
+    def test_a_console_write_runs_as_the_staff_user_while_impersonating(
+        self, _name: str, read_only: str, log_activity: MagicMock, get_client: MagicMock
+    ) -> None:
+        get_client.return_value.ttl.return_value = -1
+        self.client.post(
+            reverse("loginas-user-login", kwargs={"user_id": self.customer.id}),
+            data={"read_only": read_only, "reason": "Debugging a ticket"},
+        )
+
+        response = self.client.post(
+            "/admin/console/tools/redis-values/set-ttl/",
+            data={"key": "test:key", "ttl_seconds": "60", "reason": "Test"},
+        )
+
+        # The read-only impersonation middleware answers 403 to writes, and the admin swap must keep the
+        # console out of its reach. Audit entries must name the staff user, never the customer.
+        assert response.status_code == 302, response.content
+        get_client.return_value.expire.assert_called_once_with("test:key", 60)
+        assert {call.kwargs["user"].id for call in log_activity.call_args_list} == {self.user.id}
+
+
 @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
 class TestAdminConsoleProjectDeletion(BaseTest):
     def setUp(self) -> None:
@@ -1925,7 +2121,8 @@ class TestAdminConsoleLogInAsUser(BaseTest):
     def test_a_support_ticket_fills_in_the_reason(self) -> None:
         record_page = self.client.get(f"/admin/console/users/{self.target.pk}/", {"ticket": self.ticket})
         operation_url = f"{self.url}?{urlencode({'ticket': self.ticket})}"
-        assert f'href="{escape(operation_url)}"' in record_page.content.decode()
+        assert record_page.content.decode().count(f'href="{escape(operation_url)}"') == 1
+        assert 'id="panel-log-in-as"' in record_page.content.decode()
         assert operation_url in [link.href for link in record_page.context["record_links"]]
 
         form = self.client.get(operation_url).context["form"]

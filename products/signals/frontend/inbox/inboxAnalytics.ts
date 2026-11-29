@@ -343,6 +343,7 @@ export type ScoutActionType =
     | 'filter_owner'
     | 'search_scouts'
     | 'expand_run_group'
+    | 'load_older'
     | 'sort_roster'
     | 'choose_create_path'
     | 'switch_create_path'
@@ -1128,8 +1129,11 @@ export function captureSignalSourceSteeringChanged(params: {
     })
 }
 
-export function captureSlackChannelScoutFormOpened(params: { channelCount: number }): void {
-    captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_FORM_OPENED, { channel_count: params.channelCount })
+export function captureSlackChannelScoutFormOpened(params: { channelCount: number; sourceCount: number }): void {
+    captureInboxEvent(INBOX_EVENTS.SLACK_CHANNEL_SCOUT_FORM_OPENED, {
+        channel_count: params.channelCount,
+        source_count: params.sourceCount,
+    })
 }
 
 export function captureSlackChannelScoutCreateFailed(params: { channelCount: number; status: number | null }): void {

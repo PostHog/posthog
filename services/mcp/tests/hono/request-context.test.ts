@@ -121,6 +121,32 @@ describe('RequestContext', () => {
         }
     )
 
+    it.each([
+        { label: 'a call-scoped context', scoped: true, expectedSession: 'conv-call' },
+        { label: 'the shared context', scoped: false, expectedSession: 'mcp-shared' },
+    ])('captures custom events with $label', async ({ scoped, expectedSession }) => {
+        mockCapture.mockClear()
+        const ctx = new RequestContext(fakeRedis(), env, makeProps())
+        ctx.getEffectiveSessionUuid = async (requestContext): Promise<string | undefined> =>
+            requestContext.clientConversation?.id ?? requestContext.mcpSessionId
+        ctx.setMcpContexts({ authMethod: 'personal_api_key', mcpSessionId: 'mcp-shared' }, null)
+        ctx.getDistinctId = async () => 'user-123'
+        const callContext = {
+            authMethod: 'personal_api_key',
+            mcpSessionId: 'mcp-shared',
+            clientConversation: { key: 'openai/session', id: 'conv-call' },
+        } as const
+
+        await ctx.trackEventFor(
+            { stateManager: { getAnalyticsContext: async () => undefined } } as any,
+            scoped ? callContext : undefined
+        )(AnalyticsEvent.MCP_FEEDBACK_SUBMITTED)
+
+        expect(mockCapture).toHaveBeenCalledWith(
+            expect.objectContaining({ properties: expect.objectContaining({ $session_id: expectedSession }) })
+        )
+    })
+
     describe('ApiClient construction', () => {
         const originalEnv = { ...process.env }
 
@@ -371,6 +397,34 @@ describe('RequestContext', () => {
                 }
             }
         )
+
+        it('maps a client conversation id to a UUIDv7 over the handle and transport session', async () => {
+            const ctx = new RequestContext(fakeRedis(), env, makeProps())
+            const effective = await ctx.getEffectiveSessionUuid({
+                mcpConversationId: 'conv-1',
+                mcpSessionId: 'mcp-1',
+                clientConversation: { key: 'openai/session', id: 'v1/conv-example-0001' },
+            } as any)
+
+            expect(effective).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+            expect(effective).not.toContain('conv-example-0001')
+        })
+
+        it.each([
+            { label: 'the same user and conversation', userHash: 'user-a', key: 'openai/session', same: true },
+            { label: 'another user, same conversation id', userHash: 'user-b', key: 'openai/session', same: false },
+            { label: 'another client key, same id', userHash: 'user-a', key: 'com.anthropic/session', same: false },
+        ])('shares a session for $label: $same', async ({ userHash, key, same }) => {
+            const redis = fakeRedis()
+            const sessionFor = (hash: string, clientKey: string): Promise<string | undefined> =>
+                new RequestContext(redis, env, makeProps({ userHash: hash })).getEffectiveSessionUuid({
+                    clientConversation: { key: clientKey, id: 'conv-1' },
+                } as any)
+
+            const first = await sessionFor('user-a', 'openai/session')
+
+            expect(first === (await sessionFor(userHash, key))).toBe(same)
+        })
     })
 
     describe('buildClientProperties', () => {

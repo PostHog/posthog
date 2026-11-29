@@ -123,6 +123,22 @@ describe('scannerRunTabLogic', () => {
         expect(logic.values.pendingId).toBeNull()
     })
 
+    it('releases the pending bridge when the scanned session is filtered out of the visible rows', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team/vision/scanners/:id/observations/': ({ request }: { request: Request }) => {
+                    const ids = new URL(request.url).searchParams.get('session_id')?.split(',') ?? []
+                    return [200, { results: ids.map((id) => ({ id: `obs-${id}`, session_id: id, status: 'running' })) }]
+                },
+            },
+        })
+        await expectLogic(logic, () => {
+            logic.actions.setPendingId('s1')
+            logic.actions.setVisibleSessionIds(['s2'])
+        }).toDispatchActions(['loadObservationsSuccess'])
+        expect(logic.values.pendingId).toBeNull()
+    })
+
     it('bulk scan posts the selected sessions and clears its loading state', async () => {
         let postedBody: any
         useMocks({

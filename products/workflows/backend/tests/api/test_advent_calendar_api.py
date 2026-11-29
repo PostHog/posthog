@@ -1,4 +1,5 @@
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -9,7 +10,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.core.cache import caches
 from django.db import connections, transaction
-from django.db.models.signals import pre_delete
+from django.db.models.signals import post_save, pre_delete
 from django.test import TransactionTestCase, override_settings
 
 from django_redis.cache import RedisCache
@@ -142,22 +143,54 @@ class TestAdventCalendarAPI(APIBaseTest):
             repeat = self._open_door_as(self.user, 3, "hoggy-elf", 60)
             other_day = self._open_door_as(self.user, 4, "hoggy-elf", 60)
 
-        assert first == {"day": 3, "opened_at": "2026-12-03T07:30:00Z"}
-        assert repeat == first
-        assert other_day == {"day": 4, "opened_at": "2026-12-04T07:30:00Z"}
+        assert first == {"day": 3, "opened_at": "2026-12-03T07:30:00Z", "ticket_days": [3], "ticket_earned": True}
+        assert repeat == {**first, "ticket_earned": False}
+        assert other_day == {
+            "day": 4,
+            "opened_at": "2026-12-04T07:30:00Z",
+            "ticket_days": [3, 4],
+            "ticket_earned": True,
+        }
         stored = AdventCalendarDoorOpen.objects.get(user_id=self.user.id, day=3)
         assert (stored.hoggy, stored.utc_offset_minutes) == ("hoggy-santa", -300)
 
-    def test_an_open_from_an_account_deleted_after_sign_in_returns_not_found(self) -> None:
-        with patch(
-            "products.workflows.backend.presentation.views.workflow_advent_calendar.open_advent_calendar_door",
-            return_value=None,
-        ):
-            response = self.client.post(
-                self._url(self.team, "open"), {"day": 2, "hoggy": "hoggy-santa", "utc_offset_minutes": 0}
-            )
+    @parameterized.expand(
+        [
+            ("on_its_day", "2026-12-03T07:30:00", 0, [3]),
+            ("a_day_late", "2026-12-04T07:30:00", 0, []),
+            ("a_year_early", "2025-12-03T07:30:00", 0, []),
+            ("west_bound_still_the_day_before", "2026-12-03T11:59:00", -720, []),
+            ("west_bound_on_its_day", "2026-12-03T12:00:00", -720, [3]),
+            ("east_bound_on_its_day", "2026-12-02T10:00:00", 840, [3]),
+            ("east_bound_already_the_day_after", "2026-12-03T10:00:00", 840, []),
+        ]
+    )
+    def test_a_ticket_counts_a_first_open_on_its_day_in_the_stored_offset(
+        self, _name: str, opened_at: str, utc_offset_minutes: int, ticket_days: list[int]
+    ) -> None:
+        teammate = User.objects.create_and_join(self.organization, "teammate@example.com", "password")
+        with time_machine.travel(datetime(2026, 12, 3, 7, 30, tzinfo=UTC), tick=False):
+            self._open_door_as(teammate, 3, "hoggy-santa", 0)
+        with time_machine.travel(datetime.fromisoformat(opened_at).replace(tzinfo=UTC), tick=False):
+            opened = self._open_door_as(self.user, 3, "hoggy-santa", utc_offset_minutes)
+        self.client.force_login(self.user)
+        results = self.client.get(self._url(self.team, "results")).json()
+        answered = self._answer_as(self.user, self.team, 2, "tim")
 
-        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
+        assert [opened["ticket_days"], results["ticket_days"], answered["ticket_days"]] == [ticket_days] * 3
+        assert opened["ticket_earned"] == (ticket_days == [3])
+
+    def test_an_open_as_another_person_than_the_signed_in_one_stores_nothing(self) -> None:
+        teammate = User.objects.create_and_join(self.organization, "teammate@example.com", "password")
+        self.client.force_login(self.user)
+        url = self._url(self.team, "open")
+        body = {"hoggy": "hoggy-santa", "utc_offset_minutes": 0}
+
+        as_teammate = self.client.post(url, {**body, "day": 2, "user_uuid": str(teammate.uuid)}, format="json")
+        as_self = self.client.post(url, {**body, "day": 3, "user_uuid": str(self.user.uuid)}, format="json")
+
+        assert (as_teammate.status_code, as_self.status_code) == (status.HTTP_409_CONFLICT, status.HTTP_200_OK)
+        assert list(AdventCalendarDoorOpen.objects.values_list("user_id", "day")) == [(self.user.id, 3)]
 
     @parameterized.expand(
         [
@@ -210,7 +243,7 @@ class TestAdventCalendarAPI(APIBaseTest):
         assert not AdventCalendarDoorOpen.objects.exists()
         self._results()
 
-    def test_each_signed_in_person_has_their_own_request_budget_even_with_api_rate_limits_off(self) -> None:
+    def test_each_signed_in_person_has_their_own_request_budget_and_a_separate_one_for_door_opens(self) -> None:
         teammate = User.objects.create_and_join(self.organization, "teammate@example.com", "password")
         with (
             override_settings(
@@ -221,10 +254,15 @@ class TestAdventCalendarAPI(APIBaseTest):
             try:
                 is_rate_limit_enabled.cache_clear()
                 self._answer_as(self.user, self.team, 2, "tim")
-                self._open_door_as(self.user, 2, "hoggy-santa", 0)
-                for _ in range(28):
+                for _ in range(29):
                     self._results()
                 over_budget = self.client.get(self._url(self.team, "results"))
+                opens_over_budget = [
+                    self.client.post(
+                        self._url(self.team, "open"), {"day": 24, "hoggy": "hoggy-santa", "utc_offset_minutes": 0}
+                    ).status_code
+                    for _ in range(61)
+                ]
                 teammate_answer = self._answer_as(teammate, self.team, 2, "james")
             finally:
                 for alias in ("default", "throttle_history"):
@@ -234,6 +272,7 @@ class TestAdventCalendarAPI(APIBaseTest):
                 is_rate_limit_enabled.cache_clear()
 
         assert over_budget.status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        assert opens_over_budget == [status.HTTP_200_OK] * 60 + [status.HTTP_429_TOO_MANY_REQUESTS]
         assert teammate_answer["questions"][0]["shares"] == [
             {"option": "james", "share": 50},
             {"option": "tim", "share": 50},
@@ -252,45 +291,95 @@ class TestAdventCalendarAnswers(BaseTest):
 
 
 class TestAdventCalendarDoorOpenRace(TransactionTestCase):
-    def test_a_door_opened_while_its_account_is_being_deleted_is_not_left_behind(self) -> None:
-        racer = User.objects.create_user(email="racer@example.com", password=None, first_name="Racer")
-        racer_id = racer.id
-        opened = threading.Event()
-        opener_pids: list[int] = []
+    def _run_while_the_account_deletion_is_uncommitted(self, account: User, action: Callable[[], Any]) -> list[Any]:
+        finished = threading.Event()
+        runner_pids: list[int] = []
         results: list[Any] = []
 
-        def open_door() -> None:
+        def run() -> None:
             try:
                 connections["default"].ensure_connection()
-                opener_pids.append(connections["default"].connection.info.backend_pid)
-                results.append(
-                    open_advent_calendar_door(user_id=racer_id, day=5, hoggy="hoggy-santa", utc_offset_minutes=0)
-                )
+                runner_pids.append(connections["default"].connection.info.backend_pid)
+                results.append(action())
             finally:
-                opened.set()
+                finished.set()
                 connections.close_all()
 
-        def opener_waits_on_the_deletion() -> bool:
-            if not opener_pids:
+        def runner_waits_on_the_deletion() -> bool:
+            if not runner_pids:
                 return False
             with connections["default"].cursor() as cursor:
                 cursor.execute(
                     "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))",
-                    [opener_pids[0]],
+                    [runner_pids[0]],
                 )
                 row = cursor.fetchone()
             return row is not None and bool(row[0])
 
-        opener = threading.Thread(target=open_door)
+        runner = threading.Thread(target=run)
         try:
             with transaction.atomic():
-                racer.delete()
-                opener.start()
-                wait_until(lambda: opened.is_set() or opener_waits_on_the_deletion())
+                account.delete()
+                runner.start()
+                wait_until(lambda: finished.is_set() or runner_waits_on_the_deletion())
         finally:
-            if opener.ident is not None:
-                opener.join(timeout=10)
-        assert not opener.is_alive()
+            if runner.ident is not None:
+                runner.join(timeout=10)
+        assert not runner.is_alive()
+        return results
+
+    def test_a_door_opened_while_its_account_is_being_deleted_is_not_left_behind(self) -> None:
+        racer = User.objects.create_user(email="racer@example.com", password=None, first_name="Racer")
+        racer_id = racer.id
+
+        results = self._run_while_the_account_deletion_is_uncommitted(
+            racer,
+            lambda: open_advent_calendar_door(user_id=racer_id, day=5, hoggy="hoggy-santa", utc_offset_minutes=0),
+        )
 
         assert results == [None]
         assert not AdventCalendarDoorOpen.objects.exists()
+
+    def test_an_open_from_an_account_deleted_after_sign_in_returns_not_found(self) -> None:
+        organization = Organization.objects.create(name="Racers")
+        team = Team.objects.create(organization=organization, name="Racers project")
+        racer = User.objects.create_and_join(organization, "racer@example.com", "password")
+        flag_patch = patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True)
+        flag_patch.start()
+        self.addCleanup(flag_patch.stop)
+        self.client.force_login(racer)
+
+        results = self._run_while_the_account_deletion_is_uncommitted(
+            racer,
+            lambda: self.client.post(
+                f"/api/projects/{team.id}/workflow_advent_calendar/open/",
+                {"day": 2, "hoggy": "hoggy-santa", "utc_offset_minutes": 0},
+                content_type="application/json",
+            ),
+        )
+
+        assert [response.status_code for response in results] == [status.HTTP_404_NOT_FOUND]
+        assert not AdventCalendarDoorOpen.objects.exists()
+
+    def test_an_open_whose_account_is_deleted_right_after_it_commits_reports_no_ticket(self) -> None:
+        racer = User.objects.create_user(email="racer@example.com", password=None, first_name="Racer")
+
+        def delete_the_account_once_the_open_commits(
+            sender: type, instance: AdventCalendarDoorOpen, **kwargs: Any
+        ) -> None:
+            transaction.on_commit(lambda: User.objects.get(pk=instance.user_id).delete())
+
+        post_save.connect(
+            delete_the_account_once_the_open_commits,
+            sender=AdventCalendarDoorOpen,
+            dispatch_uid="advent_test_delete_after_open",
+        )
+        self.addCleanup(
+            post_save.disconnect, sender=AdventCalendarDoorOpen, dispatch_uid="advent_test_delete_after_open"
+        )
+
+        with time_machine.travel(datetime(2026, 12, 5, 9, 0, tzinfo=UTC), tick=False):
+            result = open_advent_calendar_door(user_id=racer.id, day=5, hoggy="hoggy-santa", utc_offset_minutes=0)
+
+        assert result is not None
+        assert (result.ticket_earned, result.ticket_days) == (False, ())
