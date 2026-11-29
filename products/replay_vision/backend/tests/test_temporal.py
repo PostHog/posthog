@@ -48,6 +48,7 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
     BumpStuckCounterInput,
     bump_stuck_counter_activity,
 )
+from posthog.usage_ingestion.client import UsageRecord
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend import quota
@@ -1478,15 +1479,22 @@ class TestObservationStateActivities:
             observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
         )
 
+        sent: list[list[UsageRecord]] = []
+
+        def lose_the_first_send(records: list[UsageRecord], *, site: str) -> None:
+            sent.append(records)
+            if len(sent) == 1:
+                raise RuntimeError("worker lost")
+
         with patch(
             "products.replay_vision.backend.temporal.activities.observation_state.report_usage",
-            side_effect=[RuntimeError("worker lost"), None],
-        ) as report_usage:
+            side_effect=lose_the_first_send,
+        ):
             with pytest.raises(RuntimeError):
                 mark_observation_succeeded_activity(inputs)
             mark_observation_succeeded_activity(inputs)
 
-        lost, resent = (call.args[0] for call in report_usage.call_args_list)
+        lost, resent = sent
         assert resent == lost
         assert [r.record_id for r in resent] == [str(observation.id)]
 

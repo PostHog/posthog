@@ -76,7 +76,6 @@ def sweep_scanner_tick_activity(inputs: SweepScannerInputs) -> SweepScannerTickO
     if found.candidates or found.deep_candidates or found.priming_candidates:
         admitted = _claim_dispatch_slots(inputs, found)
         if admitted is None:
-            # Nothing was admitted, so the watermark holds and the next tick finds the batch again.
             record_sweep_outcome("sweep_claims_refused")
             return SweepScannerTickOutput()
         return SweepScannerTickOutput(dispatch=admitted)
