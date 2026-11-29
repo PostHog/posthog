@@ -89,6 +89,10 @@ Use your account's **read-only API key**, created under [Integrations & API](htt
             # stable domain, not the per-request method in the URL path. Retrying can't grant a scoped
             # key access it was never issued.
             "403 Client Error: Forbidden for url: https://api.uptimerobot.com": "Your UptimeRobot API key doesn't have permission to sync this table. Monitor-specific API keys only grant access to a single monitor, so only the monitors, monitor logs, and response times tables sync with one. Monitor groups also need an UptimeRobot plan that includes them. Reconnect with a full-account read-only API key under Integrations & API in your UptimeRobot dashboard.",
+            # v2's in-body equivalent of the 403 above: a monitor-scoped key hitting an
+            # account-wide v2 endpoint (getAlertContacts/getMWindows/getPSPs) gets {"stat": "fail",
+            # "error": {"type": "not_authorized", ...}} instead of an HTTP status. Same fix applies.
+            "UptimeRobot API error (not_authorized)": "Your UptimeRobot API key doesn't have permission to sync this table. Monitor-specific API keys only grant access to a single monitor, so only the monitors, monitor logs, and response times tables sync with one. Reconnect with a full-account read-only API key under Integrations & API in your UptimeRobot dashboard.",
         }
 
     def get_retryable_errors(self) -> set[str]:
