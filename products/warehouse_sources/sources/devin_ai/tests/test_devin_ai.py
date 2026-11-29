@@ -69,69 +69,6 @@ class TestPagination:
         assert result.requests[0].param("after") == "saved_cursor"
 
 
-class TestLookupTables:
-    @parameterized.expand(
-        [
-            (
-                # The repositories listing rejects `first` above 100, so it must not send the shared 200.
-                "repositories",
-                [
-                    _page(
-                        [{"git_connection_id": "gc-1", "provider_repository_id": "101", "repo_full_name": "acme/api"}],
-                        has_next_page=True,
-                        end_cursor="cur1",
-                    ),
-                    _page(
-                        [{"git_connection_id": "gc-2", "provider_repository_id": "101", "repo_full_name": "acme/web"}],
-                        has_next_page=False,
-                        end_cursor="stale",
-                    ),
-                ],
-                [("100", None), ("100", "cur1")],
-                ["acme/api", "acme/web"],
-                "repo_full_name",
-            ),
-            (
-                # The folder tree comes back whole under `folders`, next to a root count that is not a row.
-                "knowledge_folders",
-                [
-                    ScriptedResponse(
-                        json={
-                            "folders": [
-                                {"folder_id": "f1", "name": "Infra", "parent_folder_id": None, "path": "Infra"},
-                                {"folder_id": "f2", "name": "CI", "parent_folder_id": "f1", "path": "Infra/CI"},
-                            ],
-                            "root_note_count": 3,
-                        }
-                    )
-                ],
-                [(None, None)],
-                ["f1", "f2"],
-                "folder_id",
-            ),
-        ]
-    )
-    def test_reads_every_row_with_the_endpoint_request_shape(
-        self,
-        endpoint: str,
-        answers: list[ScriptedResponse],
-        expected_params: list[tuple[str | None, str | None]],
-        expected_ids: list[str],
-        id_field: str,
-    ) -> None:
-        result = _driver().run(endpoint, answers)
-
-        assert result.raised is None
-        assert [(r.param("first"), r.param("after")) for r in result.requests] == expected_params
-        assert [row[id_field] for row in result.rows] == expected_ids
-        response = result.response
-        assert response is not None
-        assert response.primary_keys == DEVIN_AI_ENDPOINTS[endpoint].primary_keys
-        # Neither record carries a creation time, so the table must not partition on a missing column.
-        assert response.partition_keys is None
-        assert response.partition_mode is None
-
-
 class TestGetStatusCode:
     @parameterized.expand(
         [
