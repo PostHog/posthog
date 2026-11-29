@@ -20,7 +20,7 @@ const DESKTOP = { width: 1200, height: 830 }
 const PHONE = { width: 375, height: 700 }
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
-function calendarMocks(tickets: number[], earns = true): Mocks {
+function calendarMocks(tickets: number[], earns = true, answer: Promise<number> = Promise.resolve(200)): Mocks {
     return {
         get: {
             '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: tickets },
@@ -28,8 +28,9 @@ function calendarMocks(tickets: number[], earns = true): Mocks {
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                 const { day } = (await request.json()) as { day: number }
+                const status = await answer
                 const ticketDays = earns ? [...tickets, day] : tickets
-                return [200, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays }]
+                return [status, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays }]
             },
         },
     }
@@ -121,34 +122,7 @@ describe('AdventRaffleFlowStage', () => {
         ]).toEqual([true, null, true, true])
     })
 
-    it.each([
-        [
-            'on a phone, at the opened door without scrolling',
-            PHONE,
-            3,
-            true,
-            false,
-            [null, '1 ticket added to the raffle', '2 tickets'],
-        ],
-        [
-            'on a desktop, at the present once it has landed',
-            DESKTOP,
-            3,
-            true,
-            false,
-            [null, '1 ticket added to the raffle', '2 tickets'],
-        ],
-        ['nowhere for a door opened late', PHONE, 4, false, false, [null, null, '1 ticket']],
-        ['nowhere under the open door card', DESKTOP, 3, true, true, [null, null, '2 tickets']],
-        ['nowhere under a door card opened after it', PHONE, 3, true, true, [null, null, '2 tickets']],
-    ])('shows the ticket notice %s', async (_, size, today, earns, isCovered, expected) => {
-        useMocks(calendarMocks([1], earns))
-        await renderOn(new Date(2026, 11, today, 9, 0), [1, 2], size)
-        act(() => {
-            track().scrollTop = 40
-        })
-        const top = track().scrollTop
-
+    const openDoorThree = async (size: { width: number; height: number }): Promise<void> => {
         act(() => fireEvent.click(door(3)))
         await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
         const card = document.querySelector('[data-attr="advent-door-card"]')
@@ -156,22 +130,64 @@ describe('AdventRaffleFlowStage', () => {
             act(() => fireEvent.click(within(card as HTMLElement).getByLabelText('Close')))
         }
         await advance(300, 300, 100)
-        const noticeBeforeLanding = textOf('advent-ticket-notice')
+    }
+    const landFlight = (): void => {
         const flying = flight()
-        if (isCovered) {
-            measure.mockReturnValue({ ...size, left: 0, top: 0, right: 200, bottom: 200 } as DOMRect)
-        }
         if (flying) {
             act(() => fireEvent.animationEnd(flying))
         }
-        if (isCovered && size === PHONE) {
-            act(() => fireEvent.click(door(2)))
-            await advance(300)
-        }
+    }
+    const NOTICE = '1 ticket added to the raffle'
+
+    it.each([
+        ['on a phone, at the opened door without scrolling', PHONE, 3, [1], true, [null, NOTICE, '2 tickets']],
+        ['on a desktop, at the present once it has landed', DESKTOP, 3, [1], true, [null, NOTICE, '2 tickets']],
+        ['nowhere for a door opened late', PHONE, 4, [1], false, [null, null, '1 ticket']],
+        ['nowhere for a ticket the account already holds', PHONE, 3, [1, 3], true, [null, null, '2 tickets']],
+        ['nowhere when the server leaves the day out', DESKTOP, 3, [1], false, [null, null, '1 ticket']],
+    ])('shows the ticket notice %s', async (_, size, today, tickets, earns, expected) => {
+        useMocks(calendarMocks(tickets, earns))
+        await renderOn(new Date(2026, 11, today, 9, 0), [1, 2], size)
+        act(() => {
+            track().scrollTop = 40
+        })
+        const top = track().scrollTop
+
+        await openDoorThree(size)
+        const noticeBeforeLanding = textOf('advent-ticket-notice')
+        landFlight()
         const notice = textOf('advent-ticket-notice')
+        const badge = document.querySelector('[data-attr="advent-ticket-notice"]')
+        if (badge) {
+            act(() => fireEvent.animationEnd(badge))
+        }
 
         expect([noticeBeforeLanding, notice, textOf('advent-ticket-count')]).toEqual(expected)
-        expect([track().scrollTop, textOf('advent-ticket-live')]).toEqual([top, notice ?? ''])
+        expect([track().scrollTop, textOf('advent-ticket-notice'), textOf('advent-ticket-live')]).toEqual([
+            top,
+            null,
+            notice ?? '',
+        ])
+    })
+
+    it.each([
+        ['once the server confirms it', 200, [NOTICE, NOTICE, '']],
+        ['never when the server refuses it', 400, [null, '', '']],
+    ])('announces a ticket that lands before the server answers %s', async (_, status, expected) => {
+        let answer: (status: number) => void = () => undefined
+        useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve))))
+        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], DESKTOP)
+
+        await openDoorThree(DESKTOP)
+        landFlight()
+        const beforeAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]
+        answer(status)
+        await advance(100)
+        const afterAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]
+        await advance(5000)
+
+        expect(beforeAnswer).toEqual([null, ''])
+        expect([...afterAnswer, textOf('advent-ticket-live')]).toEqual(expected)
     })
 
     it('holds the ticket flight while the door card covers the phone column', async () => {
