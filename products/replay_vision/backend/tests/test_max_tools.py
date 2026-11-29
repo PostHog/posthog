@@ -67,7 +67,7 @@ from ee.hogai.tool import ApprovalResumePayload, MaxTool
 _EMPTY_RECORDINGS_FILTER = MaxRecordingUniversalFilters.model_validate(
     {"duration": [], "filter_group": {"type": "AND", "values": [{"type": "AND", "values": []}]}}
 )
-_REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners._refresh_estimate_fail_soft"
+_REFRESH_ESTIMATE_PATH = "products.replay_vision.backend.api.scanners.scanner_serializer._refresh_estimate_fail_soft"
 _GENERATE_EMBEDDING_PATH = "products.replay_vision.backend.search.generate_embedding"
 _SYNC_EXECUTE_PATH = "products.replay_vision.backend.search.sync_execute"
 _BATCH_EXISTS_PATH = "products.replay_vision.backend.max_tools.SessionReplayEvents.batch_exists"
@@ -1162,8 +1162,10 @@ class TestCreateReplayVisionScannerTool(BaseTest):
         # event, so a Max-made scanner was a second-class one. Routing through the serializer is what
         # keeps them the same object.
         with (
-            patch("products.replay_vision.backend.api.scanners._refresh_estimate_fail_soft") as refresh,
-            patch("products.replay_vision.backend.api.scanners.report_user_action") as report,
+            patch(
+                "products.replay_vision.backend.api.scanners.scanner_serializer._refresh_estimate_fail_soft"
+            ) as refresh,
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report,
         ):
             _, artifact = await self._tool()._arun_impl(name="from-max", prompt="Did checkout fail?")
 
