@@ -1514,16 +1514,36 @@ class Database(BaseModel):
     def _apply_product_table_access(self, user_access_control: Optional[UserAccessControl]) -> None:
         """Remove a product's tables for a user with no access to that product. Builds without a real
         user have no UserAccessControl here and keep every table, as internal product queries need them."""
-        if user_access_control is None or user_access_control.is_organization_admin:
+        if user_access_control is None:
             return
 
-        from products.access_control.backend.facade.user_access_control import NO_ACCESS_LEVEL  # noqa: PLC0415
+        from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+        from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject  # noqa: PLC0415
+        from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
 
-        for resource, table_names in PRODUCT_RESOURCE_TABLES.items():
-            access = user_access_control.access_level_for_resource(resource)
-            if access and access.access_level != NO_ACCESS_LEVEL:
+        resources = list(PRODUCT_RESOURCE_TABLES)
+        user_id = getattr(user_access_control.user, "pk", None)
+        team = user_access_control.team
+        if user_id is None or team is None:
+            allowed = [False] * len(resources)
+        else:
+            with authorization.authorization_session():
+                authorization.reuse_current_rules(user_access_control)
+                allowed = authorization.check(
+                    [
+                        CheckRequest(
+                            resource=Resource(type=ResourceType(resource), project_id=team.id),
+                            action=Action.VIEW,
+                            subject=Subject(user_id=user_id),
+                        )
+                        for resource in resources
+                    ]
+                )
+
+        for resource, is_allowed in zip(resources, allowed):
+            if is_allowed:
                 continue
-            for table_name in table_names:
+            for table_name in PRODUCT_RESOURCE_TABLES[resource]:
                 *parent_path, name = table_name.split(".")
                 parent: TableNode | None = self.tables
                 for part in parent_path:
