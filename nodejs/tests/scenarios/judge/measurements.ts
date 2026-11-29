@@ -13,7 +13,7 @@ import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
-import { deliveryKey, unjudgedNoLossOf } from './invariants'
+import { convergenceReadFailedOf, deliveryKey, unjudgedNoLossOf } from './invariants'
 import type { JudgeEvidence } from './invariants'
 import type { IntakeAnswer, JournalEntry } from './judge'
 import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
@@ -83,6 +83,7 @@ export type MeasureEvidence = Omit<JudgeEvidence, 'janitorResets' | 'boundary'> 
         unread?: string
         horizonAt?: number
         horizonSeq?: number
+        horizonUnread?: string
         converged?: boolean
         unsettled?: string
         feedbackInFlight?: number
@@ -483,7 +484,10 @@ export const webhookTriggerAnswerMs: MeasurementDefinition = {
 
 function unjudgedLossOf(evidence: MeasureEvidence): string | undefined {
     if (evidence.horizonSeq === undefined) {
-        const noHorizon = 'the run reached no recovery horizon'
+        const noHorizon =
+            evidence.horizonUnread === undefined
+                ? 'the run reached no recovery horizon'
+                : convergenceReadFailedOf(evidence.horizonUnread)
         return evidence.unread === undefined ? noHorizon : `${noHorizon}; ${evidence.unread}`
     }
     return unjudgedNoLossOf(evidence.journal, evidence.truth, evidence)

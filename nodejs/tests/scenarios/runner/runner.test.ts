@@ -2677,6 +2677,11 @@ describe('runner through seed, drive and judge', () => {
                 ])
             )
             expect(result.measurements.filter(({ incomplete }) => !incomplete)).toEqual([])
+            expect(
+                result.measurements.find(
+                    ({ name, key }) => name === 'webhook_trigger_outcomes' && key === 'accepted_1x'
+                )?.value
+            ).toBe(1)
         } finally {
             intake.closeAllConnections()
             await new Promise((resolve) => intake.close(resolve))

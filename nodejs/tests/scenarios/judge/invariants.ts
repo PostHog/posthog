@@ -330,6 +330,9 @@ export const truthGapOf = (truth: readonly TruthRecord[], truthFrom: number): st
 
 const runOf = (unitId: string): string => unitId.slice(0, unitId.lastIndexOf('-'))
 
+export const convergenceReadFailedOf = (unread: string): string =>
+    `the run reached no recovery horizon: the last convergence read failed: ${unread}`
+
 export function unjudgedNoLossOf(
     journal: readonly JournalEntry[],
     truth: readonly TruthRecord[],
@@ -445,9 +448,7 @@ export const noLoss: InvariantDefinition = {
             return unjudgedOf('the run reached no recovery horizon: convergence was interrupted')
         }
         if ('unread' in horizon) {
-            return unjudgedOf(
-                `the run reached no recovery horizon: the last convergence read failed: ${horizon.unread}`
-            )
+            return unjudgedOf(convergenceReadFailedOf(horizon.unread))
         }
         const unjudged = unjudgedNoLossOf(evidence.journal, evidence.truth, evidence.boundary)
         if (unjudged !== undefined) {

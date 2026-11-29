@@ -75,6 +75,7 @@ export interface Judge {
         unsettled?: string
         horizonAt?: number
         horizonSeq?: number
+        horizonUnread?: string
         feedbackInFlight?: number
     }
 }
@@ -332,6 +333,7 @@ export function createJudge({
             ...(unread !== undefined && { unread }),
             ...(unsettled !== undefined && { unsettled }),
             ...(horizon !== undefined && 'at' in horizon && { horizonAt: horizon.at, horizonSeq: horizon.seq }),
+            ...(horizon !== undefined && 'unread' in horizon && { horizonUnread: horizon.unread }),
             ...(feedbackInFlight !== undefined && { feedbackInFlight }),
         }),
     }
