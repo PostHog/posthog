@@ -157,10 +157,12 @@ TELNYX_ENDPOINTS: dict[str, TelnyxEndpoint] = {
         primary_key=["id"],
         partition_key="created_at",
         path="/v2/verify_profiles",
-        # The spec documents no page size limit here, only the default of 25, so use that.
+        # The spec documents only a default page size of 25, and no `sort` or default order.
+        # Neither was checked against the live API.
         page_size=25,
     ),
     # The only documented `sort` is current-period data usage, which changes mid-sync, so send none.
+    # The default order is not documented and was not checked against the live API.
     "SimCards": TelnyxEndpoint(
         name="SimCards",
         table_name="sim_cards",
