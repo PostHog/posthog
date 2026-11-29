@@ -157,9 +157,9 @@ HUBPLANNER_ENDPOINTS: dict[str, HubPlannerEndpointConfig] = {
         partition_key="createdDate",
         incremental_fields=[],
     ),
-    # The docs don't list the category group properties, so there's no confirmed creation
-    # timestamp to partition on. Custom groups need the Booking Category Groups extension;
-    # without it the endpoint still returns the default group.
+    # The docs describe only the group's `type` and give no example or property table, so
+    # there's no confirmed creation timestamp to partition on. Custom groups need the Booking
+    # Category Groups extension; without it the endpoint still returns the default group.
     "booking_category_groups": HubPlannerEndpointConfig(
         name="booking_category_groups",
         path="/category-groups",
