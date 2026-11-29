@@ -1,7 +1,8 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
+import time_machine
 
 from parameterized import parameterized
 
@@ -159,6 +160,7 @@ def test_to_epoch_millis_applies_the_lookback(_name: str, value: Any, expected: 
     [
         ("call_center_operators", "/api/v2/callcenters", "call_center_id"),
         ("office_operators", "/api/v2/offices", "parent_office_id"),
+        ("department_operators", "/api/v2/departments", "department_id"),
     ]
 )
 def test_operators_become_one_row_per_user_and_room(_name: str, parent_path: str, parent_column: str) -> None:
@@ -258,3 +260,172 @@ def test_scorecards_fan_out_over_each_target_type_and_state() -> None:
         {"id": 1, "state": "archived", "target_type": "callcenter", "target_id": "c1"},
         {"id": 2, "state": "archived", "target_type": "callcenter", "target_id": "c1"},
     ]
+
+
+def test_coaching_team_members_read_one_items_page_per_team() -> None:
+    result = _driver().run(
+        "coaching_team_members",
+        route(
+            {
+                "/api/v2/coachingteams": [_page([{"id": "7"}, {"id": "8"}])],
+                # The members list documents no `cursor` param, so a `cursor` in the body is not followed.
+                "/api/v2/coachingteams/7/members": [
+                    _page([{"id": 1, "role": "coach"}, {"id": 2, "role": "trainee"}], cursor="ignored")
+                ],
+                "/api/v2/coachingteams/8/members": [ScriptedResponse(status=404, json={})],
+            }
+        ),
+    )
+
+    assert result.raised is None
+    assert [r.path for r in result.requests if r.path.endswith("/members")] == [
+        "/api/v2/coachingteams/7/members",
+        "/api/v2/coachingteams/8/members",
+    ]
+    assert result.rows == [
+        {"id": 1, "role": "coach", "coaching_team_id": "7"},
+        {"id": 2, "role": "trainee", "coaching_team_id": "7"},
+    ]
+
+
+def test_dispositions_fan_out_over_each_target_type() -> None:
+    targets = {
+        "/api/v2/offices": [{"id": "o1"}],
+        "/api/v2/callcenters": [{"id": "c1"}],
+        "/api/v2/coachingteams": [{"id": "t1"}],
+    }
+
+    def answer(request: RecordedRequest) -> ScriptedResponse:
+        if request.path in targets:
+            return _page(targets[request.path])
+        if request.param("target_id") == "c1":
+            return _page([{"id": 4, "name": "Outcome"}])
+        return _page(None)
+
+    result = _driver().run("dispositions", answer)
+
+    assert result.raised is None
+    assert [
+        (r.param("target_type"), r.param("target_id"), r.param("state"))
+        for r in result.requests
+        if r.path == "/api/v2/dispositions"
+    ] == [("office", "o1", None), ("callcenter", "c1", None), ("coachingteam", "t1", None)]
+    assert result.rows == [{"id": 4, "name": "Outcome", "target_type": "callcenter", "target_id": "c1"}]
+
+
+DIGITAL_NOW = datetime(2026, 7, 21, 12, tzinfo=UTC)
+
+
+def _session_ranges(result: Any) -> list[tuple[str | None, str | None, str | None]]:
+    return [
+        (r.param("start_date"), r.param("end_date"), r.param("cursor"))
+        for r in result.requests
+        if r.path == "/api/v2/digital/sessionsdata"
+    ]
+
+
+@parameterized.expand(
+    [
+        (
+            "incremental_with_watermark_starts_an_hour_early",
+            True,
+            datetime(2026, 7, 10, 12, tzinfo=UTC),
+            [
+                ("2026-07-10T10:59:59Z", "2026-07-16T11:00:00Z"),
+                ("2026-07-16T10:59:59Z", "2026-07-21T12:00:00Z"),
+            ],
+        ),
+        (
+            "full_refresh_ignores_the_watermark",
+            False,
+            datetime(2026, 7, 10, 12, tzinfo=UTC),
+            [("2025-07-21T11:59:59Z", "2025-07-27T12:00:00Z")],
+        ),
+        (
+            "first_incremental_sync_reads_a_year",
+            True,
+            None,
+            [("2025-07-21T11:59:59Z", "2025-07-27T12:00:00Z")],
+        ),
+    ]
+)
+@time_machine.travel(DIGITAL_NOW, tick=False)
+def test_digital_sessions_read_the_range_in_windows_shorter_than_seven_days(
+    _name: str,
+    should_use_incremental_field: bool,
+    last_value: datetime | None,
+    expected_first_ranges: list[tuple[str, str]],
+) -> None:
+    result = _driver().run(
+        "digital_sessions",
+        lambda request: _page(None),
+        incremental_field="created_at",
+        should_use_incremental_field=should_use_incremental_field,
+        db_incremental_field_last_value=last_value,
+    )
+
+    assert result.raised is None
+    ranges = [(start, end) for start, end, _cursor in _session_ranges(result)]
+    assert ranges[: len(expected_first_ranges)] == expected_first_ranges
+    assert ranges[-1][1] == "2026-07-21T12:00:00Z"
+    for start, end in ranges:
+        assert end is not None and start is not None
+        assert datetime.fromisoformat(end) - datetime.fromisoformat(start) < timedelta(days=7)
+    assert result.response is not None
+    assert result.response.sort_mode is None
+
+
+@time_machine.travel(DIGITAL_NOW, tick=False)
+def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() -> None:
+    first_window = [
+        # Created before the range of the run, and ended inside it.
+        {"session_id": "early", "created_at": "2026-07-10T09:00:00Z"},
+        {"session_id": "a", "created_at": "2026-07-12T00:00:00Z"},
+        # Spans the boundary, so the next range returns it as well.
+        {"session_id": "span", "created_at": "2026-07-16T10:30:00+00:00", "ended_at": "1784635200000"},
+    ]
+    second_window = [
+        {"session_id": "span", "created_at": "2026-07-16T10:30:00+00:00", "ended_at": "1784635200000"},
+        {"session_id": "boundary", "created_at": "2026-07-16T11:00:00Z"},
+    ]
+
+    def answer(request: RecordedRequest) -> ScriptedResponse:
+        if request.param("start_date") == "2026-07-10T10:59:59Z":
+            if request.param("cursor") is None:
+                return _page(first_window[:2], cursor="w1p2")
+            return _page(first_window[2:])
+        return _page(second_window)
+
+    result = _driver().run(
+        "digital_sessions",
+        answer,
+        incremental_field="created_at",
+        should_use_incremental_field=True,
+        db_incremental_field_last_value=datetime(2026, 7, 10, 12, tzinfo=UTC),
+    )
+
+    assert result.raised is None
+    assert [row["session_id"] for row in result.rows] == ["early", "a", "span", "boundary"]
+    assert result.rows[2]["created_at"] == datetime(2026, 7, 16, 10, 30, tzinfo=UTC)
+    assert result.rows[2]["ended_at"] == WATERMARK
+    assert result.committed_states[:2] == [
+        DialpadResumeConfig(cursor="w1p2", window_start="2026-07-10T11:00:00Z"),
+        DialpadResumeConfig(window_start="2026-07-16T11:00:00Z"),
+    ]
+
+    resumed = _driver().run(
+        "digital_sessions",
+        answer,
+        incremental_field="created_at",
+        should_use_incremental_field=True,
+        db_incremental_field_last_value=datetime(2026, 7, 10, 12, tzinfo=UTC),
+        resume_state=DialpadResumeConfig(cursor="w1p2", window_start="2026-07-10T11:00:00Z"),
+    )
+
+    assert resumed.raised is None
+    assert _session_ranges(resumed) == [
+        ("2026-07-10T10:59:59Z", "2026-07-16T11:00:00Z", "w1p2"),
+        ("2026-07-16T10:59:59Z", "2026-07-21T12:00:00Z", None),
+    ]
+    # A resumed range is not the first range of the run, so it keeps only sessions created inside it.
+    assert [row["session_id"] for row in resumed.rows] == ["span", "boundary"]

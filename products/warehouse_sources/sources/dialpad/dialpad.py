@@ -1,6 +1,6 @@
 import dataclasses
 from collections.abc import Callable, Iterator, Mapping
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional, cast
 
 from dateutil import parser
@@ -10,6 +10,13 @@ from products.warehouse_sources.sources.dialpad.settings import (
     CALLS_LOOKBACK,
     DIALPAD_BASE_URL,
     DIALPAD_ENDPOINTS,
+    DIGITAL_SESSION_TIMESTAMP_FIELDS,
+    DIGITAL_SESSIONS_DEFAULT_HISTORY,
+    DIGITAL_SESSIONS_LOOKBACK,
+    DIGITAL_SESSIONS_PATH,
+    DIGITAL_SESSIONS_WINDOW,
+    DISPOSITION_TARGETS,
+    DISPOSITIONS_PATH,
     SCORECARD_STATES,
     SCORECARD_TARGETS,
     SCORECARDS_PATH,
@@ -28,7 +35,10 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     build_dependent_resource,
     create_auth,
+    format_datetime,
     make_tracked_session,
+    parse_datetime_value,
+    resolve_incremental_start,
     rest_api_resource,
 )
 
@@ -39,6 +49,8 @@ class DialpadResumeConfig:
     cursor: Optional[str] = None
     # The checkpoint of a fan-out endpoint: the parents that finished, and where the current one stands.
     fanout_state: Optional[dict[str, Any]] = None
+    # The start of the digital sessions date range to read next. `cursor` is the page in that range.
+    window_start: Optional[str] = None
 
 
 def to_epoch_millis(value: Any) -> Optional[int]:
@@ -70,6 +82,18 @@ def normalize_call(row: dict[str, Any]) -> dict[str, Any]:
     for key in CALL_TIMESTAMP_FIELDS:
         if row.get(key) is not None:
             row[key] = _millis_to_datetime(row[key])
+    return row
+
+
+def normalize_digital_session(row: dict[str, Any]) -> dict[str, Any]:
+    for key in DIGITAL_SESSION_TIMESTAMP_FIELDS:
+        value = row.get(key)
+        if value is None:
+            continue
+        converted = _millis_to_datetime(value)
+        if isinstance(converted, str):
+            converted = parse_datetime_value(converted) or converted
+        row[key] = converted
     return row
 
 
@@ -130,6 +154,15 @@ def get_resource(config: DialpadEndpointConfig, should_use_incremental_field: bo
     return resource
 
 
+def _child_endpoint_extra(config: DialpadEndpointConfig) -> Endpoint:
+    extra: Endpoint = {}
+    if not config.operators:
+        extra["data_selector"] = "items"
+    if not config.paginated:
+        extra["paginator"] = "single_page"
+    return extra
+
+
 def _fanout_source(
     api_key: str,
     config: DialpadEndpointConfig,
@@ -159,11 +192,11 @@ def _fanout_source(
         db_incremental_field_last_value=None,
         page_size_param=None,
         parent_endpoint_extra={"data_selector": "items"},
-        child_endpoint_extra={"data_selector": "items"} if config.paginated else {"paginator": "single_page"},
+        child_endpoint_extra=_child_endpoint_extra(config),
         resume_hook=save_checkpoint,
         initial_paginator_state=resume.fanout_state if resume is not None else None,
     )
-    if not config.paginated:
+    if config.operators:
         child = cast(Resource, child).add_map(explode_operators(fanout.parent_field_renames["id"]))
 
     return SourceResponse(
@@ -173,20 +206,25 @@ def _fanout_source(
     )
 
 
-def _scorecard_pages(
-    api_key: str, resumable_source_manager: ResumableSourceManager[DialpadResumeConfig]
+def _target_pages(
+    api_key: str,
+    resumable_source_manager: ResumableSourceManager[DialpadResumeConfig],
+    path: str,
+    targets: tuple[tuple[str, str], ...],
+    param_sets: tuple[dict[str, str], ...],
 ) -> Iterator[list[dict[str, Any]]]:
+    """Read `path` once for each target of each type and each param set, and tag each row with its target."""
     client = RESTClient(base_url=DIALPAD_BASE_URL, auth=create_auth({"type": "bearer", "token": api_key}))
-    for target_type, parent_name in SCORECARD_TARGETS:
+    for target_type, parent_name in targets:
         parent = DIALPAD_ENDPOINTS[parent_name]
         for target_page in client.paginate(
             path=parent.path, params=dict(parent.params), paginator=_cursor_paginator(), data_selector="items"
         ):
             for target in target_page:
-                for state in SCORECARD_STATES:
+                for extra_params in param_sets:
                     for page in client.paginate(
-                        path=SCORECARDS_PATH,
-                        params={"target_type": target_type, "target_id": target["id"], "state": state},
+                        path=path,
+                        params={"target_type": target_type, "target_id": target["id"], **extra_params},
                         paginator=_cursor_paginator(),
                         data_selector="items",
                     ):
@@ -201,7 +239,117 @@ def _scorecards_source(
 ) -> SourceResponse:
     return SourceResponse(
         name=config.name,
-        items=lambda: _scorecard_pages(api_key, resumable_source_manager),
+        items=lambda: _target_pages(
+            api_key,
+            resumable_source_manager,
+            SCORECARDS_PATH,
+            SCORECARD_TARGETS,
+            tuple({"state": state} for state in SCORECARD_STATES),
+        ),
+        primary_keys=config.primary_keys,
+        partition_count=1,
+        partition_size=1,
+        partition_mode="datetime",
+        partition_format="month",
+        partition_keys=[config.partition_key] if config.partition_key else None,
+    )
+
+
+def _dispositions_source(
+    api_key: str, config: DialpadEndpointConfig, resumable_source_manager: ResumableSourceManager[DialpadResumeConfig]
+) -> SourceResponse:
+    return SourceResponse(
+        name=config.name,
+        items=lambda: _target_pages(api_key, resumable_source_manager, DISPOSITIONS_PATH, DISPOSITION_TARGETS, ({},)),
+        primary_keys=config.primary_keys,
+    )
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _in_window(row: dict[str, Any], lower: Optional[datetime], upper: Optional[datetime]) -> bool:
+    created_at = row.get("created_at")
+    if not isinstance(created_at, datetime):
+        return True
+    return (lower is None or created_at >= lower) and (upper is None or created_at < upper)
+
+
+def _digital_session_pages(
+    api_key: str,
+    resumable_source_manager: ResumableSourceManager[DialpadResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Optional[Any],
+) -> Iterator[list[dict[str, Any]]]:
+    end = _now().replace(microsecond=0)
+    resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
+    resumed_start = parse_datetime_value(resume.window_start) if resume is not None else None
+    if resume is not None and resumed_start is not None:
+        start, cursor = resumed_start, resume.cursor
+    else:
+        start = resolve_incremental_start(
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+            default=DIGITAL_SESSIONS_DEFAULT_HISTORY,
+            lookback=DIGITAL_SESSIONS_LOOKBACK,
+            now=end,
+        ).replace(microsecond=0)
+        cursor = None
+    first_window_start = start if resumed_start is None else None
+
+    next_page: dict[str, Optional[str]] = {}
+
+    def keep_cursor(state: Optional[dict[str, Any]], has_next: bool) -> None:
+        next_page["cursor"] = state.get("cursor") if has_next and state else None
+
+    client = RESTClient(base_url=DIALPAD_BASE_URL, auth=create_auth({"type": "bearer", "token": api_key}))
+    while start < end:
+        window_end = min(start + DIGITAL_SESSIONS_WINDOW, end)
+        # A session that spans two ranges is returned for both, so each range keeps only the sessions
+        # created inside it. The request starts one second early, in case the API start is exclusive.
+        # The first range of a run also keeps sessions created before it that ended inside it.
+        lower = None if start == first_window_start else start
+        upper = None if window_end == end else window_end
+        next_page.clear()
+        for page in client.paginate(
+            path=DIGITAL_SESSIONS_PATH,
+            params={
+                "start_date": format_datetime(start - timedelta(seconds=1)),
+                "end_date": format_datetime(window_end),
+            },
+            paginator=_cursor_paginator(),
+            data_selector="items",
+            initial_paginator_state={"cursor": cursor} if cursor else None,
+            page_state_hook=keep_cursor,
+        ):
+            if next_page.get("cursor"):
+                resumable_source_manager.save_state(
+                    DialpadResumeConfig(cursor=next_page["cursor"], window_start=format_datetime(start))
+                )
+            elif window_end < end:
+                resumable_source_manager.save_state(DialpadResumeConfig(window_start=format_datetime(window_end)))
+            rows = [row for row in map(normalize_digital_session, page) if _in_window(row, lower, upper)]
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+        cursor = None
+        start = window_end
+
+
+def _digital_sessions_source(
+    api_key: str,
+    config: DialpadEndpointConfig,
+    resumable_source_manager: ResumableSourceManager[DialpadResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Optional[Any],
+) -> SourceResponse:
+    return SourceResponse(
+        name=config.name,
+        items=lambda: _digital_session_pages(
+            api_key, resumable_source_manager, should_use_incremental_field, db_incremental_field_last_value
+        ),
         primary_keys=config.primary_keys,
         partition_count=1,
         partition_size=1,
@@ -225,6 +373,12 @@ def dialpad_source(
         return _fanout_source(api_key, config, team_id, job_id, resumable_source_manager)
     if config.path == SCORECARDS_PATH:
         return _scorecards_source(api_key, config, resumable_source_manager)
+    if config.path == DISPOSITIONS_PATH:
+        return _dispositions_source(api_key, config, resumable_source_manager)
+    if config.path == DIGITAL_SESSIONS_PATH:
+        return _digital_sessions_source(
+            api_key, config, resumable_source_manager, should_use_incremental_field, db_incremental_field_last_value
+        )
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     initial_paginator_state = {"cursor": resume.cursor} if resume is not None and resume.cursor else None
