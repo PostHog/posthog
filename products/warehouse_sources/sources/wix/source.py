@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.settings import ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.wix.wix import (
+    WIX_NO_SITE_ERROR_CODE,
     WixResumeConfig,
     check_endpoint_permissions,
     validate_credentials as validate_wix_credentials,
@@ -50,7 +51,9 @@ class WixSource(ResumableSource[WixSourceConfig, WixResumeConfig]):
             "401 Client Error: Unauthorized for url: https://www.wixapis.com": "Wix rejected this API key. Create a new key in the Wix API Key Manager and reconnect the source.",
             "403 Client Error: Forbidden for url: https://www.wixapis.com": "This API key is missing a permission for this table. Grant it in the Wix API Key Manager and reconnect the source.",
             "428 Client Error": "Wix could not find this site. Check the site ID matches the site you want to sync.",
-            "Wix rejected the request for": "Wix rejected the request for this table. Check that the site uses the Wix app this table reads from, then turn the table back on. If it keeps failing, contact support.",
+            # Wix answers 400 for a request it rejects. Only a site mismatch is permanent and fixable by the
+            # user; other codes, such as a field violation in the request we build, stay retryable.
+            f"(codes: {WIX_NO_SITE_ERROR_CODE}": "Wix could not find this site. Check the site ID matches the site you want to sync, and that the API key belongs to the same account.",
         }
 
     @property

@@ -6,7 +6,7 @@ from unittest import mock
 
 import requests
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
@@ -287,26 +287,65 @@ class TestWixTransport:
                 },
                 "query.pagingMethod.cursorPaging.limit:MAX",
             ),
+            (
+                # A lookup by order IDs gets one violation per ID, which collapses to one code.
+                "order_transactions",
+                None,
+                {
+                    "message": "orderIds is invalid",
+                    "details": {
+                        "validationError": {
+                            "fieldViolations": [
+                                {"field": "orderIds[0]", "description": "must be a GUID", "violatedRule": "FORMAT"},
+                                {"field": "orderIds[1]", "description": "must be a GUID", "violatedRule": "FORMAT"},
+                            ]
+                        }
+                    },
+                },
+                "orderIds[]:FORMAT",
+            ),
+            (
+                "events",
+                None,
+                {
+                    "message": "query is invalid",
+                    "details": {
+                        "validationError": {
+                            "fieldViolations": [
+                                {"field": f"query.field{index}", "description": "is invalid", "violatedRule": "OTHER"}
+                                for index in range(7)
+                            ]
+                        }
+                    },
+                },
+                "query.field0:OTHER, query.field1:OTHER, query.field2:OTHER, query.field3:OTHER, query.field4:OTHER, +2 more",
+            ),
+            # Deliberately malformed, not a real Wix body: it reaches the fallback for a body with no codes.
             ("events", None, {"message": "Bad request", "details": "not an object"}, "unknown"),
         ],
     )
-    def test_a_400_without_a_cursor_stops_the_sync_with_the_wix_error_code(
+    def test_a_400_names_the_wix_error_codes_without_the_free_text(
         self,
         endpoint: str,
         resume_state: WixResumeConfig | None,
         error_body: dict[str, Any],
         expected_codes: str,
     ) -> None:
+        def answer(request: Any) -> ScriptedResponse:
+            if request.path == "/ecom/v1/orders/search":
+                return ScriptedResponse(json=_page([{"id": "o1"}, {"id": "o2"}], "orders", "metadata", None))
+            return ScriptedResponse(status=400, json=error_body)
+
         logger = mock.MagicMock()
 
         result = SourceDriver(WixSource(), WixSourceConfig(api_key="key", site_id="site")).run(
-            endpoint, always(ScriptedResponse(status=400, json=error_body)), resume_state=resume_state, logger=logger
+            endpoint, answer, resume_state=resume_state, logger=logger
         )
 
         assert isinstance(result.raised, WixRequestRejectedError)
         assert str(result.raised) == f"Wix rejected the request for {endpoint} (codes: {expected_codes})"
         assert error_body["message"] not in str(logger.error.call_args)
-        assert "cursor" not in result.requests[-1].json()["query"].get("cursorPaging", {})
+        assert "cursor" not in (result.requests[-1].json().get("query") or {}).get("cursorPaging", {})
 
     @pytest.mark.parametrize(
         "endpoint,lookup_path,data_key,lookup_rows",

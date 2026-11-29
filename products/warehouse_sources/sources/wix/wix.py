@@ -1,3 +1,4 @@
+import re
 import dataclasses
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -18,8 +19,13 @@ class WixResumeConfig:
     cursor: str
 
 
+MAX_ERROR_CODES = 5
+# Wix sends this when it cannot tie the request to a site.
+WIX_NO_SITE_ERROR_CODE = "NO_METASITE_IN_CALL_CONTEXT"
+
+
 class WixRequestRejectedError(requests.HTTPError):
-    """Wix answered 400 to a request, so sending the same request again fails the same way."""
+    """Wix answered 400. The message names Wix's error codes, so the sync error shows the cause."""
 
 
 def _wix_error_codes(response: requests.Response) -> str:
@@ -31,16 +37,22 @@ def _wix_error_codes(response: requests.Response) -> str:
     details = body.get("details") if isinstance(body, dict) else None
     if not isinstance(details, dict):
         return "unknown"
-    codes: list[str] = []
+    codes: dict[str, None] = {}
     application_error = details.get("applicationError")
     if isinstance(application_error, dict) and application_error.get("code"):
-        codes.append(str(application_error["code"]))
+        codes[str(application_error["code"])] = None
     validation_error = details.get("validationError")
     violations = validation_error.get("fieldViolations") if isinstance(validation_error, dict) else None
     for violation in violations if isinstance(violations, list) else []:
         if isinstance(violation, dict):
-            codes.append(f"{violation.get('field')}:{violation.get('violatedRule') or violation.get('ruleName')}")
-    return ", ".join(codes) or "unknown"
+            # A lookup by IDs gets one violation per ID, so drop the array indexes to keep one code per field.
+            field_path = re.sub(r"\[\d+\]", "[]", str(violation.get("field")))
+            codes[f"{field_path}:{violation.get('violatedRule') or violation.get('ruleName')}"] = None
+    if not codes:
+        return "unknown"
+    kept = list(codes)[:MAX_ERROR_CODES]
+    extra = len(codes) - len(kept)
+    return ", ".join(kept) + (f", +{extra} more" if extra else "")
 
 
 def _raise_for_status(response: requests.Response, endpoint: str, logger: FilteringBoundLogger) -> None:
