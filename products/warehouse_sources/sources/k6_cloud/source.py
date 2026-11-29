@@ -108,8 +108,8 @@ Create a Personal API token (or use a Grafana Stack API token) and find your sta
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only test_runs carries incremental fields, so build_endpoint_schemas marks exactly it
-        # incremental/append (matching the endpoint's `created_after` server-side filter).
+        # test_runs filters on `created_after` itself; the per-run metrics and labels tables apply
+        # the same filter to their `test_runs` listing.
         return build_endpoint_schemas(
             ENDPOINTS,
             INCREMENTAL_FIELDS,
@@ -157,4 +157,5 @@ Create a Personal API token (or use a Grafana Stack API token) and find your sta
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,
+            should_use_incremental_field=inputs.should_use_incremental_field,
         )

@@ -251,6 +251,33 @@ class TestIncremental:
         assert result.raised is None
         assert result.requests[0].param("created_after") == "2026-03-04T02:58:14.000Z"
 
+    @parameterized.expand(
+        [
+            (
+                "metrics_datetime_watermark",
+                "test_run_metrics",
+                datetime(2026, 3, 4, 2, 58, 14, tzinfo=UTC),
+                "2026-03-03T02:58:14.000Z",
+            ),
+            ("labels_string_watermark", "test_run_labels", "2026-03-04T02:58:14Z", "2026-03-03T02:58:14.000Z"),
+            ("first_incremental_run", "test_run_metrics", None, None),
+            ("distribution_stays_full_refresh", "test_run_distribution", datetime(2026, 3, 4, tzinfo=UTC), None),
+        ]
+    )
+    def test_per_run_tables_window_the_test_runs_listing(
+        self, _name: str, endpoint: str, last_value: Any, expected_created_after: str | None
+    ) -> None:
+        result = _driver().run(
+            endpoint,
+            [_page([])],
+            incremental_field="test_run_created",
+            db_incremental_field_last_value=last_value,
+        )
+
+        assert result.raised is None
+        assert result.paths == ["/cloud/v6/test_runs"]
+        assert result.requests[0].param("created_after") == expected_created_after
+
     def test_projects_never_sends_time_filter(self) -> None:
         # Projects has no server-side time filter, so a passed-in watermark must not add one.
         result = _driver().run(
@@ -277,6 +304,39 @@ class TestResume:
         assert result.rows == [{"id": 9}]
         # The first (only) request goes straight to the saved next link, not the base path.
         assert result.urls == [resume_url]
+
+    def test_fan_out_checkpoint_is_committed_and_skips_finished_runs_on_resume(self) -> None:
+        def run_metrics(run_id: int) -> ScriptedResponse:
+            return _page(
+                [{"id": f"m-{run_id}", "name": "vus", "origin": "builtin", "test_run_id": run_id, "type": "gauge"}]
+            )
+
+        first = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 1, "created": "2026-03-04T00:00:00Z"}, {"id": 2, "created": "2026-03-05T00:00:00Z"}]),
+                run_metrics(1),
+            ],
+        )
+
+        # The script ends before run 2, so the run stops after the first run's rows were written.
+        assert first.raised is not None
+        assert first.committed_states[-1].fanout_state["completed"] == [
+            "https://api.k6.io/cloud/v5/test_runs/1/metrics"
+        ]
+
+        resumed = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 1, "created": "2026-03-04T00:00:00Z"}, {"id": 2, "created": "2026-03-05T00:00:00Z"}]),
+                run_metrics(2),
+            ],
+            resume_state=first.committed_states[-1],
+        )
+
+        assert resumed.raised is None
+        assert resumed.paths == ["/cloud/v6/test_runs", "/cloud/v5/test_runs/2/metrics"]
+        assert [row["id"] for row in resumed.rows] == ["m-2"]
 
     def test_fan_out_resumes_at_saved_parent_page_and_skips_finished_runs(self) -> None:
         parent_url = "https://api.k6.io/cloud/v6/test_runs?$skip=1000&$top=1000"

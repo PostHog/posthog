@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Optional
 
 from products.warehouse_sources.sources.sdk import (
@@ -14,6 +15,10 @@ PAGE_SIZE = 1000
 
 # k6 serves the per-test-run metrics endpoints only on v5; v6 has no metrics API.
 METRICS_API_BASE_URL = "https://api.k6.io/cloud/v5"
+
+# Incremental per-run tables read the runs created this long before the watermark again, so a run that
+# was still running at the last sync is read once it has finished.
+PER_RUN_LOOKBACK = timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -60,6 +65,17 @@ V5_MISSING_RUN_ACTION: ResponseAction = {
     "content": "could not find or access requested resource",
     "action": "ignore",
 }
+
+
+def _test_run_created_incremental_field() -> list[IncrementalField]:
+    return [
+        {
+            "label": "test_run_created",
+            "type": IncrementalFieldType.DateTime,
+            "field": "test_run_created",
+            "field_type": IncrementalFieldType.DateTime,
+        }
+    ]
 
 
 def _test_run_fanout(extra_response_actions: Sequence[ResponseAction] = ()) -> DependentEndpointConfig:
@@ -151,23 +167,27 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         fanout=_test_run_fanout(),
     ),
     # Metric metadata (name, type, origin) for each test run, the join key for metric value
-    # queries. The v5 endpoint has no time filter, so it is full refresh at one request per run.
+    # queries. The v5 endpoint has no time filter, so an incremental sync bounds the `test_runs`
+    # listing with `created_after` and merges the rows of those runs.
     "test_run_metrics": K6CloudEndpointConfig(
         name="test_run_metrics",
         path=f"{METRICS_API_BASE_URL}/test_runs/{{test_run_id}}/metrics",
         primary_keys=["test_run_id", "id"],
         partition_key="test_run_created",
-        incremental_fields=[],
+        incremental_fields=_test_run_created_incremental_field(),
+        default_incremental_field="test_run_created",
         should_sync_default=False,
         fanout=_test_run_fanout([V5_MISSING_RUN_ACTION]),
     ),
-    # Label names on a test run's series (url, status, scenario, method, ...), one row per label.
+    # Label names on a test run's series (url, status, scenario, method, ...), one row per label. Synced
+    # like `test_run_metrics`.
     "test_run_labels": K6CloudEndpointConfig(
         name="test_run_labels",
         path=f"{METRICS_API_BASE_URL}/test_runs/{{test_run_id}}/labels",
         primary_keys=["test_run_id", "label"],
         partition_key="test_run_created",
-        incremental_fields=[],
+        incremental_fields=_test_run_created_incremental_field(),
+        default_incremental_field="test_run_created",
         paginated=False,
         should_sync_default=False,
         fanout=_test_run_fanout([V5_MISSING_RUN_ACTION]),

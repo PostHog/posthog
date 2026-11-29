@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Optional, cast
@@ -5,7 +6,12 @@ from urllib.parse import urlencode, urljoin, urlparse
 
 from requests import Response
 
-from products.warehouse_sources.sources.k6_cloud.settings import K6_CLOUD_ENDPOINTS, PAGE_SIZE, K6CloudEndpointConfig
+from products.warehouse_sources.sources.k6_cloud.settings import (
+    K6_CLOUD_ENDPOINTS,
+    PAGE_SIZE,
+    PER_RUN_LOOKBACK,
+    K6CloudEndpointConfig,
+)
 from products.warehouse_sources.sources.sdk import (
     BaseNextUrlPaginator,
     ClientConfig,
@@ -18,6 +24,7 @@ from products.warehouse_sources.sources.sdk import (
     build_dependent_resource,
     frozen,
     make_tracked_session,
+    parse_datetime_or_epoch,
     rest_api_resource,
     validate_via_probe,
 )
@@ -67,6 +74,18 @@ def _created_after_value(value: Any) -> Optional[str]:
     if value is None:
         return None
     return _format_rfc3339(value)
+
+
+def _parent_window_start(last_value: Any) -> str:
+    """`created_after` for the `test_runs` listing of an incremental per-run table.
+
+    The lookback reads recent runs again, because a run that was still running at the last sync
+    can have gained metrics and labels since.
+    """
+    start = parse_datetime_or_epoch(last_value)
+    if start is None:
+        raise ValueError(f"k6 Cloud: cannot read incremental value {last_value!r} as a timestamp")
+    return _format_rfc3339(start - PER_RUN_LOOKBACK)
 
 
 def _require_k6_origin(url: str) -> str:
@@ -191,8 +210,20 @@ def _test_run_fanout_source(
     team_id: int,
     job_id: str,
     resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
+    should_use_incremental_field: bool,
+    db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     assert config.fanout is not None
+    fanout = config.fanout
+    if config.incremental_fields and db_incremental_field_last_value is not None:
+        # The v5 endpoints have no time filter, so the `test_runs` listing bounds an incremental sync.
+        fanout = dataclasses.replace(
+            fanout,
+            parent_params={
+                **fanout.parent_params,
+                "created_after": _parent_window_start(db_incremental_field_last_value),
+            },
+        )
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 
     def save_fanout_state(state: Optional[dict[str, Any]]) -> None:
@@ -208,12 +239,16 @@ def _test_run_fanout_source(
     resource = build_dependent_resource(
         endpoint_configs=K6_CLOUD_ENDPOINTS,
         child_endpoint=endpoint,
-        fanout=config.fanout,
+        fanout=fanout,
         client_config=_client_config(api_token, stack_id),
         path_format_values={},
         team_id=team_id,
         job_id=job_id,
         db_incremental_field_last_value=None,
+        should_use_incremental_field=should_use_incremental_field,
+        incremental_field=config.default_incremental_field,
+        # No child request takes a time filter; the child still merges on its primary key.
+        incremental_config_factory=lambda _field: None,
         parent_endpoint_extra={
             "data_selector": "value",
             "data_selector_required": True,
@@ -239,10 +274,21 @@ def k6_cloud_source(
     job_id: str,
     resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
     db_incremental_field_last_value: Optional[Any] = None,
+    should_use_incremental_field: bool = False,
 ) -> SourceResponse:
     config = K6_CLOUD_ENDPOINTS[endpoint]
     if config.fanout is not None:
-        return _test_run_fanout_source(api_token, stack_id, endpoint, config, team_id, job_id, resumable_source_manager)
+        return _test_run_fanout_source(
+            api_token,
+            stack_id,
+            endpoint,
+            config,
+            team_id,
+            job_id,
+            resumable_source_manager,
+            should_use_incremental_field,
+            db_incremental_field_last_value,
+        )
 
     params: dict[str, Any] = {}
     if config.paginated:
