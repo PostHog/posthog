@@ -1,5 +1,5 @@
 // Pure derivations of the scanner "overview" stat shapes from the observations-stats endpoint
-// (ObservationStatsApi). Shared by replayScannerLogic (Observations tab: metric strip + tag options)
+// (ObservationStatsApi). Shared by scannerObservationsLogic (Observations tab: metric strip + tag options)
 // and scannerOverviewLogic (Overview tab: verdict mix / tag rankings / score distribution / coverage),
 // so the two tabs compute identical shapes from the same endpoint without duplicating the mapping.
 
