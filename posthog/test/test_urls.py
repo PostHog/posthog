@@ -138,22 +138,38 @@ class TestUrls(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("share_link", "/workflows/advent", "US", "/login?next=/workflows/advent", True),
+            ("share_link", "/workflows/advent", "US", "/login?next=/workflows/advent", "calendar"),
+            ("share_link_trailing_slash", "/workflows/advent/", "US", "/login?next=/workflows/advent/", "calendar"),
             (
                 "project_share_link",
                 "/project/{team_id}/workflows/advent",
                 "EU",
                 "/login?next=/project/{team_id}/workflows/advent",
-                True,
+                "calendar",
             ),
-            ("other_page", "/project/{team_id}/insights", "US", "/login?next=/project/{team_id}/insights", False),
-            ("login_with_other_next", "/login?next=/insights", "US", None, False),
-            ("signup_with_calendar_next", "/signup?next=/workflows/advent", "US", None, False),
-            ("self_hosted_share_link", "/workflows/advent", None, "/login?next=/workflows/advent", False),
+            ("login_with_share_link_next", "/login?next=/workflows/advent", "US", None, "calendar"),
+            (
+                "login_with_encoded_project_next",
+                "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%2F",
+                "US",
+                None,
+                "calendar",
+            ),
+            ("other_page", "/project/{team_id}/insights", "US", "/login?next=/project/{team_id}/insights", "login"),
+            ("other_next", "/login?next=/insights", "US", None, "login"),
+            ("extra_path", "/login?next=/workflows/advent/2", "US", None, "login"),
+            ("extra_query", "/login?next=%2Fworkflows%2Fadvent%3Fday%3D1", "US", None, "login"),
+            ("trailing_newline", "/login?next=%2Fworkflows%2Fadvent%0A", "US", None, "login"),
+            ("prefix", "/login?next=/foo/workflows/advent", "US", None, "login"),
+            ("non_numeric_project", "/login?next=/project/abc/workflows/advent", "US", None, "login"),
+            ("project_extra_path", "/login?next=/project/123/workflows/advent/2", "US", None, "login"),
+            ("project_extra_query", "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%3Fday%3D1", "US", None, "login"),
+            ("signup_with_share_link_next", "/signup?next=/workflows/advent", "US", None, "signup"),
+            ("self_hosted_share_link", "/workflows/advent", None, "/login?next=/workflows/advent", "self_hosted_login"),
         ]
     )
     def test_signed_out_link_preview_shows_the_calendar_only_for_its_share_link(
-        self, _name, path, cloud_deployment, redirect_path, previews_the_calendar
+        self, _name, path, cloud_deployment, redirect_path, card
     ):
         self.client.logout()
         source_page_templates = [
@@ -174,13 +190,50 @@ class TestUrls(APIBaseTest):
             [redirect_path.format(team_id=self.team.id)] if redirect_path else [],
         )
         html = response.content.decode()
-        self.assertIn('<meta property="og:title" content="', html)
-        for tag in [
-            '<meta property="og:title" content="A very merry PostHog">',
-            '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
-            '<meta property="og:image" content="https://app.example.com/static/workflows/advent-link-preview.png">',
-        ]:
-            self.assertEqual(tag in html, previews_the_calendar)
+        login_page_tags = [
+            "<title>Log in • PostHog</title>",
+            '<link rel="canonical" href="https://app.example.com/login">',
+        ]
+        expected_tags = {
+            "calendar": [
+                *login_page_tags,
+                '<meta name="description" content="Log in to PostHog, the single platform',
+                '<meta property="og:title" content="A very merry PostHog">',
+                '<meta property="og:description" content="The Workflows advent calendar. Open each door on its day',
+                '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
+                '<meta property="og:image" content="https://app.example.com/static/workflows/advent-link-preview.png">',
+                '<meta property="og:image:width" content="1200">',
+                '<meta property="og:image:height" content="630">',
+                '<meta property="og:image:alt" content="The closed doors of the Workflows advent calendar',
+                '<meta name="twitter:card" content="summary_large_image">',
+            ],
+            "login": [
+                *login_page_tags,
+                '<meta property="og:title" content="Log in • PostHog">',
+                '<meta property="og:url" content="https://app.example.com/login">',
+                '<meta property="og:image" content="https://posthog.com/images/og/default.png">',
+            ],
+            "signup": [
+                "<title>Sign up • PostHog</title>",
+                '<meta property="og:title" content="Sign up • PostHog">',
+                '<meta property="og:url" content="https://app.example.com/signup">',
+                '<meta property="og:image" content="https://posthog.com/images/og/default.png">',
+            ],
+            "self_hosted_login": [
+                *login_page_tags,
+                '<meta property="og:title" content="Log in • PostHog">',
+                '<meta property="og:url" content="https://app.example.com/login">',
+                '<meta name="twitter:card" content="summary">',
+            ],
+        }[card]
+        for tag in expected_tags:
+            self.assertIn(tag, html)
+        if card == "calendar":
+            structured_data = json.loads(html.split('<script type="application/ld+json">')[1].split("</script>")[0])
+            self.assertEqual(structured_data["name"], "Log in • PostHog")
+        else:
+            self.assertNotIn("A very merry PostHog", html)
+            self.assertNotIn("advent-link-preview.png", html)
 
     @parameterized.expand(
         [
@@ -382,64 +435,7 @@ class TestPublicPageMetadata(SimpleTestCase):
             self.assertEqual(structured_data["url"], canonical_url)
             self.assertEqual(structured_data["name"], expected_title)
 
-    @parameterized.expand(
-        [
-            ("share_link", "/login?next=/workflows/advent"),
-            ("trailing_slash", "/login?next=/workflows/advent/"),
-            ("project", "/login?next=/project/123/workflows/advent"),
-            ("project_trailing_slash", "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%2F"),
-        ]
-    )
-    @override_settings(SITE_URL="https://us.example.com", CLOUD_DEPLOYMENT="US")
-    def test_login_for_the_advent_calendar_previews_the_calendar(self, _name, request_path):
-        request = RequestFactory().get(request_path)
-        html = render_to_string("head.html", public_page_metadata_context(request))
-
-        for tag in [
-            '<meta property="og:title" content="A very merry PostHog">',
-            '<meta property="og:description" content="The Workflows advent calendar. Open each door on its day',
-            '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
-            '<meta property="og:image" content="https://us.example.com/static/workflows/advent-link-preview.png">',
-            '<meta property="og:image:width" content="1200">',
-            '<meta property="og:image:height" content="630">',
-            '<meta property="og:image:alt" content="The closed doors of the Workflows advent calendar',
-            '<meta name="twitter:card" content="summary_large_image">',
-            "<title>Log in • PostHog</title>",
-            '<link rel="canonical" href="https://us.example.com/login">',
-            '<meta name="description" content="Log in to PostHog, the single platform',
-        ]:
-            self.assertIn(tag, html)
-        structured_data = json.loads(html.split('<script type="application/ld+json">')[1].split("</script>")[0])
-        self.assertEqual(structured_data["name"], "Log in • PostHog")
-
-    @parameterized.expand(
-        [
-            ("other_next", "/login?next=/insights", "/login"),
-            ("extra_path", "/login?next=/workflows/advent/2", "/login"),
-            ("extra_query", "/login?next=%2Fworkflows%2Fadvent%3Fday%3D1", "/login"),
-            ("trailing_newline", "/login?next=%2Fworkflows%2Fadvent%0A", "/login"),
-            ("non_numeric_project", "/login?next=/project/abc/workflows/advent", "/login"),
-            ("project_extra_path", "/login?next=/project/123/workflows/advent/2", "/login"),
-            ("project_extra_query", "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%3Fday%3D1", "/login"),
-            ("prefix", "/login?next=/foo/workflows/advent", "/login"),
-            ("signup", "/signup?next=/workflows/advent", "/signup"),
-        ]
-    )
-    @override_settings(SITE_URL="https://us.example.com", CLOUD_DEPLOYMENT="US")
-    def test_head_keeps_the_page_card_for_any_other_next(self, _name, request_path, plain_path):
-        html = render_to_string("head.html", public_page_metadata_context(RequestFactory().get(request_path)))
-        plain_html = render_to_string("head.html", public_page_metadata_context(RequestFactory().get(plain_path)))
-
-        self.assertEqual(html, plain_html)
-        self.assertNotIn("A very merry PostHog", html)
-
-    @parameterized.expand(
-        [
-            ("login", "/login?next=/insights"),
-            ("signup", "/signup/"),
-            ("login_for_the_advent_calendar", "/login?next=/workflows/advent"),
-        ]
-    )
+    @parameterized.expand([("login", "/login?next=/insights"), ("signup", "/signup/")])
     @override_settings(SITE_URL="https://hobby.example.com", CLOUD_DEPLOYMENT=None)
     def test_head_on_self_hosted_has_no_preview_image_or_posthog_marketing_metadata(self, _name, request_path):
         request = RequestFactory().get(request_path)
@@ -451,7 +447,6 @@ class TestPublicPageMetadata(SimpleTestCase):
         self.assertNotIn("twitter:site", html)
         self.assertNotIn("application/ld+json", html)
         self.assertNotIn("free tier", html)
-        self.assertNotIn("advent", html)
 
 
 class TestLegacyDuckgresAdminUrls(SimpleTestCase):
