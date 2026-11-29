@@ -81,14 +81,11 @@ META_PERMISSION_ERROR_CODE = 10
 # Meta error code 9005, "Video content was not found": a media page asks a video post that Meta can
 # no longer find for one of `MEDIA_REFUSABLE_FIELDS`.
 META_VIDEO_NOT_FOUND_ERROR_CODE = 9005
-# Posts on a refused media page whose refusable-field read may fail with a retryable error, in a row, before
-# the sync fails. A throttle or an outage fails many posts, a post Meta cannot serve fails alone. A degraded
-# Meta fails posts at random, so the skips on the page may also not exceed a tenth of its posts.
+# On a refused media page, the sync fails when the refusable-field read of 3 posts in a row fails with a
+# retryable error, or when such skips exceed max(3, a tenth of the page's posts). A throttle or an outage
+# fails many posts, a post Meta cannot serve fails alone, and a degraded Meta fails posts at random.
 MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS = 3
 MEDIA_MAX_RETRYABLE_SKIP_SHARE = 0.1
-# Media pages per sync that Meta may refuse with a transient code before the sync fails. Each one costs a
-# request per post, and the checkpoint lets the retry go on from the last page.
-MEDIA_MAX_TRANSIENT_REFUSED_PAGES = 3
 
 
 class InstagramAPIError(Exception):
@@ -396,14 +393,7 @@ def _insight_points(entry: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-@dataclasses.dataclass
-class _MediaRefusals:
-    transient_pages: int = 0
-
-
-def _media_page(
-    client: InstagramClient, url: str, logger: FilteringBoundLogger, refusals: _MediaRefusals
-) -> dict[str, Any]:
+def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger) -> dict[str, Any]:
     """Read one page of the media edge, reading it again without the refusable fields if Meta refuses it.
 
     Each post on a refused page then reads the refusable fields on its own, so only the post Meta
@@ -418,27 +408,24 @@ def _media_page(
         logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
     except InstagramRetryableError as error:
         # Meta can also refuse such a page with a transient code on every retry.
-        if (
-            error.code not in META_TRANSIENT_ERROR_CODES
-            or refusals.transient_pages >= MEDIA_MAX_TRANSIENT_REFUSED_PAGES
-        ):
+        if error.code not in META_TRANSIENT_ERROR_CODES:
             raise
-        refusals.transient_pages += 1
         transient_refusal = True
         logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
 
+    if not client.has_request_budget():
+        # Without a cursor the checkpoint stays on this page, so the next sync reads it again.
+        return {}
     body = client.get(_with_query_param(url, "fields", MEDIA_PAGE_SAFE_FIELDS))
-    if transient_refusal:
+    if transient_refusal and client.has_request_budget():
         # An outage fails the read above too. Meta answered it, so try the full page once more:
         # a short outage that ended during the retries then costs one request, not one per post.
         try:
             return client.get_once(url)
-        except InstagramBadRequestError as error:
-            if error.code != META_VIDEO_NOT_FOUND_ERROR_CODE:
-                raise
-        except InstagramRetryableError as error:
-            if error.code not in META_TRANSIENT_ERROR_CODES:
-                raise
+        except (InstagramAuthError, InstagramPermissionError):
+            raise
+        except (InstagramAPIError, requests.RequestException) as error:
+            logger.warning(f"Instagram: reading the refusable fields of a media page post by post: {error}")
 
     rows = body.get("data")
     rows = rows if isinstance(rows, list) else []
@@ -493,10 +480,7 @@ def _media_rows(
         _account_path(instagram_account_id, config.edge), params
     )
 
-    refusals = _MediaRefusals()
-    get_page = (
-        (lambda page_url: _media_page(client, page_url, logger, refusals)) if config.fields == MEDIA_FIELDS else None
-    )
+    get_page = (lambda page_url: _media_page(client, page_url, logger)) if config.fields == MEDIA_FIELDS else None
     for rows, next_url in _iter_pages(client, url, MAX_PAGES_PER_STREAM, get=get_page):
         if rows:
             yield [_normalize_row(row, config.timestamp_fields) for row in rows]
