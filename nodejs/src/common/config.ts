@@ -182,6 +182,9 @@ export type CommonConfig = BaseServerConfig & {
     POSTHOG_REDIS_PORT: number
     REDIS_POOL_MIN_SIZE: number
     REDIS_POOL_MAX_SIZE: number
+    QUOTA_LIMITING_REDIS_URL: string
+    /** `disabled`, `shadow` or `live`. Any other value acts as `disabled`. */
+    QUOTA_LIMITING_REDIS_READ_MODE: string
 
     // Kafka consumer base
     CONSUMER_BATCH_SIZE: number
@@ -465,6 +468,8 @@ export function getDefaultCommonConfig(): CommonConfig {
         POSTHOG_REDIS_PORT: 6379,
         REDIS_POOL_MIN_SIZE: 1,
         REDIS_POOL_MAX_SIZE: 3,
+        QUOTA_LIMITING_REDIS_URL: '',
+        QUOTA_LIMITING_REDIS_READ_MODE: 'disabled',
 
         // Kafka consumer base
         CONSUMER_BATCH_SIZE: 500,

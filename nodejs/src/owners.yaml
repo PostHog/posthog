@@ -35,6 +35,7 @@ rules:
           - '/logs/transformations/benchmarks/*.test.*'
       owners: team-apm
     - match:
+          - '/common/services/quota-limiting-read-modes.test.*'
           - '/common/usage-ingestion/*.test.*'
       owners: team-billing
     - match:
