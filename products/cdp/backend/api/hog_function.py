@@ -585,13 +585,12 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             )
 
     # NOTE: All pre-validation should be done here such as loading the template info etc.
-    def to_internal_value(self, data):
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
         # Copy before filling in defaults below: `data` is `request.data` itself, and injecting
         # inputs/inputs_schema/filters into it made every metadata-only PATCH look to the viewset like
         # a config edit. It also means a form-encoded (immutable QueryDict) payload no longer 500s.
         data = {**data}
         self.initial_data = data
-        team = self.context["get_team"]()
         is_create = self.context.get("is_create") or (
             self.context.get("view") and self.context["view"].action == "create"
         )
@@ -640,13 +639,6 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         if data["template_id"]:
             template = HogFunctionTemplate.get_template(data["template_id"])
             if not template:
-                properties = {"team_id": team.id, "template_id": data.get("template_id")}
-                if instance and instance.id:
-                    properties["hog_function_id"] = instance.id
-                capture_exception(
-                    Exception(f"No template found for id '{data['template_id']}'"), additional_properties=properties
-                )
-
                 raise serializers.ValidationError({"template_id": f"No template found for id '{data['template_id']}'"})
 
             # A test run of an unsaved function takes template_id from the caller, and the template decides

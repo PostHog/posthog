@@ -4270,20 +4270,22 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 
         initial_count = HogFunction.objects.count()
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/hog_functions/",
-            data={
-                "name": "Should Fail",
-                "hog": "return event",
-                "type": "destination",
-                "template_id": "nonexistent-template-id",
-                "inputs": {},
-            },
-        )
+        with patch("products.cdp.backend.api.hog_function.capture_exception") as mock_capture_exception:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_functions/",
+                data={
+                    "name": "Should Fail",
+                    "hog": "return event",
+                    "type": "destination",
+                    "template_id": "nonexistent-template-id",
+                    "inputs": {},
+                },
+            )
         assert response.status_code == 400, response.json()
         assert response.json()["attr"] == "template_id"
         assert "No template found for id 'nonexistent-template-id'" in response.json()["detail"]
         assert HogFunction.objects.count() == initial_count, "No HogFunction should be created on error"
+        mock_capture_exception.assert_not_called()
 
     def test_list_with_custom_limit_parameter(self):
         """
