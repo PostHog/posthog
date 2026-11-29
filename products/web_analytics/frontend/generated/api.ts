@@ -976,7 +976,7 @@ export const getAeoPromptsTopicBrandPromptsUrl = (projectId: string, params: Aeo
 }
 
 /**
- * Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, each with the share of its answers that named the project and the share that named one ranked brand, and the average mention order of each. It is the detail behind one cell of the rankings' 'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine' and 'topic' values of those rankings, so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'.
+ * Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's timezone, each with the share of its answers that named the project and the share that named one ranked brand, and the average mention order of each. It is the detail behind one cell of the rankings' 'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine', 'topic' and 'current_prompts' values of those rankings, so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'.
  * @summary Compare the project with one brand across a topic's prompts
  */
 export const aeoPromptsTopicBrandPrompts = async (
