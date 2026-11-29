@@ -318,6 +318,8 @@ class TestConfigCatEnvelopeEndpoints:
         [
             ("product_members", "/v1/products/{}/members", {"userId": "u1", "productId": "p1"}),
             ("tags", "/v1/products/{}/tags", {"tagId": 4, "name": "cleanup"}),
+            ("segments", "/v1/products/{}/segments", {"segmentId": "s1", "name": "Beta users", "usage": 2}),
+            ("permission_groups", "/v1/products/{}/permissions", {"permissionGroupId": 9, "accessType": "full"}),
         ]
     )
     def test_product_listings_are_fetched_once_per_product(
@@ -347,6 +349,42 @@ class TestConfigCatEnvelopeEndpoints:
             (5, "c1", 1),
         ]
         assert result.paths[-2:] == ["/v1/tags/4/settings", "/v1/tags/5/settings"]
+
+    def test_code_references_walk_products_configs_then_settings(self) -> None:
+        bodies = {
+            "/v1/products": [{"productId": "p1"}],
+            "/v1/products/p1/configs": [{"configId": "c1"}, {"configId": "c2"}],
+            "/v1/configs/c1/settings": [{"settingId": 1}, {"settingId": 2}],
+            "/v1/configs/c2/settings": [{"settingId": 3}],
+            "/v1/settings/1/code-references": [{"codeReferenceId": "r1", "repository": "web"}],
+            "/v1/settings/2/code-references": [],
+            "/v1/settings/3/code-references": [{"codeReferenceId": "r1", "repository": "web"}],
+        }
+        result = _run("code_references", bodies)
+
+        # One scan's report comes back for every flag it found, so without the flag lifted onto the
+        # row the two r1 rows would collide in the merge.
+        assert result.raised is None
+        assert [(row["configId"], row["settingId"], row["codeReferenceId"]) for row in result.rows] == [
+            ("c1", 1, "r1"),
+            ("c2", 3, "r1"),
+        ]
+        assert [path for path in result.paths if path.startswith("/v1/settings/")] == [
+            "/v1/settings/1/code-references",
+            "/v1/settings/2/code-references",
+            "/v1/settings/3/code-references",
+        ]
+
+    def test_code_reference_without_id_fails_loud(self) -> None:
+        bodies = {
+            "/v1/products": [{"productId": "p1"}],
+            "/v1/products/p1/configs": [{"configId": "c1"}],
+            "/v1/configs/c1/settings": [{"settingId": 1}],
+            "/v1/settings/1/code-references": [{"repository": "web"}],
+        }
+        result = _run("code_references", bodies)
+        assert isinstance(result.raised, ValueError)
+        assert "invalid codeReferenceId" in str(result.raised)
 
 
 class TestCheckAccess:
@@ -386,6 +424,6 @@ class TestConfigCatSourceResponse:
         # A fan-out table aggregates rows from every parent, so a key missing a parent id seeds
         # duplicates that every later merge multi-matches.
         config = CONFIGCAT_ENDPOINTS[endpoint]
-        for placeholder in ("configId", "environmentId", "tagId", "organizationId"):
+        for placeholder in ("configId", "environmentId", "tagId", "organizationId", "settingId"):
             if f"{{{placeholder}}}" in config.path:
                 assert placeholder in config.primary_keys

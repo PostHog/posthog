@@ -12,6 +12,7 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     make_tracked_session,
+    reach_safe_point,
     rest_api_resource,
 )
 
@@ -294,6 +295,28 @@ def _config_child_rows(
             yield rows
 
 
+def _code_reference_rows(
+    session: requests.Session, config: ConfigCatEndpointConfig, configs: list[dict[str, Any]]
+) -> Iterator[list[dict[str, Any]]]:
+    settings_path = CONFIGCAT_ENDPOINTS["settings"].path
+    for config_row in configs:
+        config_id = _identifier(config_row, "configId")
+        for setting in _get_list(session, settings_path.format(configId=config_id)):
+            setting_id = _identifier(setting, "settingId")
+            # The report rows name neither the flag nor its config, so both are lifted on. The flag id
+            # keeps the integer type the `settings` table stores it under.
+            rows = [
+                {**row, "configId": config_id, "settingId": setting["settingId"]}
+                for row in _get_list(session, config.path.format(settingId=setting_id))
+            ]
+            _validate_primary_keys(rows, config.primary_keys)
+            if rows:
+                yield rows
+            else:
+                # Most flags have no reference report, so a long run of empty responses is normal.
+                reach_safe_point()
+
+
 def _config_environment_rows(
     session: requests.Session,
     config: ConfigCatEndpointConfig,
@@ -333,6 +356,10 @@ def _product_child_rows(
 
     if config.parent == "config":
         yield from _config_child_rows(session, config, configs)
+        return
+
+    if config.parent == "setting":
+        yield from _code_reference_rows(session, config, configs)
         return
 
     yield from _config_environment_rows(session, config, configs, _environment_ids(session, product_id))
