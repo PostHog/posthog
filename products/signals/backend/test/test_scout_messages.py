@@ -36,7 +36,7 @@ from products.signals.backend.scout_harness.slack_delivery import (
     ScoutSlackPermanentDeliveryError,
     post_scout_message_to_slack,
 )
-from products.signals.backend.scout_harness.tools.messages import MESSAGE_REFUSALS_METADATA_KEY
+from products.signals.backend.scout_harness.tools.messages import MESSAGE_REFUSALS_METADATA_KEY, list_messages
 from products.signals.backend.test.test_scout_harness_api import _authenticate_as_scout, _make_run
 from products.skills.backend.models.skills import LLMSkill
 
@@ -288,6 +288,118 @@ class TestSendMessageAPI(_MessagesFixture, APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         row = SignalScoutMessage.all_teams.get(run=run)
         assert (row.status, row.report_id) == (SignalScoutMessage.Status.QUEUED, report.id)
+
+
+class TestListMessagesAPI(_MessagesFixture, APIBaseTest):
+    def _list(self, *, enabled: bool = True, **params: Any) -> Any:
+        with _messaging(enabled):
+            return self.client.get(f"/api/projects/{self.team.id}/signals/scout/messages/", params)
+
+    def _seed(self) -> dict[str, Any]:
+        TaskRun = apps.get_model("tasks", "TaskRun")
+        earlier = self._run(task_run_status=TaskRun.Status.COMPLETED)
+        report = self._report(earlier)
+        sent = self._message(
+            earlier, key="pr-1", status=SignalScoutMessage.Status.SENT, report=report, title="Checkout broke"
+        )
+        SignalScoutMessageDelivery.all_teams.create(
+            team_id=self.team.id,
+            message=sent,
+            target_type=SignalScoutMessageDelivery.TargetType.SLACK_DM,
+            target_id="U0123ABC456",
+            integration_id=self.integration.id,
+            status=SignalScoutMessageDelivery.Status.FAILED,
+            error_code="user_not_found",
+        )
+        dry_run = self._run(skill_name="signals-scout-errors")
+        self._message(dry_run, key="pr-2", status=SignalScoutMessage.Status.DRY_RUN, body="A new spike")
+        later = self._run(task_run_status=TaskRun.Status.COMPLETED)
+        self._message(
+            later,
+            key="pr-3",
+            status=SignalScoutMessage.Status.DROPPED,
+            drop_reason=SignalScoutMessage.DropReason.OVER_CAP,
+            route_key="weekly",
+        )
+        now = timezone.now()
+        for age_hours, key in ((3, "pr-1"), (2, "pr-2"), (1, "pr-3")):
+            SignalScoutMessage.all_teams.filter(team_id=self.team.id, dedupe_key=key).update(
+                created_at=now - timedelta(hours=age_hours)
+            )
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        self._message(_make_run(other_team), key="pr-other", status=SignalScoutMessage.Status.SENT)
+        return {"report": report, "dry_run": dry_run, "cutoff": now - timedelta(minutes=150)}
+
+    def test_flag_off_hides_the_list(self) -> None:
+        self._seed()
+
+        response = self._list(enabled=False)
+
+        assert response.status_code == status.HTTP_404_NOT_FOUND
+
+    def test_lists_every_outcome_newest_first_with_deliveries_for_this_project_only(self) -> None:
+        self._seed()
+
+        response = self._list()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        rows = response.json()
+        assert [(row["dedupe_key"], row["status"], row["drop_reason"]) for row in rows] == [
+            ("pr-3", "dropped", "over_cap"),
+            ("pr-2", "dry_run", None),
+            ("pr-1", "sent", None),
+        ]
+        assert [len(row["deliveries"]) for row in rows] == [0, 0, 1]
+        assert rows[2]["deliveries"][0] | {"updated_at": None} == {
+            "target_type": "slack_dm",
+            "target_id": "U0123ABC456",
+            "status": "failed",
+            "error_code": "user_not_found",
+            "updated_at": None,
+        }
+        with self.assertNumQueries(2):
+            list_messages(team_id=self.team.id)
+
+    @parameterized.expand(
+        [
+            ("status", lambda seeded: {"status": "dry_run"}, ["pr-2"]),
+            ("route", lambda seeded: {"route": "weekly"}, ["pr-3"]),
+            ("skill_name", lambda seeded: {"skill_name": "signals-scout-errors"}, ["pr-2"]),
+            ("run_id", lambda seeded: {"run_id": str(seeded["dry_run"].id)}, ["pr-2"]),
+            ("report_id", lambda seeded: {"report_id": str(seeded["report"].id)}, ["pr-1"]),
+            ("text_in_title", lambda seeded: {"text": "checkout"}, ["pr-1"]),
+            ("text_in_body", lambda seeded: {"text": "spike"}, ["pr-2"]),
+            ("date_to", lambda seeded: {"date_to": seeded["cutoff"].isoformat()}, ["pr-1"]),
+            ("date_from", lambda seeded: {"date_from": seeded["cutoff"].isoformat()}, ["pr-3", "pr-2"]),
+            ("limit", lambda seeded: {"limit": 1}, ["pr-3"]),
+        ]
+    )
+    def test_filters_narrow_the_list(self, _name: str, params: Any, expected: list[str]) -> None:
+        seeded = self._seed()
+
+        response = self._list(**params(seeded))
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [row["dedupe_key"] for row in response.json()] == expected
+
+    @parameterized.expand(
+        [
+            ("scout_scope_only", ["signal_scout:read"], False),
+            ("with_report_scope", ["signal_scout:read", "task:read"], True),
+        ]
+    )
+    def test_title_and_body_need_report_read_access(self, _name: str, scopes: list[str], visible: bool) -> None:
+        self._seed()
+        raw = self.create_personal_api_key_with_scopes(scopes)
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
+
+        response = self._list(status="sent")
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        [row] = response.json()
+        assert row["dedupe_key"] == "pr-1"
+        assert (row["title"], row["body"]) == (("Checkout broke", "Body") if visible else (None, None))
 
 
 class TestResolveScoutMessageCap(SimpleTestCase):

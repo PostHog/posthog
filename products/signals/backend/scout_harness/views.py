@@ -173,6 +173,8 @@ from products.signals.backend.scout_harness.serializers import (
     ScoutFleetSyncQuerySerializer,
     ScoutMemberSerializer,
     ScoutMembersQuerySerializer,
+    ScoutMessageSerializer,
+    ScoutMessagesQuerySerializer,
     ScoutMetadataSerializer,
     ScoutNoteCreateRequestSerializer,
     ScoutNoteSerializer,
@@ -242,7 +244,13 @@ from products.signals.backend.scout_harness.tools.lighthouse import (
     execute_lighthouse_audit,
     prepare_lighthouse_audit,
 )
-from products.signals.backend.scout_harness.tools.messages import InvalidMessageError, send_message_sync
+from products.signals.backend.scout_harness.tools.messages import (
+    DEFAULT_MESSAGES_LIST_LIMIT,
+    MAX_MESSAGES_LIST_LIMIT,
+    InvalidMessageError,
+    list_messages,
+    send_message_sync,
+)
 from products.signals.backend.scout_harness.tools.notes import (
     DEFAULT_NOTES_LIST_LIMIT,
     InvalidNoteError,
@@ -2595,6 +2603,61 @@ class SignalScoutNoteViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         if not removed:
             raise exceptions.NotFound()
         return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
+    """Read side of `scout-send-message`: the messages scouts asked to send, with their outcomes.
+
+    Rides the user-grantable `signal_scout:read`, so owners and their agents can see what a dry run
+    would have sent and why a message was dropped, and a run can check its scout's recent messages.
+    A message describes a report, so its title and body are withheld from a caller who fails the
+    reports read gate, as derived notes are.
+    """
+
+    serializer_class = ScoutMessageSerializer
+    authentication_classes = [SessionAuthentication, PersonalAPIKeyAuthentication, OAuthAccessTokenAuthentication]
+    permission_classes = [IsAuthenticated, APIScopePermission, ScoutCanonicalTeamAccessPermission]
+    scope_object = "signal_scout"
+    # A raw newest-first array capped by the query serializer. See SignalScoutRunViewSet.
+    pagination_class = None
+
+    @validated_request(
+        query_serializer=ScoutMessagesQuerySerializer,
+        responses={
+            200: OpenApiResponse(
+                response=ScoutMessageSerializer(many=True), description="Matching messages newest-first."
+            ),
+            404: OpenApiResponse(description="Scout messaging is off for this project."),
+        },
+        summary="List scout messages",
+        description=(
+            "Return the messages this project's scouts asked to send through their routes, newest first, "
+            "including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, "
+            "`route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on "
+            "`created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest "
+            f"message seen) to walk past the cap. Results capped at {MAX_MESSAGES_LIST_LIMIT}."
+        ),
+        operation_id="signals_scout_messages_list",
+    )
+    def list(self, request: Request, *args, **kwargs) -> Response:
+        canonical_team = self.team.parent_team or self.team
+        if not scout_send_message_enabled(canonical_team):
+            raise exceptions.NotFound()
+        validated = getattr(request, "validated_query_data", {}) or {}
+        rows = list_messages(
+            team_id=canonical_team.id,
+            skill_name=validated.get("skill_name") or None,
+            route=validated.get("route") or None,
+            status=validated.get("status") or None,
+            run_id=validated.get("run_id"),
+            report_id=validated.get("report_id"),
+            date_from=validated.get("date_from"),
+            date_to=validated.get("date_to"),
+            text=validated.get("text") or None,
+            limit=validated.get("limit") or DEFAULT_MESSAGES_LIST_LIMIT,
+        )
+        context = {"may_read_reports": _may_read_reports(request, self, canonical_team)}
+        return Response(ScoutMessageSerializer(rows, many=True, context=context).data)
 
 
 def _eligibility_run_id(request: Request, *, team_id: int, supplied: uuid.UUID | None) -> str | None:

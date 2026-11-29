@@ -11109,6 +11109,147 @@ export interface ScoutMemberApi {
 }
 
 /**
+ * * `queued` - Queued
+ * * `sent` - Sent
+ * * `dry_run` - Dry run
+ * * `dropped` - Dropped
+ */
+export type SignalScoutMessageStatusEnumApi =
+    (typeof SignalScoutMessageStatusEnumApi)[keyof typeof SignalScoutMessageStatusEnumApi]
+
+export const SignalScoutMessageStatusEnumApi = {
+    Queued: 'queued',
+    Sent: 'sent',
+    DryRun: 'dry_run',
+    Dropped: 'dropped',
+} as const
+
+/**
+ * * `flag_off` - Feature off
+ * * `emit_off` - Emit off
+ * * `route_removed` - Route removed
+ * * `report_missing` - Report missing
+ * * `report_hidden` - Report hidden
+ * * `no_slack_integration` - No Slack integration
+ * * `duplicate` - Duplicate
+ * * `expired` - Expired
+ * * `over_cap` - Over cap
+ */
+export type SignalScoutMessageDropReasonEnumApi =
+    (typeof SignalScoutMessageDropReasonEnumApi)[keyof typeof SignalScoutMessageDropReasonEnumApi]
+
+export const SignalScoutMessageDropReasonEnumApi = {
+    FlagOff: 'flag_off',
+    EmitOff: 'emit_off',
+    RouteRemoved: 'route_removed',
+    ReportMissing: 'report_missing',
+    ReportHidden: 'report_hidden',
+    NoSlackIntegration: 'no_slack_integration',
+    Duplicate: 'duplicate',
+    Expired: 'expired',
+    OverCap: 'over_cap',
+} as const
+
+/**
+ * * `pending` - Pending
+ * * `sent` - Sent
+ * * `failed` - Failed
+ */
+export type AnnouncementDeliveryStatusEnumApi =
+    (typeof AnnouncementDeliveryStatusEnumApi)[keyof typeof AnnouncementDeliveryStatusEnumApi]
+
+export const AnnouncementDeliveryStatusEnumApi = {
+    Pending: 'pending',
+    Sent: 'sent',
+    Failed: 'failed',
+} as const
+
+/**
+ * One Slack recipient of a sent scout message.
+ */
+export interface ScoutMessageDeliveryApi {
+    /** `slack_dm` for a direct message to a member, `slack_channel` for a channel post.
+     *
+     * * `slack_dm` - Slack direct message
+     * * `slack_channel` - Slack channel */
+    target_type: SignalScoutMessageDeliveryTargetTypeEnumApi
+    /** The Slack member or channel id the message was sent to. */
+    target_id: string
+    /** `pending`: waiting for the delivery task. `sent`: posted. `failed`: the post failed for good.
+     *
+     * * `pending` - Pending
+     * * `sent` - Sent
+     * * `failed` - Failed */
+    status: AnnouncementDeliveryStatusEnumApi
+    /**
+     * Why the post failed, for example a Slack error code. Null unless `failed`.
+     * @nullable
+     */
+    error_code: string | null
+    /** When the delivery last changed status. */
+    updated_at: string
+}
+
+/**
+ * A `SignalScoutMessage` with its deliveries, as `scout-messages-list` returns it.
+ */
+export interface ScoutMessageApi {
+    /** Id of the message. */
+    message_id: string
+    /** Id of the scout run that asked to send it. */
+    run_id: string
+    /** Skill name of the scout that asked to send it. */
+    skill_name: string
+    /**
+     * Id of the report the message is about. Null on a dry run, which writes no report.
+     * @nullable
+     */
+    report_id: string | null
+    /** Key of the route the message was sent on. */
+    route: string
+    /** The scout's stable id for the subject of the message. */
+    dedupe_key: string
+    /**
+     * Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.
+     * @nullable
+     */
+    title: string | null
+    /**
+     * Markdown body. Null when the caller cannot read inbox reports, since it describes a report.
+     * @nullable
+     */
+    body: string | null
+    /** `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped */
+    status: SignalScoutMessageStatusEnumApi
+    /** Why a `dropped` message was not sent. `flag_off`: messaging was turned off. `emit_off`: the owner turned `emit` off after it was queued. `route_removed`: the route is gone. `report_missing` / `report_hidden`: the report is gone or not shown in the inbox. `no_slack_integration`: the Slack integration is gone. `duplicate`: another run sent the same route and key. `expired`: left queued too long. `over_cap`: the scout's cap was spent at send time. Null otherwise.
+     *
+     * * `flag_off` - Feature off
+     * * `emit_off` - Emit off
+     * * `route_removed` - Route removed
+     * * `report_missing` - Report missing
+     * * `report_hidden` - Report hidden
+     * * `no_slack_integration` - No Slack integration
+     * * `duplicate` - Duplicate
+     * * `expired` - Expired
+     * * `over_cap` - Over cap */
+    drop_reason: SignalScoutMessageDropReasonEnumApi | null
+    /** When the scout asked to send the message. */
+    created_at: string
+    /**
+     * When the message was sent. Null unless `sent`.
+     * @nullable
+     */
+    sent_at: string | null
+    /** One entry per Slack recipient of a sent message. Empty for any other status. */
+    deliveries: ScoutMessageDeliveryApi[]
+}
+
+/**
  * A team's enforced scout caps and current usage.
  *
  * These are the values the coordinator actually applies at dispatch (resolved per-team override →
@@ -14996,6 +15137,69 @@ export type SignalsScoutMembersListParams = {
      */
     team?: string
 }
+
+export type SignalsScoutMessagesListParams = {
+    /**
+     * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
+     */
+    date_from?: string
+    /**
+     * ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.
+     */
+    date_to?: string
+    /**
+     * Max messages to return (default 50, hard cap 200).
+     * @minimum 1
+     * @maximum 200
+     */
+    limit?: number
+    /**
+     * Return only the messages about this report.
+     */
+    report_id?: string
+    /**
+     * Return only the messages on this route key, from the scout config's `output_destinations.messages`.
+     * @minLength 1
+     * @maxLength 64
+     */
+    route?: string
+    /**
+     * Return only the messages of this scout run.
+     */
+    run_id?: string
+    /**
+     * Return only the messages of this scout, by its skill name.
+     * @minLength 1
+     * @maxLength 200
+     */
+    skill_name?: string
+    /**
+     * Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     * @minLength 1
+     */
+    status?: SignalsScoutMessagesListStatus
+    /**
+     * Return only the messages whose title or body contains this text, case-insensitively.
+     * @minLength 1
+     * @maxLength 200
+     */
+    text?: string
+}
+
+export type SignalsScoutMessagesListStatus =
+    (typeof SignalsScoutMessagesListStatus)[keyof typeof SignalsScoutMessagesListStatus]
+
+export const SignalsScoutMessagesListStatus = {
+    Queued: 'queued',
+    Sent: 'sent',
+    DryRun: 'dry_run',
+    Dropped: 'dropped',
+} as const
 
 export type SignalsScoutNotesListParams = {
     /**

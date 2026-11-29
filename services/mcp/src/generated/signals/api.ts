@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 98 enabled ops
+ * PostHog API - MCP 99 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -3783,6 +3783,73 @@ export const SignalsScoutMembersListQueryParams = () => zod.object({
         .describe(
             'Team slug (case-insensitive, no `@org\/` prefix), for example `team-desktop`. Narrows the roster to the members on that team, maintainers first, so a slug from a scout note, CODEOWNERS, or an owners file resolves to people you can route to. Returns an error, not an empty list, when the project has no synced team roster or the roster holds no rows for the slug. Rosters sync team by team, so a slug with no rows usually means that team is not synced here, not that it does not exist.'
         ),
+})
+
+/**
+ * Return the messages this project's scouts asked to send through their routes, newest first, including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, `route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on `created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest message seen) to walk past the cap. Results capped at 200.
+ * @summary List scout messages
+ */
+export const SignalsScoutMessagesListParams = () => zod.object({
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
+
+export const signalsScoutMessagesListQueryLimitMax = 200
+
+export const signalsScoutMessagesListQueryRouteMax = 64
+
+export const signalsScoutMessagesListQuerySkillNameMax = 200
+
+export const signalsScoutMessagesListQueryTextMax = 200
+
+export const SignalsScoutMessagesListQueryParams = () => zod.object({
+    date_from: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe('ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.'),
+    date_to: zod.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe(
+            'ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.'
+        ),
+    limit: zod
+        .number()
+        .min(1)
+        .max(signalsScoutMessagesListQueryLimitMax)
+        .optional()
+        .describe('Max messages to return (default 50, hard cap 200).'),
+    report_id: zod.string().optional().describe('Return only the messages about this report.'),
+    route: zod
+        .string()
+        .min(1)
+        .max(signalsScoutMessagesListQueryRouteMax)
+        .optional()
+        .describe(
+            "Return only the messages on this route key, from the scout config's `output_destinations.messages`."
+        ),
+    run_id: zod.string().optional().describe('Return only the messages of this scout run.'),
+    skill_name: zod
+        .string()
+        .min(1)
+        .max(signalsScoutMessagesListQuerySkillNameMax)
+        .optional()
+        .describe('Return only the messages of this scout, by its skill name.'),
+    status: zod
+        .enum(['queued', 'sent', 'dry_run', 'dropped'])
+        .optional()
+        .describe(
+            'Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.\n\n\* `queued` - Queued\n\* `sent` - Sent\n\* `dry_run` - Dry run\n\* `dropped` - Dropped'
+        ),
+    text: zod
+        .string()
+        .min(1)
+        .max(signalsScoutMessagesListQueryTextMax)
+        .optional()
+        .describe('Return only the messages whose title or body contains this text, case-insensitively.'),
 })
 
 /**

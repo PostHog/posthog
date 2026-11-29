@@ -52,6 +52,7 @@ from products.signals.backend.models import (
     SignalReportMonitoringResult,
     SignalScoutConfig,
     SignalScoutEmission,
+    SignalScoutMessage,
     SignalScoutMessageDelivery,
     SignalScratchpadRevision,
     scout_lists_reports_in_inbox,
@@ -124,7 +125,11 @@ from products.signals.backend.scout_harness.tools.lighthouse import (
     FORM_FACTORS,
     MAX_AUDITS_PER_RUN,
 )
-from products.signals.backend.scout_harness.tools.messages import MAX_DEDUPE_KEY_LENGTH, SendMessageOutcome
+from products.signals.backend.scout_harness.tools.messages import (
+    MAX_DEDUPE_KEY_LENGTH,
+    MAX_MESSAGES_LIST_LIMIT,
+    SendMessageOutcome,
+)
 from products.signals.backend.scout_harness.tools.notes import MAX_NOTE_CONTENT_LENGTH, MAX_NOTES_LIST_LIMIT
 from products.signals.backend.scout_harness.tools.report import (
     MAX_EVIDENCE_DESCRIPTION_LENGTH,
@@ -671,6 +676,119 @@ class SendScoutMessageResponseSerializer(serializers.Serializer):
         child=serializers.CharField(),
         help_text="On `duplicate`: the keys recently sent on this route, newest first. Empty otherwise.",
     )
+
+
+class ScoutMessagesQuerySerializer(serializers.Serializer):
+    """Query parameters for `scout-messages-list`."""
+
+    skill_name = serializers.CharField(
+        required=False, max_length=200, help_text="Return only the messages of this scout, by its skill name."
+    )
+    route = serializers.CharField(
+        required=False,
+        max_length=MAX_ROUTE_KEY_LENGTH,
+        help_text="Return only the messages on this route key, from the scout config's `output_destinations.messages`.",
+    )
+    status = serializers.ChoiceField(
+        required=False,
+        choices=SignalScoutMessage.Status.choices,
+        help_text=(
+            "Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. "
+            "`dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`."
+        ),
+    )
+    run_id = serializers.UUIDField(required=False, help_text="Return only the messages of this scout run.")
+    report_id = serializers.UUIDField(required=False, help_text="Return only the messages about this report.")
+    date_from = serializers.DateTimeField(
+        required=False, help_text="ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound."
+    )
+    date_to = serializers.DateTimeField(
+        required=False,
+        help_text=(
+            "ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the "
+            "prior page to walk back past the result cap."
+        ),
+    )
+    text = serializers.CharField(
+        required=False,
+        max_length=200,
+        help_text="Return only the messages whose title or body contains this text, case-insensitively.",
+    )
+    limit = serializers.IntegerField(
+        required=False,
+        min_value=1,
+        max_value=MAX_MESSAGES_LIST_LIMIT,
+        help_text=f"Max messages to return (default 50, hard cap {MAX_MESSAGES_LIST_LIMIT}).",
+    )
+
+
+class ScoutMessageDeliverySerializer(serializers.Serializer):
+    """One Slack recipient of a sent scout message."""
+
+    target_type = serializers.ChoiceField(
+        choices=SignalScoutMessageDelivery.TargetType.choices,
+        help_text="`slack_dm` for a direct message to a member, `slack_channel` for a channel post.",
+    )
+    target_id = serializers.CharField(help_text="The Slack member or channel id the message was sent to.")
+    status = serializers.ChoiceField(
+        choices=SignalScoutMessageDelivery.Status.choices,
+        help_text="`pending`: waiting for the delivery task. `sent`: posted. `failed`: the post failed for good.",
+    )
+    error_code = serializers.CharField(
+        allow_null=True, help_text="Why the post failed, for example a Slack error code. Null unless `failed`."
+    )
+    updated_at = serializers.DateTimeField(help_text="When the delivery last changed status.")
+
+
+class ScoutMessageSerializer(serializers.Serializer):
+    """A `SignalScoutMessage` with its deliveries, as `scout-messages-list` returns it."""
+
+    message_id = serializers.UUIDField(help_text="Id of the message.")
+    run_id = serializers.UUIDField(help_text="Id of the scout run that asked to send it.")
+    skill_name = serializers.CharField(help_text="Skill name of the scout that asked to send it.")
+    report_id = serializers.UUIDField(
+        allow_null=True, help_text="Id of the report the message is about. Null on a dry run, which writes no report."
+    )
+    route = serializers.CharField(help_text="Key of the route the message was sent on.")
+    dedupe_key = serializers.CharField(help_text="The scout's stable id for the subject of the message.")
+    title = serializers.CharField(
+        allow_null=True,
+        help_text="Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.",
+    )
+    body = serializers.CharField(
+        allow_null=True,
+        help_text="Markdown body. Null when the caller cannot read inbox reports, since it describes a report.",
+    )
+    status = serializers.ChoiceField(
+        choices=SignalScoutMessage.Status.choices,
+        help_text=(
+            "`queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off "
+            "and never posted. `dropped`: not sent; see `drop_reason`."
+        ),
+    )
+    drop_reason = serializers.ChoiceField(
+        choices=SignalScoutMessage.DropReason.choices,
+        allow_null=True,
+        help_text=(
+            "Why a `dropped` message was not sent. `flag_off`: messaging was turned off. `emit_off`: the owner "
+            "turned `emit` off after it was queued. `route_removed`: the route is gone. `report_missing` / "
+            "`report_hidden`: the report is gone or not shown in the inbox. `no_slack_integration`: the Slack "
+            "integration is gone. `duplicate`: another run sent the same route and key. `expired`: left queued too "
+            "long. `over_cap`: the scout's cap was spent at send time. Null otherwise."
+        ),
+    )
+    created_at = serializers.DateTimeField(help_text="When the scout asked to send the message.")
+    sent_at = serializers.DateTimeField(allow_null=True, help_text="When the message was sent. Null unless `sent`.")
+    deliveries = ScoutMessageDeliverySerializer(
+        many=True, help_text="One entry per Slack recipient of a sent message. Empty for any other status."
+    )
+
+    def to_representation(self, instance: Any) -> dict[str, Any]:
+        data = super().to_representation(instance)
+        if not self.context.get("may_read_reports", False):
+            data["title"] = None
+            data["body"] = None
+        return data
 
 
 class LighthouseAuditRequestSerializer(serializers.Serializer):
