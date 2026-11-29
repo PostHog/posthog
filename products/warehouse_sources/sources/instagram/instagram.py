@@ -91,7 +91,9 @@ class InstagramAPIError(Exception):
 
 
 class InstagramRetryableError(InstagramAPIError):
-    pass
+    def __init__(self, message: str, code: Any = None) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class InstagramAuthError(InstagramAPIError):
@@ -320,7 +322,7 @@ class InstagramClient:
             or code in META_THROTTLE_ERROR_CODES
             or code in META_TRANSIENT_ERROR_CODES
         ):
-            raise InstagramRetryableError(f"Instagram API error (retryable): {detail}")
+            raise InstagramRetryableError(f"Instagram API error (retryable): {detail}", code=code)
 
         if response.status_code == 401 or code in META_AUTH_ERROR_CODES:
             raise InstagramAuthError(f"{AUTH_ERROR_PREFIX}: {detail}")
@@ -395,6 +397,12 @@ def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger)
         return client.get(url)
     except InstagramBadRequestError as error:
         if error.code != META_VIDEO_NOT_FOUND_ERROR_CODE:
+            raise
+        logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
+    except InstagramRetryableError as error:
+        # Meta can also refuse such a page with a transient code on every retry. An outage fails the
+        # read without the refusable fields too, so the sync still retries.
+        if error.code not in META_TRANSIENT_ERROR_CODES:
             raise
         logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
 

@@ -336,6 +336,15 @@ class TestInstagramTransport:
         assert {request.path for request in network.requests_log} == {f"/v23.0/{ACCOUNT_ID}"}
 
 
+VIDEO_NOT_FOUND_PAGE_REFUSAL = ScriptedResponse(status=400, json={"error": {"code": 9005, "message": "not found"}})
+TRANSIENT_CODE_2_PAGE_REFUSAL = ScriptedResponse(
+    status=400, json={"error": {"code": 2, "message": "(#2) Service temporarily unavailable"}}
+)
+TRANSIENT_CODE_1_PAGE_REFUSAL = ScriptedResponse(
+    status=500, json={"error": {"code": 1, "message": "Invalid parameter"}}
+)
+
+
 class TestInstagramEdges:
     def test_media_pages_until_meta_stops_returning_a_cursor(self) -> None:
         result = _drive(
@@ -353,12 +362,16 @@ class TestInstagramEdges:
         assert result.params("after") == [None, "CUR"]
 
     @staticmethod
-    def _refused_page_script(second_post_answer: ScriptedResponse) -> Script:
+    def _refused_page_script(
+        second_post_answer: ScriptedResponse,
+        page_refusal: ScriptedResponse = VIDEO_NOT_FOUND_PAGE_REFUSAL,
+        safe_page_answer: ScriptedResponse | None = None,
+    ) -> Script:
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == f"/v23.0/{ACCOUNT_ID}/media":
                 if request.param("fields") == MEDIA_PAGE_SAFE_FIELDS:
-                    return ScriptedResponse(json=_page([{"id": "1"}, {"id": "2"}, {"id": "3"}]))
-                return ScriptedResponse(status=400, json={"error": {"code": 9005, "message": "not found"}})
+                    return safe_page_answer or ScriptedResponse(json=_page([{"id": "1"}, {"id": "2"}, {"id": "3"}]))
+                return page_refusal
             if request.path == "/v23.0/2":
                 return second_post_answer
             return ScriptedResponse(json={"id": request.path.rsplit("/", 1)[1], "owner": {"id": "owner"}})
@@ -378,13 +391,18 @@ class TestInstagramEdges:
         ],
         ids=["video_not_found", "transient_code_2", "http_500", "http_500_not_json", "other_bad_request"],
     )
+    @pytest.mark.parametrize(
+        "page_refusal",
+        [VIDEO_NOT_FOUND_PAGE_REFUSAL, TRANSIENT_CODE_2_PAGE_REFUSAL, TRANSIENT_CODE_1_PAGE_REFUSAL],
+        ids=["page_video_not_found", "page_transient_code_2", "page_transient_code_1"],
+    )
     def test_a_media_page_meta_refuses_is_read_again_and_skips_the_post_meta_cannot_serve(
-        self, second_post_answer: ScriptedResponse
+        self, second_post_answer: ScriptedResponse, page_refusal: ScriptedResponse
     ) -> None:
-        result = _drive("media", self._refused_page_script(second_post_answer))
+        result = _drive("media", self._refused_page_script(second_post_answer, page_refusal))
 
         assert result.raised is None
-        assert result.params("fields")[1] == MEDIA_PAGE_SAFE_FIELDS
+        assert MEDIA_PAGE_SAFE_FIELDS in result.params("fields")
         assert result.rows == [
             {"id": "1", "owner": {"id": "owner"}},
             {"id": "2"},
@@ -408,6 +426,29 @@ class TestInstagramEdges:
 
         assert isinstance(result.raised, error_type)
         assert "/v23.0/3" not in result.paths
+
+    @pytest.mark.parametrize(
+        "page_refusal,safe_page_answer",
+        [
+            (ScriptedResponse(status=429, json={"error": {"code": 4, "message": "throttled"}}), None),
+            (ScriptedResponse(status=500, body=b"upstream error"), None),
+            (TRANSIENT_CODE_2_PAGE_REFUSAL, TRANSIENT_CODE_2_PAGE_REFUSAL),
+        ],
+        ids=["throttled", "http_500_without_code", "outage_fails_the_safe_read_too"],
+    )
+    def test_a_media_page_that_fails_with_a_retryable_error_fails_the_sync_when_it_is_not_a_refusal(
+        self, page_refusal: ScriptedResponse, safe_page_answer: ScriptedResponse | None
+    ) -> None:
+        result = _drive(
+            "media",
+            self._refused_page_script(ScriptedResponse(json={"id": "2"}), page_refusal, safe_page_answer),
+        )
+
+        assert isinstance(result.raised, InstagramRetryableError)
+        assert result.rows == []
+        assert "/v23.0/1" not in result.paths
+        if safe_page_answer is None:
+            assert MEDIA_PAGE_SAFE_FIELDS not in result.params("fields")
 
     @pytest.mark.parametrize(
         "failing_ids,raises",
