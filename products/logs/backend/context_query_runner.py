@@ -31,6 +31,7 @@ _DEFAULT_PADDING = {
 }
 _MAX_PADDING = dt.timedelta(hours=6)
 _LOOKUP_SLACK = dt.timedelta(minutes=1)
+_BUDGET_ERRORS = (CHQueryErrorTooManyBytes, ClickHouseQueryTimeOut)
 _MAX_CORRELATION_KEYS = 10
 _TRACE_SPAN_LIMIT = 2000
 _SPAN_SQL = (
@@ -203,7 +204,7 @@ class LogsContextRunner:
     def run(self) -> dict:
         try:
             return self._run()
-        except (CHQueryErrorTooManyBytes, ClickHouseQueryTimeOut) as error:
+        except _BUDGET_ERRORS as error:
             raise LogsContextError(
                 "The logs query hit its read or time limit. Pass a smaller padding, or filter with serviceNames "
                 "or severityLevels, then try again."
@@ -214,7 +215,7 @@ class LogsContextRunner:
         padding = _DEFAULT_PADDING[params.kind] if params.padding is None else params.padding
         services = list(params.service_names)
         anchor_row: dict | None = None
-        trace = self._read_trace(params.trace_id) if params.trace_id and params.read_spans else None
+        trace, trace_too_large = self._read_trace_within_budget()
         if trace is not None:
             window = (_utc(trace.start) - padding, _utc(trace.end) + padding)
             if not services:
@@ -233,6 +234,8 @@ class LogsContextRunner:
                 anchor_row = self._lookup_log(center)
                 center = anchor_row["timestamp"]
                 services = services or [anchor_row["service"]]
+            elif trace_too_large:
+                self.notes.append("The trace is too large to read its spans, so the window comes from anchor.around.")
             elif params.kind == "trace":
                 self.notes.append("The trace has no spans, so the window comes from anchor.around.")
             window = (center - padding, center + padding)
@@ -279,6 +282,20 @@ class LogsContextRunner:
             "next": self._next_calls(anchor_row, correlation_keys, trace),
             "notes": self.notes,
         }
+
+    def _read_trace_within_budget(self) -> "tuple[_Trace | None, bool]":
+        params = self.params
+        if not (params.trace_id and params.read_spans):
+            return None, False
+        try:
+            return self._read_trace(params.trace_id), False
+        except _BUDGET_ERRORS as error:
+            if params.time_hint is None:
+                raise LogsContextError(
+                    "The trace is too large to read its spans. Pass anchor.around, an ISO 8601 time near the trace, "
+                    "to read its logs from that window instead."
+                ) from error
+            return None, True
 
     def _read_trace(self, trace_id: str) -> "_Trace | None":
         limit = ast.Constant(value=_TRACE_SPAN_LIMIT + 1)
@@ -338,7 +355,13 @@ class LogsContextRunner:
 
     def _lookup_log(self, timestamp: dt.datetime) -> dict:
         uuid = parse_expr("uuid = {uuid}", placeholders={"uuid": ast.Constant(value=self.params.log_uuid)})
-        rows = self._rows([*_window_exprs((timestamp - _LOOKUP_SLACK, timestamp + _LOOKUP_SLACK)), uuid])
+        try:
+            rows = self._rows([*_window_exprs((timestamp - _LOOKUP_SLACK, timestamp + _LOOKUP_SLACK)), uuid])
+        except _BUDGET_ERRORS as error:
+            raise LogsContextError(
+                "Looking up the log hit its read or time limit. Anchor on the log's traceId or one of its "
+                "attributes instead."
+            ) from error
         if not rows:
             raise LogsContextError(
                 f"No log with uuid {self.params.log_uuid} within 1 minute of {utc_iso(timestamp)}. "
@@ -390,7 +413,7 @@ class LogsContextRunner:
         counts = ", ".join(f"countIf({{match_{i}}})" for i in range(len(matches)))
         try:
             row = self._execute(f"SELECT {counts} FROM logs WHERE {{where}}", placeholders)[0]
-        except (CHQueryErrorTooManyBytes, ClickHouseQueryTimeOut):
+        except _BUDGET_ERRORS:
             self.notes.append("Counting logs per correlation key hit the read budget, so correlation_keys is empty.")
             return []
         return [{"key": key, "value": value, "log_count": int(count)} for (key, value), count in zip(pairs, row)]

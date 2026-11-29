@@ -341,29 +341,33 @@ class TestLogsContextAPI(ClickhouseTestMixin, APIBaseTest):
         [
             (
                 "trace_read",
-                {"traceId": _TRACE_HEX, "around": "2026-06-23T12:00:00Z"},
+                {"traceId": _TRACE_HEX},
                 CHQueryErrorTooManyBytes("too many bytes", code=307),
+                "anchor.around",
             ),
             (
                 "log_lookup",
                 {"logUuid": "00000000-0000-0000-0000-000000000001", "timestamp": "2026-06-23T12:00:00Z"},
                 CHQueryErrorTooManyBytes("too many bytes", code=307),
+                "traceId",
             ),
             (
                 "timeline",
                 {"attribute": {"key": "run_id", "value": "r1"}, "around": "2026-06-23T12:00:00Z"},
                 CHQueryErrorTooManyBytes("too many bytes", code=307),
+                "padding",
             ),
             (
                 "timeline_timeout",
                 {"attribute": {"key": "run_id", "value": "r1"}, "around": "2026-06-23T12:00:00Z"},
                 ClickHouseQueryTimeOut(),
+                "padding",
             ),
         ]
     )
     @time_machine.travel(_NOW, tick=False)
-    def test_read_budget_errors_ask_the_caller_to_narrow_the_query(
-        self, _name: str, anchor: dict, error: Exception
+    def test_read_budget_errors_point_the_caller_at_a_narrower_read(
+        self, _name: str, anchor: dict, error: Exception, hint: str
     ) -> None:
         def over_budget(runner: LogsContextRunner, sql: str, placeholders: dict) -> list:
             raise error
@@ -371,8 +375,23 @@ class TestLogsContextAPI(ClickhouseTestMixin, APIBaseTest):
         with patch.object(LogsContextRunner, "_execute", over_budget):
             response = self._request({"anchor": anchor}, expected_status=status.HTTP_400_BAD_REQUEST)
 
-        assert "padding" in response["detail"]
-        assert "serviceNames" in response["detail"]
+        assert hint in response["detail"]
+
+    @time_machine.travel(_NOW, tick=False)
+    def test_trace_too_large_to_read_falls_back_to_around(self) -> None:
+        self._insert_logs([self._log("00000000-0000-0000-0000-000000000001", _T0, "hello", trace_hex=_TRACE_HEX)])
+        original = LogsContextRunner._execute
+
+        def fail_span_read(runner: LogsContextRunner, sql: str, placeholders: dict) -> list:
+            if "trace_spans" in sql:
+                raise CHQueryErrorTooManyBytes("too many bytes", code=307)
+            return original(runner, sql, placeholders)
+
+        with patch.object(LogsContextRunner, "_execute", fail_span_read):
+            body = self._request({"anchor": {"traceId": _TRACE_HEX, "around": "2026-06-23T12:00:00Z"}})
+
+        assert [row["body"] for row in body["timeline"]] == ["hello"]
+        assert any("too large" in note for note in body["notes"])
 
     @time_machine.travel(_NOW, tick=False)
     def test_trace_anchor_without_spans_needs_a_time_hint(self) -> None:
