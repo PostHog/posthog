@@ -6,8 +6,8 @@ from posthog.paging import Page, PageRequest
 
 from ..logic.diagnostics.entity_keys import (
     MalformedEntityKeyError as MalformedEntityKeyError,
-    decode_entity_key,
-    encode_entity_key,
+    checked_entity_key,
+    entity_key,
 )
 from ..logic.diagnostics.error_group_queries import (
     ErrorPageRead,
@@ -28,6 +28,7 @@ from ..logic.diagnostics.tool_group_queries import (
     has_any_tool_call,
     load_tool_group,
     load_tool_page,
+    load_tool_trace_calls,
     load_tool_traces,
 )
 from ..logic.diagnostics.tool_groups import (
@@ -35,7 +36,7 @@ from ..logic.diagnostics.tool_groups import (
     tool_item,
     trace_share,
 )
-from ..logic.diagnostics.trends import change_label, error_change_tone, paired_with_range
+from ..logic.diagnostics.trends import change_label, error_change_tone
 from ..logic.traces.lookback import has_no_lookback, seen_before
 from ..logic.traces.trace_metrics import bucket_size_for, bucket_starts, has_too_many_buckets, zoned_selection
 from ..logic.traces.trace_metrics_store import cached_trace_count
@@ -59,6 +60,8 @@ from .diagnostics_contracts import (
     ToolListCounts,
     ToolOrder as ToolOrder,
     ToolPage as ToolPage,
+    ToolTraceCallList,
+    ToolTraceCalls,
     ToolTraceShare,
     ToolTraceShareList,
 )
@@ -68,6 +71,7 @@ DIAGNOSTICS_PAGE_MAX_OFFSET: Final = MAX_SORTED_GROUPS - DIAGNOSTICS_PAGE_MAX_LI
 # The errors list asks when each error of a page was first seen, so one request takes a page of keys.
 ERROR_FIRST_SEEN_MAX_KEYS: Final = DIAGNOSTICS_PAGE_MAX_LIMIT
 TOOL_TRACE_SHARES_MAX_KEYS: Final = DIAGNOSTICS_PAGE_MAX_LIMIT
+TOOL_TRACE_CALLS_MAX_TRACES: Final = DIAGNOSTICS_PAGE_MAX_LIMIT
 
 
 class DiagnosticsRangeTooLongError(Exception):
@@ -87,6 +91,10 @@ class ToolTraceSharesTooManyKeysError(ValueError):
 
 
 class ToolNotFoundError(Exception):
+    pass
+
+
+class ToolTraceCallsTooManyTracesError(ValueError):
     pass
 
 
@@ -115,18 +123,18 @@ def load_error_list(
 
 def get_error(team: Team, user: User | None, selection: TraceSelection, key: str) -> Callable[[], ErrorGroupDetail]:
     """Reads the error `key` names over the selection, with its series over the previous period, and returns the step
-    that builds it. Raises `MalformedEntityKeyError` for a key that names no message, `ErrorNotFoundError` when the
-    message has no occurrence in the selection, and the range errors of `load_error_list`."""
-    message = decode_entity_key(key)
+    that builds it. Raises `MalformedEntityKeyError` for a key the errors list never hands out, `ErrorNotFoundError`
+    when the message has no occurrence in the selection, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
     zoned = _readable(team, selection)
-    detail = load_error_group(team, user, zoned, message)
+    detail = load_error_group(team, user, zoned, key)
     if detail is None:
         raise ErrorNotFoundError(key)
     starts = bucket_starts(zoned.window, bucket_size_for(zoned.window))
     return lambda: ErrorGroupDetail(
         item=_to_list_item(detail.row),
         bucket_starts=starts,
-        previous_series=list(paired_with_range(detail.previous_series, len(starts))),
+        previous_series=list(detail.previous_series),
     )
 
 
@@ -135,21 +143,20 @@ def load_error_first_seen(
 ) -> ErrorFirstSeenList:
     """When each error first occurred, checked from the lookback start to the range end, one entry per distinct key in
     request order. Raises `ErrorFirstSeenTooManyKeysError` past `ERROR_FIRST_SEEN_MAX_KEYS` keys,
-    `MalformedEntityKeyError` for a key that names no message, and the range errors of `load_error_list`."""
-    requested = list(dict.fromkeys(keys))
+    `MalformedEntityKeyError` for a key the errors list never hands out, and the range errors of `load_error_list`."""
+    requested = [checked_entity_key(key) for key in dict.fromkeys(keys)]
     if len(requested) > ERROR_FIRST_SEEN_MAX_KEYS:
         raise ErrorFirstSeenTooManyKeysError(f"Send at most {ERROR_FIRST_SEEN_MAX_KEYS} keys.")
-    messages = {key: decode_entity_key(key) for key in requested}
     zoned = _readable(team, selection)
-    earliest = load_error_first_seen_rows(team, user, zoned, list(messages.values()))
+    earliest = load_error_first_seen_rows(team, user, zoned, requested)
     return ErrorFirstSeenList(
         items=[
             ErrorFirstSeen(
                 key=key,
-                first_seen=earliest.get(message),
-                is_new=first_seen_in_range(earliest.get(message), zoned.window.start),
+                first_seen=earliest.get(key),
+                is_new=first_seen_in_range(earliest.get(key), zoned.window.start),
             )
-            for key, message in messages.items()
+            for key in requested
         ],
         checked_from=seen_before(zoned.window).date(),
     )
@@ -185,18 +192,18 @@ def load_tool_list(
 
 def get_tool(team: Team, user: User | None, selection: TraceSelection, key: str) -> Callable[[], ToolGroupDetail]:
     """Reads the tool `key` names over the selection, with its series over the previous period, and returns the step
-    that builds it. Raises `MalformedEntityKeyError` for a key that names no tool, `ToolNotFoundError` when no
-    generation in the selection calls the tool, and the range errors of `load_error_list`."""
-    name = decode_entity_key(key)
+    that builds it. Raises `MalformedEntityKeyError` for a key the tools list never hands out, `ToolNotFoundError`
+    when no generation in the selection calls the tool, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
     zoned = _readable(team, selection)
-    detail = load_tool_group(team, user, zoned, name)
+    detail = load_tool_group(team, user, zoned, key)
     if detail is None:
         raise ToolNotFoundError(key)
     starts = bucket_starts(zoned.window, bucket_size_for(zoned.window))
     return lambda: ToolGroupDetail(
         item=tool_item(detail.row),
         bucket_starts=starts,
-        previous_series=list(paired_with_range(detail.previous_series, len(starts))),
+        previous_series=list(detail.previous_series),
     )
 
 
@@ -217,17 +224,39 @@ def load_tool_trace_shares(
     counts hold a trace by the events the traces list keeps. The range's trace count comes through a short cache, so
     it can be as old as the cache allows. Raises `ToolTraceSharesTooManyKeysError` past `TOOL_TRACE_SHARES_MAX_KEYS`
     keys, `MalformedEntityKeyError`, and the range errors of `load_error_list`."""
-    requested = list(dict.fromkeys(keys))
+    requested = [checked_entity_key(key) for key in dict.fromkeys(keys)]
     if len(requested) > TOOL_TRACE_SHARES_MAX_KEYS:
         raise ToolTraceSharesTooManyKeysError(f"Send at most {TOOL_TRACE_SHARES_MAX_KEYS} keys.")
-    names = {key: decode_entity_key(key) for key in requested}
     zoned = _readable(team, selection)
     total_traces = _range_traces(team, user, zoned)
-    traces = load_tool_traces(team, user, zoned, list(names.values()))
+    traces = load_tool_traces(team, user, zoned, requested)
     return ToolTraceShareList(
+        items=[ToolTraceShare(key=key, trace_share=trace_share(traces.get(key, 0), total_traces)) for key in requested]
+    )
+
+
+def load_tool_trace_calls_list(
+    team: Team, user: User | None, selection: TraceSelection, key: str, trace_ids: Sequence[str]
+) -> ToolTraceCallList:
+    """How many times the tool `key` names was called and failed in each of `trace_ids` over the selection, with the
+    latest of each, one entry per distinct trace id in request order. Raises `ToolTraceCallsTooManyTracesError` past
+    `TOOL_TRACE_CALLS_MAX_TRACES` trace ids, `MalformedEntityKeyError`, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
+    requested = list(dict.fromkeys(trace_ids))
+    if len(requested) > TOOL_TRACE_CALLS_MAX_TRACES:
+        raise ToolTraceCallsTooManyTracesError(f"Send at most {TOOL_TRACE_CALLS_MAX_TRACES} trace ids.")
+    zoned = _readable(team, selection)
+    rows = load_tool_trace_calls(team, user, zoned, key, requested)
+    return ToolTraceCallList(
         items=[
-            ToolTraceShare(key=key, trace_share=trace_share(traces.get(name, 0), total_traces))
-            for key, name in names.items()
+            ToolTraceCalls(
+                trace_id=trace_id,
+                calls=row.calls if row else 0,
+                last_call_at=row.last_call_at if row else None,
+                failures=row.failures if row else 0,
+                last_failure_at=row.last_failure_at if row else None,
+            )
+            for trace_id, row in ((trace_id, rows.get(trace_id)) for trace_id in requested)
         ]
     )
 
@@ -255,7 +284,7 @@ def _to_error_page(read: ErrorPageRead, nothing_captured: bool) -> ErrorPage:
 
 def _to_list_item(row: ErrorGroupRow) -> ErrorListItem:
     return ErrorListItem(
-        key=encode_entity_key(row.message),
+        key=entity_key(row.message),
         message=row.message,
         occurrences=row.occurrences,
         change_label=change_label(row.occurrences, row.previous_occurrences),

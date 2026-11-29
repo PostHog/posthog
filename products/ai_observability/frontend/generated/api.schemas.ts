@@ -2111,7 +2111,7 @@ export interface ToolListItemApi {
     failureState: ToolFailureStateApi
     /** Whether enough of the tool's captured results failed to pass the failing thresholds. */
     isFailing: boolean
-    /** The share of calls made by a generation that called no other tool, from 0 to 1. */
+    /** The share of calls from generations that made exactly one tool call, from 0 to 1. */
     onlyToolShare: number
     /** The latest call in the date range. */
     lastSeen: string
@@ -2164,6 +2164,39 @@ export interface ToolGroupDetailApi {
     bucketStarts: string[]
     /** The calls in each bucket of the period of the same length before the date range, one per bucket of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is left out. Empty when the range has no previous period. */
     previousSeries: number[]
+}
+
+export interface ToolTraceCallsRequestApi {
+    /**
+     * The tool's key, as the tools list hands it out.
+     * @maxLength 65536
+     */
+    key: string
+    /**
+     * Up to 100 trace ids, as the traces list hands them out.
+     * @minItems 1
+     * @maxItems 100
+     * @items.maxLength 65536
+     */
+    trace_ids: string[]
+}
+
+export interface ToolTraceCallsApi {
+    /** The trace's id, as requested. */
+    traceId: string
+    /** How many times the trace's generations in the date range called the tool. */
+    calls: number
+    /** The latest of those calls, null without one. */
+    lastCallAt: string | null
+    /** How many of the tool's results in the trace in the date range failed. */
+    failures: number
+    /** The latest of those failures, null without one. */
+    lastFailureAt: string | null
+}
+
+export interface ToolTraceCallListApi {
+    /** One item per requested trace id, once each, in the order first requested. */
+    items: ToolTraceCallsApi[]
 }
 
 export interface ToolTraceSharesRequestApi {
@@ -8021,6 +8054,40 @@ export const AiObservabilityToolsListView = {
 } as const
 
 export type AiObservabilityToolsRetrieveParams = {
+    /**
+     * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
+     * @minLength 1
+     */
+    date_from?: string
+    /**
+     * End of the date range, as an ISO 8601 date or datetime or a relative date. A date without a time includes that whole day. Defaults to now.
+     * @minLength 1
+     */
+    date_to?: string
+    /**
+     * Whether to leave out events from the project's test accounts. Defaults to the project's own setting for filtering test accounts.
+     * @nullable
+     */
+    filter_test_accounts?: boolean | null
+    /**
+     * Lists only tools from traces whose events belong to the group with this key. Send it with group_type_index.
+     * @minLength 1
+     * @maxLength 65536
+     */
+    group_key?: string
+    /**
+     * The index of the group type that group_key belongs to, from 0 to 4. Send it with group_key.
+     * @minimum 0
+     * @maximum 4
+     */
+    group_type_index?: number
+    /**
+     * Up to 50 property filters as a JSON-encoded list. Tools are read from the traces where one event matches every filter. Supported types are event, event_metadata, person, session, group, cohort and element, plus hogql, data_warehouse and data_warehouse_person_property, which need the query:read scope.
+     */
+    properties?: string
+}
+
+export type AiObservabilityToolsTraceCallsCreateParams = {
     /**
      * Start of the date range, as an ISO 8601 date or datetime, a relative date such as -24h or -7d, or all for the past year. Defaults to seven days ago.
      * @minLength 1

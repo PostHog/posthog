@@ -83,7 +83,7 @@ export function toolsTableColumns({
             title: 'Only tool',
             key: 'only_tool',
             align: 'right',
-            tooltip: 'The share of calls made by a generation that called no other tool.',
+            tooltip: 'The share of calls from generations that made exactly one tool call.',
             render: (_, { onlyToolShare }) => (
                 <span className="tabular-nums" translate="no">
                     {percentage(onlyToolShare, 1)}
