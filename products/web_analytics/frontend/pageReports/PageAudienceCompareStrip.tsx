@@ -32,6 +32,9 @@ const trend = (value: WebPageDirectoryValue | undefined): JSX.Element | null => 
 const share = (part: number | undefined, whole: number): string =>
     whole > 0 ? (formatShare(part ?? 0, whole) ?? '0%') : '-'
 
+const clientsDetail = (families: number | undefined): string =>
+    families ? `From ${families.toLocaleString()} ${families === 1 ? 'agent' : 'agents'}` : 'No agents in this period'
+
 const previousTooltip = (value: WebPageDirectoryValue | undefined): string | undefined =>
     value?.previous != null ? `${value.previous.toLocaleString()} in the previous period` : undefined
 
@@ -96,11 +99,7 @@ export function PageAudienceCompareStrip({
                             label="Clients"
                             aside={trend(compare?.agentClients)}
                             value={compare?.agentClients.current.toLocaleString()}
-                            detail={
-                                compare?.agentFamilies
-                                    ? `From ${compare.agentFamilies.toLocaleString()} ${compare.agentFamilies === 1 ? 'agent' : 'agents'}`
-                                    : 'No agents in this period'
-                            }
+                            detail={clientsDetail(compare?.agentFamilies)}
                             tooltip={compare?.agentNames.length ? compare.agentNames.join(', ') : undefined}
                             loading={loading}
                             data-attr="page-audience-compare-agent-clients"
