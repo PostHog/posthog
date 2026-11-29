@@ -3130,6 +3130,11 @@
                     "csv": false
                 },
                 {
+                    "param": "include_brand_coverage",
+                    "key": "include_brand_coverage",
+                    "csv": false
+                },
+                {
                     "param": "limit",
                     "key": "limit",
                     "csv": false

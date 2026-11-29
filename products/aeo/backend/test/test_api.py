@@ -33,7 +33,7 @@ from posthog.rate_limit import (
     AEOTopicRelabelBurstRateThrottle,
 )
 
-from products.aeo.backend import brand, catalog, run_stats
+from products.aeo.backend import brand, catalog, prompt_coverage, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -660,6 +660,51 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert sorted(row["prompt"] for row in response["results"]) == expected
         assert response["count"] == len(expected)
+        # Only a caller that shows the brands asks for them, so the others skip the reads.
+        assert [row["brand_coverage"] for row in response["results"]] == [None] * len(expected)
+
+    def test_gaps_count_the_competitors_the_rankings_derive_until_the_catalog_has_some(self) -> None:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team, name="Acme", domain="acme.co.uk", kind="unknown", status="suggested", source="citations"
+            )
+        ids = self._import_prompts([{"prompt": "gap?"}, {"prompt": "own?"}])
+        self._record_check(
+            ids["gap?"],
+            "exa-answer",
+            minutes_ago=10,
+            answer_text="Acme is popular.",
+            cited_urls=["https://acme.co.uk/"],
+        )
+        self._record_check(ids["own?"], "exa-answer", minutes_ago=10, answer_text="Try example.")
+
+        gaps = self.client.get(self.url, {"coverage": "gap", "include_brand_coverage": "true"}).json()["results"]
+
+        assert [
+            (row["prompt"], [mention["domain"] for mention in row["brand_coverage"]["brands"]]) for row in gaps
+        ] == [("gap?", ["acme.co.uk"])]
+        rankings = self.client.get(f"/api/projects/{self.team.id}/aeo_prompts/rankings/", {"branded": "all"}).json()
+        assert [brand["domain"] for brand in rankings["brands"] if not brand["is_target"]] == ["acme.co.uk"]
+
+    @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
+    def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
+        sql = getattr(prompt_coverage, statement).format(having="bool_or(competitor_named)")
+        params: dict[str, Any] = {
+            "team_id": self.team.pk,
+            "since": timezone.now() - dt.timedelta(days=30),
+            "until": timezone.now(),
+            "engine": None,
+            "brand_ids": [uuid.uuid4()],
+            "prompt_ids": None,
+        }
+        with connection.cursor() as cursor:
+            cursor.execute(f"EXPLAIN {sql}", params)
+            plan = "\n".join(row[0] for row in cursor.fetchall())
+
+        # A correlated subquery over the brand rows runs once per answered check, so the read grows with the
+        # answered checks times the brand rows in the window.
+        assert "SubPlan" not in plan
 
     @parameterized.expand(
         [
@@ -690,7 +735,12 @@ class TestAEOPromptAPI(APIBaseTest):
     ) -> None:
         self._record_coverage_set()
 
-        listed = {row["prompt"]: row for row in self.client.get(self.url, {"limit": "100", **query}).json()["results"]}
+        listed = {
+            row["prompt"]: row
+            for row in self.client.get(self.url, {"limit": "100", "include_brand_coverage": "true", **query}).json()[
+                "results"
+            ]
+        }
 
         assert {
             prompt: (

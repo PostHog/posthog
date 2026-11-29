@@ -243,13 +243,7 @@ def get_rankings(
     # derive them from citations. Our own domains always rank as the target, even when someone labeled one a competitor.
     named, confirmed = tracked_competitors(team_id, targets)
     catalog_ids = _catalog_brand_ids(team_id)
-    # Each competitor ranks by its catalog brand, so a domain the catalog does not have yet waits for the sync.
-    competitors = list(named) or _competitors(
-        [(domain, count) for domain, count in ranked_domains if domain in catalog_ids],
-        targets,
-        brand_names(target_domains),
-        catalog_excluded=_catalog_exclusions(team_id),
-    )
+    competitors = list(named) or _fallback_competitors(team_id, ranked_domains, target_domains, targets, catalog_ids)
     names = {domain: named[domain] if domain in named else _brand_name(domain) for domain in competitors}
     top_domains = ranked_domains[:MAX_RANKED_DOMAINS]
     domain_urls = citations.urls_per_domain([domain for domain, _ in top_domains])
@@ -536,6 +530,43 @@ class _Citations:
         with connection.cursor() as cursor:
             cursor.execute(_PAGES_SQL, [*self._params, *self._params, MAX_RANKED_PAGES])
             return [_CitedPage(url=url, domain=domain, answers=count) for url, domain, count in cursor.fetchall()]
+
+
+def ranked_competitors(
+    team_id: int, target_domains: list[str], *, window: CheckWindow, scope: CheckScope
+) -> dict[str, str]:
+    """The competitors the rankings rank over `window` and `scope`, by domain with their names: the tracked
+    catalog competitors, or until there are any, the catalog brands the answers cite most."""
+    targets = {registrable_domain(domain.lower()) for domain in target_domains}
+    named, _ = tracked_competitors(team_id, targets)
+    if named:
+        return named
+    citations = _Citations(
+        resolve_effective_team_id(team_id),
+        since=window.start,
+        until=window.until,
+        scope_params=scope_sql_params(scope),
+    )
+    competitors = _fallback_competitors(
+        team_id, citations.ranked_domains(), target_domains, targets, _catalog_brand_ids(team_id)
+    )
+    return {domain: _brand_name(domain) for domain in competitors}
+
+
+def _fallback_competitors(
+    team_id: int,
+    ranked_domains: list[tuple[str, int]],
+    target_domains: list[str],
+    targets: set[str],
+    catalog_ids: Mapping[str, uuid.UUID],
+) -> list[str]:
+    # Each competitor ranks by its catalog brand, so a domain the catalog does not have yet waits for the sync.
+    return _competitors(
+        [(domain, count) for domain, count in ranked_domains if domain in catalog_ids],
+        targets,
+        brand_names(target_domains),
+        catalog_excluded=_catalog_exclusions(team_id),
+    )
 
 
 def tracked_competitors(team_id: int, targets: set[str]) -> tuple[dict[str, str], bool]:

@@ -443,7 +443,7 @@ export const AeoKeywordsSuggestionRetrieveParams = () => zod.object({
 })
 
 /**
- * Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'gap' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine and the tracked brands its answers in the window named.
+ * Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'gap' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine, and with include_brand_coverage the tracked brands its answers in the window named.
  * @summary List AEO prompts
  */
 export const AeoPromptsListParams = () => zod.object({
@@ -464,6 +464,7 @@ export const aeoPromptsListQueryEngineMax = 64
 
 export const aeoPromptsListQueryExcludeOwnBrandDefault = false
 export const aeoPromptsListQueryIncludeArchivedDefault = false
+export const aeoPromptsListQueryIncludeBrandCoverageDefault = false
 export const aeoPromptsListQueryLimitMax = 1000
 
 export const aeoPromptsListQueryNeedsImprovementDefault = false
@@ -527,6 +528,12 @@ export const AeoPromptsListQueryParams = () => zod.object({
         .boolean()
         .default(aeoPromptsListQueryIncludeArchivedDefault)
         .describe('Also list archived prompts. Archived prompts are left out by default.'),
+    include_brand_coverage: zod
+        .boolean()
+        .default(aeoPromptsListQueryIncludeBrandCoverageDefault)
+        .describe(
+            "Fill each prompt's brand_coverage: the tracked brands its answers from date_from to date_to named, and its relevancy. Left null by default, because it reads every answer of the page's prompts."
+        ),
     limit: zod.number().max(aeoPromptsListQueryLimitMax).optional().describe('Number of results to return per page.'),
     needs_improvement: zod
         .boolean()

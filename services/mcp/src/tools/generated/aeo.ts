@@ -545,6 +545,7 @@ const aeoPromptsList = (): ToolBase<
                 engine: params.engine,
                 exclude_own_brand: params.exclude_own_brand,
                 include_archived: params.include_archived,
+                include_brand_coverage: params.include_brand_coverage,
                 limit: params.limit,
                 needs_improvement: params.needs_improvement,
                 offset: params.offset,

@@ -363,7 +363,8 @@ class AEOPromptSerializer(DataclassSerializer):
     brand_coverage = AEOPromptBrandCoverageSerializer(
         allow_null=True,
         help_text="Who the prompt's answers from date_from to date_to named: the own brand and the tracked competitors. "
-        "Only the list fills it. Null when the prompt has no answer in the window, and on a single prompt.",
+        "Only the list fills it, with include_brand_coverage. Null when the prompt has no answer in the window, "
+        "without include_brand_coverage, and on a single prompt.",
     )
 
     class Meta:
@@ -438,6 +439,14 @@ class AEOPromptListQuerySerializer(serializers.Serializer):
         help_text=(
             "Only list prompts whose answers from date_from to date_to named or cited the catalog brand on this "
             "registrable domain, for example 'example.com'. One of the project's own domains stands for its own brand."
+        ),
+    )
+    include_brand_coverage = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text=(
+            "Fill each prompt's brand_coverage: the tracked brands its answers from date_from to date_to named, "
+            "and its relevancy. Left null by default, because it reads every answer of the page's prompts."
         ),
     )
     exclude_own_brand = serializers.BooleanField(
@@ -1965,7 +1974,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         query_serializer=AEOPromptListQuerySerializer,
         operation_id="aeo_prompts_list",
         summary="List AEO prompts",
-        description="Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'gap' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine and the tracked brands its answers in the window named.",
+        description="Lists the project's AEO prompt set, ordered by topic and then rank, one page at a time. Filter by topic, by on/off state, by whether the prompt names the brand, to the prompts that need improvement, by coverage (who the answers named, such as 'gap' for a competitor named and the own brand not) or by one named brand, over 'date_from' to 'date_to' and optionally one 'engine'. Archived prompts are left out unless include_archived is true. Each prompt carries its latest check per answer engine, and with include_brand_coverage the tracked brands its answers in the window named.",
         responses={200: AEOPromptSerializer(many=True)},
         tags=["web_analytics"],
     )
@@ -1987,6 +1996,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                 engine=request.validated_query_data["engine"],
                 coverage=PromptCoverage(coverage) if (coverage := request.validated_query_data["coverage"]) else None,
                 brand=request.validated_query_data["brand"],
+                include_brand_coverage=request.validated_query_data["include_brand_coverage"],
                 exclude_own_brand=request.validated_query_data["exclude_own_brand"],
             )
         paginator.set_count(count)

@@ -713,7 +713,7 @@ export interface AEOPromptBrandCoverageApi {
 export interface AEOPromptApi {
     /** The most recent check for each answer engine that ran the prompt. Empty when the prompt never ran. */
     latest_checks: AEOPromptEngineCheckApi[]
-    /** Who the prompt's answers from date_from to date_to named: the own brand and the tracked competitors. Only the list fills it. Null when the prompt has no answer in the window, and on a single prompt. */
+    /** Who the prompt's answers from date_from to date_to named: the own brand and the tracked competitors. Only the list fills it, with include_brand_coverage. Null when the prompt has no answer in the window, without include_brand_coverage, and on a single prompt. */
     brand_coverage: AEOPromptBrandCoverageApi | null
     /** Prompt id. */
     id: string
@@ -3933,6 +3933,10 @@ export type AeoPromptsListParams = {
      * Also list archived prompts. Archived prompts are left out by default.
      */
     include_archived?: boolean
+    /**
+     * Fill each prompt's brand_coverage: the tracked brands its answers from date_from to date_to named, and its relevancy. Left null by default, because it reads every answer of the page's prompts.
+     */
+    include_brand_coverage?: boolean
     /**
      * Number of results to return per page.
      * @maximum 1000
