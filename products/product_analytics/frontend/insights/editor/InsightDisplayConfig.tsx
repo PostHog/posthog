@@ -68,7 +68,6 @@ export function InsightDisplayConfig({ chartTypeControl }: { chartTypeControl?: 
     const isSlopeGraph = display === ChartDisplayType.SlopeGraph
     const showCompare =
         (isTrends &&
-            display !== ChartDisplayType.ActionsAreaGraph &&
             display !== ChartDisplayType.CalendarHeatmap &&
             display !== ChartDisplayType.BoxPlot &&
             !isMetric &&
