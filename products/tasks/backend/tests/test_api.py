@@ -35,6 +35,7 @@ from rest_framework.views import APIView
 from temporalio.service import RPCError, RPCStatusCode
 
 from posthog.clickhouse.query_tagging import get_query_tags
+from posthog.constants import AvailableFeature
 from posthog.models import Integration, Organization, OrganizationMembership, PersonalAPIKey, Team, User
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication, OAuthRefreshToken
@@ -43,6 +44,8 @@ from posthog.models.scoping import team_scope
 from posthog.models.tag import Tag
 from posthog.models.user_integration import UserIntegration
 from posthog.models.utils import generate_random_token_personal
+from posthog.oauth_provenance import ID_JAG_ORIGIN_HEADER
+from posthog.permissions import ID_JAG_CANNOT_WRITE_TASKS
 from posthog.ph_client import filter_scout_experiment_capture
 from posthog.scopes.catalog import MCP_BUILT_IN_AGENT_SCOPE
 from posthog.storage import object_storage
@@ -53,6 +56,8 @@ from posthog.temporal.oauth import (
     POSTHOG_AI_APP_CLIENT_ID_DEV,
     POSTHOG_DESKTOP_MOBILE_APP_CLIENT_ID_US,
 )
+from posthog.test.anti_ssrf import mock_anti_ssrf_dns_lookup
+from posthog.test.id_jag import id_jag_access_token
 from posthog.token_bucket import BucketDecision, BucketUnavailable
 from posthog.utils import absolute_uri
 
@@ -95,7 +100,6 @@ from products.tasks.backend.logic.services.connection_token import (
     get_sandbox_jwt_public_key,
     reset_sandbox_jwt_key_cache,
 )
-from products.tasks.backend.logic.services.model_catalogue import GatewayModel
 from products.tasks.backend.logic.services.staged_artifacts import (
     RUN_ARTIFACT_TTL_DAYS,
     build_task_artifact_entry,
@@ -1811,6 +1815,27 @@ class TestTaskAPI(BaseTaskAPITest):
         task_titles = [t["title"] for t in data["results"]]
         self.assertIn("Task 1", task_titles)
         self.assertIn("Task 2", task_titles)
+
+    @parameterized.expand([("id_jag_token",), ("connection_forwarding_for_an_id_jag_token",)])
+    def test_id_jag_token_can_read_tasks_but_not_run_one(self, caller):
+        task = self.create_task("Task 1")
+        headers: dict[str, str] = {}
+        if caller == "id_jag_token":
+            client = APIClient()
+            token = id_jag_access_token(self.user, self.organization, "task:read task:write")
+            client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
+        else:
+            client = self._oauth_client("connection-client")
+            headers = {ID_JAG_ORIGIN_HEADER: "1"}
+
+        listed = client.get(f"/api/projects/{self.team.id}/tasks/", headers=headers)
+        run = client.post(f"/api/projects/{self.team.id}/tasks/{task.id}/run/", {}, format="json", headers=headers)
+
+        self.assertEqual(listed.status_code, status.HTTP_200_OK, listed.content)
+        self.assertEqual([row["id"] for row in listed.json()["results"]], [str(task.id)])
+        self.assertEqual(run.status_code, status.HTTP_403_FORBIDDEN, run.content)
+        self.assertEqual(run.json()["detail"], ID_JAG_CANNOT_WRITE_TASKS)
+        self.assertFalse(TaskRun.objects.filter(task=task).exists())
 
     @parameterized.expand(
         [
@@ -4930,13 +4955,6 @@ class TestTaskAPI(BaseTaskAPITest):
         ]
         lookup = "products.tasks.backend.logic.services.prompt_model_switch"
         with (
-            patch(
-                "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
-                return_value=(
-                    GatewayModel(id="claude-opus-4-8", owned_by="anthropic", context_window=200_000),
-                    GatewayModel(id="gpt-5.5", owned_by="openai", context_window=400_000),
-                ),
-            ),
             patch(f"{lookup}.prompt_model_switch_enabled", return_value=True),
             patch("products.tasks.backend.logic.model_override.build_ai_gateway_openai_client") as build,
         ):
@@ -5167,10 +5185,9 @@ class TestTaskAPI(BaseTaskAPITest):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(response.json()["attr"], field)
 
-    # is_url_allowed resolves DNS for real in CI, and example.com subdomains don't resolve.
-    @patch("products.tasks.backend.presentation.serializers.is_url_allowed", return_value=(True, None))
+    @mock_anti_ssrf_dns_lookup()
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_create_run_endpoint_persists_imported_mcp_servers_outside_state(self, mock_workflow, _mock_url_allowed):
+    def test_create_run_endpoint_persists_imported_mcp_servers_outside_state(self, mock_workflow, _mock_dns_lookup):
         task = self.create_task()
         servers = [
             {
@@ -5202,9 +5219,9 @@ class TestTaskAPI(BaseTaskAPITest):
         self.assertNotIn("imported_mcp_servers", task_run.state)
         mock_workflow.assert_not_called()
 
-    @patch("products.tasks.backend.presentation.serializers.is_url_allowed", return_value=(True, None))
+    @mock_anti_ssrf_dns_lookup()
     @patch("products.tasks.backend.temporal.client.execute_task_processing_workflow")
-    def test_run_endpoint_persists_imported_mcp_servers(self, mock_workflow, _mock_url_allowed):
+    def test_run_endpoint_persists_imported_mcp_servers(self, mock_workflow, _mock_dns_lookup):
         task = self.create_task()
         servers = [{"type": "http", "name": "grafana", "url": "https://mcp.grafana.example.com/mcp", "headers": []}]
 
@@ -5344,8 +5361,8 @@ class TestTaskAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.presentation.serializers.is_url_allowed", return_value=(True, None))
-    def test_create_run_endpoint_rejects_invalid_relayed_mcp_servers(self, _name, relayed, imported, _mock_url_allowed):
+    @mock_anti_ssrf_dns_lookup()
+    def test_create_run_endpoint_rejects_invalid_relayed_mcp_servers(self, _name, relayed, imported, _mock_dns_lookup):
         task = self.create_task()
         body: dict = {"environment": "cloud", "relayed_mcp_servers": relayed}
         if imported is not None:
@@ -5371,8 +5388,8 @@ class TestTaskAPI(BaseTaskAPITest):
             ),
         ]
     )
-    @patch("products.tasks.backend.presentation.serializers.is_url_allowed", return_value=(True, None))
-    def test_run_endpoint_rejects_invalid_relayed_mcp_servers(self, _name, relayed, imported, _mock_url_allowed):
+    @mock_anti_ssrf_dns_lookup()
+    def test_run_endpoint_rejects_invalid_relayed_mcp_servers(self, _name, relayed, imported, _mock_dns_lookup):
         task = self.create_task()
         body: dict = {"relayed_mcp_servers": relayed}
         if imported is not None:
@@ -8913,6 +8930,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                 "pr_authorship_mode": "user",
                 "sandbox_id": "sb-real",
                 "agent_egress_probe": egress_probe,
+                "agent_egress_git_reads": True,
                 "sandbox_cpu_cores": 2,
                 "sandbox_memory_gb": 8,
                 "sandbox_ttl_seconds": 1800,
@@ -8991,6 +9009,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "pr_authorship_mode": "bot",
                     "sandbox_id": "sb-attacker",
                     "agent_egress_probe": {"sandbox_id": "sb-attacker"},
+                    "agent_egress_git_reads": False,
                     "sandbox_cpu_cores": 128,
                     "sandbox_memory_gb": 512,
                     "sandbox_ttl_seconds": 86400,
@@ -9071,6 +9090,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert "dev_stack_preview" not in run.state
         assert run.state["sandbox_id"] == "sb-real"
         assert run.state["agent_egress_probe"] == egress_probe
+        assert run.state["agent_egress_git_reads"] is True
         assert run.state["sandbox_cpu_cores"] == 2
         assert run.state["sandbox_memory_gb"] == 8
         assert run.state["sandbox_ttl_seconds"] == 1800
@@ -9155,6 +9175,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
                     "stream_thin_tail",
                     "sandbox_id",
                     "agent_egress_probe",
+                    "agent_egress_git_reads",
                     "use_modal_vm_sandbox",
                     "custom_image_id",
                     "snapshot_external_id",
@@ -9205,6 +9226,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["stream_thin_tail"] is True  # protected key survives removal
         assert run.state["sandbox_id"] == "sb-real"  # protected key survives removal
         assert run.state["agent_egress_probe"] == egress_probe
+        assert run.state["agent_egress_git_reads"] is True
         assert run.state["use_modal_vm_sandbox"] is False  # protected key survives removal
         assert run.state["custom_image_id"] == "img-server"
         assert run.state["snapshot_external_id"] == "im-real"  # protected key survives removal
@@ -9252,6 +9274,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
             {
                 "state_append": {
                     "agent_egress_probe": {"sandbox_id": "sb-attacker"},
+                    "agent_egress_git_reads": False,
                     "include_live_context": True,
                     "analytics_query_context": [{"kind": "private"}],
                     "sandbox_oauth_token_ids": ["forged-token-id"],
@@ -9276,6 +9299,7 @@ class TestTaskRunAPI(BaseTaskAPITest):
         assert run.state["include_live_context"] is False
         assert run.state["slack_actor_slack_user_id"] == "U_ORIGINAL_ACTOR"
         assert run.state["agent_egress_probe"] == egress_probe
+        assert run.state["agent_egress_git_reads"] is True
 
     @patch("products.tasks.backend.facade.api.signal_workflow_completion")
     def test_update_run_status_to_completed_signals_workflow(self, mock_signal):
@@ -17003,6 +17027,7 @@ class TestTaskRunCommandAPI(BaseTaskAPITest):
             ("billing_product", "posthog_ai"),
             ("gateway_token_hashes", ["a" * 64]),
             ("gateway_token_revoke_pending", True),
+            ("codex_apps_disabled", True),
         ]
     )
     @patch("products.tasks.backend.models.TaskRun.publish_stream_state_event")
@@ -18867,7 +18892,7 @@ class TestCloudUsageGate(BaseTaskAPITest):
         mock_workflow.assert_not_called()
 
     @patch("products.tasks.backend.logic.services.code_usage_gate.get_posthog_code_usage")
-    def test_run_for_any_deactivated_org_returns_429_without_gateway_check(self, mock_gate):
+    def test_run_for_any_deactivated_org_is_forbidden_without_gateway_check(self, mock_gate):
         self.organization.is_active = False
         self.organization.is_not_active_reason = "Past due invoice"
         self.organization.save()
@@ -18879,7 +18904,7 @@ class TestCloudUsageGate(BaseTaskAPITest):
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
         self.assertEqual(response.json()["code"], "organization_deactivated")
         self.assertFalse(TaskRun.objects.filter(task=task).exists())
         mock_gate.assert_not_called()
@@ -20453,50 +20478,23 @@ class TestTaskRunSlackTaskApiAccess(BaseTaskAPITest):
 
 
 class TestModelCatalogueAPI(BaseTaskAPITest):
-    GATEWAY_MODELS = (
-        GatewayModel(id="claude-opus-4-8", owned_by="anthropic", context_window=200_000),
-        GatewayModel(id="gpt-5.5", owned_by="openai", context_window=400_000),
-        GatewayModel(id="titan-express", owned_by="bedrock", context_window=8_000),
-    )
+    @parameterized.expand([("paid", True), ("free", False)])
+    def test_returns_catalog_models_marked_by_plan(self, plan: str, opus_allowed: bool):
+        self.organization.available_product_features = (
+            [{"key": AvailableFeature.POSTHOG_CODE_USAGE, "name": "PostHog Code usage"}] if plan == "paid" else []
+        )
+        self.organization.save()
 
-    def test_returns_routable_gateway_models_with_their_efforts(self):
-        with patch(
-            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
-            return_value=self.GATEWAY_MODELS,
-        ):
-            response = self.client.get("/api/projects/@current/tasks/models/")
+        response = self.client.get("/api/projects/@current/tasks/models/")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        models = response.json()["models"]
-        # Bedrock has no runtime adapter, so `titan-express` can't be offered.
-        self.assertEqual([m["model"] for m in models], ["claude-opus-4-8", "gpt-5.5"])
-        self.assertEqual(models[0]["runtime_adapter"], "claude")
-        self.assertEqual(models[0]["display_name"], "Claude Opus 4.8")
-        self.assertIn("max", models[0]["supported_efforts"])
-
-    def test_unreachable_cache_yields_an_empty_catalogue_rather_than_an_error(self):
-        # The cache is an optimization in front of the gateway; if Redis is down the endpoint still has to
-        # answer with the documented empty catalogue rather than 500 every caller.
-        with patch(
-            "products.tasks.backend.logic.services.model_catalogue.cache.get",
-            side_effect=RuntimeError("redis down"),
-        ):
-            response = self.client.get("/api/projects/@current/tasks/models/")
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json(), {"models": []})
-
-    def test_unreachable_gateway_yields_an_empty_catalogue_rather_than_an_error(self):
-        # `list_gateway_models` swallows gateway failures into an empty tuple; the endpoint must pass
-        # that through so a client falls back to its own default instead of showing an error state.
-        with patch(
-            "products.tasks.backend.logic.services.model_catalogue.list_gateway_models",
-            return_value=(),
-        ):
-            response = self.client.get("/api/projects/@current/tasks/models/")
-
-        self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.json(), {"models": []})
+        models = {m["model"]: m for m in response.json()["models"]}
+        self.assertNotIn("claude-opus-4-7", models)
+        self.assertEqual(models["claude-opus-5-5"]["runtime_adapter"], "claude")
+        self.assertEqual(models["claude-opus-5-5"]["context_window"], 1_000_000)
+        self.assertIn("max", models["claude-opus-5-5"]["supported_efforts"])
+        self.assertIs(models["claude-opus-5-5"]["allowed"], opus_allowed)
+        self.assertIs(models["moonshotai/kimi-k3.1-pro"]["allowed"], True)
 
 
 class TestTaskSerializerResponseRoundTrip(BaseTaskAPITest):
