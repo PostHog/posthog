@@ -147,6 +147,27 @@ CISCO_DUO_ENDPOINTS: dict[str, CiscoDuoEndpointConfig] = {
         api_style="list_v1",
         primary_keys=["phone_id"],
     ),
+    "tokens": CiscoDuoEndpointConfig(
+        name="tokens",
+        path="/admin/v1/tokens",
+        api_style="list_v1",
+        primary_keys=["token_id"],
+    ),
+    "webauthn_credentials": CiscoDuoEndpointConfig(
+        name="webauthn_credentials",
+        path="/admin/v1/webauthncredentials",
+        api_style="list_v1",
+        primary_keys=["webauthnkey"],
+        partition_key="date_added",
+        partition_format="month",
+        description="Administrator credentials are only included when the API application can read administrators",
+    ),
+    "registered_devices": CiscoDuoEndpointConfig(
+        name="registered_devices",
+        path="/admin/v1/registered_devices",
+        api_style="list_v1",
+        primary_keys=["compkey"],
+    ),
     "endpoints": CiscoDuoEndpointConfig(
         name="endpoints",
         path="/admin/v1/endpoints",
