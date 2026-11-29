@@ -660,29 +660,24 @@ def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
     # Per-alert fairness: pick the alerts with the oldest undelivered rows, then bound
     # each bundle separately, so one high-volume alert cannot fill a global slice and
     # starve the rest. Disabled and snoozed alerts are excluded in SQL so their held
-    # rows cannot occupy the alert budget either.
+    # rows cannot occupy the alert budget either. Quiet hours depend on each team's timezone, so
+    # they are checked in Python, and the candidate read reaches past the alerts they hold.
+    with bounded_queries(ACTIVITY_TIMEOUT):
+        due_alert_ids = list(
+            VisionAlertMatch.all_teams.filter(delivered_at__isnull=True, alert__enabled=True)
+            .exclude(alert__snooze_until__gt=now)
+            .values("alert_id")
+            .annotate(oldest=Min("created_at"))
+            .order_by("oldest")
+            .values_list("alert_id", flat=True)[: MAX_DRAIN_ALERTS_PER_TICK * MAX_DRAIN_CANDIDATE_PAGES]
+        )
+
     bundles: list[_DrainedBundle] = []
-    seen_alert_ids: set[Any] = set()
-    # Quiet hours depend on each team's timezone, so they are checked in Python, and held alerts
-    # page past here instead of filling the budget with rows that are by definition the oldest.
-    for page in range(MAX_DRAIN_CANDIDATE_PAGES):
+    for chunk in batched(due_alert_ids, MAX_DRAIN_ALERTS_PER_TICK, strict=False):
         if len(bundles) >= MAX_DRAIN_ALERTS_PER_TICK:
             break
-        offset = page * MAX_DRAIN_ALERTS_PER_TICK
-        with bounded_queries(ACTIVITY_TIMEOUT):
-            due_alert_ids = list(
-                VisionAlertMatch.all_teams.filter(delivered_at__isnull=True, alert__enabled=True)
-                .exclude(alert__snooze_until__gt=now)
-                .values("alert_id")
-                .annotate(oldest=Min("created_at"))
-                .order_by("oldest")
-                .values_list("alert_id", flat=True)[offset : offset + MAX_DRAIN_ALERTS_PER_TICK]
-            )
-        if not due_alert_ids:
-            break
-
         alerts = (
-            VisionAlertConfiguration.all_teams.filter(id__in=due_alert_ids, kind=VisionAlertKind.MATCH)
+            VisionAlertConfiguration.all_teams.filter(id__in=chunk, kind=VisionAlertKind.MATCH)
             .select_related("team", "scanner")
             .order_by("id")
         )
@@ -690,9 +685,6 @@ def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
         for alert in alerts:
             if len(bundles) >= MAX_DRAIN_ALERTS_PER_TICK:
                 break
-            if alert.id in seen_alert_ids:
-                continue  # Offset pages can repeat an alert when new rows land between the page reads.
-            seen_alert_ids.add(alert.id)
             if not alert.enabled:
                 continue  # Cleanup reaps the rows; delivering for a disabled alert is wrong.
             if alert.snooze_until is not None and alert.snooze_until > now:
@@ -723,8 +715,6 @@ def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
                     produce_result=produce_result,
                 )
             )
-        if len(due_alert_ids) < MAX_DRAIN_ALERTS_PER_TICK:
-            break
 
     if any(b.produce_result is not None for b in bundles):
         flush_alert_internal_events(NOTIFICATION_FLUSH_TIMEOUT_SECONDS)

@@ -24,7 +24,7 @@ MATCH_SUMMARY_LINES = 10
 MAX_MATCHES_PER_BUNDLE = 500
 # Caps the rows one drain tick loads into memory; a larger backlog drains over later ticks.
 MAX_DRAIN_ALERTS_PER_TICK = 100
-# Bounds how many candidate pages one tick reads past alerts held by quiet hours.
+# Multiplies the per-tick alert budget into how many candidates one tick reads, so alerts held by quiet hours cannot fill it.
 MAX_DRAIN_CANDIDATE_PAGES = 10
 MATCH_DESCRIPTOR_MAX_CHARS = 200
 # Each summary line carries the scanner's own prose after the descriptor, so the message says what

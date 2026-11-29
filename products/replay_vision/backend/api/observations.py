@@ -1364,11 +1364,12 @@ class ReplayObservationViewSet(
             return Response(status=status.HTTP_204_NO_CONTENT)
         input_serializer = ObservationFeedDismissalSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
+        reason = input_serializer.validated_data["reason"]
         ReplayObservationFeedDismissal.objects.for_team(observation.team_id).update_or_create(
             observation=observation,
             user=user,
-            defaults={"reason": input_serializer.validated_data["reason"]},
-            create_defaults={"team_id": observation.team_id, "reason": input_serializer.validated_data["reason"]},
+            defaults={"reason": reason},
+            create_defaults={"team_id": observation.team_id, "reason": reason},
         )
         return Response(status=status.HTTP_204_NO_CONTENT)
 
