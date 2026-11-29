@@ -34,6 +34,11 @@ WORKSPACE_ERROR = "Sim could not find this workspace. Check the workspace ID and
 USAGE_PERMISSION_ERROR = (
     "Sim usage events need a personal API key from an organization admin. Workspace API keys cannot read them."
 )
+AUDIT_LOG_PERMISSION_ERROR = (
+    "Sim audit logs need an Enterprise plan and a personal API key from an organization admin or owner. "
+    "Workspace API keys cannot read them."
+)
+TABLE_PERMISSION_ERRORS = {"usage_events": USAGE_PERMISSION_ERROR, "audit_logs": AUDIT_LOG_PERMISSION_ERROR}
 
 ALL_ENDPOINTS: dict[str, SimEndpoint] = {**ENDPOINTS, **PARENT_ENDPOINTS}
 PAGE_EXTRA: Endpoint = {
@@ -64,7 +69,7 @@ def client_config(config: SimSourceConfig, api_version: str) -> ClientConfig:
 
 
 def endpoint_filters(config: SimSourceConfig, endpoint: SimEndpoint) -> dict[str, Any]:
-    params: dict[str, Any] = {}
+    params: dict[str, Any] = dict(endpoint.extra_params)
     if endpoint.workspace_scoped:
         params["workspaceId"] = config.workspace_id
     if endpoint.sort_field:
@@ -186,7 +191,7 @@ def validate_credentials(
         if status == 403:
             if schema_name is None:
                 return True, None
-            return False, USAGE_PERMISSION_ERROR if endpoint.name == "usage_events" else PERMISSION_ERROR
+            return False, TABLE_PERMISSION_ERRORS.get(endpoint.name, PERMISSION_ERROR)
         if status == 404:
             return False, WORKSPACE_ERROR
         raise

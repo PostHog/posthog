@@ -1,4 +1,5 @@
 from dataclasses import field
+from typing import Any
 
 from products.warehouse_sources.sources.sdk import (
     DependentEndpointConfig,
@@ -22,6 +23,7 @@ class SimEndpoint:
     workspace_scoped: bool = True
     page_size: int = PAGE_SIZE
     fanout: DependentEndpointConfig | None = None
+    extra_params: dict[str, Any] = field(default_factory=dict)
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
 
@@ -92,6 +94,41 @@ ENDPOINTS: dict[str, SimEndpoint] = {
         ],
         default_incremental_field="createdAt",
     ),
+    "billing_logs": SimEndpoint(
+        name="billing_logs",
+        path="billing/logs",
+        primary_keys=("id",),
+        partition_key="createdAt",
+        sort_field=None,
+        # The default period is the last 30 days.
+        extra_params={"period": "all"},
+    ),
+    "audit_logs": SimEndpoint(
+        name="audit_logs",
+        path="audit-logs",
+        primary_keys=("id",),
+        partition_key="createdAt",
+        sort_field=None,
+        # The trail belongs to the organization, and organization-level actions have no workspace.
+        workspace_scoped=False,
+        extra_params={"includeDeparted": "true"},
+    ),
+    "workspace_members": SimEndpoint(
+        name="workspace_members",
+        path="workspaces/{workspace_id}/members",
+        primary_keys=("workspaceId", "userId"),
+        partition_key="joinedAt",
+        sort_field=None,
+        workspace_scoped=False,
+        fanout=DependentEndpointConfig(
+            parent_name="workspaces",
+            resolve_param="workspace_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "workspaceId"},
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
+    ),
 }
 
 # Fan-out parents that are not tables of their own.
@@ -105,7 +142,7 @@ PARENT_ENDPOINTS: dict[str, SimEndpoint] = {
     ),
 }
 
-# Run status and cost can change after startedAt, and the other list endpoints have no timestamp filter.
+# Run status and cost can change after startedAt. The other list endpoints have no timestamp filter or no documented order.
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {
     name: endpoint.incremental_fields for name, endpoint in ENDPOINTS.items() if endpoint.incremental_fields
 }

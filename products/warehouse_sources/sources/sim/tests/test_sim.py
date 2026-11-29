@@ -1,5 +1,6 @@
 from collections.abc import Iterable
 from datetime import UTC, datetime
+from http import HTTPStatus
 from typing import Any, cast
 
 import pytest
@@ -14,6 +15,7 @@ from products.warehouse_sources.sources.sdk import ResumableSourceManager, Sourc
 from products.warehouse_sources.sources.sdk.testing import error_message_matches
 from products.warehouse_sources.sources.sim._config import SimSourceConfig
 from products.warehouse_sources.sources.sim.sim import (
+    AUDIT_LOG_PERMISSION_ERROR,
     AUTH_ERROR,
     PERMISSION_ERROR,
     USAGE_PERMISSION_ERROR,
@@ -77,18 +79,31 @@ def test_missing_data_fails_instead_of_replacing_table_with_empty_rows(
         list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items()))
 
 
-@pytest.mark.parametrize("status,message", [(401, AUTH_ERROR), (403, PERMISSION_ERROR), (404, WORKSPACE_ERROR)])
+@pytest.mark.parametrize(
+    "table,path,status,message",
+    [
+        ("logs", "logs", 401, AUTH_ERROR),
+        ("logs", "logs", 403, PERMISSION_ERROR),
+        ("logs", "logs", 404, WORKSPACE_ERROR),
+        ("audit_logs", "audit-logs", 401, AUTH_ERROR),
+        ("audit_logs", "audit-logs", 403, AUDIT_LOG_PERMISSION_ERROR),
+    ],
+)
 def test_auth_failures_are_terminal(
     config: SimSourceConfig,
     inputs: SourceInputs,
     manager: ResumableSourceManager[SimResumeConfig],
     http: Mocker,
+    table: str,
+    path: str,
     status: int,
     message: str,
 ) -> None:
+    inputs.schema_name = table
     http.get(
-        "https://www.sim.ai/api/v2/logs",
+        f"https://www.sim.ai/api/v2/{path}",
         status_code=status,
+        reason=HTTPStatus(status).phrase,
         json={"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}},
     )
     with pytest.raises(HTTPError) as error:
@@ -112,6 +127,9 @@ def test_auth_failures_are_terminal(
         (403, "table_rows", "tables", (False, PERMISSION_ERROR)),
         (200, "workspaces", "workspaces", (True, None)),
         (403, "usage_events", "organizations", (False, USAGE_PERMISSION_ERROR)),
+        (403, "audit_logs", "audit-logs", (False, AUDIT_LOG_PERMISSION_ERROR)),
+        (404, "billing_logs", "billing/logs", (False, WORKSPACE_ERROR)),
+        (403, "workspace_members", "workspaces", (False, PERMISSION_ERROR)),
     ],
 )
 def test_credential_probe_maps_status_and_scopes(
@@ -128,7 +146,7 @@ def test_credential_probe_maps_status_and_scopes(
     assert http.last_request is not None
     assert http.last_request.qs["limit"] == [str(USAGE_PROBE_ORGANIZATIONS) if schema == "usage_events" else "1"]
     assert http.last_request.qs.get("workspaceid") == (
-        None if probe_path in ("workspaces", "organizations") else [config.workspace_id]
+        None if probe_path in ("workspaces", "organizations", "audit-logs") else [config.workspace_id]
     )
     assert http.last_request.headers["X-API-Key"] == config.api_key
 
@@ -199,6 +217,8 @@ def test_invalid_request_is_not_reported_as_invalid_credentials(config: SimSourc
             "tables",
             {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"], "workspaceid": ["workspace-example"]},
         ),
+        ("billing/logs", {"limit": ["100"], "period": ["all"], "workspaceid": ["workspace-example"]}),
+        ("audit-logs", {"limit": ["100"], "includedeparted": ["true"]}),
     ],
 )
 def test_top_level_tables_send_only_supported_filters(
@@ -209,7 +229,7 @@ def test_top_level_tables_send_only_supported_filters(
     table: str,
     expected_qs: dict[str, list[str]],
 ) -> None:
-    inputs.schema_name = table
+    inputs.schema_name = table.replace("/", "_").replace("-", "_")
     http.get(f"https://www.sim.ai/api/v2/{table}", json={"data": [{"id": "row-1"}], "nextCursor": None})
     assert list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items())) == [[{"id": "row-1"}]]
     assert http.last_request is not None
@@ -217,15 +237,34 @@ def test_top_level_tables_send_only_supported_filters(
 
 
 @pytest.mark.parametrize(
-    "table,parent,child_path,parent_key,child_qs",
+    "table,parent,child_path,parent_key,child_key,parent_workspace,child_qs",
     [
-        ("workflow_versions", "workflows", "workflows/{}/versions", "workflowId", {"limit": ["100"]}),
+        (
+            "workflow_versions",
+            "workflows",
+            "workflows/{}/versions",
+            "workflowId",
+            "id",
+            ["workspace-example"],
+            {"limit": ["100"]},
+        ),
         (
             "table_rows",
             "tables",
             "tables/{}/rows",
             "tableId",
+            "id",
+            ["workspace-example"],
             {"limit": ["1000"], "workspaceid": ["workspace-example"]},
+        ),
+        (
+            "workspace_members",
+            "workspaces",
+            "workspaces/{}/members",
+            "workspaceId",
+            "userId",
+            None,
+            {"limit": ["100"]},
         ),
     ],
 )
@@ -238,6 +277,8 @@ def test_fan_out_walks_child_pages_and_skips_deleted_parents(
     parent: str,
     child_path: str,
     parent_key: str,
+    child_key: str,
+    parent_workspace: list[str] | None,
     child_qs: dict[str, list[str]],
 ) -> None:
     inputs.schema_name = table
@@ -251,8 +292,8 @@ def test_fan_out_walks_child_pages_and_skips_deleted_parents(
     http.get(
         f"https://www.sim.ai/api/v2/{child_path.format('parent-a')}",
         [
-            {"json": {"data": [{"id": "shared-id"}], "nextCursor": "child-page-2"}},
-            {"json": {"data": [{"id": "a-2"}], "nextCursor": None}},
+            {"json": {"data": [{child_key: "shared-id"}], "nextCursor": "child-page-2"}},
+            {"json": {"data": [{child_key: "a-2"}], "nextCursor": None}},
         ],
     )
     http.get(
@@ -262,18 +303,18 @@ def test_fan_out_walks_child_pages_and_skips_deleted_parents(
     )
     http.get(
         f"https://www.sim.ai/api/v2/{child_path.format('parent-b')}",
-        json={"data": [{"id": "shared-id"}], "nextCursor": None},
+        json={"data": [{child_key: "shared-id"}], "nextCursor": None},
     )
     response = sim_source(config, inputs, manager, "v2")
     rows = [row for page in cast(Iterable[Any], response.items()) for row in page]
-    assert [(row[parent_key], row["id"]) for row in rows] == [
+    assert [(row[parent_key], row[child_key]) for row in rows] == [
         ("parent-a", "shared-id"),
         ("parent-a", "a-2"),
         ("parent-b", "shared-id"),
     ]
-    assert response.primary_keys == [parent_key, "id"]
+    assert response.primary_keys == [parent_key, child_key]
     parent_requests = [r for r in http.request_history if r.path == f"/api/v2/{parent}"]
-    assert parent_requests[0].qs["workspaceid"] == ["workspace-example"]
+    assert parent_requests[0].qs.get("workspaceid") == parent_workspace
     child_request = next(r for r in http.request_history if r.path == f"/api/v2/{child_path.format('parent-b')}")
     assert child_request.qs == child_qs
 
