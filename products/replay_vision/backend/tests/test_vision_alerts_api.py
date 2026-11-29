@@ -315,10 +315,8 @@ class TestVisionAlertControlPlane(_VisionAlertAPITestCase):
                 response = self.client.post(url, payload, format="json")
             assert response.status_code == 400
             assert "Maximum number of alerts" in response.json()["detail"]
-        locked = [
-            q["sql"] for q in queries.captured_queries if 'FROM "posthog_team"' in q["sql"] and "FOR UPDATE" in q["sql"]
-        ]
-        assert len(locked) == 1 and f'"posthog_team"."id" = {self.team.id}' in locked[0], locked
+        cap_locks = [q["sql"] for q in queries.captured_queries if "replay-vision-alert-cap:" in q["sql"]]
+        assert len(cap_locks) == 1 and f"replay-vision-alert-cap:{self.team.id}'" in cap_locks[0], cap_locks
 
 
 class TestVisionAlertDestinations(_VisionAlertAPITestCase):

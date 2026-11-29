@@ -2,7 +2,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any, Final, cast
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -20,7 +20,6 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.event_usage import report_user_action
 from posthog.exceptions import as_drf_validation_error
 from posthog.models.scoping.manager import resolve_effective_team_id
-from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.alerts.backend.facade.destinations import (
@@ -401,10 +400,12 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
             validated_data["first_enabled_at"] = timezone.now()
 
         with transaction.atomic():
-            # The cap counts every environment of the project, so creates from any environment serialise on the main team row.
+            # The cap counts every environment of the project, so creates from any environment take the main team's lock.
             effective_team_id = resolve_effective_team_id(validated_data["team_id"])
-            # nosemgrep: hot-parent-row-select-for-update -- existing cap lock, now keyed on the project's main team
-            team = Team.objects.select_for_update().get(id=effective_team_id)
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))", [f"replay-vision-alert-cap:{effective_team_id}"]
+                )
             if effective_team_id not in UNCAPPED_ALERT_TEAM_IDS:
                 count = VisionAlertConfiguration.objects.for_team(effective_team_id, canonical=True).count()
                 if count >= MAX_ALERTS_PER_TEAM:
@@ -415,7 +416,7 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
             ):
                 validated_data["next_check_at"] = next_allowed_check_at(
                     datetime.now(UTC),
-                    team_timezone=team.timezone,
+                    team_timezone=validated_data["scanner"].team.timezone,
                     schedule_restriction=schedule_restriction,
                 )
             return super().create(validated_data)
