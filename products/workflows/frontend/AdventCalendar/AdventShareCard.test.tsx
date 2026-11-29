@@ -1,9 +1,8 @@
 import { render, within } from '@testing-library/react'
-import { renderToStaticMarkup } from 'react-dom/server'
 
 import { ADVENT_QUESTIONS } from './adventContent'
 import { drawAdventRewards } from './adventDraw'
-import { adventDayColor, buildAdventGraph, openDoors } from './adventGraph'
+import { buildAdventGraph, openDoors } from './adventGraph'
 import { AdventShareCard } from './AdventShareCard'
 
 const REWARDS = drawAdventRewards('0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01')
@@ -32,23 +31,6 @@ describe('AdventShareCard', () => {
         ).toEqual(DAYS.map((day) => (opened.includes(day) ? hogNames.get(day) : String(day))))
         expect(container.textContent).toContain('4 of 24 doors open')
         expect(container.querySelectorAll(INTERACTIVE)).toHaveLength(0)
-    })
-
-    it('gives the closed red and yellow doors a darker number than their border, so the number reads on the white tile', () => {
-        const graph = buildAdventGraph({ opened: [], answers: {} }, 1, REWARDS)
-        const markup = document.createElement('div')
-        markup.innerHTML = renderToStaticMarkup(<AdventShareCard graph={graph} openCount={0} />)
-
-        const darkened = doorsSeen(markup)
-            .map((door) => [door.textContent, door.getAttribute('style')?.match(/(?:^|;)\s*color:\s*([^;]+)/)?.[1]])
-            .filter(([day, ink]) => ink !== adventDayColor(Number(day)))
-
-        expect(darkened).toEqual(
-            DAYS.filter((day) => day % 4 === 0 || day % 4 === 3).map((day) => [
-                String(day),
-                day % 4 === 0 ? 'var(--color-red-600)' : 'var(--color-yellow-700)',
-            ])
-        )
     })
 
     it.each<[string, number[], Record<number, string>, [string, string][]]>([

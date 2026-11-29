@@ -60,7 +60,12 @@ const meta: Meta<typeof AdventCalendarScene> = {
 
         await userEvent.click(await canvas.findByRole('button', { name: 'Door 1, ready' }))
 
-        await userEvent.click(await canvas.findByRole('button', { name: 'Share' }))
+        const share = await waitFor(() => {
+            const button = canvas.getByRole('button', { name: 'Share' })
+            expect(button).not.toHaveAttribute('aria-disabled', 'true')
+            return button
+        })
+        await userEvent.click(share)
 
         const card = await waitFor(() => {
             const shown = document.querySelector<HTMLElement>('[data-attr="advent-share-card"]')
