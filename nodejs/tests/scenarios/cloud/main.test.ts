@@ -1422,6 +1422,16 @@ describe('cloud controller', () => {
         expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
     })
 
+    it('tears a run down clean when EC2 forgets its host once the stack is deleted', async () => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.failWhen('describe-instances', () => cloud.stacks.size === 0, 'InvalidInstanceID.NotFound')
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(0)
+
+        expect(cloud.schedules.size).toBe(0)
+        expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
+    })
+
     it('judges a run whose host volume an outside schedule snapshotted, without counting the snapshot as left behind', async () => {
         const { controller } = prepare({ env: api.credentials })
         cloud.hostVolumeSnapshots.push({})
