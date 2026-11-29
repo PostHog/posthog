@@ -1494,6 +1494,10 @@ export interface AEOHeadToHeadTopicApi {
     own_first: number
     /** Share (0-1) of the shared answers that name the project's brand first. */
     own_first_share: number
+    /** The project's average place in the shared answers, by first mention among the ranked brands. 1 means named before every other ranked brand; lower is better. */
+    own_average_place: number
+    /** The competitor's average place in the shared answers, by first mention among the ranked brands. Brands named at one offset share a place. */
+    rival_average_place: number
 }
 
 export interface AEOHeadToHeadApi {
@@ -1505,8 +1509,6 @@ export interface AEOHeadToHeadApi {
     own_first: number
     /** Share (0-1) of the shared answers that name the project's brand first. */
     own_first_share: number
-    /** Of the shared answers, those whose text names the competitor before the project's brand. Answers that name both at the same offset count for neither brand. */
-    rival_first: number
 }
 
 export interface AEORankedBrandApi {

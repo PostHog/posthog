@@ -2059,11 +2059,15 @@ class TestAEOPromptAPI(APIBaseTest):
             AEOBrand.objects.create(
                 team=self.team, name="Acme", domain="acme.com", kind="competitor", status="confirmed", source="manual"
             )
+            AEOBrand.objects.create(
+                team=self.team, name="Zeta", domain="zeta.dev", kind="competitor", status="confirmed", source="manual"
+            )
         for prompt, engine, answer in [
             ("pricing tools?", "claude-web-search", "Example beats Acme."),
             ("pricing tools?", "claude-web-search", "Acme, then Example."),
             ("cheap tools?", "exa-answer", "Example and Acme."),
-            ("replay tools?", "claude-web-search", "Acme, then Example."),
+            # A third ranked brand named first moves both places down.
+            ("replay tools?", "claude-web-search", "Zeta, Acme, then Example."),
             ("example or acme?", "claude-web-search", "Acme leads Example."),
             ("anything?", "claude-web-search", "Example, then Acme."),
             # Each brand is named, but never in the same answer as the other.
@@ -2116,10 +2120,20 @@ class TestAEOPromptAPI(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("every_check", {}, (7, 3, 3), [("Pricing", 4, 2), ("Replay", 2, 0), ("", 1, 1)]),
-            ("one_engine", {"engine": "exa-answer"}, (1, 1, 0), [("pricing", 1, 1)]),
-            ("one_topic", {"topic": "replay"}, (2, 0, 1), [("Replay", 2, 0)]),
-            ("non_branded", {"branded": "non_branded"}, (6, 3, 2), [("Pricing", 3, 2), ("Replay", 2, 0), ("", 1, 1)]),
+            (
+                "every_check",
+                {},
+                (7, 3),
+                [("Pricing", 4, 2, 1.5, 1.5), ("Replay", 2, 0, 2.0, 1.5), ("", 1, 1, 1.0, 2.0)],
+            ),
+            ("one_engine", {"engine": "exa-answer"}, (1, 1), [("pricing", 1, 1, 1.0, 2.0)]),
+            ("one_topic", {"topic": "replay"}, (2, 0), [("Replay", 2, 0, 2.0, 1.5)]),
+            (
+                "non_branded",
+                {"branded": "non_branded"},
+                (6, 3),
+                [("Pricing", 3, 2, 4 / 3, 5 / 3), ("Replay", 2, 0, 2.0, 1.5), ("", 1, 1, 1.0, 2.0)],
+            ),
         ]
     )
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
@@ -2127,25 +2141,28 @@ class TestAEOPromptAPI(APIBaseTest):
         self,
         _name: str,
         query: dict[str, str],
-        expected_total: tuple[int, int, int],
-        expected_topics: list[tuple[str, int, int]],
+        expected_total: tuple[int, int],
+        expected_topics: list[tuple[str, int, int, float, float]],
     ) -> None:
         self._record_head_to_head_answers()
 
         rankings = self.client.get(f"{self.url}rankings/", query).json()
 
         brands = {row["domain"]: row for row in rankings["brands"]}
-        assert set(brands) == {"example.com", "acme.com"}
+        assert set(brands) == {"example.com", "acme.com", "zeta.dev"}
         assert brands["example.com"]["head_to_head"] is None
         head_to_head = brands["acme.com"]["head_to_head"]
-        assert (
-            head_to_head["shared_answers"],
-            head_to_head["own_first"],
-            head_to_head["rival_first"],
-        ) == expected_total
+        assert (head_to_head["shared_answers"], head_to_head["own_first"]) == expected_total
         assert head_to_head["own_first_share"] == expected_total[1] / expected_total[0]
         assert [
-            (row["topic"], row["shared_answers"], row["own_first"]) for row in head_to_head["topics"]
+            (
+                row["topic"],
+                row["shared_answers"],
+                row["own_first"],
+                pytest.approx(row["own_average_place"]),
+                pytest.approx(row["rival_average_place"]),
+            )
+            for row in head_to_head["topics"]
         ] == expected_topics
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)

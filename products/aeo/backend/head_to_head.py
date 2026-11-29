@@ -29,8 +29,9 @@ from products.aeo.backend.models import AEOBrand, AEOPrompt
 from products.aeo.backend.scope import NAMED_SCOPE_SQL, CheckScope, named_scope_sql_params
 from products.aeo.backend.window import CheckWindow
 
-# One row per answer that names both the project and a competitor, with both first mention offsets. Every
-# own brand stands for the project, so its offset is the earliest of theirs. Both brand reads stay inside
+# One row per answer that names both the project and a competitor, with both first mention offsets and both
+# places by first mention among the brands passed in. Every own brand stands for the project, so its offset
+# is the earliest of theirs. Both brand reads stay inside
 # `aeo_check_brand_window_idx`, and the checks inside `aeo_check_window_cover_idx`.
 _SHARED_ANSWERS_SQL = f"""
     WITH answered AS MATERIALIZED (
@@ -55,12 +56,22 @@ _SHARED_ANSWERS_SQL = f"""
         WHERE check_brand.team_id = %(team_id)s AND check_brand.created_at >= %(since)s
             AND check_brand.created_at < %(until)s AND check_brand.brand_id = ANY(%(rival_ids)s::uuid[])
             AND check_brand.first_position IS NOT NULL
+    ),
+    placed AS (
+        SELECT named.id, named.brand_id, rank() OVER (PARTITION BY named.id ORDER BY named.position) AS place
+        FROM (
+            SELECT own.id, NULL::uuid AS brand_id, own.position FROM own
+            UNION ALL
+            SELECT rival.id, rival.brand_id, rival.position FROM rival
+        ) AS named
     )
     SELECT rival.brand_id, {{group}}, count(*), count(*) FILTER (WHERE own.position < rival.position),
-        count(*) FILTER (WHERE rival.position < own.position)
+        sum(own_place.place), sum(rival_place.place)
     FROM rival
     JOIN own ON own.id = rival.id
     JOIN answered ON answered.id = rival.id
+    JOIN placed AS own_place ON own_place.id = rival.id AND own_place.brand_id IS NULL
+    JOIN placed AS rival_place ON rival_place.id = rival.id AND rival_place.brand_id = rival.brand_id
     GROUP BY 1, 2
 """
 
@@ -76,7 +87,8 @@ class _TopicCount:
     label: str
     shared_answers: int
     own_first: int
-    rival_first: int
+    own_place_sum: int
+    rival_place_sum: int
 
 
 def head_to_heads(
@@ -89,19 +101,21 @@ def head_to_heads(
     scope: CheckScope,
 ) -> dict[uuid.UUID, HeadToHead]:
     """Per competitor brand, the answers in the window and scope that name it and the project, and the topics
-    of those answers. A competitor no answer names next to the project has no head-to-head."""
+    of those answers. Places count the brands of `own_ids` and `rival_ids` ahead, so pass every ranked brand.
+    A competitor no answer names next to the project has no head-to-head."""
     if not own_ids or not rival_ids:
         return {}
     rows = _run(_BY_TOPIC_SQL, team_id, own_ids=own_ids, rival_ids=rival_ids, since=since, until=until, scope=scope)
     by_brand: defaultdict[uuid.UUID, list[_TopicCount]] = defaultdict(list)
-    for brand_id, topic_key, label, shared, own_first, rival_first in rows:
+    for brand_id, topic_key, label, shared, own_first, own_place_sum, rival_place_sum in rows:
         by_brand[brand_id].append(
             _TopicCount(
                 topic_key=topic_key or "",
                 label=label or "",
                 shared_answers=shared,
                 own_first=own_first,
-                rival_first=rival_first,
+                own_place_sum=own_place_sum,
+                rival_place_sum=rival_place_sum,
             )
         )
     return {brand_id: _head_to_head(counts) for brand_id, counts in by_brand.items()}
@@ -143,7 +157,7 @@ def get_head_to_head_prompts(
                 own_first=own_first,
                 own_first_share=own_first / shared,
             )
-            for _, prompt_id, shared, own_first, _rival_first in rows
+            for _, prompt_id, shared, own_first, *_places in rows
         ),
         key=lambda prompt: (-prompt.shared_answers, prompt.prompt, prompt.prompt_id),
     )
@@ -189,20 +203,20 @@ def _run(
 def _head_to_head(counts: list[_TopicCount]) -> HeadToHead:
     shared = sum(count.shared_answers for count in counts)
     own_first = sum(count.own_first for count in counts)
-    rival_first = sum(count.rival_first for count in counts)
     # Prompts without a topic go last, because their row is the rest and not a topic to compare.
     ordered = sorted(counts, key=lambda count: (count.topic_key == "", -count.shared_answers, count.topic_key))
     return HeadToHead(
         shared_answers=shared,
         own_first=own_first,
         own_first_share=own_first / shared,
-        rival_first=rival_first,
         topics=tuple(
             HeadToHeadTopic(
                 topic=count.label,
                 shared_answers=count.shared_answers,
                 own_first=count.own_first,
                 own_first_share=count.own_first / count.shared_answers,
+                own_average_place=count.own_place_sum / count.shared_answers,
+                rival_average_place=count.rival_place_sum / count.shared_answers,
             )
             for count in ordered
         ),
