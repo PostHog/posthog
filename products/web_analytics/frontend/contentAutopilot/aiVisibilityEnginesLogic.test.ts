@@ -19,6 +19,7 @@ const NO_SEARCH: AEOEngineSettingApi = {
     available: true,
     enabled: false,
     frequency: 'daily',
+    options: null,
 }
 
 describe('aiVisibilityEnginesLogic', () => {

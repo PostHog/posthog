@@ -975,12 +975,47 @@ export const EXAMPLE_KEYWORD_MODIFIERS: AEOKeywordModifierReportApi = {
 }
 
 export const EXAMPLE_ENGINE_SETTINGS: AEOEngineSettingApi[] = [
-    { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-    { engine: 'perplexity-web-search', mode: 'web_search', available: false, enabled: true, frequency: 'daily' },
-    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily' },
-    { engine: 'claude-no-search', mode: 'no_search', available: true, enabled: true, frequency: 'weekly' },
-    { engine: 'openai-no-search', mode: 'no_search', available: true, enabled: false, frequency: 'daily' },
+    {
+        engine: 'claude-web-search',
+        mode: 'web_search',
+        available: true,
+        enabled: true,
+        frequency: 'daily',
+        options: null,
+    },
+    {
+        engine: 'openai-web-search',
+        mode: 'web_search',
+        available: true,
+        enabled: true,
+        frequency: 'daily',
+        options: null,
+    },
+    {
+        engine: 'perplexity-web-search',
+        mode: 'web_search',
+        available: false,
+        enabled: true,
+        frequency: 'daily',
+        options: null,
+    },
+    { engine: 'exa-answer', mode: 'web_search', available: true, enabled: false, frequency: 'daily', options: null },
+    {
+        engine: 'claude-no-search',
+        mode: 'no_search',
+        available: true,
+        enabled: true,
+        frequency: 'weekly',
+        options: null,
+    },
+    {
+        engine: 'openai-no-search',
+        mode: 'no_search',
+        available: true,
+        enabled: false,
+        frequency: 'daily',
+        options: null,
+    },
 ]
 
 // Rows the overview's two HogQL tiles read. Rates follow a fixed pattern, so every render draws the same chart.
@@ -1036,7 +1071,21 @@ export const EXAMPLE_SETUP_CONTEXT: AEOSetupContextApi = {
     website_days: 7,
     first_run_checks: [],
     engines: [
-        { engine: 'claude-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
-        { engine: 'openai-web-search', mode: 'web_search', available: true, enabled: true, frequency: 'daily' },
+        {
+            engine: 'claude-web-search',
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+            options: null,
+        },
+        {
+            engine: 'openai-web-search',
+            mode: 'web_search',
+            available: true,
+            enabled: true,
+            frequency: 'daily',
+            options: null,
+        },
     ],
 }

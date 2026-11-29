@@ -16,6 +16,11 @@
             "maxLength": 253,
             "type": "string"
         },
+        "keep_subdomain": {
+            "default": false,
+            "description": "Store the host as given instead of its registrable domain, for a sub-brand on a subdomain of its parent's site, for example 'analytics.example.com' next to 'example.com'. Answers that name or link the host count for the sub-brand, not the parent. A leading 'www.' is dropped.",
+            "type": "boolean"
+        },
         "kind": {
             "description": "What the brand is to the project: 'own' (the project's site, counted as us in citations), 'competitor', 'publisher' or 'unknown'.\n\n* `own` - Own\n* `competitor` - Competitor\n* `publisher` - Publisher\n* `unknown` - Unknown",
             "enum": ["own", "competitor", "publisher", "unknown"],

@@ -12,6 +12,42 @@
         },
         "id": {
             "type": "string"
+        },
+        "options": {
+            "description": "Opt-in request options, replaced as a whole; fields left out are off. Only engines whose 'options' are not null take them.",
+            "properties": {
+                "consumer_instructions": {
+                    "default": false,
+                    "description": "Send a fixed instruction to answer as a consumer chat assistant: thorough, well structured, and naming the specific tools that fit a question about software. It names no brand, but answers name more tools, so every brand's mention rate rises.",
+                    "type": "boolean"
+                },
+                "search_context_size": {
+                    "anyOf": [
+                        {
+                            "description": "* `low` - Low context\n* `medium` - Medium context\n* `high` - High context",
+                            "enum": ["low", "medium", "high"],
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "How much search context the engine reads per search: 'low', 'medium' or 'high'. Null leaves the provider's default.\n\n* `low` - Low context\n* `medium` - Medium context\n* `high` - High context"
+                },
+                "user_country": {
+                    "anyOf": [
+                        {
+                            "pattern": "^[A-Za-z]{2}$",
+                            "type": "string"
+                        },
+                        {
+                            "type": "null"
+                        }
+                    ],
+                    "description": "Two-letter country code (ISO 3166-1) sent as the web search's approximate location, for example 'US'. Null sends no location."
+                }
+            },
+            "type": "object"
         }
     },
     "required": ["id"],
