@@ -390,7 +390,9 @@ class CustomerIOSource(
 
         def items() -> Iterable[Any] | AsyncIterable[Any]:
             if webhook_enabled:
-                return webhook_source_manager.get_items(table_transformer=_webhook_table_transformer)
+                return webhook_source_manager.get_items(
+                    table_transformer=_webhook_table_transformer, row_wise_transformer=True
+                )
             return iter([])
 
         return SourceResponse(

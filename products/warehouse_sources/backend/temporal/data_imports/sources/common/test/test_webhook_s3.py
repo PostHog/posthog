@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 import asyncio
 import functools
+import itertools
 import contextlib
 
 import pytest
@@ -41,6 +42,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.web
     WebhookFallback,
     WebhookSourceManager,
     WebhookState,
+    _slice_by_bytes,
     delete_consumed_webhook_files,
 )
 
@@ -509,8 +511,17 @@ class TestWebhookSourceManager:
         assert len(tables) == 2
         assert len(ids) == 2 and ids[0] == ids[1]
 
-    @parameterized.expand([("without_history", False), ("with_history", True)])
-    async def test_get_items_splits_a_large_file_into_bounded_batches(self, _name, webhook_history):
+    @parameterized.expand(
+        [
+            ("no_transformer", False, None, False, True),
+            ("with_history", True, lambda t: t, False, True),
+            ("row_wise_transformer", False, lambda t: t, True, True),
+            ("dedupe_transformer_keeps_the_file_whole", False, lambda t: t, False, False),
+        ]
+    )
+    async def test_get_items_splits_a_large_file_only_when_safe(
+        self, _name, webhook_history, transformer, row_wise, expect_split
+    ):
         schema_id = "test-schema"
         manager = _make_manager(team_id=1, schema_id=schema_id)
         manager._inputs.webhook_history = webhook_history
@@ -534,17 +545,45 @@ class TestWebhookSourceManager:
             patch(f"{_WEBHOOK_S3}.settings") as mock_settings,
         ):
             mock_settings.DATAWAREHOUSE_BUCKET = "bucket"
-            tables = [table async for table in manager.get_items(events=events, batch_byte_limit=10_000)]
+            tables = [
+                table
+                async for table in manager.get_items(
+                    table_transformer=transformer,
+                    events=events,
+                    batch_byte_limit=10_000,
+                    row_wise_transformer=row_wise,
+                )
+            ]
 
         rows = [row for table in tables for row in table.to_pylist()]
-        assert len(tables) > 1
-        assert all(table.num_rows < len(payloads) for table in tables)
+        assert (len(tables) > 1) is expect_split
         assert [row["id"] for row in rows] == [p["id"] for p in payloads]
         if webhook_history:
             arrivals = [row[ARRIVAL_COLUMN] for row in rows]
             assert arrivals == sorted(set(arrivals))
         manifests = [orjson.loads(c.args[1])["files"] for c in mock_s3._pipe_file.await_args_list]
         assert [path for files in manifests for path in files] == ["bucket/file.parquet"]
+
+    @parameterized.expand(
+        [
+            ("uniform_rows", [1_000] * 40),
+            ("large_rows_among_small_ones", [100] * 30 + [3_000] * 6 + [100] * 30),
+            ("one_row_over_the_limit", [100] * 5 + [20_000] + [100] * 5),
+        ]
+    )
+    def test_slice_by_bytes_keeps_each_slice_under_the_limit(self, _name, sizes):
+        limit = 5_000
+        table = pa.table({"payload_json": ["x" * size for size in sizes]})
+
+        slices = _slice_by_bytes(table, limit)
+
+        assert [offset for offset, _ in slices] == list(
+            itertools.accumulate((part.num_rows for _, part in slices[:-1]), initial=0)
+        )
+        assert sum(part.num_rows for _, part in slices) == len(sizes)
+        for _, part in slices:
+            payload_bytes = sum(len(value) for value in part.column("payload_json").to_pylist())
+            assert payload_bytes <= limit or part.num_rows == 1
 
     async def test_get_items_yields_nothing_when_no_files(self):
         manager = _make_manager()

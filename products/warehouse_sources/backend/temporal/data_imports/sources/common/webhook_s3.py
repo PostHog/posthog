@@ -34,10 +34,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.web
     payload_hash,
 )
 
-# A staged file holds one flush of the webhook consumer, up to its `max_batch_messages` events. Large payloads,
-# such as email events that carry the message body, make one file hundreds of MB. The reader parses each slice
-# of this size to Python objects, and parses each batch of this size again in the table transformer, so these
-# caps bound the peak memory of one read.
+# A staged file holds one flush of the webhook consumer, up to its `max_batch_messages` events, so large payloads
+# (such as email events that carry the message body) make a large file. The reader parses each slice of this size
+# to Python objects, and the table transformer parses each batch of this size again. These caps bound that work.
+# They do not bound the file's raw table, which stays in memory while the reader parses its slices.
 WEBHOOK_SLICE_BYTE_LIMIT = 16 * 1024 * 1024
 WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 
@@ -92,11 +92,25 @@ def _arrival_prefix(key: str, last_modified: datetime.datetime | None) -> str:
 
 
 def _slice_by_bytes(table: pa.Table, byte_limit: int) -> list[tuple[int, pa.Table]]:
-    """Split `table` into zero-copy slices of about `byte_limit` bytes each, with the offset of each slice."""
+    """Split a staged table into zero-copy slices of at most `byte_limit` payload bytes, with the offset of each.
+
+    A slice closes on the length of each payload, not on an average row size, because one file can mix small
+    events with large ones. A single payload larger than the limit gets a slice of its own.
+    """
     if table.num_rows <= 1 or table.nbytes <= byte_limit:
         return [(0, table)]
-    rows_per_slice = max(1, table.num_rows * byte_limit // table.nbytes)
-    return [(offset, table.slice(offset, rows_per_slice)) for offset in range(0, table.num_rows, rows_per_slice)]
+    lengths = pc.fill_null(pc.binary_length(table.column("payload_json")), 0).to_pylist()
+    slices: list[tuple[int, pa.Table]] = []
+    start = 0
+    size = 0
+    for index, length in enumerate(lengths):
+        if size and size + length > byte_limit:
+            slices.append((start, table.slice(start, index - start)))
+            start = index
+            size = 0
+        size += length
+    slices.append((start, table.slice(start)))
+    return slices
 
 
 def _webhook_folder(team_id: int, schema_id: str) -> str:
@@ -264,11 +278,16 @@ class WebhookSourceManager:
         batch_row_limit: int = DEFAULT_BATCH_ROW_LIMIT,
         batch_byte_limit: int = WEBHOOK_BATCH_BYTE_LIMIT,
         events: Optional[WebhookEvents] = None,
+        row_wise_transformer: bool = False,
     ) -> AsyncGenerator[pa.Table]:
         """Yield the staged rows in batches, each through `table_transformer`.
 
         When the schema keeps webhook history and the source declares `events`, every event is
         yielded instead, with the event columns (see `webhook_events.event_rows`).
+
+        A transformer that keeps the newest row of each key compares the rows of one batch only, so
+        all of a file goes into one batch. Set `row_wise_transformer` when the transformer changes
+        each row on its own: a large file can then span batches, which keeps each batch near the limits.
         """
         files = await self._list_webhook_parquet_files()
         transformer = table_transformer
@@ -277,6 +296,8 @@ class WebhookSourceManager:
         if events is not None and self._inputs.webhook_history:
             transformer = every_event_transformer(events)
             stamps_arrival = True
+        # Every event is kept with history, so its rows need no batch in common.
+        splits_files = transformer is None or row_wise_transformer or stamps_arrival
 
         await self._logger.adebug(f"Webhook source reading {len(files)} files")
 
@@ -335,7 +356,7 @@ class WebhookSourceManager:
                     del raw_slice
                     # The file joins the manifest with its last slice only. If the attempt fails before
                     # that batch is queued, the file stays, and the next run reads all of it again.
-                    if not batch.add(sliced, None if slices else path):
+                    if not batch.add(sliced, None if slices else path) or (slices and not splits_files):
                         continue
 
                     merged = await asyncio.to_thread(finalize_batch, batch.tables)
