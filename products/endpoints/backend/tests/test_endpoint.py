@@ -1665,6 +1665,110 @@ class TestMaterializationPreview(ClickhouseTestMixin, APIBaseTest):
         )
         assert response.status_code == status.HTTP_400_BAD_REQUEST
 
+    def test_invalid_bucket_override_on_update_leaves_versioning_unchanged(self) -> None:
+        self._create_endpoint_with_variables("reject-bucket")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/reject-bucket/",
+            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        endpoint = Endpoint.objects.get(name="reject-bucket", team=self.team)
+        original_version = endpoint.get_version()
+        original_saved_query_id = original_version.saved_query_id
+        assert original_saved_query_id is not None
+
+        new_query = {
+            **self.variable_query,
+            "query": "SELECT event, count() FROM events WHERE timestamp >= {variables.start_ts} AND timestamp < {variables.end_ts} GROUP BY event",
+        }
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/reject-bucket/",
+            {"query": new_query, "bucket_overrides": {"timestamp": "invalid_fn"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+        endpoint.refresh_from_db()
+        current_version = endpoint.get_version()
+        assert endpoint.current_version == 1
+        assert endpoint.versions.count() == 1
+        assert current_version.query["query"] == self.variable_query["query"]
+        assert current_version.saved_query_id == original_saved_query_id
+        assert current_version.bucket_overrides == {"timestamp": "hour"}
+
+    def test_corrected_bucket_override_after_rejection_creates_materialized_version(self) -> None:
+        self._create_endpoint_with_variables("retry-bucket")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/retry-bucket/",
+            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+        new_query = {
+            **self.variable_query,
+            "query": "SELECT event, count() FROM events WHERE timestamp >= {variables.start_ts} AND timestamp < {variables.end_ts} GROUP BY event",
+        }
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/retry-bucket/",
+            {"query": new_query, "bucket_overrides": {"timestamp": "invalid_fn"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/retry-bucket/",
+            {"query": new_query, "bucket_overrides": {"timestamp": "hour"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+
+        endpoint = Endpoint.objects.get(name="retry-bucket", team=self.team)
+        current_version = endpoint.get_version()
+        assert endpoint.current_version == 2
+        assert endpoint.versions.count() == 2
+        assert current_version.query["query"] == new_query["query"]
+        assert current_version.saved_query_id is not None
+        assert current_version.bucket_overrides == {"timestamp": "hour"}
+
+    def test_inherited_invalid_bucket_override_on_update_leaves_versioning_unchanged(self) -> None:
+        self._create_endpoint_with_variables("inherit-bucket")
+
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/inherit-bucket/",
+            {"is_materialized": True, "bucket_overrides": {"timestamp": "hour"}},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        endpoint = Endpoint.objects.get(name="inherit-bucket", team=self.team)
+        original_version = endpoint.get_version()
+        original_saved_query_id = original_version.saved_query_id
+        assert original_saved_query_id is not None
+        original_version.bucket_overrides = {"timestamp": "invalid_fn"}
+        original_version.save(update_fields=["bucket_overrides"])
+
+        new_query = {
+            **self.variable_query,
+            "query": "SELECT event, count() FROM events WHERE timestamp >= {variables.start_ts} AND timestamp < {variables.end_ts} GROUP BY event",
+        }
+        response = self.client.patch(
+            f"/api/environments/{self.team.id}/endpoints/inherit-bucket/",
+            {"query": new_query},
+            format="json",
+        )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+
+        endpoint.refresh_from_db()
+        current_version = endpoint.get_version()
+        assert endpoint.current_version == 1
+        assert endpoint.versions.count() == 1
+        assert current_version.query["query"] == self.variable_query["query"]
+        assert current_version.saved_query_id == original_saved_query_id
+        assert current_version.bucket_overrides == {"timestamp": "invalid_fn"}
+
     def test_reenable_materialization_without_bucket_overrides_clears_old_value(self):
         from products.endpoints.backend.models import EndpointVersion
 

@@ -314,6 +314,33 @@ def validate_endpoint_request(data: EndpointRequest, team: Team, user: User, str
     validate_optional_breakdown_properties(data.optional_breakdown_properties, query)
 
 
+def _inherited_bucket_overrides(
+    data: EndpointRequest,
+    endpoint: Endpoint | None,
+    version_number: int | None,
+    *,
+    will_be_active: bool,
+) -> dict[str, str] | None:
+    """Return the stored overrides a query-changing update would carry into the new version."""
+    if (
+        endpoint is None
+        or version_number is not None
+        or data.query is None
+        or data.is_materialized is False
+        or not will_be_active
+    ):
+        return None
+    try:
+        current_version = endpoint.get_version()
+    except EndpointVersion.DoesNotExist:
+        return None
+    if current_version.saved_query_id is None:
+        return None
+    if not endpoint.has_query_changed(data.query.model_dump()):
+        return None
+    return current_version.bucket_overrides
+
+
 def validate_update_request(
     data: EndpointRequest,
     team: Team,
@@ -358,3 +385,10 @@ def validate_update_request(
                 target_query = None  # a nonexistent targeted version 404s in the update service
             if target_query is not None:
                 validate_optional_breakdown_properties(data.optional_breakdown_properties, target_query)
+
+    effective_bucket_overrides = data.bucket_overrides
+    if effective_bucket_overrides is None:
+        effective_bucket_overrides = _inherited_bucket_overrides(
+            data, endpoint, version_number, will_be_active=will_be_active
+        )
+    validate_bucket_overrides(effective_bucket_overrides)
