@@ -73,8 +73,18 @@ def registrable_domain(url: str) -> str | None:
     return domain
 
 
-def placeholder_name(domain: str) -> str:
-    label = _DOMAIN_PARTS(domain).domain or domain
+def subdomain_host(url: str) -> str | None:
+    """The host of a URL without a leading `www.`, kept whole when it sits under a registrable domain."""
+    if registrable_domain(url) is None:
+        return None
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    return host if len(host) <= BRAND_DOMAIN_MAX_LENGTH else None
+
+
+def placeholder_name(domain: str, *, keep_subdomain: bool = False) -> str:
+    parts = _DOMAIN_PARTS(domain)
+    # A sub-brand is called by its own label (`analytics` on analytics.example.com), not its parent's.
+    label = (parts.subdomain.split(".")[0] if keep_subdomain and parts.subdomain else parts.domain) or domain
     return label[:1].upper() + label[1:BRAND_NAME_MAX_LENGTH]
 
 

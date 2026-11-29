@@ -1152,11 +1152,17 @@ _DNS_LABEL = re.compile(r"^(?!-)[a-z0-9-]{1,63}(?<!-)$")
 
 def create_brand(team_id: int, new: BrandCreate) -> Brand:
     raw = new.domain.strip()
-    domain = catalog.registrable_domain(raw if "//" in raw else f"//{raw}")
+    url = raw if "//" in raw else f"//{raw}"
+    domain = catalog.subdomain_host(url) if new.keep_subdomain else catalog.registrable_domain(url)
     if domain is None or not _is_dns_name(domain):
         raise BrandCreateError(f"'{new.domain}' is not a valid domain. Use a domain such as example.com.")
+    sub_brand_hint = (
+        " To add a sub-brand on a subdomain, send keep_subdomain."
+        if not new.keep_subdomain and catalog.subdomain_host(url) != domain
+        else ""
+    )
     duplicate = BrandCreateError(
-        f"The catalog already has {domain}. Update the existing brand instead of adding it again."
+        f"The catalog already has {domain}. Update the existing brand instead of adding it again.{sub_brand_hint}"
     )
     if AEOBrand.objects.for_team(team_id).filter(domain=domain).exists():
         raise duplicate
@@ -1165,7 +1171,7 @@ def create_brand(team_id: int, new: BrandCreate) -> Brand:
         with transaction.atomic():
             brand = AEOBrand.objects.for_team(team_id).create(
                 team_id=resolve_effective_team_id(team_id),
-                name=new.name or catalog.placeholder_name(domain),
+                name=new.name or catalog.placeholder_name(domain, keep_subdomain=new.keep_subdomain),
                 domain=domain,
                 kind=new.kind,
                 status=BrandStatus.CONFIRMED,

@@ -131,6 +131,21 @@ class TestBrandMatcher(SimpleTestCase):
     ) -> None:
         assert _mentions(_matcher("Daily Wire", domain=domain), "acmecorp news") == expected
 
+    def test_a_sub_brand_on_a_subdomain_owns_the_links_to_its_host(self) -> None:
+        matcher = BrandMatcher(
+            [
+                brand_identity(BRAND, name="Acme Corp", aliases=[], domain="acmecorp.com"),
+                brand_identity(OTHER, name="Acme Replay", aliases=[], domain="replay.acmecorp.com"),
+            ]
+        )
+
+        found = matcher.text_mentions("See https://replay.acmecorp.com/start, docs.acmecorp.com and Acme Replay.")
+
+        assert {brand: [(m.surface, m.kind) for m in mentions] for brand, mentions in found.items()} == {
+            OTHER: [("https://replay.acmecorp.com/start", MentionKind.URL), ("Acme Replay", MentionKind.NAME)],
+            BRAND: [("docs.acmecorp.com", MentionKind.DOMAIN)],
+        }
+
     def test_brands_sharing_a_first_word_are_told_apart(self) -> None:
         matcher = BrandMatcher(
             [

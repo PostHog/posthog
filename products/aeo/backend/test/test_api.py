@@ -2171,6 +2171,24 @@ class TestAEOPromptAPI(APIBaseTest):
                 status.HTTP_201_CREATED,
                 {"domain": "example.org", "name": "Rival", "kind": "competitor", "aliases": []},
             ),
+            (
+                "sub_brand_keeps_its_host",
+                {"domain": "https://www.Replay.Example.net/start", "kind": "competitor", "keep_subdomain": True},
+                status.HTTP_201_CREATED,
+                {"domain": "replay.example.net", "name": "Replay", "kind": "competitor"},
+            ),
+            (
+                "sub_brand_flag_on_a_registrable_domain",
+                {"domain": "www.example.org", "kind": "competitor", "keep_subdomain": True},
+                status.HTTP_201_CREATED,
+                {"domain": "example.org", "name": "Example"},
+            ),
+            (
+                "subdomain_of_a_known_brand_without_the_flag",
+                {"domain": "replay.example.net", "kind": "competitor"},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
             ("invalid_domain", {"domain": "not a domain", "kind": "own"}, status.HTTP_400_BAD_REQUEST, None),
             ("space_in_a_label", {"domain": "not a domain.com", "kind": "own"}, status.HTTP_400_BAD_REQUEST, None),
             ("underscore_in_a_label", {"domain": "my_site.com", "kind": "own"}, status.HTTP_400_BAD_REQUEST, None),
@@ -2263,6 +2281,19 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "Update the existing brand" in json.dumps(response.json())
+        assert "keep_subdomain" not in json.dumps(response.json())
+
+    def test_brands_create_points_a_sub_brand_at_keep_subdomain(self) -> None:
+        self._brand(self.team, "example.com")
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/aeo_brands/",
+            {"domain": "analytics.example.com", "kind": "competitor"},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert "keep_subdomain" in json.dumps(response.json())
 
     @parameterized.expand(
         [

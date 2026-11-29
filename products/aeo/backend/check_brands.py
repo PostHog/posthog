@@ -273,11 +273,15 @@ class BrandMatcher:
         links: list[tuple[uuid.UUID, Mention]] = []
         # A name inside a link or a domain of the same brand ("acme" in acme.com) is part of that mention.
         inside: dict[uuid.UUID, list[tuple[int, int]]] = {}
+        # A host names the brand it belongs to, so "acme" in replay.acme.com is the sub-brand's link, not Acme.
+        linked_hosts: list[tuple[int, int]] = []
         for kind, spans in ((MentionKind.URL, urls), (MentionKind.DOMAIN, _bare_domains(folded, urls))):
             for span in spans:
                 if brand_id := self.brand_for_host(span.host):
                     links.append((brand_id, Mention(surface=text[span.start : span.end], kind=kind, start=span.start)))
                     inside.setdefault(brand_id, []).append((span.start, span.end))
+                    if (host_start := folded.find(span.host, span.start, span.end)) >= 0:
+                        linked_hosts.append((host_start, host_start + len(span.host)))
         found: dict[uuid.UUID, dict[int, Mention]] = {}
 
         def add(brand_id: uuid.UUID, mention: Mention) -> None:
@@ -288,6 +292,8 @@ class BrandMatcher:
         # Lazily, because a name that many brands share can match thousands of times and `add` keeps
         # only the first `MAX_STORED_MENTIONS` of each brand.
         for start, term in chain(self._word_terms(folded), self._wordless_terms(folded)):
+            if any(host_start <= start < host_end for host_start, host_end in linked_hosts):
+                continue
             add(term.brand_id, Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start))
         for brand_id, mention in links:
             add(brand_id, mention)

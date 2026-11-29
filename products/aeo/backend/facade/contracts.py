@@ -585,12 +585,14 @@ class BrandUpdate:
 
 @frozen
 class BrandCreate:
-    """A brand a person adds to the catalog. `domain` may be a URL or a host; it is stored as its registrable domain."""
+    """A brand a person adds to the catalog. `domain` may be a URL or a host; it is stored as its registrable domain,
+    or as the host itself with `keep_subdomain`, for a sub-brand that lives on a subdomain of its parent's site."""
 
     domain: str
     kind: BrandKind
     name: str | None = None
     aliases: tuple[str, ...] = ()
+    keep_subdomain: bool = False
 
 
 @frozen

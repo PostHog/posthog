@@ -1431,6 +1431,11 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
         max_length=BRAND_DOMAIN_MAX_LENGTH,
         help_text="The brand's domain or a URL on it, for example 'example.com'. Stored as its registrable domain, so citations on its subdomains count for the brand.",
     )
+    keep_subdomain = serializers.BooleanField(
+        required=False,
+        default=False,
+        help_text="Store the host as given instead of its registrable domain, for a sub-brand on a subdomain of its parent's site, for example 'analytics.example.com' next to 'example.com'. Answers that name or link the host count for the sub-brand, not the parent. A leading 'www.' is dropped.",
+    )
     name = serializers.CharField(
         required=False,
         allow_blank=True,
@@ -2201,6 +2206,7 @@ class AEOBrandViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             kind=BrandKind(data["kind"]),
             name=data.get("name") or None,
             aliases=tuple(data.get("aliases", [])),
+            keep_subdomain=data["keep_subdomain"],
         )
         try:
             brand = create_brand(self.team_id, new)
