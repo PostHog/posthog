@@ -231,7 +231,8 @@ describe('importDashboard', () => {
         ['prometheus', '{' + '"a\\'.repeat(60000)],
         ['prometheus', "'a\\".repeat(60000)],
         ['loki', '{' + '"a\\'.repeat(60000) + ' by ('],
-    ])('imports a %s query of unclosed quotes without rescanning it', (type, expr) => {
+        ['prometheus', '${'.repeat(64000)],
+    ])('imports a %s query of unclosed quotes or variables without rescanning it', (type, expr) => {
         const result = imported({
             title: 'T',
             panels: [panelWith({ datasource: { type, uid: type }, targets: [{ refId: 'A', expr }] })],
