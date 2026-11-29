@@ -1282,9 +1282,15 @@ describe('cloud controller', () => {
         expect(cloud.billable()).toEqual([])
     })
 
-    it.each<[string, Partial<FakeCloudOptions>, (fake: FakeCloud) => void]>([
-        ['the stack will not delete', { deleteFailures: 2 }, () => undefined],
-        ['deleting the stack fails', {}, (fake) => fake.failOnCall('delete-stack', 1, Infinity)],
+    it.each<[string, Partial<FakeCloudOptions>, (fake: FakeCloud) => void, (fake: FakeCloud) => void]>([
+        ['the stack will not delete', { deleteFailures: 2 }, () => undefined, () => undefined],
+        [
+            'the stack will not delete, and EC2 cannot find the host during cleanup',
+            { deleteFailures: 2 },
+            () => undefined,
+            (fake) => fake.failWhen('describe-instances', () => true, 'InvalidInstanceID.NotFound'),
+        ],
+        ['deleting the stack fails', {}, (fake) => fake.failOnCall('delete-stack', 1, Infinity), () => undefined],
         [
             'deleting the stack fails before its creation reports back',
             {},
@@ -1292,27 +1298,32 @@ describe('cloud controller', () => {
                 fake.loseResponseOf('create-stack')
                 fake.failOnCall('delete-stack', 1, Infinity)
             },
+            () => undefined,
         ],
-    ])('keeps the schedules and exits non-zero when %s, then cleanup finishes it', async (_, options, arrange) => {
-        const { controller } = prepare({ cloud: options })
-        arrange(cloud)
+    ])(
+        'keeps the schedules and exits non-zero when %s, then cleanup finishes it',
+        async (_, options, arrange, beforeCleanup) => {
+            const { controller } = prepare({ cloud: options })
+            arrange(cloud)
 
-        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+            await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
 
-        const runId = leasedRunId()
-        expect(cloud.billable()).not.toEqual([])
-        expect(cloud.schedules.size).toBe(2)
-        expect(err.join('\n')).toContain(`cleanup <cloud profile> ${runId}`)
-        expect(lastReceipt(runId)).toMatchObject({ clean: false })
+            const runId = leasedRunId()
+            expect(cloud.billable()).not.toEqual([])
+            expect(cloud.schedules.size).toBe(2)
+            expect(err.join('\n')).toContain(`cleanup <cloud profile> ${runId}`)
+            expect(lastReceipt(runId)).toMatchObject({ clean: false })
 
-        cloud.heal()
-        const cleanupStartedAt = now.getTime()
-        await expect(main(['cleanup', profilePath(), runId], controller)).resolves.toBe(0)
+            cloud.heal()
+            beforeCleanup(cloud)
+            const cleanupStartedAt = now.getTime()
+            await expect(main(['cleanup', profilePath(), runId], controller)).resolves.toBe(0)
 
-        expect(cloud.billable()).toEqual([])
-        expect(cloud.schedules.size).toBe(0)
-        expect(now.getTime() - cleanupStartedAt).toBeLessThan(HOUR_MS / 6)
-    })
+            expect(cloud.billable()).toEqual([])
+            expect(cloud.schedules.size).toBe(0)
+            expect(now.getTime() - cleanupStartedAt).toBeLessThan(HOUR_MS / 6)
+        }
+    )
 
     it.each<[string, (fake: FakeCloud) => void, string]>([
         ['it cannot list what the run created', (fake) => fake.failOnCall('get-resources', 1), 'could not list'],
@@ -1459,6 +1470,7 @@ describe('cloud controller', () => {
         cloud.failWhen('describe-instances', () => recorded > 1, 'InvalidInstanceID.NotFound')
 
         await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+        await expect(main(['cleanup', profilePath(), leasedRunId()], controller)).resolves.toBe(2)
 
         expect(cloud.billable()).toEqual([expect.stringMatching(/^AWS::EC2::Volume /)])
         expect(cloud.schedules.size).toBe(2)

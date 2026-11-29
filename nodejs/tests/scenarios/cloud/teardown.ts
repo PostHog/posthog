@@ -230,6 +230,8 @@ const BACKUP = 'AWS::RDS::DBClusterAutomatedBackup'
 
 const volumeOf = (id: string): Resource => ({ type: VOLUME, id })
 
+const hostsReadIn = new WeakMap<Inventory, Set<string>>()
+
 async function discoverHostVolumes(
     controller: Controller,
     profile: CloudProfile,
@@ -237,21 +239,35 @@ async function discoverHostVolumes(
     inventory: Inventory,
     list: (source: string, read: () => Promise<Resource[]>) => Promise<Resource[]>
 ): Promise<void> {
-    const recorded = await list('the host volumes recorded for this run', async () =>
-        (await recordedHostVolumesOf(controller, profile, manifest)).map(volumeOf)
-    )
-    const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
-    const volumesKnown = [...inventory.values()].some(({ type }) => type === VOLUME)
-    const volumesOrKnown = (id: string): Promise<string[]> =>
-        hostVolumesOf(controller, id).catch((error) => {
-            if (volumesKnown && notFound(error, 'InvalidInstanceID.NotFound')) {
+    let complete = false
+    const recorded = await list('the host volumes recorded for this run', async () => {
+        const record = await recordedHostVolumesOf(controller, profile, manifest)
+        complete = record.complete
+        return record.volumes.map(volumeOf)
+    })
+    const hostsRead = hostsReadIn.get(inventory) ?? new Set<string>()
+    hostsReadIn.set(inventory, hostsRead)
+    const readNow = new Set<string>()
+    const volumesOrKnown = async (id: string): Promise<string[]> => {
+        try {
+            const volumes = await hostVolumesOf(controller, id)
+            hostsRead.add(id)
+            readNow.add(id)
+            return volumes
+        } catch (error) {
+            if ((complete || hostsRead.has(id)) && notFound(error, 'InvalidInstanceID.NotFound')) {
                 return []
             }
             throw error
-        })
+        }
+    }
+    const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
     const live = await list('the volumes of the run host', async () =>
         (await Promise.all(hosts.map(({ id }) => volumesOrKnown(id)))).flat().map(volumeOf)
     )
+    if (hosts.length === 0 || !hosts.every(({ id }) => readNow.has(id))) {
+        return
+    }
     const unrecorded = live.map(({ id }) => id).filter((id) => !recorded.some((volume) => volume.id === id))
     await recordHostVolumes(controller, profile, manifest, unrecorded).catch((error: Error) =>
         controller.warn(`Could not record the volumes of the host of run ${manifest.runId}: ${error.message}`)
