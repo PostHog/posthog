@@ -487,7 +487,7 @@ class TestMetricsVariableOptionsApi(APIBaseTest):
             ("bad_label", {"source": "promql", "query": "label_values(up, 1abc)"}, "not a label name"),
             (
                 "promql_too_long",
-                {"source": "promql", "query": "label_values(up, job)" + " " * 9000},
+                {"source": "promql", "query": 'label_values(up{job=~"' + "a" * 9000 + '"}, job)'},
                 "cannot be longer than 8192 characters",
             ),
             ("empty_query", {"source": "sql", "query": " "}, "Write a query"),
