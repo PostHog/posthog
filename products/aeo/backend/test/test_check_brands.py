@@ -658,6 +658,35 @@ class TestBrandEditPass(BaseTest):
         assert self._rows() == self._every_check_matched_again()
         assert result.checks == 10
 
+    def test_a_pass_stopped_before_its_first_match_resumes_below_the_ranges_it_read(self) -> None:
+        acme = self._brand("acme.com", "Acme Inc")
+        self._check("Roadrunner, at last.")
+        for _ in range(4):
+            self._check("Unrelated filler text.")
+        enrich_check_brands(self.team.id)
+        acme.refresh_from_db()
+        acme.aliases = ["Roadrunner"]
+        acme.save()
+
+        with (
+            patch.object(check_brands, "SCAN_BATCH_SIZE", 2),
+            patch.object(check_brands, "write_check_brands", side_effect=SoftTimeLimitExceeded),
+            self.assertRaises(SoftTimeLimitExceeded),
+        ):
+            resolve_stale_brands(self.team.id)
+
+        acme.refresh_from_db()
+        oldest_filler = AEOCitationCheck.objects.for_team(self.team.id).order_by("created_at", "id")[1]
+        assert (acme.mentions_resolved_before, acme.mentions_resolved_before_id) == (
+            oldest_filler.created_at,
+            oldest_filler.id,
+        )
+        with patch.object(check_brands, "SCAN_BATCH_SIZE", 2):
+            result = resolve_stale_brands(self.team.id)
+        assert result.checks == 1
+        assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=acme, mentioned=True).count() == 1
+        assert not has_stale_brands(self.team.id)
+
     def test_a_brand_new_to_the_catalog_gets_its_history(self) -> None:
         self._history()
         self._brand("roadrunner.example", "Roadrunner")

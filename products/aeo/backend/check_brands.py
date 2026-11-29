@@ -17,8 +17,8 @@ import uuid
 import hashlib
 import datetime as dt
 import operator
-from collections.abc import Iterable, Sequence
-from functools import reduce
+from collections.abc import Callable, Iterable, Sequence
+from functools import partial, reduce
 from urllib.parse import urlparse
 
 from django.db import transaction
@@ -44,6 +44,8 @@ from products.aeo.backend.stored_results import bump_data_version_on_commit
 MAX_STORED_MENTIONS = 10
 WRITE_CHUNK_CHECKS = 50
 RESOLVE_BATCH_SIZE = 500
+# How many checks of the history a filtered pass reads past before it saves its place.
+SCAN_BATCH_SIZE = 5000
 
 _DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=())
 _WORD = re.compile(r"\w+")
@@ -420,23 +422,64 @@ class _ResumePoint:
     id: uuid.UUID
 
 
-def _pages(
-    checks: QuerySet[AEOCitationCheck], *, after: _ResumePoint | None = None
-) -> Iterable[list[AEOCitationCheck]]:
-    # Keyset pages with a database limit: behind PgBouncer, iterator() would buffer the whole result.
-    # They follow (created_at, id) from the newest check down, which the team's window index serves. The
-    # oldest check comes last, so `has_unresolved_brands` stays true after a backfill that stopped early.
-    query = checks.only(*_RESOLVE_FIELDS).order_by("-created_at", "-id")
+@frozen
+class _Page:
+    """The checks of one page, and where the pass resumes once they are written. A page of a filtered pass
+    may hold no checks: it then only moves the pass past a range that had none to read."""
+
+    checks: list[AEOCitationCheck]
+    resume: _ResumePoint
+
+
+def _below(query: QuerySet[AEOCitationCheck], point: _ResumePoint | None) -> QuerySet[AEOCitationCheck]:
+    if point is None:
+        return query
+    return query.filter(Q(created_at__lt=point.created_at) | Q(created_at=point.created_at, id__lt=point.id))
+
+
+def _keyset_pages(query: QuerySet[AEOCitationCheck], after: _ResumePoint | None) -> Iterable[list[AEOCitationCheck]]:
     last = after
-    while page := list(
-        (
-            query.filter(Q(created_at__lt=last.created_at) | Q(created_at=last.created_at, id__lt=last.id))
-            if last
-            else query
-        )[:RESOLVE_BATCH_SIZE]
-    ):
+    while page := list(_below(query, last)[:RESOLVE_BATCH_SIZE]):
         last = _ResumePoint(created_at=page[-1].created_at, id=page[-1].id)
         yield page
+
+
+def _pages(
+    checks: QuerySet[AEOCitationCheck],
+    *,
+    after: _ResumePoint | None = None,
+    select: Callable[[QuerySet[AEOCitationCheck]], QuerySet[AEOCitationCheck]] | None = None,
+) -> Iterable[_Page]:
+    """Keyset pages with a database limit: behind PgBouncer, iterator() would buffer the whole result.
+
+    They follow (created_at, id) from the newest check down, which the team's window index serves. The
+    oldest check comes last, so `has_unresolved_brands` stays true after a backfill that stopped early.
+
+    With `select`, only the checks it keeps are read, `SCAN_BATCH_SIZE` checks of the history at a time,
+    and the pass resumes below each range once it is read. Without that bound, one page query of a
+    selective filter scans the rest of the history before it returns, and a time limit that stops it
+    there leaves the pass nowhere to resume from."""
+    ordered = checks.order_by("-created_at", "-id")
+    query = (select(checks) if select else checks).only(*_RESOLVE_FIELDS).order_by("-created_at", "-id")
+    if select is None:
+        for page in _keyset_pages(query, after):
+            yield _Page(checks=page, resume=_ResumePoint(created_at=page[-1].created_at, id=page[-1].id))
+        return
+    last = after
+    while True:
+        edge = list(_below(ordered, last).values_list("created_at", "id")[SCAN_BATCH_SIZE - 1 : SCAN_BATCH_SIZE])
+        bound = _ResumePoint(created_at=edge[0][0], id=edge[0][1]) if edge else None
+        in_range = _below(query, last)
+        if bound is not None:
+            in_range = in_range.filter(
+                Q(created_at__gt=bound.created_at) | Q(created_at=bound.created_at, id__gte=bound.id)
+            )
+        for page in _keyset_pages(in_range, last):
+            yield _Page(checks=page, resume=_ResumePoint(created_at=page[-1].created_at, id=page[-1].id))
+        if bound is None:
+            return
+        yield _Page(checks=[], resume=bound)
+        last = bound
 
 
 # fold() lowercases the Kelvin sign to an ASCII k, which Postgres does not, so an answer holding one
@@ -564,7 +607,12 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
         resolving = reduce(
             operator.or_, (Q(id=identity.brand_id, mentions_resolving_key=identity.key) for identity in identities)
         )
-        for page in _pages(_could_match(resolved, identities, team_id), after=resume):
+        pages = _pages(
+            resolved,
+            after=resume,
+            select=partial(_could_match, identities=identities, team_id=team_id),
+        )
+        for page in pages:
             # A pass that outlived its lock may run beside a newer one. Each page writes only the brands
             # still resolving this pass's identity, and locks them until it commits, so a newer pass takes
             # a brand over only between pages and its own writes land after this one's.
@@ -572,11 +620,12 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
                 brand_ids = set(brands.filter(resolving).select_for_update().values_list("id", flat=True))
                 if not brand_ids:
                     break
-                written += write_check_brands(page, matcher, brand_ids=brand_ids)
+                if page.checks:
+                    written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
                 brands.filter(resolving).update(
-                    mentions_resolved_before=page[-1].created_at, mentions_resolved_before_id=page[-1].id
+                    mentions_resolved_before=page.resume.created_at, mentions_resolved_before_id=page.resume.id
                 )
-            read += len(page)
+            read += len(page.checks)
         current = {
             brand.id: identity_of(brand).key
             for brand in brands.filter(resolving).only("id", "name", "aliases", "domain")
@@ -601,9 +650,9 @@ def _resolve(
     written = 0
     team_id = None
     for page in _pages(checks):
-        team_id = page[0].team_id
-        written += write_check_brands(page, matcher, brand_ids=brand_ids)
-        read += len(page)
+        team_id = page.checks[0].team_id
+        written += write_check_brands(page.checks, matcher, brand_ids=brand_ids)
+        read += len(page.checks)
     if team_id is not None:
         bump_data_version_on_commit(team_id)
     return ResolveResult(checks=read, brands=len(matcher.brand_ids), rows=written)
