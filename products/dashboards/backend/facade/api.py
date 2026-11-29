@@ -1423,9 +1423,10 @@ __all__ = [
 
 
 @contextmanager
-def shared_tile_work(team: "Team", user: User | None) -> Iterator[None]:
-    """Tiles serialized inside the block share their per-tile setup when `dashboard-v2` is on for the team."""
-    with v2_first_load.shared_tile_work(team, user):
+def shared_tile_work(team: "Team", user: User | None, tile_hogql: Iterable[str] = ()) -> Iterator[None]:
+    """Tiles serialized inside the block share their per-tile setup when `dashboard-v2` is on for the team.
+    `tile_hogql` is the HogQL the tiles run, whose shared setup is done for all of them up front."""
+    with v2_first_load.shared_tile_work(team, user, tile_hogql):
         yield
 
 
