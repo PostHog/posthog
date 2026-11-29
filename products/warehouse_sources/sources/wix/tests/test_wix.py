@@ -6,7 +6,7 @@ from unittest import mock
 
 import requests
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
@@ -250,7 +250,7 @@ class TestWixTransport:
         assert "cursor" not in retried_body["cursorPaging"]
 
     @pytest.mark.parametrize(
-        "endpoint,resume_state,error_body,expected_codes",
+        "endpoint,resume_state,error_body,max_codes,expected_codes",
         [
             (
                 "bookings",
@@ -264,6 +264,7 @@ class TestWixTransport:
                         }
                     },
                 },
+                5,
                 "NO_METASITE_IN_CALL_CONTEXT",
             ),
             (
@@ -285,43 +286,72 @@ class TestWixTransport:
                         }
                     },
                 },
+                5,
                 "query.pagingMethod.cursorPaging.limit:MAX",
             ),
             (
-                # A lookup by order IDs gets one violation per ID, which collapses to one code.
-                "order_transactions",
+                # Wix names each array item by index. The same violation on two items is one code.
+                "bookings",
                 None,
                 {
-                    "message": "orderIds is invalid",
+                    "message": "query is invalid:\n|-- sort [at index 0] is invalid:\n    `-- fieldName has size 600, expected 512 or less\n`-- sort [at index 1] is invalid:\n    `-- fieldName has size 600, expected 512 or less",
                     "details": {
                         "validationError": {
                             "fieldViolations": [
-                                {"field": "orderIds[0]", "description": "must be a GUID", "violatedRule": "FORMAT"},
-                                {"field": "orderIds[1]", "description": "must be a GUID", "violatedRule": "FORMAT"},
+                                {
+                                    "field": "query.sort[0].fieldName",
+                                    "description": "has size 600, expected 512 or less",
+                                    "violatedRule": "MAX_LENGTH",
+                                    "data": {"threshold": 512.0},
+                                },
+                                {
+                                    "field": "query.sort[1].fieldName",
+                                    "description": "has size 600, expected 512 or less",
+                                    "violatedRule": "MAX_LENGTH",
+                                    "data": {"threshold": 512.0},
+                                },
                             ]
                         }
                     },
                 },
-                "orderIds[]:FORMAT",
+                5,
+                "query.sort[].fieldName:MAX_LENGTH",
             ),
             (
                 "events",
                 None,
                 {
-                    "message": "query is invalid",
+                    "message": "query is invalid:\n|-- pagingMethod.paging is invalid:\n    |-- limit got 5000, expected 1000 or less\n    `-- offset got -1, expected 0 or more\n`-- sort [at index 0] is invalid:\n    `-- fieldName has size 600, expected 100 or less",
                     "details": {
                         "validationError": {
                             "fieldViolations": [
-                                {"field": f"query.field{index}", "description": "is invalid", "violatedRule": "OTHER"}
-                                for index in range(7)
+                                {
+                                    "field": "query.sort[0].fieldName",
+                                    "description": "has size 600, expected 100 or less",
+                                    "violatedRule": "MAX_LENGTH",
+                                    "data": {"threshold": 100.0},
+                                },
+                                {
+                                    "field": "query.pagingMethod.paging.limit",
+                                    "description": "got 5000, expected 1000 or less",
+                                    "violatedRule": "MAX",
+                                    "data": {"threshold": 1000.0},
+                                },
+                                {
+                                    "field": "query.pagingMethod.paging.offset",
+                                    "description": "got -1, expected 0 or more",
+                                    "violatedRule": "MIN",
+                                    "data": {"threshold": 0.0},
+                                },
                             ]
                         }
                     },
                 },
-                "query.field0:OTHER, query.field1:OTHER, query.field2:OTHER, query.field3:OTHER, query.field4:OTHER, +2 more",
+                2,
+                "query.sort[].fieldName:MAX_LENGTH, query.pagingMethod.paging.limit:MAX, +1 more",
             ),
             # Deliberately malformed, not a real Wix body: it reaches the fallback for a body with no codes.
-            ("events", None, {"message": "Bad request", "details": "not an object"}, "unknown"),
+            ("events", None, {"message": "Bad request", "details": "not an object"}, 5, "unknown"),
         ],
     )
     def test_a_400_names_the_wix_error_codes_without_the_free_text(
@@ -329,23 +359,23 @@ class TestWixTransport:
         endpoint: str,
         resume_state: WixResumeConfig | None,
         error_body: dict[str, Any],
+        max_codes: int,
         expected_codes: str,
     ) -> None:
-        def answer(request: Any) -> ScriptedResponse:
-            if request.path == "/ecom/v1/orders/search":
-                return ScriptedResponse(json=_page([{"id": "o1"}, {"id": "o2"}], "orders", "metadata", None))
-            return ScriptedResponse(status=400, json=error_body)
-
         logger = mock.MagicMock()
 
-        result = SourceDriver(WixSource(), WixSourceConfig(api_key="key", site_id="site")).run(
-            endpoint, answer, resume_state=resume_state, logger=logger
-        )
+        with mock.patch(f"{_MODULE}.MAX_ERROR_CODES", max_codes):
+            result = SourceDriver(WixSource(), WixSourceConfig(api_key="key", site_id="site")).run(
+                endpoint,
+                always(ScriptedResponse(status=400, json=error_body)),
+                resume_state=resume_state,
+                logger=logger,
+            )
 
         assert isinstance(result.raised, WixRequestRejectedError)
         assert str(result.raised) == f"Wix rejected the request for {endpoint} (codes: {expected_codes})"
         assert error_body["message"] not in str(logger.error.call_args)
-        assert "cursor" not in (result.requests[-1].json().get("query") or {}).get("cursorPaging", {})
+        assert "cursor" not in result.requests[-1].json()["query"].get("cursorPaging", {})
 
     @pytest.mark.parametrize(
         "endpoint,lookup_path,data_key,lookup_rows",
