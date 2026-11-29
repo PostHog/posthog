@@ -77,6 +77,10 @@ class AmazonAdsReportError(Exception):
     """Amazon finished generating a report and marked it failed."""
 
 
+class AmazonAdsFanOutDeniedError(Exception):
+    """Every parent of a fan-out table refused its child call, so the credentials lack the access."""
+
+
 @frozen
 class AmazonAdsResumeConfig:
     """Where a retried activity picks up.
@@ -362,8 +366,8 @@ class AmazonAdsClient:
             raise AmazonAdsRetryableError(f"Amazon Ads API error (retryable): status={response.status_code}, url={url}")
 
         if not response.ok:
-            # A fan-out skips a parent on these statuses, and logs that itself.
-            if response.status_code not in self.config.fan_out_skip_http_statuses:
+            # A fan-out child call can skip its parent on these statuses, and logs the refusal itself.
+            if path != self.config.path or response.status_code not in self.config.fan_out_skip_http_statuses:
                 self.logger.error(
                     f"Amazon Ads API error: status={response.status_code}, body={response.text}, url={url}"
                 )
@@ -629,19 +633,24 @@ def _fan_out_rows(
                             yield [{**row, parent_key: parent_id} for row in page]
                     except requests.HTTPError as e:
                         status = e.response.status_code if e.response is not None else None
+                        if status not in config.fan_out_skip_http_statuses:
+                            raise
+                        body = e.response.text if e.response is not None else ""
+                        client.logger.warning(
+                            f"Amazon Ads refused {config.name} for {parent_key}={parent_id}: status={status}, body={body}"
+                        )
                         # A denial after some pages would leave this parent's rows cut short.
-                        if found or status not in config.fan_out_skip_http_statuses:
+                        if found:
                             raise
                         denial, denied = e, denied + 1
-                        client.logger.warning(
-                            f"Amazon Ads skipped {config.name} for {parent_key}={parent_id}: status={status}"
-                        )
                 # Nothing is staged for this full refresh table, so a hand-off here only restarts it.
                 if not found and resumable_source_manager is not None:
                     resumable_source_manager.safe_point()
-    # Every parent refused, so the credentials lack the access, not one parent.
     if denial is not None and denied == read:
-        raise denial
+        status = denial.response.status_code if denial.response is not None else None
+        raise AmazonAdsFanOutDeniedError(
+            f"Amazon Ads refused {config.name} for every {parent_key}: status={status}"
+        ) from denial
 
 
 def _history_event_id(event: dict[str, Any]) -> str:

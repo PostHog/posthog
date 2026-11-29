@@ -85,6 +85,7 @@ class AmazonAdsSource(ResumableSource[AmazonAdsSourceConfig, AmazonAdsResumeConf
                 f"Bad Request for url: {host}/adsApi/v1/query/targets": targets_query_bad_request_message
                 for host in AMAZON_ADS_HOSTS.values()
             },
+            "Amazon Ads refused account_users for every adsAccountId": "Amazon Ads refused to list the users of every advertising account. Give your Login with Amazon user a role that can view account users, then sync the account users table again.",
         }
 
     @property
