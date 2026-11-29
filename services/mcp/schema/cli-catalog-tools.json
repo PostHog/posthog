@@ -2779,6 +2779,38 @@
             "validators": []
         }
     },
+    "aeo-prompts-check-get": {
+        "name": "aeo-prompts-check-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/aeo_prompts/{id}/checks/{check_id}/",
+            "pathParams": ["check_id", "id"],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "aeo-prompts-checks-list": {
         "name": "aeo-prompts-checks-list",
         "kind": "http",
@@ -2794,11 +2826,6 @@
                 {
                     "param": "engine",
                     "key": "engine",
-                    "csv": false
-                },
-                {
-                    "param": "include_answer_text",
-                    "key": "include_answer_text",
                     "csv": false
                 },
                 {
@@ -2885,11 +2912,6 @@
                 {
                     "param": "engine",
                     "key": "engine",
-                    "csv": false
-                },
-                {
-                    "param": "include_answer_text",
-                    "key": "include_answer_text",
                     "csv": false
                 },
                 {

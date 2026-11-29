@@ -178,7 +178,11 @@ class PromptCheck:
     target_best_position: int | None
     top_cited_domains: tuple[str, ...]
     search_queries: tuple[str, ...]
+    # The whole answer, only on a single check's read. Lists carry the snippet alone.
     answer_text: str | None
+    # The first ANSWER_SNIPPET_CHARS characters of the answer, and whether the answer goes on past them.
+    answer_snippet: str | None
+    answer_truncated: bool
     prompt_version: int | None
     # Sentiment of the sentences that name the brand. None until scored, and when the brand is not named.
     brand_sentiment: str | None = None
@@ -594,6 +598,10 @@ class PromptVersion:
 
 
 class PromptNotFoundError(Exception):
+    pass
+
+
+class PromptCheckNotFoundError(Exception):
     pass
 
 

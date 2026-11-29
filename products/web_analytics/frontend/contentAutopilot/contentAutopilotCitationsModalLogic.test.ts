@@ -4,13 +4,14 @@ import { expectLogic } from 'kea-test-utils'
 
 import { initKeaTests } from '~/test/init'
 
-import { aeoPromptsCitations, aeoPromptsRetrieve } from '../generated/api'
+import { aeoPromptsCheckRetrieve, aeoPromptsCitations, aeoPromptsRetrieve } from '../generated/api'
 import { type CitationsLookup, contentAutopilotCitationsModalLogic } from './contentAutopilotCitationsModalLogic'
 import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotPromptDetailLogic } from './contentAutopilotPromptDetailLogic'
-import { EXAMPLE_PROMPT_CITATIONS, EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
+import { EXAMPLE_FULL_CHECK, EXAMPLE_PROMPT_CITATIONS, EXAMPLE_PROMPTS } from './contentAutopilotStoryFixtures'
 
 jest.mock('../generated/api', () => ({
+    aeoPromptsCheckRetrieve: jest.fn(),
     aeoPromptsCitations: jest.fn(),
     aeoPromptsRetrieve: jest.fn(),
     aeoPromptsStats: jest.fn(),
@@ -18,6 +19,7 @@ jest.mock('../generated/api', () => ({
 }))
 
 const mockCitations = jest.mocked(aeoPromptsCitations)
+const mockCheckRetrieve = jest.mocked(aeoPromptsCheckRetrieve)
 
 const page = (offset: number, limit: number): ReturnType<typeof aeoPromptsCitations> =>
     Promise.resolve({
@@ -64,7 +66,6 @@ describe('contentAutopilotCitationsModalLogic', () => {
             branded: 'non_branded',
             engine: 'openai-web-search',
             brand: 'brand-1',
-            include_answer_text: true,
             limit: 10,
             offset: 0,
         })
@@ -78,6 +79,23 @@ describe('contentAutopilotCitationsModalLogic', () => {
         expect(logic.values.citations?.results.map((citation) => citation.id)).toEqual(
             EXAMPLE_PROMPT_CITATIONS.map((citation) => citation.id)
         )
+    })
+
+    it('reads the whole answer of an expanded row once, and only when the row is cut short', async () => {
+        mockCitations.mockImplementation((_, params) => page(params?.offset ?? 0, 10))
+        mockCheckRetrieve.mockResolvedValue(EXAMPLE_FULL_CHECK)
+        logic.actions.openCitations(OWN_PAGE, 'rankings-pages')
+        await expectLogic(logic).toFinishAllListeners()
+        const [cutShort, whole] = EXAMPLE_PROMPT_CITATIONS
+
+        logic.actions.expandCitation(cutShort)
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.expandCitation(cutShort)
+        logic.actions.expandCitation(whole)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(mockCheckRetrieve.mock.calls).toEqual([[String(MOCK_DEFAULT_TEAM.id), cutShort.prompt_id, cutShort.id]])
+        expect(logic.values.fullAnswers).toEqual({ [cutShort.id]: EXAMPLE_FULL_CHECK.answer_text })
     })
 
     it('drops the previous lookup and ignores its late answer', async () => {

@@ -391,7 +391,6 @@ const aeoPromptsChecksList = (): ToolBase<
             path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/${encodeURIComponent(String(params.id))}/checks/`,
             query: {
                 engine: params.engine,
-                include_answer_text: params.include_answer_text,
                 limit: params.limit,
                 offset: params.offset,
                 since: params.since,
@@ -399,6 +398,29 @@ const aeoPromptsChecksList = (): ToolBase<
             },
         })
         return await withPostHogUrl(context, result, '/web/ai-visibility')
+    },
+})
+
+const AeoPromptsCheckGetSchema = () => {
+    const AeoPromptsCheckRetrieveParams = orvalSchemas.AeoPromptsCheckRetrieveParams()
+    return AeoPromptsCheckRetrieveParams.omit({ project_id: true }).extend({
+        id: AeoPromptsCheckRetrieveParams.shape['id'].describe('The prompt id (a UUID), from `aeo-prompts-list`.'),
+        check_id: AeoPromptsCheckRetrieveParams.shape['check_id'].describe(
+            'The check id (a UUID), from `aeo-prompts-checks-list` or `aeo-prompts-citations-list`.'
+        ),
+    })
+}
+
+const aeoPromptsCheckGet = (): ToolBase<ReturnType<typeof AeoPromptsCheckGetSchema>, Schemas.AEOPromptCheck> => ({
+    name: 'aeo-prompts-check-get',
+    schema: AeoPromptsCheckGetSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof AeoPromptsCheckGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.AEOPromptCheck>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/aeo_prompts/${encodeURIComponent(String(params.id))}/checks/${encodeURIComponent(String(params.check_id))}/`,
+        })
+        return result
     },
 })
 
@@ -425,7 +447,6 @@ const aeoPromptsCitationsList = (): ToolBase<
                 date_to: params.date_to,
                 domain: params.domain,
                 engine: params.engine,
-                include_answer_text: params.include_answer_text,
                 limit: params.limit,
                 offset: params.offset,
                 search: params.search,
@@ -1022,6 +1043,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'aeo-keywords-suggestion-get': aeoKeywordsSuggestionGet,
     'aeo-prompts-archive': aeoPromptsArchive,
     'aeo-prompts-checks-list': aeoPromptsChecksList,
+    'aeo-prompts-check-get': aeoPromptsCheckGet,
     'aeo-prompts-citations-list': aeoPromptsCitationsList,
     'aeo-prompts-create-dashboard': aeoPromptsCreateDashboard,
     'aeo-prompts-get': aeoPromptsGet,

@@ -27,6 +27,7 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
         activeEngine,
         shownCheck,
         shownAnswerMentions,
+        shownAnswerText,
         competitorBrands,
         competitorBrandsLoading,
         competitorBrandsFailed,
@@ -109,10 +110,12 @@ export const ContentAutopilotPromptAnswer = (): JSX.Element => {
                         <>
                             <div className="grid grid-cols-1 @3xl/prompt-report:grid-cols-3 gap-4">
                                 <div className="min-w-0 @3xl/prompt-report:col-span-2">
+                                    {/* Until the whole answer loads, show its start without the scored sentences, whose
+                                        offsets can point past it. */}
                                     <ContentAutopilotAnswerText
-                                        text={shownCheck.answer_text ?? ''}
+                                        text={shownAnswerText ?? shownCheck.answer_snippet ?? ''}
                                         mentions={shownAnswerMentions}
-                                        sentences={shownCheck.brand_sentiment_sentences}
+                                        sentences={shownAnswerText !== null ? shownCheck.brand_sentiment_sentences : []}
                                     />
                                 </div>
                                 <ContentAutopilotAnswerMentionList
