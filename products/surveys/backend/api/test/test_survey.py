@@ -8255,7 +8255,7 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.survey.refresh_from_db()
         self.assertEqual(self.survey.current_iteration, 1)
         self.assertEqual(self.survey.current_iteration_start_date, self.survey.start_date)
-        self.assertEqual(len(self.survey.iteration_start_dates), 2)
+        self.assertEqual(len(self.survey.iteration_start_dates or []), 2)
 
     def test_launch_is_idempotent_when_already_launched(self):
         original_start = datetime(2024, 1, 1, tzinfo=UTC)
