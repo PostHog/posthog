@@ -5,7 +5,7 @@
  */
 
 const TOKEN =
-    /(\s+|#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`[^`]*`)|((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[a-zA-Z]*)|([a-zA-Z_:][a-zA-Z0-9_:]*)|(\$\{[^}]*\}|\$[a-zA-Z_]\w*|\[\[\w+\]\])|(=~|!~|!=|==|>=|<=|.)/gs
+    /(\s+|#[^\n]*)|("(?:\\.|[^"\\]|\\$)*(?:"|$)|'(?:\\.|[^'\\]|\\$)*(?:'|$)|`[^`]*(?:`|$))|((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?[a-zA-Z]*)|([a-zA-Z_:][a-zA-Z0-9_:]*)|(\$\{[^}]*\}|\$[a-zA-Z_]\w*|\[\[\w+\]\])|(=~|!~|!=|==|>=|<=|.)/gs
 
 type TokenKind = 'space' | 'string' | 'number' | 'ident' | 'variable' | 'punct'
 interface Token {
@@ -220,7 +220,8 @@ const LOKI_LABELS: Record<string, string> = {
 }
 
 // String literals come first in each pattern, so a line filter such as `|= "by (pod)"` is kept as written.
-const STRING_LITERAL = '"(?:\\\\.|[^"\\\\])*"|`[^`]*`'
+// An unclosed quote runs to the end, so a failed match isn't retried from every later quote.
+const STRING_LITERAL = '"(?:\\\\.|[^"\\\\]|\\\\$)*(?:"|$)|`[^`]*(?:`|$)'
 
 export function rewriteLogql(expr: string): string {
     const to = (label: string): string => LOKI_LABELS[label] ?? label

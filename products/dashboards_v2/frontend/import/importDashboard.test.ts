@@ -227,6 +227,18 @@ describe('importDashboard', () => {
         expect(validateDashboard(result.dashboard, DEFAULT_PANELS)).toEqual([])
     })
 
+    test.each([
+        ['prometheus', '{' + '"a\\'.repeat(60000)],
+        ['prometheus', "'a\\".repeat(60000)],
+        ['loki', '{' + '"a\\'.repeat(60000) + ' by ('],
+    ])('imports a %s query of unclosed quotes without rescanning it', (type, expr) => {
+        const result = imported({
+            title: 'T',
+            panels: [panelWith({ datasource: { type, uid: type }, targets: [{ refId: 'A', expr }] })],
+        })
+        expect(result.report.tiles).toHaveLength(1)
+    })
+
     it('reads a bounded number of targets from a panel', () => {
         const targets = Array.from({ length: 500 }, (_, i) => ({ refId: `q${i}`, expr: 'up' }))
         const result = imported({ title: 'T', panels: [panelWith({ targets })] })

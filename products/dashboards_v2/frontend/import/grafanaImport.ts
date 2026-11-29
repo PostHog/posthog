@@ -165,6 +165,9 @@ function telemetryText(
     converter: Converter,
     reasons: string[]
 ): { text: string; filled: boolean } | undefined {
+    if (expr.length > MAX_QUERY_TEXT) {
+        return undefined
+    }
     let cleaned = expr.replace(/\$\{DS_[A-Z0-9_]+\}/g, '')
     if (loki) {
         const windows = fixLogqlWindows(cleaned, LOGQL_WINDOW)
