@@ -192,6 +192,12 @@ def scope_error(endpoint: str) -> str:
 
 NON_RETRYABLE_ERRORS: dict[str, str | None] = {
     f"401 Client Error: Unauthorized for url: {API_BASE_URL}": AUTH_ERROR,
+    # A child request sends only `limit`, `sort` and `cursor`, so a 400 means Pennylane refused a
+    # parameter value. A retry gets the same answer.
+    f"400 Client Error: Bad Request for url: {API_BASE_URL}/customer_invoices/": (
+        "Pennylane refused the request for a table read from each customer invoice "
+        "(invoice lines, payments, installments or comments). Turn off that table and contact PostHog support."
+    ),
     f"403 Client Error: Forbidden for url: {API_BASE_URL}": (
         "Your Pennylane API token doesn't have the scope for one of the tables you sync. "
         "Generate a token with read access to that data, then reconnect the source."
