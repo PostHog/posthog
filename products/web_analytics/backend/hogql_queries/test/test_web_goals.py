@@ -10,6 +10,8 @@ from posthog.test.base import (
     snapshot_clickhouse_queries,
 )
 
+from parameterized import parameterized
+
 from posthog.schema import (
     CompareFilter,
     DateRange,
@@ -255,6 +257,23 @@ class TestWebGoalsQueryRunner(ClickhouseTestMixin, APIBaseTest):
             ["Visited Web Analytics", (11, 0), (12, 0), (11 / 15, 0)],
             ["Clicked Pay", (7, 0), (8, 0), (7 / 15, 0)],
         ]
+
+    @parameterized.expand([(SessionTableVersion.V2,), (SessionTableVersion.V3,)])
+    def test_goal_counts_in_a_session_with_no_session_row(self, session_table_version):
+        with time_machine.travel(self.QUERY_TIMESTAMP, tick=False):
+            create_action(team=self.team, name="Generated with AI", steps_json=[{"event": "$ai_generation"}])
+        p1, _ = self._create_person()
+        with time_machine.travel(self.EVENT_TIMESTAMP, tick=False):
+            _create_event(
+                team=self.team,
+                event="$ai_generation",
+                distinct_id=str(p1.uuid),
+                properties={"$session_id": self._uuid()},
+            )
+
+        results = self._run_web_goals_query("2024-11-01", None, session_table_version=session_table_version).results
+
+        assert results == [["Generated with AI", (1, 0), (1, 0), (1, 0)]]
 
     def test_dont_show_deleted_actions(self):
         actions = self._create_actions()

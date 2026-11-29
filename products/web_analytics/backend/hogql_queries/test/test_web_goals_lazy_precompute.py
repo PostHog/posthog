@@ -1,3 +1,5 @@
+from datetime import UTC, datetime
+
 import unittest
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, _create_person
@@ -16,6 +18,10 @@ from posthog.schema import (
     WebAnalyticsSampling,
     WebGoalsQuery,
 )
+
+from posthog.hogql import ast
+from posthog.hogql.parser import parse_select
+from posthog.hogql.query import execute_hogql_query
 
 from posthog.models.utils import uuid7
 
@@ -259,3 +265,47 @@ class TestWebGoalsLazyPrecompute(ClickhouseTestMixin, APIBaseTest):
 
         assert delay.call_count == 1
         assert delay.call_args.kwargs["kwargs"]["team_id"] == self.team.pk
+
+    @time_machine.travel("2024-01-15T12:00:00Z", tick=False)
+    def test_insert_counts_a_goal_in_a_session_with_no_session_row(self):
+        # The INSERT's SELECT runs directly, because the read-after-write round trip above is skipped.
+        from products.web_analytics.backend.hogql_queries import web_goals_lazy_precompute
+
+        action = self._create_action("Generated with AI", event="$ai_generation")
+        _create_person(team_id=self.team.pk, distinct_ids=["p1"], properties={"name": "p1"})
+        _create_event(
+            team=self.team,
+            event="$ai_generation",
+            distinct_id="p1",
+            timestamp="2024-01-02T10:00:00Z",
+            properties={"$session_id": str(uuid7("2024-01-02")), "$host": "example.com"},
+        )
+        with (
+            self._enable_lazy(),
+            patch.object(
+                web_goals_lazy_precompute,
+                "web_ensure_precomputed",
+                wraps=web_goals_lazy_precompute.web_ensure_precomputed,
+            ) as ensure,
+        ):
+            runner = self._runner(self._build_query())
+            runner.calculate()
+
+        insert_select = parse_select(
+            ensure.call_args.kwargs["insert_query"],
+            placeholders={
+                **ensure.call_args.kwargs["placeholders"],
+                "time_window_min": ast.Constant(value=datetime(2024, 1, 1, tzinfo=UTC)),
+                "time_window_max": ast.Constant(value=datetime(2024, 1, 8, tzinfo=UTC)),
+            },
+        )
+        counts = execute_hogql_query(
+            parse_select(
+                "SELECT action_id, sumMerge(count_state) FROM {insert_select} GROUP BY action_id",
+                placeholders={"insert_select": insert_select},
+            ),
+            team=self.team,
+            modifiers=runner.modifiers,
+        ).results
+
+        assert dict(counts).get(action.id) == 1
