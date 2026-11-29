@@ -1,45 +1,3 @@
-.AdventDoor--ready {
-    animation: AdventDoor__ready 1800ms ease-in-out infinite;
-}
-
-.AdventStage {
-    position: relative;
-    flex: 1 1 0;
-    min-height: 20rem;
-    overflow: hidden;
-    background: var(--advent-night);
-    border-radius: var(--radius);
-}
-
-.AdventStage__workflow {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    transition: opacity 320ms ease-out;
-}
-
-.AdventStage__grain {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    pointer-events: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0.45 0 0 0 0 0.4 0 0 0 0 0.35 0 0 0 0.4 0'/%3E%3C/filter%3E%3Crect width='180' height='180' fill='white' filter='url(%23n)'/%3E%3C/svg%3E");
-    mix-blend-mode: multiply;
-    opacity: 0.45;
-}
-
-.AdventStage__frame {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    pointer-events: none;
-    border: 6px solid var(--advent-paper);
-    border-radius: inherit;
-    box-shadow:
-        inset 0 0 0 2px var(--advent-gold),
-        inset 0 0 48px color-mix(in oklab, var(--advent-ink) 30%, transparent);
-}
-
 .AdventPicture {
     position: absolute;
     isolation: isolate;
@@ -62,7 +20,7 @@
     transition-property: clip-path;
 }
 
-.AdventCard--upward {
+.AdventCard--facesDown {
     flex-direction: column-reverse;
 }
 
@@ -110,25 +68,214 @@
     font-size: 0.8125rem;
 }
 
-@keyframes AdventDoor__ready {
-    0%,
-    100% {
-        box-shadow: 0 0 0 0 color-mix(in oklab, var(--advent-gold) 80%, transparent);
+.AdventTicketCount {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    padding: 0 6px 0 4px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    color: var(--advent-ink);
+    white-space: nowrap;
+    background: var(--advent-paper);
+    border-radius: 4px;
+}
+
+.AdventTicketFlight {
+    position: absolute;
+    z-index: 11;
+    pointer-events: none;
+    animation: AdventTicketFlight__x 820ms cubic-bezier(0.45, 0, 0.55, 1) both;
+}
+
+.AdventTicketFlight__arc {
+    display: block;
+    animation: AdventTicketFlight__y 820ms ease-in-out both;
+
+    .AdventTicketIcon {
+        display: block;
+        transform: translate(-50%, -50%);
+    }
+}
+
+@keyframes AdventTicketFlight__x {
+    from {
+        transform: translateX(var(--advent-fly-dx));
     }
 
-    50% {
-        box-shadow: 0 0 0 7px transparent;
+    to {
+        transform: translateX(0);
+    }
+}
+
+@keyframes AdventTicketFlight__y {
+    0% {
+        transform: translateY(var(--advent-fly-dy)) scale(1);
+    }
+
+    40% {
+        transform: translateY(var(--advent-fly-peak)) scale(0.9);
+    }
+
+    100% {
+        transform: translateY(0) scale(0.5);
     }
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .AdventStage__workflow,
     .AdventCard,
     .AdventCard__fade {
         transition: none;
     }
 
-    .AdventDoor--ready {
-        animation: none;
+    .AdventTicketFlight,
+    .AdventTicketFlight__arc {
+        animation-duration: 1ms;
     }
+}
+
+.AdventFlowEdges__edge[data-emphasized='true'] {
+    opacity: 1;
+    stroke: var(--advent-gold);
+    stroke-width: 2.5;
+}
+
+.AdventFlowPresent__count {
+    position: absolute;
+    z-index: 1;
+    pointer-events: none;
+    transform: translate(-50%, -50%);
+}
+
+.AdventFlowPresent {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transform: scale(var(--advent-present-grow));
+    transform-origin: 50% 25%;
+}
+
+.AdventFlowPresent__inside {
+    position: absolute;
+    inset: 0 -8px calc(50% + 2px);
+    overflow: hidden;
+}
+
+.AdventFlowPresent__hoggy {
+    position: absolute;
+    bottom: -16px;
+    left: 50%;
+    display: flex;
+    translate: -50% 0;
+}
+
+.AdventFlowPresent__box {
+    position: relative;
+}
+
+.AdventFlowPresent .AdventPresent__lid {
+    transform: translate(-5px, 31px) rotate(-16deg);
+    transform-origin: 0 100%;
+    transform-box: fill-box;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .AdventFlowPresent--opening {
+        animation: AdventFlowPresent__grow var(--advent-flow-opening) ease-in-out both;
+
+        .AdventFlowPresent__box {
+            animation: AdventFlowPresent__shake var(--advent-flow-opening) ease-in-out both;
+        }
+
+        .AdventPresent__lid {
+            animation: AdventFlowPresent__lid var(--advent-flow-opening) cubic-bezier(0.3, 0.7, 0.3, 1) both;
+        }
+
+        .AdventFlowPresent__hoggy {
+            animation: AdventFlowPresent__rise var(--advent-flow-opening) cubic-bezier(0.25, 0.8, 0.3, 1.2) both;
+        }
+    }
+}
+
+@keyframes AdventFlowPresent__shake {
+    0%,
+    20%,
+    100% {
+        transform: none;
+    }
+
+    6%,
+    14% {
+        transform: rotate(-6deg);
+    }
+
+    10%,
+    18% {
+        transform: rotate(6deg);
+    }
+}
+
+@keyframes AdventFlowPresent__lid {
+    0%,
+    22% {
+        transform: none;
+    }
+
+    40% {
+        transform: translateY(-14px);
+    }
+
+    52% {
+        transform: translate(-6px, -16px) rotate(-12deg);
+    }
+
+    64% {
+        transform: translate(-5px, 35px) rotate(-22deg);
+    }
+
+    72%,
+    100% {
+        transform: translate(-5px, 31px) rotate(-16deg);
+    }
+}
+
+@keyframes AdventFlowPresent__grow {
+    0%,
+    40% {
+        transform: none;
+    }
+
+    100% {
+        transform: scale(var(--advent-present-grow));
+    }
+}
+
+@keyframes AdventFlowPresent__rise {
+    0%,
+    40% {
+        transform: translateY(105%);
+    }
+
+    78% {
+        transform: translateY(-8%);
+    }
+
+    100% {
+        transform: none;
+    }
+}
+
+.AdventFlowStep__exitNote {
+    max-width: 16rem;
+    font-size: 0.8125rem;
+}
+
+.AdventFlowStep__columnNote {
+    margin-top: 0.25rem;
+    font-size: 11px;
+    line-height: 1.35;
 }

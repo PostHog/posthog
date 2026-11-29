@@ -2986,6 +2986,48 @@ export interface AdventCalendarQuestionResultApi {
 export interface AdventCalendarResultsApi {
     /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
     questions: AdventCalendarQuestionResultApi[]
+    /**
+     * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+     * @items.minimum 1
+     * @items.maximum 24
+     */
+    ticket_days: number[]
+}
+
+export interface AdventCalendarDoorOpenRequestApi {
+    /**
+     * The calendar day of the door, 1 to 24.
+     * @minimum 1
+     * @maximum 24
+     */
+    day: number
+    /**
+     * The slug of the hoggy the door showed: lowercase letters, digits and hyphens, at most 64 characters.
+     * @maxLength 64
+     * @pattern ^[a-z0-9-]+$
+     */
+    hoggy: string
+    /**
+     * The browser's offset from UTC in minutes, east positive, from -720 to 840. A later rule uses it to tell which local day the person opened the door on.
+     * @minimum -720
+     * @maximum 840
+     */
+    utc_offset_minutes: number
+    /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
+    user_uuid?: string
+}
+
+export interface AdventCalendarDoorOpenApi {
+    /** The calendar day of the door. */
+    day: number
+    /** When the server stored the person's first open of this door. Opening it again keeps this time. */
+    opened_at: string
+    /**
+     * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+     * @items.minimum 1
+     * @items.maximum 24
+     */
+    ticket_days: number[]
 }
 
 export interface DataSuggestionBuildRequestApi {
