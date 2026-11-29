@@ -1,7 +1,10 @@
+import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { initKeaTests } from '~/test/init'
 
@@ -86,6 +89,28 @@ describe('contentAutopilotFiltersLogic', () => {
         logic.mount()
 
         await expectLogic(logic).toMatchValues({ filters: expected })
+    })
+
+    it.each([
+        ['keeps a start date that is today in the project timezone', 'Pacific/Kiritimati', '2026-11-29'],
+        ['drops a start date that is tomorrow in the project timezone', 'Pacific/Honolulu', '-30d'],
+    ])('%s', async (_, timezone, expectedDateFrom) => {
+        // 20:00 UTC on Nov 28 is Nov 29 in Kiritimati (UTC+14) and still Nov 28 in Honolulu (UTC-10).
+        jest.useFakeTimers({
+            now: new Date('2026-11-28T20:00:00Z'),
+            doNotFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'queueMicrotask'],
+        })
+        try {
+            teamLogic.mount()
+            teamLogic.actions.loadCurrentTeamSuccess({ ...MOCK_DEFAULT_TEAM, timezone })
+            router.actions.push('/web/content-autopilot?date_from=2026-11-29')
+            logic = contentAutopilotFiltersLogic()
+            logic.mount()
+
+            await expectLogic(logic).toMatchValues({ dateFrom: expectedDateFrom })
+        } finally {
+            jest.useRealTimers()
+        }
     })
 
     it('writes the filters to the URL and keeps the other params, the open tab included', async () => {
