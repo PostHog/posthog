@@ -589,6 +589,19 @@ class TestDimensionalReadSelection(SimpleTestCase):
         assert len(filters) == expected_filters
         assert all(isinstance(f.left, ast.Call) for f in filters)
 
+    def test_top_k_paths_keep_the_null_exit_page_candidate(self):
+        builder = _top_k_builder(WebStatsBreakdown.EXIT_PAGE)
+        builder.set_top_k_candidates([["/a", 900], [None, 600], ["/b", 300]])
+        query = builder.get_query()
+
+        assert query.where is not None and isinstance(query.where, ast.And)
+        membership = query.where.exprs[-1]
+        assert isinstance(membership, ast.Or)
+        in_candidates, is_null = membership.exprs
+        assert _candidate_filters(query, ["/a", "/b"]) == [in_candidates]
+        assert isinstance(is_null, ast.CompareOperation) and is_null.right == ast.Constant(value=None)
+        assert is_null.op == ast.CompareOperationOp.Eq and is_null.left == in_candidates.left
+
     @parameterized.expand(
         [
             ("last_shown_row_beats_the_last_candidate", 500, [[8000], [5000], [600]], "visitors", True),
