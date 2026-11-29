@@ -29,7 +29,7 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin, set_tags_on_object
 from posthog.event_usage import EventSource, get_event_source, report_user_action
 from posthog.exceptions import QuotaLimitExceeded
-from posthog.models.integer_field_bounds import BIG_INTEGER_FIELD_MAX, INTEGER_FIELD_MAX
+from posthog.models.integer_field_bounds import INTEGER_FIELD_MAX
 from posthog.models.tag import tagify
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
@@ -59,15 +59,10 @@ from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_
 from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
 from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts, record_feed_impressions
-from products.replay_vision.backend.impact import (
-    DEFAULT_IMPACT_WINDOW_DAYS,
-    compute_scanner_impact,
-    create_affected_cohort,
-)
+from products.replay_vision.backend.impact import compute_scanner_impact, create_affected_cohort
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
-    ObservationVerdict,
     ReplayObservation,
     hydrate_for_serialization,
 )
@@ -121,12 +116,7 @@ from products.replay_vision.backend.scanner_access import (
     recording_viewer_access,
     scanners_for_reading_observations,
 )
-from products.replay_vision.backend.scanner_config import (
-    MAX_TAG_LENGTH,
-    acting_user,
-    analytics_source_kwargs,
-    scanner_config_error,
-)
+from products.replay_vision.backend.scanner_config import acting_user, analytics_source_kwargs, scanner_config_error
 from products.replay_vision.backend.scanner_dashboard import (
     DASHBOARD_SUGGESTION_MIN_OBSERVATIONS,
     DashboardNotViewable,
@@ -141,7 +131,6 @@ from products.replay_vision.backend.scanner_draft import (
     draft_scanner_from_goal,
     scopes_allow_read,
 )
-from products.replay_vision.backend.scanner_query import ScannerQueryError, chosen_scope
 from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner, scan_outcome_counts
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
@@ -1577,352 +1566,6 @@ class HighlightFeedImpressionsSerializer(serializers.Serializer):
     )
 
 
-class ScannerCreatorsResponseSerializer(serializers.Serializer):
-    """Distinct creators across all scanners on the team — feeds the `Created by` filter dropdown."""
-
-    creators = UserBasicSerializer(
-        many=True,
-        help_text=(
-            "Users who created at least one scanner on this team. Returned regardless of pagination state "
-            "so the dropdown stays stable across pages."
-        ),
-    )
-
-
-class EstimateResponseSerializer(serializers.Serializer):
-    """Forward-looking volume and credit-cost estimate for a proposed scanner."""
-
-    matched_sessions_in_window = serializers.IntegerField(
-        help_text=(
-            "Distinct sessions matching the query within the scanned window (`window_days`), before random sampling."
-        ),
-    )
-    window_days = serializers.IntegerField(
-        help_text=(
-            "Days of recordings the estimate scanned before scaling to 30. Up to a week (shorter when the query's "
-            "operand rules out sampling); smaller when the team has fewer days of recordings."
-        ),
-    )
-    estimated_observations_per_month = serializers.IntegerField(
-        help_text=(
-            "Projected monthly observations: matched sessions scaled from `window_days` to 30 days, "
-            "times sampling_rate."
-        ),
-    )
-    credits_per_observation = serializers.IntegerField(
-        help_text="Credits one observation costs at the proposed `model` (1 credit = $0.01).",
-    )
-    estimated_credits_per_month = serializers.IntegerField(
-        help_text="`estimated_observations_per_month` priced at `credits_per_observation`.",
-    )
-    other_enabled_scanners_monthly_credits = serializers.IntegerField(
-        help_text=(
-            "Credit-weighted projected monthly spend of the org's other enabled scanners (excluding `scanner_id`), "
-            "from their cached estimates. Read from the same snapshot as this estimate so the forecast can't "
-            "double-count the edited scanner."
-        ),
-    )
-    active_backfill_credits = serializers.IntegerField(
-        help_text=(
-            "Committed-but-unspent credits of the org's active backfills, the same figure the quota snapshot's "
-            "projection carries. A one-off charge rather than a monthly rate, so the forecast shows it as its own "
-            "segment instead of adding it to a per-month total."
-        ),
-    )
-    free_only_monthly_credits_left = serializers.IntegerField(
-        help_text=(
-            "The monthly credit rate the organization's free credits still cover for one more free-only scanner, "
-            "after the other free-only scanners and backfills. The forecast caps a free-only scanner at this rate, "
-            "because free-only scanners share one pool."
-        ),
-    )
-    sampling_rate = serializers.FloatField(
-        help_text="Sampling rate applied to the projection. Echoed from the request.",
-    )
-
-
-class DraftScannerRequestSerializer(serializers.Serializer):
-    """Body of POST /vision/scanners/draft/ — the user's goal, stated in their own words."""
-
-    goal = serializers.CharField(
-        max_length=2000,
-        help_text="What the user wants to accomplish, e.g. 'find out where users get stuck during onboarding'.",
-    )
-    monthly_credit_budget = serializers.IntegerField(
-        required=False,
-        min_value=1,
-        max_value=100_000_000,
-        help_text=(
-            "Credits a month to spend (1 credit = $0.01). The draft picks the `model`, then solves "
-            "`sampling_rate` so the projected spend lands on this number, and sets "
-            "`credit_limit` to it as a hard cap. Ask the person for it rather than guessing. "
-            "Required unless `free_only` is true, and not allowed with it."
-        ),
-    )
-    free_only = serializers.BooleanField(
-        required=False,
-        default=False,
-        help_text=(
-            "Draft a scanner that runs only on the organization's free monthly credits, so it never adds "
-            "to the bill and stops when they run out. The draft is sized to those free credits and comes "
-            "back with `free_only` true and no `credit_limit`. Use instead of `monthly_credit_budget`."
-        ),
-    )
-    experiment_id = serializers.IntegerField(
-        required=False,
-        min_value=1,
-        max_value=BIG_INTEGER_FIELD_MAX,
-        help_text=(
-            "A launched experiment the person picked for the scanner to watch. "
-            "The draft is then an `experiment` scanner on it."
-        ),
-    )
-    query = scanner_fields.RecordingsQueryField(
-        required=False,
-        help_text=(
-            "A `RecordingsQuery` the person already chose, as the replay list holds it. The draft starts from "
-            "it and never removes or widens it. When the goal asks for narrower recordings, the draft can AND "
-            "its own page, event, action or cohort filters onto it. It keeps them only when the combined "
-            "filter still matches recent recordings, returns them in `query_additions`, and sizes the "
-            "sampling rate against the combined `query`. `experiment_exposure` becomes the scanner's "
-            "experiment and variants, which the draft keeps as they are. `date_from`/`date_to` are dropped, "
-            "because a scanner's schedule owns time. `comment_text`, `hide_viewed_recordings` and in-session "
-            "exposure are refused, because a scanner cannot apply them. A query with no filters starts from "
-            "every new recording. Omit to let the draft pick the sessions."
-        ),
-    )
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        has_budget = attrs.get("monthly_credit_budget") is not None
-        if attrs["free_only"] == has_budget:
-            raise ValidationError(
-                {"monthly_credit_budget": "Set either a monthly credit budget or free_only, but not both."}
-            )
-        if "query" in attrs:
-            try:
-                scope = chosen_scope(attrs["query"], experiment_id=attrs.get("experiment_id"))
-            except ScannerQueryError as error:
-                raise ValidationError({error.field: str(error)})
-            attrs["chosen_scope"] = scope
-            attrs["experiment_id"] = scope.experiment_id
-        return attrs
-
-
-class DraftScannerResponseSerializer(serializers.Serializer):
-    """An AI-drafted scanner configuration, ready to seed the creation wizard. Nothing is persisted."""
-
-    name = serializers.CharField(help_text="Drafted scanner name.")
-    description = serializers.CharField(help_text="Drafted one-sentence description.")
-    scanner_type = serializers.ChoiceField(
-        choices=ScannerType.choices, help_text="The scanner type the draft picked for the goal."
-    )
-    scanner_config = serializers.JSONField(
-        help_text="Type-specific config for the drafted `scanner_type`; always includes `prompt`."
-    )
-    rationale = serializers.CharField(
-        allow_blank=True,
-        help_text="Why the draft picked this scanner type and configuration, addressed to the user.",
-    )
-    query = scanner_fields.RecordingsQueryField(
-        allow_null=True,
-        help_text=(
-            "`RecordingsQuery` narrowing which sessions get scanned; null when the draft targets every session."
-        ),
-    )
-    query_additions = scanner_fields.RecordingsQueryField(
-        allow_null=True,
-        help_text=(
-            "When the request passed a `query`: the filters the draft ANDed onto it, which `query` already "
-            "includes. Show them to the person as added by AI. Null when nothing was added or no `query` "
-            "was passed."
-        ),
-    )
-    sampling_rate = serializers.FloatField(
-        allow_null=True,
-        help_text=(
-            "The random sampling rate solved from `monthly_credit_budget`, 0..1. "
-            "1.0 when the budget covers every matching recording. Floored at the minimum rate, so a "
-            "budget below that floor keeps the minimum. Null when the costing estimate failed, in which "
-            "case the wizard keeps its defaults."
-        ),
-    )
-    model = serializers.ChoiceField(
-        choices=ScannerModel.choices,
-        allow_null=True,
-        help_text=("The observation model the draft chose for the goal, by how much judgment it needs."),
-    )
-    credit_limit = serializers.IntegerField(
-        allow_null=True,
-        help_text=(
-            "The monthly credit cap, set to `monthly_credit_budget` so a mis-estimate stops the "
-            "scanner at the credits the user agreed to. Null for a free-only draft."
-        ),
-    )
-    free_only = serializers.BooleanField(
-        help_text="Whether the draft runs only on the organization's free monthly credits. Pass it on to create."
-    )
-    estimated_monthly_observations = serializers.IntegerField(
-        allow_null=True,
-        help_text=(
-            "Recordings a month the drafted scanner is projected to watch under "
-            "the solved rate. Its credit cost lands at or under `monthly_credit_budget`, except when "
-            "the budget is below what the minimum sampling rate can reach, where this is the floor and "
-            "exceeds the budget. Null whenever `sampling_rate` is."
-        ),
-    )
-
-
-class ScannerImpactSerializer(serializers.Serializer):
-    """Who this scanner's findings affected in the window; counted from observations, not estimated."""
-
-    affected_sessions = serializers.IntegerField(
-        read_only=True,
-        help_text=(
-            "Distinct sessions with an affected observation in the window. For monitors only observations with "
-            "the requested verdict count (yes by default); for other scanner types every succeeded observation counts."
-        ),
-    )
-    affected_users = serializers.IntegerField(
-        read_only=True,
-        help_text=(
-            "Distinct users behind the affected sessions, by distinct ID. May include anonymous "
-            "device IDs when the recorded sessions were not identified."
-        ),
-    )
-    sessions_without_user = serializers.IntegerField(
-        read_only=True,
-        help_text="Affected sessions whose recording carried no distinct ID at all.",
-    )
-    window_days = serializers.IntegerField(
-        read_only=True,
-        help_text="Trailing window the counts cover, in days.",
-    )
-
-
-class _ImpactQualifiersSerializer(serializers.Serializer):
-    """Shared impact parameters. Monitors take an optional `verdict`; classifiers require `tag`; scorers require a score bound."""
-
-    window_days = serializers.IntegerField(
-        required=False,
-        default=DEFAULT_IMPACT_WINDOW_DAYS,
-        min_value=1,
-        max_value=90,
-        help_text="Trailing window of observations to count. Defaults to 30 days.",
-    )
-    verdict = serializers.ChoiceField(
-        choices=ObservationVerdict.choices,
-        required=False,
-        allow_null=True,
-        default=None,
-        help_text=(
-            "Monitor scanners only: count sessions with this verdict. Defaults to `yes`. "
-            "Not applicable to other scanner types."
-        ),
-    )
-    tag = serializers.CharField(
-        required=False,
-        allow_null=True,
-        default=None,
-        max_length=MAX_TAG_LENGTH,
-        help_text=(
-            "Classifier scanners only, required for them: count sessions carrying this tag "
-            "(fixed or freeform). Not applicable to other scanner types."
-        ),
-    )
-    min_score = serializers.FloatField(
-        required=False,
-        allow_null=True,
-        default=None,
-        help_text=(
-            "Scorer scanners only: count sessions scoring at or above this value. Scorers require "
-            "`min_score` and/or `max_score`. Not applicable to other scanner types."
-        ),
-    )
-    max_score = serializers.FloatField(
-        required=False,
-        allow_null=True,
-        default=None,
-        help_text="Scorer scanners only: count sessions scoring at or below this value.",
-    )
-
-
-class ScannerImpactQuerySerializer(_ImpactQualifiersSerializer):
-    """Query parameters of GET /vision/scanners/:id/impact/."""
-
-
-class AffectedCohortRequestSerializer(_ImpactQualifiersSerializer):
-    """Body of POST /vision/scanners/:id/affected_cohort/. Same qualifiers as the impact GET."""
-
-
-class AffectedCohortResponseSerializer(serializers.Serializer):
-    """The static cohort created from the scanner's affected users."""
-
-    cohort_id = serializers.IntegerField(
-        read_only=True,
-        help_text="ID of the created static cohort; usable anywhere cohorts are (funnels, surveys, experiments).",
-    )
-    name = serializers.CharField(
-        read_only=True,
-        help_text="Generated cohort name, stamped with the creation date since the snapshot doesn't live-update.",
-    )
-    users_in_cohort = serializers.IntegerField(
-        read_only=True,
-        help_text=(
-            "Persons actually in the created cohort. Can be lower than `affected_users`: matched "
-            "distinct IDs without a person profile are dropped, and merged persons deduplicate."
-        ),
-    )
-    window_days = serializers.IntegerField(
-        read_only=True,
-        help_text="Trailing window the cohort was drawn from, in days.",
-    )
-
-
-# The lists only feed a menu of links; the counts beside them stay exact.
-MAX_SELF_DRIVING_LINKS = 20
-
-
-class SelfDrivingReportSerializer(serializers.Serializer):
-    id = serializers.CharField(help_text="Signal report ID, for linking to it in the inbox.")
-    title = serializers.CharField(allow_null=True, help_text="Report title. Null until the report is summarized.")
-    status = serializers.CharField(help_text="The report's inbox status.")
-
-
-class SelfDrivingPullRequestSerializer(serializers.Serializer):
-    url = serializers.CharField(help_text="URL of the implementation pull request.")
-    merged = serializers.BooleanField(help_text="Whether the pull request has merged.")
-
-
-class ScannerDashboardResponseSerializer(serializers.Serializer):
-    dashboard_id = serializers.IntegerField(help_text="Id of the scanner's dashboard.")
-    name = serializers.CharField(help_text="Name of the dashboard.")
-    created = serializers.BooleanField(
-        help_text="True when this call created the dashboard. False when the scanner already had one, which is returned instead."
-    )
-
-
-class ScannerSelfDrivingStatsSerializer(serializers.Serializer):
-    """Response of GET /vision/scanners/:id/self_driving_stats/."""
-
-    signals_emitted = serializers.IntegerField(
-        help_text="Signals this scanner has pushed into the Signals inbox, all time."
-    )
-    reports_contributed = serializers.IntegerField(
-        help_text=(
-            "Signal reports that include at least one of this scanner's signals. Reports usually "
-            "aggregate signals from several sources, so this counts contributions, not sole causes."
-        )
-    )
-    prs_opened = serializers.IntegerField(help_text="Implementation PRs opened by self-driving on those reports.")
-    prs_merged = serializers.IntegerField(help_text="Of the opened PRs, how many have merged.")
-    reports = SelfDrivingReportSerializer(
-        many=True, help_text=f"The newest reports counted in `reports_contributed`, at most {MAX_SELF_DRIVING_LINKS}."
-    )
-    pull_requests = SelfDrivingPullRequestSerializer(
-        many=True, help_text=f"The newest PRs counted in `prs_opened`, at most {MAX_SELF_DRIVING_LINKS}."
-    )
-
-
 @extend_schema_view(
     list=extend_schema(
         parameters=[
@@ -2154,7 +1797,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         )
         return Response(self.get_serializer(scanner).data, status=status.HTTP_201_CREATED)
 
-    @extend_schema(responses={200: ScannerCreatorsResponseSerializer})
+    @extend_schema(responses={200: action_schemas.ScannerCreatorsResponseSerializer})
     @action(detail=False, methods=["get"], pagination_class=None)
     def creators(self, request: Request, **kwargs: Any) -> Response:
         """Distinct creators across the team's scanners — feeds the `Created by` filter dropdown."""
@@ -2665,7 +2308,10 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             raise NotFound()
         return accessible_observations(self.user_access_control, self.team_id, ReplayObservation.objects.all())
 
-    @extend_schema(parameters=[ScannerImpactQuerySerializer], responses={200: ScannerImpactSerializer})
+    @extend_schema(
+        parameters=[action_schemas.ScannerImpactQuerySerializer],
+        responses={200: action_schemas.ScannerImpactSerializer},
+    )
     @action(
         detail=True,
         methods=["get"],
@@ -2680,7 +2326,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             raise PermissionDenied("Reading scanner impact requires session_recording read access.")
         scanner = self.get_object()
         observations = self._impact_observations(scanner)
-        params = ScannerImpactQuerySerializer(data=request.query_params)
+        params = action_schemas.ScannerImpactQuerySerializer(data=request.query_params)
         params.is_valid(raise_exception=True)
         try:
             impact = compute_scanner_impact(
@@ -2694,9 +2340,9 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             )
         except ValueError as exc:
             raise ValidationError(str(exc)) from exc
-        return Response(ScannerImpactSerializer(instance=impact).data)
+        return Response(action_schemas.ScannerImpactSerializer(instance=impact).data)
 
-    @extend_schema(responses={200: ScannerSelfDrivingStatsSerializer})
+    @extend_schema(responses={200: action_schemas.ScannerSelfDrivingStatsSerializer})
     @action(
         detail=True,
         methods=["get"],
@@ -2717,21 +2363,21 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             extra_equals={"scanner_id": str(scanner.id)},
         )
         return Response(
-            ScannerSelfDrivingStatsSerializer(
+            action_schemas.ScannerSelfDrivingStatsSerializer(
                 instance={
                     "signals_emitted": outcomes.signal_count,
                     "reports_contributed": outcomes.report_count,
                     "prs_opened": outcomes.pr_count,
                     "prs_merged": outcomes.merged_pr_count,
-                    "reports": outcomes.reports[:MAX_SELF_DRIVING_LINKS],
-                    "pull_requests": outcomes.pull_requests[:MAX_SELF_DRIVING_LINKS],
+                    "reports": outcomes.reports[: action_schemas.MAX_SELF_DRIVING_LINKS],
+                    "pull_requests": outcomes.pull_requests[: action_schemas.MAX_SELF_DRIVING_LINKS],
                 }
             ).data
         )
 
     @extend_schema(
-        request=AffectedCohortRequestSerializer,
-        responses={201: AffectedCohortResponseSerializer},
+        request=action_schemas.AffectedCohortRequestSerializer,
+        responses={201: action_schemas.AffectedCohortResponseSerializer},
     )
     @action(
         detail=True,
@@ -2751,7 +2397,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             raise PermissionDenied("Saving an affected cohort requires cohort edit access.")
         scanner = self.get_object()
         observations = self._impact_observations(scanner)
-        body = AffectedCohortRequestSerializer(data=request.data)
+        body = action_schemas.AffectedCohortRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         window_days: int = body.validated_data["window_days"]
         try:
@@ -2781,7 +2427,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             request=request,
         )
         return Response(
-            AffectedCohortResponseSerializer(
+            action_schemas.AffectedCohortResponseSerializer(
                 {
                     "cohort_id": cohort.id,
                     "name": cohort.name,
@@ -2795,9 +2441,10 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
     @extend_schema(
         request=None,
         responses={
-            201: ScannerDashboardResponseSerializer,
+            201: action_schemas.ScannerDashboardResponseSerializer,
             200: OpenApiResponse(
-                response=ScannerDashboardResponseSerializer, description="The scanner already had a dashboard."
+                response=action_schemas.ScannerDashboardResponseSerializer,
+                description="The scanner already had a dashboard.",
             ),
         },
     )
@@ -2839,7 +2486,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 request=request,
             )
         return Response(
-            ScannerDashboardResponseSerializer(
+            action_schemas.ScannerDashboardResponseSerializer(
                 {"dashboard_id": dashboard.id, "name": dashboard.name, "created": created}
             ).data,
             status=status.HTTP_201_CREATED if created else status.HTTP_200_OK,
@@ -2847,7 +2494,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
 
     @extend_schema(
         request=action_schemas.EstimateRequestSerializer,
-        responses={200: EstimateResponseSerializer},
+        responses={200: action_schemas.EstimateResponseSerializer},
     )
     @action(
         detail=False,
@@ -2911,7 +2558,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         )
 
         return Response(
-            EstimateResponseSerializer(
+            action_schemas.EstimateResponseSerializer(
                 {
                     "matched_sessions_in_window": estimate.matched_sessions,
                     "window_days": estimate.effective_window_days,
@@ -2933,9 +2580,9 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             raise ValidationError({"query": error})
 
     @extend_schema(
-        request=DraftScannerRequestSerializer,
+        request=action_schemas.DraftScannerRequestSerializer,
         responses={
-            200: DraftScannerResponseSerializer,
+            200: action_schemas.DraftScannerResponseSerializer,
             400: OpenApiResponse(
                 response=ReplayVisionErrorSerializer,
                 description="The goal is missing or AI consent hasn't been granted.",
@@ -2970,7 +2617,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 "Your organization needs to allow AI analysis before you can draft a Replay Vision scanner."
             )
 
-        body = DraftScannerRequestSerializer(data=request.data)
+        body = action_schemas.DraftScannerRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
 
         goal = body.validated_data["goal"]
@@ -3085,7 +2732,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         )
 
         return Response(
-            DraftScannerResponseSerializer(
+            action_schemas.DraftScannerResponseSerializer(
                 {
                     "name": drafted.name,
                     "description": drafted.description,
