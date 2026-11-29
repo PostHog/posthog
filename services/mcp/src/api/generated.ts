@@ -18710,6 +18710,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
       readonly created_at: string;
     }
 
@@ -19511,8 +19516,10 @@ export namespace Schemas {
          * @nullable
          */
       best_holdout_score: number | null;
-      /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+      /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
       champion_promoted: boolean;
+      /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+      champion_refreshed?: boolean;
       /** Model class of the run's best model. */
       champion_model_class: string;
       /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -24072,6 +24079,19 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
+    }
+
     export interface BoardSummary {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
@@ -24126,10 +24146,29 @@ export namespace Schemas {
       /** The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept. */
       spec: BoardUpdateSpec;
       /**
+         * A note on what changed, kept in the history.
+         * @maxLength 1000
+         */
+      message?: string;
+      /**
          * The `version` this save is based on. When the board is at another version, nothing is saved and the response is a 409. Leave it out to save over any version.
          * @minimum 1
          */
       base_version?: number;
+    }
+
+    export interface BoardVersion {
+      /** The board's `version` after this save. */
+      version: number;
+      /** A note on what the save changed. Often empty. */
+      message: string;
+      /** When this version was saved. */
+      created_at: string;
+      /**
+         * ID of the user who saved this version.
+         * @nullable
+         */
+      created_by_id: number | null;
     }
 
     export interface BookActivityMatrixFirstUse {
@@ -25821,6 +25860,11 @@ export namespace Schemas {
       date_to: string | null;
       /** Whether the frame is the compared period. Its dates are that period's dates. */
       previous: boolean;
+      /**
+         * A Metric tile's number for the whole period, which summing the values can't always give. Null or absent for other displays.
+         * @nullable
+         */
+      total?: number | null;
     }
 
     /**
@@ -50175,6 +50219,30 @@ export namespace Schemas {
     export interface EventDefinitionBasic {
       id: string;
       name: string;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenItem {
+      /** UUID of the event definition whose hidden state changed. */
+      id: string;
+      /** The event's hidden state after the update. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenRequest {
+      /**
+         * List of event definition UUIDs to update.
+         * @maxItems 500
+         */
+      ids: string[];
+      /** Target hidden state to apply to every matched event. `true` hides the events (and unverifies them, since an event cannot be both hidden and verified); `false` unhides them. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenResponse {
+      /** Events whose hidden state was changed. Events already in the target state are omitted. */
+      updated: EventDefinitionBulkUpdateHiddenItem[];
+      /** Events that were skipped (e.g. not found in this project), with a reason each. */
+      skipped: BulkUpdateTagsUUIDError[];
     }
 
     export interface EventDefinitionBulkUpdateVerifiedItem {
@@ -83212,6 +83280,15 @@ export namespace Schemas {
       results: BoardSummary[];
     }
 
+    export interface PaginatedBoardVersionList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: BoardVersion[];
+    }
+
     export interface PaginatedBriefConfigList {
       count: number;
       /** @nullable */
@@ -100978,6 +101055,13 @@ export namespace Schemas {
          */
       max_report_actions_per_day?: number;
       /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
+      /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
          * @nullable
@@ -113320,6 +113404,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
     }
 
     /**
@@ -118470,6 +118559,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -118823,6 +118919,13 @@ export namespace Schemas {
          * @maximum 20
          */
       readonly max_report_actions_per_day: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @nullable
+         */
+      readonly max_messages_per_day: number | null;
+      /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+      readonly message_cap: number;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -123626,6 +123729,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -144379,6 +144489,18 @@ export namespace Schemas {
     offset?: number;
     };
 
+    export type DashboardV2BoardsVersionsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
     export type DashboardsListParams = {
     /**
      * Optional. Return only dashboards created by the user with this UUID.
@@ -156209,6 +156331,10 @@ export namespace Schemas {
      * Only sends queued before this time. Defaults to now.
      */
     date_to?: string;
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string;
     /**
      * The workflow behind the transactional email.
      */
