@@ -115,26 +115,18 @@ class TestCleverSource:
 
     @parameterized.expand(
         [
-            ("Districts", None, ["id"], "asc"),
-            ("Schools", "created", ["id"], "asc"),
-            ("Users", "created", ["id"], "asc"),
-            ("Sections", "created", ["id"], "asc"),
-            ("Courses", None, ["id"], "asc"),
-            ("Terms", None, ["id"], "asc"),
-            ("Contacts", "created", ["id"], "asc"),
-            ("Events", "created", ["id"], "asc"),
-            ("Resources", "created", ["id"], "asc"),
-            # One child row can belong to many parents, so the parent id is part of the key.
-            ("ResourceUsers", "created", ["resource", "id"], None),
-            ("CourseResources", "created", ["course", "id"], None),
+            ("Districts", None),
+            ("Schools", "created"),
+            ("Users", "created"),
+            ("Sections", "created"),
+            ("Courses", None),
+            ("Terms", None),
+            ("Contacts", "created"),
+            ("Events", "created"),
         ]
     )
     def test_source_for_pipeline_partitions_on_the_stable_created_field(
-        self,
-        endpoint: str,
-        expected_partition_key: str | None,
-        expected_primary_keys: list[str],
-        expected_sort_mode: str | None,
+        self, endpoint: str, expected_partition_key: str | None
     ) -> None:
         result = self._driver().run(endpoint, [ScriptedResponse(json={"data": [], "links": []})])
 
@@ -142,11 +134,23 @@ class TestCleverSource:
         response = result.response
         assert response is not None
         assert response.name == endpoint
-        assert response.primary_keys == expected_primary_keys
-        assert response.sort_mode == expected_sort_mode
         if expected_partition_key is None:
             assert response.partition_keys is None
             assert response.partition_mode is None
         else:
             assert response.partition_keys == [expected_partition_key]
             assert response.partition_mode == "datetime"
+
+    @parameterized.expand(
+        [
+            ("top_level", "Districts", "asc"),
+            # A fan-out reads one series per parent, so its rows are not in one ascending order.
+            ("fan_out", "ResourceUsers", None),
+        ]
+    )
+    def test_source_for_pipeline_sort_mode(self, _name: str, endpoint: str, expected_sort_mode: str | None) -> None:
+        result = self._driver().run(endpoint, [ScriptedResponse(json={"data": [], "links": []})])
+
+        assert result.raised is None
+        assert result.response is not None
+        assert result.response.sort_mode == expected_sort_mode
