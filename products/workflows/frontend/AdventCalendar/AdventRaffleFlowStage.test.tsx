@@ -57,6 +57,7 @@ describe('AdventRaffleFlowStage', () => {
     const door = (day: number): HTMLElement =>
         document.querySelector(`[data-attr="advent-door-${day}"], [data-attr="advent-hog-${day}"]`) as HTMLElement
     const flight = (): HTMLElement | null => document.querySelector('[data-attr="advent-ticket-flight"]')
+    const track = (): HTMLElement => document.querySelector('.AdventFlowStage__track') as HTMLElement
     const advance = async (...steps: number[]): Promise<void> => {
         for (const step of steps) {
             await act(async () => {
@@ -117,9 +118,12 @@ describe('AdventRaffleFlowStage', () => {
         ]).toEqual([true, null, true, true])
     })
 
-    it('holds the ticket flight while the door card covers the phone column', async () => {
+    it('holds the ticket flight while the door card covers the phone column, then keeps the column still', async () => {
         useMocks(calendarMocks([1]))
         await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
+        act(() => {
+            track().scrollTop = 40
+        })
 
         act(() => fireEvent.click(door(3)))
         await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
@@ -128,6 +132,6 @@ describe('AdventRaffleFlowStage', () => {
         act(() => fireEvent.click(within(card).getByLabelText('Close')))
         await advance(300, 300, 100)
 
-        expect([isFlyingUnderTheCard, !!flight()]).toEqual([false, true])
+        expect([isFlyingUnderTheCard, !!flight(), track().scrollTop]).toEqual([false, true, 40])
     })
 })
