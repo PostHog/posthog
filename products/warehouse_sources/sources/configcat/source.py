@@ -1,7 +1,11 @@
 from typing import Optional, cast
 
 from products.warehouse_sources.sources.configcat._config import ConfigCatSourceConfig
-from products.warehouse_sources.sources.configcat.configcat import configcat_source, validate_credentials
+from products.warehouse_sources.sources.configcat.configcat import (
+    ConfigCatResumeConfig,
+    configcat_source,
+    validate_credentials,
+)
 from products.warehouse_sources.sources.configcat.settings import CONFIGCAT_ENDPOINTS, ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -10,7 +14,8 @@ from products.warehouse_sources.sources.sdk import (
     FieldType,
     ProductKey,
     ReleaseStatus,
-    SimpleSource,
+    ResumableSource,
+    ResumableSourceManager,
     SourceConfig,
     SourceFieldInputConfig,
     SourceFieldInputConfigType,
@@ -24,7 +29,7 @@ from products.warehouse_sources.sources.sdk import (
 
 
 @SourceRegistry.register
-class ConfigCatSource(SimpleSource[ConfigCatSourceConfig]):
+class ConfigCatSource(ResumableSource[ConfigCatSourceConfig, ConfigCatResumeConfig]):
     codebase_detection = detect(
         env=("^CONFIGCAT_",),
         npm=(
@@ -155,7 +160,15 @@ Create a Public API credential (a username and password pair) under **Public Man
         # The credential is account-wide, so a single probe validates access to every schema.
         return validate_credentials(config.basic_auth_username, config.basic_auth_password)
 
-    def source_for_pipeline(self, config: ConfigCatSourceConfig, inputs: SourceInputs) -> SourceResponse:
+    def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[ConfigCatResumeConfig]:
+        return ResumableSourceManager[ConfigCatResumeConfig](inputs, ConfigCatResumeConfig)
+
+    def source_for_pipeline(
+        self,
+        config: ConfigCatSourceConfig,
+        resumable_source_manager: ResumableSourceManager[ConfigCatResumeConfig],
+        inputs: SourceInputs,
+    ) -> SourceResponse:
         if inputs.schema_name not in CONFIGCAT_ENDPOINTS:
             raise ValueError(f"Unknown ConfigCat schema '{inputs.schema_name}'")
 
@@ -165,6 +178,7 @@ Create a Public API credential (a username and password pair) under **Public Man
             endpoint=inputs.schema_name,
             team_id=inputs.team_id,
             job_id=inputs.job_id,
+            resumable_source_manager=resumable_source_manager,
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,

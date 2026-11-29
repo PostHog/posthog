@@ -1,4 +1,5 @@
 import base64
+import dataclasses
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any, Optional
@@ -9,10 +10,10 @@ import requests
 from products.warehouse_sources.sources.configcat.settings import CONFIGCAT_ENDPOINTS, ConfigCatEndpointConfig
 from products.warehouse_sources.sources.sdk import (
     RESTAPIConfig,
+    ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
     make_tracked_session,
-    reach_safe_point,
     rest_api_resource,
 )
 
@@ -29,6 +30,14 @@ AUDIT_LOG_PAGE_SIZE = 100
 # Each list in the organization members envelope, and the role it records. A user appears in more
 # than one when they hold more than one role.
 ORGANIZATION_MEMBER_GROUPS = (("admins", "admin"), ("billingManagers", "billingManager"), ("members", "member"))
+
+
+@dataclasses.dataclass
+class ConfigCatResumeConfig:
+    # The last flag whose code reference reports reached the pipeline. Only `code_references` resumes:
+    # it sends one request per flag, while every other table is a handful of requests.
+    config_id: str
+    setting_id: str
 
 
 def _headers(username: str, password: str) -> dict[str, str]:
@@ -296,12 +305,32 @@ def _config_child_rows(
 
 
 def _code_reference_rows(
-    session: requests.Session, config: ConfigCatEndpointConfig, configs: list[dict[str, Any]]
+    session: requests.Session,
+    config: ConfigCatEndpointConfig,
+    manager: ResumableSourceManager[ConfigCatResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
+    configs = [row for product_id in _product_ids(session) for row in _configs(session, product_id)]
+    config_ids = [_identifier(row, "configId") for row in configs]
+
+    resume = manager.load_state() if manager.can_resume() else None
+    # A config deleted since the earlier attempt leaves no place to continue from. Starting again can
+    # repeat rows, which is better than skipping them.
+    if resume is not None and resume.config_id not in config_ids:
+        resume = None
+    start = config_ids.index(resume.config_id) if resume is not None else 0
+
     settings_path = CONFIGCAT_ENDPOINTS["settings"].path
-    for config_row in configs:
-        config_id = _identifier(config_row, "configId")
-        for setting in _get_list(session, settings_path.format(configId=config_id)):
+    for config_id in config_ids[start:]:
+        settings = _get_list(session, settings_path.format(configId=config_id))
+        if resume is not None:
+            setting_ids = [_identifier(setting, "settingId") for setting in settings]
+            if resume.setting_id in setting_ids:
+                settings = settings[setting_ids.index(resume.setting_id) + 1 :]
+            resume = None
+        if not settings:
+            manager.safe_point()
+
+        for setting in settings:
             setting_id = _identifier(setting, "settingId")
             # The report rows name neither the flag nor its config, so both are lifted on. The flag id
             # keeps the integer type the `settings` table stores it under.
@@ -310,11 +339,12 @@ def _code_reference_rows(
                 for row in _get_list(session, config.path.format(settingId=setting_id))
             ]
             _validate_primary_keys(rows, config.primary_keys)
+            manager.save_state(ConfigCatResumeConfig(config_id=config_id, setting_id=setting_id))
             if rows:
                 yield rows
             else:
                 # Most flags have no reference report, so a long run of empty responses is normal.
-                reach_safe_point()
+                manager.safe_point()
 
 
 def _config_environment_rows(
@@ -358,18 +388,21 @@ def _product_child_rows(
         yield from _config_child_rows(session, config, configs)
         return
 
-    if config.parent == "setting":
-        yield from _code_reference_rows(session, config, configs)
-        return
-
     yield from _config_environment_rows(session, config, configs, _environment_ids(session, product_id))
 
 
 def _fan_out_rows(
-    session: requests.Session, config: ConfigCatEndpointConfig, since: Optional[str]
+    session: requests.Session,
+    config: ConfigCatEndpointConfig,
+    since: Optional[str],
+    manager: ResumableSourceManager[ConfigCatResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
     if config.parent == "organization":
         yield from _organization_rows(session, config, since)
+        return
+
+    if config.parent == "setting":
+        yield from _code_reference_rows(session, config, manager)
         return
 
     for product_id in _product_ids(session):
@@ -387,11 +420,15 @@ def _partition_kwargs(config: ConfigCatEndpointConfig) -> dict[str, Any]:
 
 
 def _fan_out_source(
-    username: str, password: str, config: ConfigCatEndpointConfig, since: Optional[str]
+    username: str,
+    password: str,
+    config: ConfigCatEndpointConfig,
+    since: Optional[str],
+    manager: ResumableSourceManager[ConfigCatResumeConfig],
 ) -> SourceResponse:
     def items() -> Iterator[list[dict[str, Any]]]:
         session = make_tracked_session(headers=_headers(username, password), redact_values=(username, password))
-        yield from _fan_out_rows(session, config, since)
+        yield from _fan_out_rows(session, config, since, manager)
 
     return SourceResponse(
         name=config.name,
@@ -410,12 +447,19 @@ def configcat_source(
     endpoint: str,
     team_id: int,
     job_id: str,
+    resumable_source_manager: ResumableSourceManager[ConfigCatResumeConfig],
     db_incremental_field_last_value: Optional[Any] = None,
 ) -> SourceResponse:
     config = CONFIGCAT_ENDPOINTS[endpoint]
 
     if config.parent is not None:
-        return _fan_out_source(username, password, config, _to_configcat_datetime(db_incremental_field_last_value))
+        return _fan_out_source(
+            username,
+            password,
+            config,
+            _to_configcat_datetime(db_incremental_field_last_value),
+            resumable_source_manager,
+        )
 
     rest_config: RESTAPIConfig = {
         "client": {

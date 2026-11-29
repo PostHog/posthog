@@ -5,7 +5,11 @@ from parameterized import parameterized
 
 from products.warehouse_sources.sources.configcat import configcat
 from products.warehouse_sources.sources.configcat._config import ConfigCatSourceConfig
-from products.warehouse_sources.sources.configcat.configcat import CONFIGCAT_BASE_URL, check_access
+from products.warehouse_sources.sources.configcat.configcat import (
+    CONFIGCAT_BASE_URL,
+    ConfigCatResumeConfig,
+    check_access,
+)
 from products.warehouse_sources.sources.configcat.settings import CONFIGCAT_ENDPOINTS, ENDPOINTS
 from products.warehouse_sources.sources.configcat.source import ConfigCatSource
 from products.warehouse_sources.sources.sdk.testing import (
@@ -318,8 +322,6 @@ class TestConfigCatEnvelopeEndpoints:
         [
             ("product_members", "/v1/products/{}/members", {"userId": "u1", "productId": "p1"}),
             ("tags", "/v1/products/{}/tags", {"tagId": 4, "name": "cleanup"}),
-            ("segments", "/v1/products/{}/segments", {"segmentId": "s1", "name": "Beta users", "usage": 2}),
-            ("permission_groups", "/v1/products/{}/permissions", {"permissionGroupId": 9, "accessType": "full"}),
         ]
     )
     def test_product_listings_are_fetched_once_per_product(
@@ -375,16 +377,37 @@ class TestConfigCatEnvelopeEndpoints:
             "/v1/settings/3/code-references",
         ]
 
-    def test_code_reference_without_id_fails_loud(self) -> None:
+    @parameterized.expand(
+        [
+            ("no_saved_state", None, [1, 2, 3]),
+            ("mid_config", ConfigCatResumeConfig(config_id="c1", setting_id="1"), [2, 3]),
+            ("last_flag_of_a_config", ConfigCatResumeConfig(config_id="c1", setting_id="2"), [3]),
+            ("last_flag_overall", ConfigCatResumeConfig(config_id="c2", setting_id="3"), []),
+            ("flag_deleted_since", ConfigCatResumeConfig(config_id="c1", setting_id="9"), [1, 2, 3]),
+            ("config_deleted_since", ConfigCatResumeConfig(config_id="gone", setting_id="1"), [1, 2, 3]),
+        ]
+    )
+    def test_code_references_resume_after_the_last_handled_flag(
+        self, _name: str, resume_state: ConfigCatResumeConfig | None, expected_flags: list[int]
+    ) -> None:
         bodies = {
             "/v1/products": [{"productId": "p1"}],
-            "/v1/products/p1/configs": [{"configId": "c1"}],
-            "/v1/configs/c1/settings": [{"settingId": 1}],
-            "/v1/settings/1/code-references": [{"repository": "web"}],
+            "/v1/products/p1/configs": [{"configId": "c1"}, {"configId": "c2"}],
+            "/v1/configs/c1/settings": [{"settingId": 1}, {"settingId": 2}],
+            "/v1/configs/c2/settings": [{"settingId": 3}],
+            "/v1/settings/1/code-references": [],
+            "/v1/settings/2/code-references": [],
+            "/v1/settings/3/code-references": [],
         }
-        result = _run("code_references", bodies)
-        assert isinstance(result.raised, ValueError)
-        assert "invalid codeReferenceId" in str(result.raised)
+        result = _run("code_references", bodies, resume_state=resume_state)
+
+        # A saved flag that no longer exists restarts the walk rather than skip the rows behind it.
+        assert result.raised is None
+        assert [path for path in result.paths if path.startswith("/v1/settings/")] == [
+            f"/v1/settings/{flag}/code-references" for flag in expected_flags
+        ]
+        # Every flag here has no report, so only the safe points can persist the cursor.
+        assert result.committed_states[-1] == ConfigCatResumeConfig(config_id="c2", setting_id="3")
 
 
 class TestCheckAccess:

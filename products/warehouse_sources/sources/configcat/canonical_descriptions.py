@@ -176,7 +176,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "segments": {
-        "description": "A ConfigCat segment — a reusable group of users, defined per product, that feature flag targeting rules can refer to.",
+        "description": "A ConfigCat segment is a reusable group of users, defined per product, that feature flag targeting rules can refer to.",
         "docs_url": "https://api.configcat.com/docs",
         "columns": {
             "segmentId": "The unique identifier (GUID) of the segment.",
@@ -193,7 +193,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "permission_groups": {
-        "description": "A ConfigCat permission group — a named set of permissions that product members are assigned to.",
+        "description": "A ConfigCat permission group is a named set of permissions that product members are assigned to.",
         "docs_url": "https://api.configcat.com/docs",
         "columns": {
             "permissionGroupId": "The identifier of the permission group.",
@@ -208,7 +208,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "code_references": {
-        "description": "A ConfigCat code reference report — where a scan of a source code repository found a feature flag or setting, one row per flag per report.",
+        "description": "A ConfigCat code reference report: where a scan of a source code repository found a feature flag or setting. One row per flag per report.",
         "docs_url": "https://api.configcat.com/docs",
         "columns": {
             "codeReferenceId": "The identifier (GUID) of the reference report.",
