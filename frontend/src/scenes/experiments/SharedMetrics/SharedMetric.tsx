@@ -32,13 +32,13 @@ import { ExperimentMetric } from '~/queries/schema/schema-general'
 import { AccessControlLevel, AccessControlResourceType, ExperimentsTabs } from '~/types'
 
 import { QuillSharedMetricActions } from 'products/experiments/frontend/components/QuillSharedMetricActions'
+import { SharedMetricLinkedExperiments } from 'products/experiments/frontend/components/SharedMetricLinkedExperiments'
 import type { ExperimentSavedMetricLinkedExperimentApi } from 'products/experiments/frontend/generated/api.schemas'
+import { openDeleteSharedMetricDialog } from 'products/experiments/frontend/scenes/deleteSharedMetricDialog'
 import { getWarehouseNativeMetricError } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 import { ExperimentMetricForm } from '../ExperimentMetricForm'
 import { getMetricIncompleteReason, isLegacyExperimentQuery } from '../utils'
-import { openDeleteSharedMetricDialog } from './deleteSharedMetricDialog'
-import { SharedMetricLinkedExperiments } from './SharedMetricLinkedExperiments'
 import { SharedMetricLogicProps, sharedMetricLogic } from './sharedMetricLogic'
 
 export const scene: SceneExport<SharedMetricLogicProps> = {

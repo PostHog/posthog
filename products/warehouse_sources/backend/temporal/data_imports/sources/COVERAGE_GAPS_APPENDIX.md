@@ -6502,7 +6502,7 @@ Note: Source already does parent-child resolution (orgs -> spaces -> child resou
 
 ## Gitea — gaps
 
-Today (14): `branches`, `collaborators`, `commits`, `issue_comments`, `issue_timeline`, `issues`, `labels`, `milestones`, `pull_requests`, `releases`, `reviews`, `tags`, `workflow_jobs`, `workflow_runs`
+Today (17): `branches`, `collaborators`, `commits`, `issue_comments`, `issue_reactions`, `issue_timeline`, `issues`, `labels`, `milestones`, `pull_request_files`, `pull_requests`, `releases`, `reviews`, `tags`, `tracked_times`, `workflow_jobs`, `workflow_runs`
 
 Diffed against: <https://demo.gitea.com/swagger.v1.json>
 
@@ -6514,10 +6514,10 @@ Diffed against: <https://demo.gitea.com/swagger.v1.json>
 - [x] `/repos/{owner}/{repo}/branches` — branch inventory with protection and last-commit metadata (medium)
 - [x] `/repos/{owner}/{repo}/tags` — git tags — releases are synced but the underlying tags are not (medium)
 - [x] `/repos/{owner}/{repo}/collaborators` — lookup resolving the user IDs appearing as authors, assignees, and reviewers (medium)
-- [ ] `/repos/{owner}/{repo}/times` — tracked time entries per issue, a first-class analytical object in Gitea (medium)
-- [ ] `/repos/{owner}/{repo}/pulls/{index}/files` — per-file diff stats for PR size and code churn (medium)
-- [ ] `/repos/{owner}/{repo}/commits/{ref}/statuses` — commit status checks linking CI outcomes to commits (low)
-- [ ] `/repos/{owner}/{repo}/issues/{index}/reactions` — reaction counts as an engagement dimension on issues (low)
+- [x] `/repos/{owner}/{repo}/times` — tracked time entries per issue, a first-class analytical object in Gitea (medium)
+- [x] `/repos/{owner}/{repo}/pulls/{index}/files` — per-file diff stats for PR size and code churn (medium)
+- [ ] `/repos/{owner}/{repo}/commits/{ref}/statuses` — commit status checks linking CI outcomes to commits (low) Skipped: no repository-wide list; it needs one request per commit, and statuses change after the commit time that a commits watermark would bound.
+- [x] `/repos/{owner}/{repo}/issues/{index}/reactions` — reaction counts as an engagement dimension on issues (low)
 
 Note: Source is single-repo scoped ({repository} = owner/repo) and already has webhook ingestion (webhook_template.py). Diffed against the live Gitea 1.24 swagger spec.
 
@@ -15893,10 +15893,10 @@ Diffed against: <https://raw.githubusercontent.com/vultr/api-postman-collection/
 - [x] `GET /v2/plans and /v2/plans-metal` — lookup resolving the plan id on every instance and bare metal, giving vCPU/RAM/price per row (high)
 - [x] `GET /v2/regions` — lookup resolving the region code carried on instances, blocks, snapshots and load balancers (high)
 - [x] `GET /v2/instances/{instance-id}/bandwidth` — daily in/out bandwidth per instance, the main usage time series for cost attribution (high)
-- [ ] `GET /v2/bare-metals/{baremetal-id}/bandwidth` — same daily usage time series for bare metal servers (medium)
-- [ ] `GET /v2/account` — account balance, pending charges and last payment — the headline billing figures (medium)
-- [ ] `GET /v2/os` — lookup resolving os_id on instances, bare metals and snapshots (medium)
-- [ ] `GET /v2/applications` — lookup resolving app_id / image_id on marketplace-deployed instances (medium)
+- [x] `GET /v2/bare-metals/{baremetal-id}/bandwidth` — same daily usage time series for bare metal servers (medium)
+- [x] `GET /v2/account` — account balance, pending charges and last payment — the headline billing figures (medium)
+- [x] `GET /v2/os` — lookup resolving os_id on instances, bare metals and snapshots (medium)
+- [x] `GET /v2/applications` — lookup resolving app_id / image_id on marketplace-deployed instances (medium)
 - [ ] `GET /v2/kubernetes/clusters/{vke-id}/node-pools` — node pool sizing and node counts under the clusters we already sync (medium)
 - [ ] `GET /v2/object-storage` — object storage subscription inventory, a billed resource class missing from the asset tables (medium)
 - [ ] `GET /v2/backups` — automatic backup inventory, a billed add-on not covered by the snapshots table (low)

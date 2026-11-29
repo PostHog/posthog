@@ -6,7 +6,19 @@ import posthog from 'posthog-js'
 import api from 'lib/api'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { objectsEqual } from 'lib/utils/objects'
+import { experimentLogic, saveExperimentUpdate } from 'scenes/experiments/experimentLogic'
+import { experimentMetricsLogic } from 'scenes/experiments/experimentMetricsLogic'
+import { getDefaultMetricTitle } from 'scenes/experiments/MetricsView/shared/utils'
+import { modalsLogic } from 'scenes/experiments/modalsLogic'
+import {
+    getFlagVariants,
+    metricResults,
+    isExperimentConflictError,
+    toConcurrencyPayload,
+} from 'scenes/experiments/utils'
+import type { MetricWithResult } from 'scenes/experiments/utils'
 
+import type { CachedNewExperimentQueryResponse } from '~/queries/schema/schema-general'
 import { experimentsConfigLogic } from '~/scenes/settings/environment/experimentsConfigLogic'
 import { ConversionRateInputType, Experiment } from '~/types'
 
@@ -20,13 +32,6 @@ import type {
     RunningTimeTargetApi,
 } from 'products/experiments/frontend/generated/api.schemas'
 
-import type { CachedNewExperimentQueryResponse } from '../../../queries/schema/schema-general'
-import { experimentLogic, saveExperimentUpdate } from '../experimentLogic'
-import { experimentMetricsLogic } from '../experimentMetricsLogic'
-import { getDefaultMetricTitle } from '../MetricsView/shared/utils'
-import { modalsLogic } from '../modalsLogic'
-import { getFlagVariants, metricResults, isExperimentConflictError, toConcurrencyPayload } from '../utils'
-import type { MetricWithResult } from '../utils'
 import {
     ManualCalculatorMetricType,
     calculateCurrentExposures,
@@ -453,7 +458,7 @@ export const runningTimeLogic = kea<runningTimeLogicType>([
             (s) => [s.experiment, s.primaryMetricsResults, s.primaryMetricsResultsErrors],
             (
                 experiment: Experiment,
-                results: import('../../../queries/schema').CachedNewExperimentQueryResponse[],
+                results: import('~/queries/schema').CachedNewExperimentQueryResponse[],
                 errors: (unknown | null)[]
             ) => (experiment ? metricResults(experiment)(results, errors, 'primary') : []),
         ],
@@ -472,7 +477,7 @@ export const runningTimeLogic = kea<runningTimeLogicType>([
                 results: {
                     displayIndex: number
                     error: any
-                    metric: import('../../../queries/schema').ExperimentMetricUnion
+                    metric: import('~/queries/schema').ExperimentMetricUnion
                     metricIndex: number
                     result: any
                 }[],
@@ -494,7 +499,7 @@ export const runningTimeLogic = kea<runningTimeLogicType>([
                 results: {
                     displayIndex: number
                     error: any
-                    metric: import('../../../queries/schema').ExperimentMetricUnion
+                    metric: import('~/queries/schema').ExperimentMetricUnion
                     metricIndex: number
                     result: any
                 }[]

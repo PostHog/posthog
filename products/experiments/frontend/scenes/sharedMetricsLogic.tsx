@@ -4,12 +4,11 @@ import { loaders } from 'kea-loaders'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
+import type { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { experimentSavedMetricsList } from 'products/experiments/frontend/generated/api'
 import type { ExperimentSavedMetricsListMetricType } from 'products/experiments/frontend/generated/api.schemas'
-
-import type { SharedMetric } from './sharedMetricLogic'
 
 export const PAGE_SIZE = 100
 
