@@ -8161,7 +8161,7 @@ Note: The connector covers only the platform v3 lookup tables plus /search/jql i
 
 ## JobNimbus — gaps
 
-Today (16): `activities`, `budgets`, `contacts`, `estimates`, `groups`, `invoices`, `jobs`, `lead_sources`, `material_orders`, `payments`, `products`, `tasks`, `units_of_measure`, `users`, `work_orders`, `workflows`
+Today (17): `activities`, `budgets`, `contacts`, `estimates`, `files`, `groups`, `invoices`, `jobs`, `lead_sources`, `material_orders`, `payments`, `products`, `tasks`, `units_of_measure`, `users`, `work_orders`, `workflows`
 
 Diffed against: <https://documenter.gw.postman.com/api/collections/3919598/S11PpG4x?segregateAuth=true&versionTag=latest>
 
