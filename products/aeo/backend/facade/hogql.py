@@ -114,6 +114,11 @@ aeo_citation_checks: PostgresTable = PostgresTable(
         "cost_usd": FloatDatabaseField(
             name="cost_usd", nullable=True, description="Engine-reported cost, where the engine reports one."
         ),
+        "billed_searches": IntegerDatabaseField(
+            name="billed_searches",
+            nullable=True,
+            description="Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+        ),
         "gateway_trace_id": StringDatabaseField(
             name="gateway_trace_id",
             nullable=True,
