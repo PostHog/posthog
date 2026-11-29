@@ -7,17 +7,38 @@ export const TODAY_RAIL_DEFAULT_HIDDEN: TodayRailPane[] = ['spaces']
 /** Pinned to the foot of the rail, outside the list a person arranges. */
 export const TODAY_RAIL_FOOT_PANE: TodayRailPane = 'products'
 
-/** How a person arranged the rail: their order, null until they move a pane, and the panes they hid. */
+/**
+ * Off the rail until a person turns them on, also in a layout saved before the pane existed. A saved `hidden` list
+ * cannot say that, because it only names the panes that existed when it was saved.
+ */
+export const TODAY_RAIL_OPT_IN_PANES: TodayRailPane[] = ['pinned']
+
+/**
+ * How a person arranged the rail: their order, null until they move a pane, the panes they hid, and the opt-in panes
+ * they turned on.
+ */
 export interface TodayRailLayout {
     order: TodayRailPane[] | null
     hidden: TodayRailPane[]
+    shown?: TodayRailPane[]
 }
 
 export const TODAY_RAIL_DEFAULT_LAYOUT: TodayRailLayout = { order: null, hidden: TODAY_RAIL_DEFAULT_HIDDEN }
 
+export function hiddenPanes(layout: TodayRailLayout): TodayRailPane[] {
+    return [...layout.hidden, ...TODAY_RAIL_OPT_IN_PANES.filter((pane) => !layout.shown?.includes(pane))]
+}
+
 export function toggleHiddenPane(layout: TodayRailLayout, pane: TodayRailPane): TodayRailLayout {
     if (pane === TODAY_RAIL_LOCKED_PANE) {
         return layout
+    }
+    if (TODAY_RAIL_OPT_IN_PANES.includes(pane)) {
+        const shown = layout.shown ?? []
+        return {
+            ...layout,
+            shown: shown.includes(pane) ? shown.filter((other) => other !== pane) : [...shown, pane],
+        }
     }
     const hidden = layout.hidden.includes(pane)
         ? layout.hidden.filter((other) => other !== pane)

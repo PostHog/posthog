@@ -40,6 +40,10 @@ export const TODAY_PANE_INTROS: Record<TodayIntroPane, TodayPaneIntroCopy> = {
         title: 'Bring in your data, define it and send it on',
         description: 'Sources, pipelines, the warehouse, the definitions that describe your data, and where it goes.',
     },
+    pinned: {
+        title: 'Everything you pinned',
+        description: 'Your pins from every pane, grouped by the pane they belong to.',
+    },
     products: {
         title: 'Every product in one place',
         description: 'Find any PostHog product, and star the ones you use most.',
