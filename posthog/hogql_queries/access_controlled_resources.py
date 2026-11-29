@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import field
@@ -213,6 +213,46 @@ def shared_warehouse_lookups() -> Iterator[None]:
         yield
     finally:
         _shared_catalogs.reset(token)
+
+
+def preload_warehouse_lookups(team_id: int, hogql_queries: Iterable[str]) -> None:
+    """Look up every name the given queries read, and every name the views they read go on to read, in
+    one round trip per level of view nesting. Does nothing outside `shared_warehouse_lookups`.
+
+    The shared catalog otherwise looks a name up the first time a query reads it, so a dashboard whose
+    tiles read different views and tables still spends a round trip per tile."""
+    # Deferred to break the query_runner -> this module -> hogql import cycle.
+    from posthog.hogql.database.schema.system import access_controlled_system_tables  # noqa: PLC0415
+    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
+    from posthog.hogql.metadata import get_table_names  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    shared = _shared_catalogs.get()
+    if shared is None:
+        return
+    catalog = shared.setdefault(team_id, _WarehouseCatalog(team_id=team_id))
+    system_names = {f"system.{name}" for name in access_controlled_system_tables()}
+
+    def names_read_by(sql_queries: Iterable[object]) -> set[str]:
+        names: set[str] = set()
+        for sql in sql_queries:
+            if not isinstance(sql, str):
+                continue
+            try:
+                names |= set(get_table_names(parse_select(sql)))
+            except BaseHogQLError:
+                continue
+        return names - system_names
+
+    names = names_read_by(hogql_queries)
+    if names:
+        catalog.has_table(names)
+    walked: set[str] = set()
+    while names:
+        views = [(name, query) for name, query in catalog.get_views(names) if name not in walked]
+        walked |= {name for name, _ in views}
+        names = names_read_by(query.get("query") if isinstance(query, dict) else None for _, query in views)
+        names -= catalog.looked_up_names
 
 
 def _catalog_for_fingerprint(team_id: int) -> _WarehouseCatalog:

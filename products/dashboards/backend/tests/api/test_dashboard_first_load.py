@@ -14,7 +14,7 @@ from posthog.query_cache.read_history import read_since
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.dashboards.backend.models.dashboard import Dashboard
-from products.dashboards.backend.models.dashboard_tile import DashboardTile
+from products.dashboards.backend.models.dashboard_tile import DashboardTile, Text
 from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
 from products.product_analytics.backend.facade.models import Insight
 
@@ -86,9 +86,28 @@ class TestDashboardFirstLoad(ClickhouseTestMixin, APIBaseTest):
         assert sum(1 for insight in insights.values() if insight.get("is_cached")) == 2
 
     def test_postgres_queries_do_not_grow_with_tiles_on_dashboard_v2(self) -> None:
-        def _queries_with(tiles: int) -> int:
-            while self.dashboard.tiles.count() < tiles:
-                self._add_tile(_hogql(f"select event from events where event != 'tile_{self.dashboard.tiles.count()}'"))
+        added = 0
+
+        def _queries_with(groups: int) -> int:
+            nonlocal added
+            # Each group's tiles read names no earlier tile reads, as on boards built over many warehouse views.
+            while added < groups:
+                DataWarehouseSavedQuery.objects.create(
+                    team=self.team,
+                    name=f"base_view_{added}",
+                    query={"kind": "HogQLQuery", "query": f"select * from events where event = 'base_{added}'"},
+                )
+                DataWarehouseSavedQuery.objects.create(
+                    team=self.team,
+                    name=f"view_{added}",
+                    query={"kind": "HogQLQuery", "query": f"select * from base_view_{added}"},
+                )
+                self._add_tile(_hogql(f"select count() from view_{added}"))
+                self._add_tile(_hogql(f"select count() from missing_table_{added}"))
+                DashboardTile.objects.create(
+                    dashboard=self.dashboard, text=Text.objects.create(team=self.team, body=f"note {added}")
+                )
+                added += 1
             with CaptureQueriesContext(connection) as ctx:
                 self._get(dashboard_v2=True)
             return len(ctx.captured_queries)
@@ -96,8 +115,10 @@ class TestDashboardFirstLoad(ClickhouseTestMixin, APIBaseTest):
         self._add_tile(_hogql("select count() from events where event = '$pageview'"))
         self._get(dashboard_v2=True)
 
-        assert _queries_with(2) == _queries_with(5)
+        assert _queries_with(2) == _queries_with(15)
 
         now = timezone.now()
         read = read_since(team_id=self.team.pk, since=now - timedelta(hours=1), now=now)
-        assert read == {f"{tile.insight_id}:{self.dashboard.id}" for tile in self.dashboard.tiles.all()}
+        assert read == {
+            f"{tile.insight_id}:{self.dashboard.id}" for tile in self.dashboard.tiles.filter(insight__isnull=False)
+        }
