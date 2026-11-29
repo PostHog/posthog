@@ -25,15 +25,21 @@ class WixRequestRejectedError(requests.HTTPError):
 def _wix_error_codes(response: requests.Response) -> str:
     """Name the structured error codes in a Wix error body, but never its free-text messages."""
     try:
-        details = (response.json() or {}).get("details") or {}
-    except Exception:
+        body = response.json()
+    except ValueError:
+        return "unknown"
+    details = body.get("details") if isinstance(body, dict) else None
+    if not isinstance(details, dict):
         return "unknown"
     codes: list[str] = []
-    application_code = (details.get("applicationError") or {}).get("code")
-    if application_code:
-        codes.append(str(application_code))
-    for violation in (details.get("validationError") or {}).get("fieldViolations") or []:
-        codes.append(f"{violation.get('field')}:{violation.get('violatedRule') or violation.get('ruleName')}")
+    application_error = details.get("applicationError")
+    if isinstance(application_error, dict) and application_error.get("code"):
+        codes.append(str(application_error["code"]))
+    validation_error = details.get("validationError")
+    violations = validation_error.get("fieldViolations") if isinstance(validation_error, dict) else None
+    for violation in violations if isinstance(violations, list) else []:
+        if isinstance(violation, dict):
+            codes.append(f"{violation.get('field')}:{violation.get('violatedRule') or violation.get('ruleName')}")
     return ", ".join(codes) or "unknown"
 
 

@@ -6,8 +6,11 @@ from unittest import mock
 
 import requests
 
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
+    WixRequestRejectedError,
     WixResumeConfig,
     _to_wix_datetime,
     check_endpoint_permissions,
@@ -247,38 +250,63 @@ class TestWixTransport:
         assert "cursor" not in retried_body["cursorPaging"]
 
     @pytest.mark.parametrize(
-        "endpoint,resume_state",
+        "endpoint,resume_state,error_body,expected_codes",
         [
-            ("orders", None),
-            ("bookings", None),
-            # A resumed run whose fresh first page is also rejected.
-            ("bookings", WixResumeConfig("stale")),
+            (
+                "bookings",
+                None,
+                {
+                    "message": "No metasite in call context",
+                    "details": {
+                        "applicationError": {
+                            "code": "NO_METASITE_IN_CALL_CONTEXT",
+                            "description": "No metasite in call context",
+                        }
+                    },
+                },
+                "NO_METASITE_IN_CALL_CONTEXT",
+            ),
+            (
+                # A resumed run restarts from the first page, and Wix rejects that page too.
+                "bookings",
+                WixResumeConfig("stale"),
+                {
+                    "message": "query is invalid:\n`-- pagingMethod.cursorPaging is invalid:\n    `-- limit got 500, expected 100 or less",
+                    "details": {
+                        "validationError": {
+                            "fieldViolations": [
+                                {
+                                    "field": "query.pagingMethod.cursorPaging.limit",
+                                    "description": "got 500, expected 100 or less",
+                                    "violatedRule": "MAX",
+                                    "data": {"threshold": 100.0},
+                                }
+                            ]
+                        }
+                    },
+                },
+                "query.pagingMethod.cursorPaging.limit:MAX",
+            ),
+            ("events", None, {"message": "Bad request", "details": "not an object"}, "unknown"),
         ],
     )
     def test_a_400_without_a_cursor_stops_the_sync_with_the_wix_error_code(
-        self, endpoint: str, resume_state: WixResumeConfig | None
+        self,
+        endpoint: str,
+        resume_state: WixResumeConfig | None,
+        error_body: dict[str, Any],
+        expected_codes: str,
     ) -> None:
-        session = mock.MagicMock()
-        response = _response(
-            status_code=400,
-            payload={
-                "message": "potentially sensitive upstream error",
-                "details": {"applicationError": {"code": "NO_METASITE_IN_CALL_CONTEXT"}},
-            },
-        )
-        response.text = "potentially sensitive upstream error"
-        session.post.return_value = response
         logger = mock.MagicMock()
 
-        with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            with pytest.raises(requests.HTTPError) as error:
-                list(get_rows("key", "site", endpoint, logger, _manager(resume_state)))
+        result = SourceDriver(WixSource(), WixSourceConfig(api_key="key", site_id="site")).run(
+            endpoint, always(ScriptedResponse(status=400, json=error_body)), resume_state=resume_state, logger=logger
+        )
 
-        message = str(error.value).lower()
-        assert "no_metasite_in_call_context" in message
-        assert any(pattern.lower() in message for pattern in WixSource().get_non_retryable_errors())
-        assert "potentially sensitive upstream error" not in message
-        assert "potentially sensitive upstream error" not in str(logger.error.call_args)
+        assert isinstance(result.raised, WixRequestRejectedError)
+        assert str(result.raised) == f"Wix rejected the request for {endpoint} (codes: {expected_codes})"
+        assert error_body["message"] not in str(logger.error.call_args)
+        assert "cursor" not in result.requests[-1].json()["query"].get("cursorPaging", {})
 
     @pytest.mark.parametrize(
         "endpoint,lookup_path,data_key,lookup_rows",
