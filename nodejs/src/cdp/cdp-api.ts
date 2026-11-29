@@ -834,8 +834,9 @@ export class CdpApi {
                 ? convertToHogFunctionInvocationGlobals(clickhouse_event, team, this.config.SITE_URL)
                 : globals
 
-            // Transformations keep loading for a deactivated organization, but a preview runs the code the request
-            // sends with the team's stored secret inputs and integrations in reach, so their previews are refused too.
+            // Transformations keep running at ingestion for a deactivated organization, but their previews are refused
+            // like any other test run. A preview runs the code the request sends, and an event transformation preview
+            // can read the team's stored secret inputs and integrations.
             if (await this.rejectsDeactivatedOrganization(team.id, res)) {
                 return
             }
