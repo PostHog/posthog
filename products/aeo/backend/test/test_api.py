@@ -1312,6 +1312,37 @@ class TestAEOPromptAPI(APIBaseTest):
         assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_overview_averages_the_own_brand_place_by_first_mention(self) -> None:
+        ids = self._import_prompts([{"prompt": "funnels?"}])
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            for name, kind, status in [
+                ("Acme", "competitor", "confirmed"),
+                ("Rival", "competitor", "suggested"),
+                ("Skipped", "competitor", "ignored"),
+                ("Daily", "publisher", "confirmed"),
+            ]:
+                AEOBrand.objects.create(
+                    team=self.team, name=name, domain=f"{name.lower()}.io", kind=kind, status=status, source="manual"
+                )
+        for answer in [
+            # Place 3: two tracked competitors come first.
+            "Acme and Rival lead, then Example.",
+            # Place 1: an ignored competitor and a publisher are not tracked.
+            "Skipped and Daily say Example is first, then Acme.",
+            # Place 1: the own brand named twice counts once, at its first mention.
+            "Example, then Acme, then Example again.",
+            # Left out: the text never names the own brand.
+            "Only Acme.",
+        ]:
+            self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text=answer)
+        self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, check_failed=True)
+
+        overview = self.client.get(f"{self.url}overview/").json()
+
+        assert overview["avg_mention_place"] == pytest.approx(5 / 3)
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_use_the_competitors_confirmed_in_the_catalog(self) -> None:
         ids = self._import_prompts([{"prompt": "funnels?"}])
         with team_scope(self.team.pk):
