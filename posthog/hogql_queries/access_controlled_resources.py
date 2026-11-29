@@ -314,10 +314,6 @@ def queried_access_controlled_resources(
         for name in table_names:
             scopes |= _TRANSITIVE_SYSTEM_TABLE_SCOPES.get(name, frozenset())
 
-        # Product tables (logs, traces, metrics) are dropped from the catalog for members with no access
-        # to that product, so the product's access level must be part of the cache key as well.
-        scopes |= _product_resources_in(select)
-
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.
         if table_names & _DATA_CATALOG_INFORMATION_SCHEMA_TABLES:
@@ -468,89 +464,6 @@ def _hogql_contains_insight_selection(value) -> bool:
         except BaseHogQLError:
             pass
     return True
-
-
-def _product_resource_tables():
-    # Deferred to break the query_runner -> this module -> hogql import cycle.
-    from posthog.hogql.database.database import PRODUCT_RESOURCE_TABLES  # noqa: PLC0415
-
-    return PRODUCT_RESOURCE_TABLES
-
-
-def _product_resources_in(select) -> set[str]:
-    collector = _scoped_table_collector()
-    collector.visit(select)
-    return {
-        resource
-        for resource, product_tables in _product_resource_tables().items()
-        if collector.table_names & set(product_tables)
-    }
-
-
-def _scoped_table_collector():
-    from posthog.hogql import ast  # noqa: PLC0415
-    from posthog.hogql.visitor import TraversingVisitor  # noqa: PLC0415
-
-    class ScopedTableCollector(TraversingVisitor):
-        """Collects the table names a query reads, leaving out a name only where the resolver would bind it
-        to a CTE. `get_table_names` drops a CTE's name everywhere in the query. The resolver instead adds
-        each CTE to the scope after its body, in declaration order, so `WITH logs AS (SELECT * FROM logs)`
-        and a CTE body that reads `logs` before a sibling named `logs` both read the real table."""
-
-        def __init__(self):
-            super().__init__()
-            self.table_names: set[str] = set()
-            self._cte_scopes: list[set[str]] = []
-
-        def visit_select_query(self, node):
-            scope: set[str] = set()
-            self._cte_scopes.append(scope)
-            try:
-                for name, cte in (node.ctes or {}).items():
-                    self._visit_cte_body(name, cte, scope)
-                    scope.add(name)
-                super().visit_select_query(node)
-            finally:
-                self._cte_scopes.pop()
-
-        def _visit_cte_body(self, name: str, cte, scope: set[str]) -> None:
-            if cte.recursive and isinstance(cte.expr, ast.SelectSetQuery):
-                # The base case resolves first, then the recursive branches can reference the CTE itself.
-                self.visit(cte.expr.initial_select_query)
-                scope.add(name)
-            self.visit(cte.expr)
-
-        def visit_cte(self, node):
-            # Bodies are visited by visit_select_query, in declaration order.
-            pass
-
-        def visit_select_set_query(self, node):
-            self.visit(node.initial_select_query)
-            # A root WITH on the first branch also applies to every later branch. Like the resolver, only
-            # when that branch is a plain SELECT; a nested set query's WITH stays inside it.
-            initial = node.initial_select_query
-            self._cte_scopes.append(set(initial.ctes or {}) if isinstance(initial, ast.SelectQuery) else set())
-            try:
-                for subsequent in node.subsequent_select_queries:
-                    self.visit(subsequent.select_query)
-                self.visit(node.limit)
-                self.visit(node.offset)
-            finally:
-                self._cte_scopes.pop()
-
-        def visit_join_expr(self, node):
-            if isinstance(node.table, ast.Field):
-                name = ".".join(str(part) for part in node.table.chain)
-                if not any(name in scope for scope in self._cte_scopes):
-                    self.table_names.add(name)
-            else:
-                self.visit(node.table)
-            self.visit(node.next_join)
-
-    return ScopedTableCollector()
-
-
-PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX = "hogql-product-table:"
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:

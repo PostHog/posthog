@@ -137,7 +137,12 @@ from posthog.schema import (
 from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
-from posthog.hogql.database.database import Database
+from posthog.hogql.database.database import (
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    PRODUCT_RESOURCE_TABLES,
+    Database,
+    readable_product_resources,
+)
 from posthog.hogql.modifiers import create_default_modifiers_for_user
 from posthog.hogql.printer import prepare_and_print_ast, to_printed_hogql
 from posthog.hogql.query import create_default_modifiers_for_team
@@ -2310,6 +2315,21 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def query_status_labels(self) -> list[str] | None:
         return None
 
+    def async_query_status_labels(self, user: Any) -> list[str] | None:
+        """The runner's own labels, plus one for each product (logs, tracing, metrics) whose tables the
+        submitter could read. The stored result can hold rows from any of them, so reading it back by id
+        needs the same product access. A shared link's own results are authorized by the share."""
+        labels = list(self.query_status_labels() or [])
+        if not isinstance(user, SharedLinkUser):
+            if isinstance(user, User):
+                readable = readable_product_resources(
+                    user_id=user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
+                )
+            else:
+                readable = frozenset(PRODUCT_RESOURCE_TABLES)
+            labels.extend(f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}" for resource in sorted(readable))
+        return labels or None
+
     def _reads_events_route(self) -> bool:
         """True when this query reads the PostHog events table.
 
@@ -2365,7 +2385,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             query_json=self._query_json_with_events_schema(),
             query_id=self.query_id or cache_manager.cache_key,  # Use cache key as query ID to avoid duplicates
             cache_key=cache_manager.cache_key,
-            labels=self.query_status_labels(),
+            labels=self.async_query_status_labels(user),
             refresh_requested=refresh_requested,
             is_query_service=self.is_query_service,
             is_posthog_ai=self.limit_context == LimitContext.POSTHOG_AI,
@@ -3946,6 +3966,16 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
             queried_resources = {
                 resource for resource in resources if default_access_level(cast(APIScopeObject, resource)) == "none"
             }
+
+        # Product tables leave the catalog for a member without that product, and a query can reach them in
+        # ways the table scan above can't see, so a member's missing product access is always in the key.
+        # Only access control can deny a product. The check reuses the rules this runner loads for its key.
+        if isinstance(self.user, User) and self.team.organization.is_feature_available(AvailableFeature.ACCESS_CONTROL):
+            readable_products = readable_product_resources(
+                user_id=self.user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
+            )
+            if denied_products := sorted(set(PRODUCT_RESOURCE_TABLES) - readable_products):
+                payload["restricted_product_resources"] = denied_products
 
         # Reads no access-controlled table -> skip the access-control preload
         if queried_resources == set():

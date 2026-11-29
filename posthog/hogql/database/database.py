@@ -735,6 +735,39 @@ PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxy
     }
 )
 
+# A stored async result carries one of these per product its submitter could read, since the result can hold
+# rows from any of them. Reading it back needs access to every product it names.
+PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
+
+
+def readable_product_resources(
+    *, user_id: int | None, team_id: int | None, user_access_control: Optional[UserAccessControl] = None
+) -> frozenset[str]:
+    """The products in PRODUCT_RESOURCE_TABLES whose tables the user may read in the team. A missing user or
+    team reads none. Pass the UserAccessControl a caller already loaded to skip loading the rules again."""
+    if user_id is None or team_id is None:
+        return frozenset()
+
+    from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
+    from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject  # noqa: PLC0415
+    from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
+
+    resources = list(PRODUCT_RESOURCE_TABLES)
+    with authorization.authorization_session():
+        if user_access_control is not None:
+            authorization.reuse_current_rules(user_access_control)
+        allowed = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(type=ResourceType(resource), project_id=team_id),
+                    action=Action.VIEW,
+                    subject=Subject(user_id=user_id),
+                )
+                for resource in resources
+            ]
+        )
+    return frozenset(resource for resource, is_allowed in zip(resources, allowed) if is_allowed)
+
 
 @cache
 def _scoped_system_tables() -> Mapping[str, PostgresTable | ScopedLazyTable]:
@@ -1514,33 +1547,17 @@ class Database(BaseModel):
         if user_access_control is None:
             return
 
-        from products.authorization.backend.facade import api as authorization  # noqa: PLC0415
-        from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject  # noqa: PLC0415
-        from products.authorization.backend.facade.enums import Action, ResourceType  # noqa: PLC0415
-
-        resources = list(PRODUCT_RESOURCE_TABLES)
-        user_id = getattr(user_access_control.user, "pk", None)
         team = user_access_control.team
-        if user_id is None or team is None:
-            allowed = [False] * len(resources)
-        else:
-            with authorization.authorization_session():
-                authorization.reuse_current_rules(user_access_control)
-                allowed = authorization.check(
-                    [
-                        CheckRequest(
-                            resource=Resource(type=ResourceType(resource), project_id=team.id),
-                            action=Action.VIEW,
-                            subject=Subject(user_id=user_id),
-                        )
-                        for resource in resources
-                    ]
-                )
+        readable = readable_product_resources(
+            user_id=getattr(user_access_control.user, "pk", None),
+            team_id=team.id if team is not None else None,
+            user_access_control=user_access_control,
+        )
 
-        for resource, is_allowed in zip(resources, allowed):
-            if is_allowed:
+        for resource, table_names in PRODUCT_RESOURCE_TABLES.items():
+            if resource in readable:
                 continue
-            for table_name in PRODUCT_RESOURCE_TABLES[resource]:
+            for table_name in table_names:
                 *parent_path, name = table_name.split(".")
                 parent: TableNode | None = self.tables
                 for part in parent_path:

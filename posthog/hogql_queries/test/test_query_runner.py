@@ -2205,15 +2205,15 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
         shared_key = self._runner(self.user, base, queried_resources=set()).get_cache_key()
         assert self._runner(None, base, queried_resources=set()).get_cache_key() == shared_key
 
-    def test_no_access_controlled_tables_skips_the_preload(self):
-        # The point of the branch: a query that reads no access-controlled table must not even
-        # load access control
+    def test_no_access_controlled_tables_reads_access_control_once(self):
+        # A query that reads no access-controlled table skips the object preload. It still reads the rules
+        # once, because a member's missing product access (logs, tracing, metrics) is always in the key.
         self._ac(resource="notebook", access_level="none")
         runner = self._runner(self.user, AnalyticsQueryRunner, queried_resources=set())
         with CaptureQueriesContext(connection) as ctx:
             runner.get_cache_key()
         ac_queries = [q["sql"] for q in ctx.captured_queries if "ee_accesscontrol" in q["sql"]]
-        assert ac_queries == [], ac_queries
+        assert len(ac_queries) == 1, ac_queries
 
     @parameterized.expand(
         [

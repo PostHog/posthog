@@ -39,6 +39,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql.constants import LimitContext
+from posthog.hogql.database.database import PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX
 
 from posthog.api.query import (
     CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS,
@@ -55,7 +56,6 @@ from posthog.constants import AvailableFeature
 from posthog.errors import InternalCHQueryError
 from posthog.event_usage import EventSource
 from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseQueryTimeOut
-from posthog.hogql_queries.access_controlled_resources import PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX
 from posthog.llm.completions import OpenAICompletion
 from posthog.models import OrganizationMembership, PersonalAPIKey
 from posthog.models.sharing_configuration import SharingConfiguration
@@ -71,7 +71,7 @@ from products.managed_warehouse.backend.facade.query_labels import (
     MANAGED_TRINO_RAW_QUERY_STATUS_LABEL,
     MANAGED_WAREHOUSE_QUERY_STATUS_LABEL_PREFIX,
 )
-from products.product_analytics.backend.facade.models import InsightVariable
+from products.product_analytics.backend.facade.models import Insight, InsightVariable
 from products.warehouse_sources.backend.facade.models import MANAGED_WAREHOUSE_SOURCE_PREFIX, ExternalDataSource
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
@@ -2147,9 +2147,19 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
-    def _retrieve(self, headers: dict[str, str] | None = None, params: str = "", labels: list[str] | None = None):
+    def _retrieve(
+        self,
+        headers: dict[str, str] | None = None,
+        params: str = "",
+        labels: list[str] | None = None,
+        insight_id: int | None = None,
+    ):
         query_status = QueryStatus(
-            id="q1", team_id=self.team.id, complete=True, labels=labels if labels is not None else ["tracing-spans"]
+            id="q1",
+            team_id=self.team.id,
+            complete=True,
+            labels=labels if labels is not None else ["tracing-spans"],
+            insight_id=insight_id,
         )
         with patch("posthog.api.query.get_query_status", return_value=query_status):
             return self.client.get(f"/api/projects/{self.team.id}/query/q1/{params}", headers=headers or {})
@@ -2177,7 +2187,19 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         self, resource: str, access_level: str, expected: int
     ):
         AccessControl.objects.create(resource=resource, team=self.team, access_level=access_level)
-        response = self._retrieve(labels=[f"{PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX}{resource}"])
+        response = self._retrieve(labels=[f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"])
+        assert response.status_code == expected
+
+    @parameterized.expand([("the_shared_insight", True, 200), ("another_result", False, 403)])
+    def test_a_share_link_reads_only_its_own_product_results(self, _name: str, same_insight: bool, expected: int):
+        insight = Insight.objects.create(team=self.team)
+        share = SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
+        self.client.logout()
+        response = self._retrieve(
+            params=f"?sharing_access_token={share.access_token}",
+            labels=[f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}logs"],
+            insight_id=insight.pk if same_insight else None,
+        )
         assert response.status_code == expected
 
     @parameterized.expand([(["query:read"], 403), (["query:read", "tracing:read"], 200)])

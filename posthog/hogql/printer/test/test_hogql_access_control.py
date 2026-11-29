@@ -1547,6 +1547,12 @@ class TestWarehouseViewAccessControl(BaseTest):
         assert database.has_table("allowed_view")
 
 
+JOIN_CONDITION_LOGS_SUBQUERY = (
+    "select count() from events e join persons p on e.person_id = p.id "
+    "and p.id in (select toUUIDOrNull(body) from logs)"
+)
+
+
 class TestProductTableAccessLevels(BaseTest):
     TABLES_BY_RESOURCE = {
         "logs": [
@@ -1630,10 +1636,13 @@ class TestProductTableAccessLevels(BaseTest):
             ("logs_viewer", "logs", "viewer", "select * from logs limit 1", False),
             ("tracing_none", "tracing", "none", "select * from posthog.trace_spans limit 1", True),
             ("metrics_none", "metrics", "none", "select * from posthog.metric_samples limit 1", True),
+            # The table can be reached in ways a scan of the SQL doesn't see, so the key never depends on it.
+            ("logs_none_join_condition_subquery", "logs", "none", JOIN_CONDITION_LOGS_SUBQUERY, True),
+            ("logs_none_events_only", "logs", "none", "select event from events limit 1", True),
         ]
     )
     def test_product_access_level_is_part_of_the_query_cache_key(
-        self, _label: str, resource: str, access_level: str, sql: str, partitioned: bool
+        self, _label: str, resource: str, access_level: str, sql: str, denied: bool
     ) -> None:
         from posthog.schema import HogQLQuery
 
@@ -1643,5 +1652,6 @@ class TestProductTableAccessLevels(BaseTest):
         runner = HogQLQueryRunner(query=HogQLQuery(query=sql), team=self.team, user=self.user)
         payload = runner.get_cache_payload()
 
-        assert (resource in (payload.get("restricted_resources") or [])) is partitioned
-        assert f"hogql-product-table:{resource}" in (runner.query_status_labels() or [])
+        assert (resource in (payload.get("restricted_product_resources") or [])) is denied
+        # A stored async result names the products its submitter could read, which its reader then needs.
+        assert (f"product-access:{resource}" in (runner.async_query_status_labels(self.user) or [])) is not denied

@@ -158,46 +158,6 @@ class TestQueriedAccessControlledResources(BaseTest):
     def test_hogql_query_system_scopes(self, _name, sql, expected):
         assert queried_access_controlled_resources(HogQLQuery(query=sql), self.team) == expected
 
-    @parameterized.expand(
-        [
-            ("logs", "select * from logs limit 1", {"logs"}),
-            ("posthog_logs", "select * from posthog.logs limit 1", {"logs"}),
-            ("log_attributes", "select * from log_attributes limit 1", {"logs"}),
-            ("trace_spans", "select * from posthog.trace_spans limit 1", {"tracing"}),
-            ("metric_samples", "select * from posthog.metric_samples limit 1", {"metrics"}),
-            ("events_only", "select event from events limit 1", set()),
-            ("cte_shadowing_logs", "with logs as (select * from logs) select * from logs", {"logs"}),
-            (
-                "cte_shadowing_logs_in_union_branch",
-                "select body from logs union all (with logs as (select 'x' as body) select body from logs)",
-                {"logs"},
-            ),
-            ("cte_named_logs_over_events", "with logs as (select event from events) select * from logs", set()),
-            (
-                "logs_read_before_a_sibling_cte_named_logs",
-                "with x as (select count() as c from logs), logs as (select 1 as one) select c from x",
-                {"logs"},
-            ),
-            (
-                "root_cte_named_logs_in_every_union_branch",
-                "with logs as (select 1 as x) select x from logs union all select x from logs",
-                set(),
-            ),
-            (
-                "root_cte_in_a_nested_first_branch_does_not_reach_later_branches",
-                "with logs as (select 1 as x) (select x from logs union all select x) union all select event from logs",
-                {"logs"},
-            ),
-            (
-                "recursive_cte_named_logs",
-                "with recursive logs as (select 1 as n union all select n + 1 from logs where n < 3) select n from logs",
-                set(),
-            ),
-        ]
-    )
-    def test_hogql_query_product_table_scopes(self, _name, sql, expected):
-        assert queried_access_controlled_resources(HogQLQuery(query=sql), self.team) == expected
-
     def test_unparseable_hogql_fails_closed(self):
         assert queried_access_controlled_resources(HogQLQuery(query="select from from"), self.team) is None
 
