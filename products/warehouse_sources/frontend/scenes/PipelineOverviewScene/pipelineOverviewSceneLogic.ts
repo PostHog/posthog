@@ -1,8 +1,14 @@
 import { MakeLogicType, actions, afterMount, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
+import posthog from 'posthog-js'
 
+import { lemonToast } from '@posthog/lemon-ui'
+
+import { ApiError } from 'lib/api-error'
 import { loadAppMetricsTimeSeries } from 'lib/components/AppMetrics/appMetricsLogic'
 import { dayjs } from 'lib/dayjs'
+import { ConcurrencyController } from 'lib/utils/concurrencyController'
+import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 
 import { Breadcrumb } from '~/types'
@@ -23,6 +29,7 @@ import type {
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import {
     externalDataDestinationsList,
+    externalDataSchemasPartialUpdate,
     externalDataSourcesList,
 } from 'products/warehouse_sources/frontend/generated/api'
 import type {
@@ -70,6 +77,14 @@ function isForbidden(errorObject: unknown): boolean {
     return (errorObject as { status?: number } | null)?.status === 403
 }
 
+const STOP_TRACKING_CONCURRENCY = 5
+
+export type StopTrackingEntry = 'row' | 'bulk_selection'
+
+export function canStopTracking(issue: DataHealthIssueApi): boolean {
+    return issue.type === 'external_data_sync' && issue.status === 'disabled'
+}
+
 /** Most severe first, so the worst pipeline is the one a reader sees. */
 const ISSUE_SEVERITY: Record<string, number> = {
     failed: 0,
@@ -104,6 +119,8 @@ export interface pipelineOverviewSceneLogicValues {
     destinationRowSeriesLoading: boolean
     rowsByDestination: { key: string; label: string; data: number[]; type: 'area'; fill: { opacity: number } }[]
     hasIssues: boolean
+    hasStoppableIssues: boolean
+    stoppingTrackingIds: string[]
     loadingFirstTime: boolean
     accessDenied: boolean
 }
@@ -120,6 +137,11 @@ export interface pipelineOverviewSceneLogicActions {
     refresh: () => { value: true }
     loadEverything: () => { value: true }
     pollStats: () => { value: true }
+    stopTracking: (
+        issues: DataHealthIssueApi[],
+        entry: StopTrackingEntry
+    ) => { issues: DataHealthIssueApi[]; entry: StopTrackingEntry }
+    stopTrackingFinished: (ids: string[]) => { ids: string[] }
 }
 
 export type pipelineOverviewSceneLogicType = MakeLogicType<
@@ -142,6 +164,8 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
         refresh: true,
         loadEverything: true,
         pollStats: true,
+        stopTracking: (issues: DataHealthIssueApi[], entry: StopTrackingEntry) => ({ issues, entry }),
+        stopTrackingFinished: (ids: string[]) => ({ ids }),
     }),
     reducers({
         window: [
@@ -154,6 +178,16 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
             null as string | null,
             {
                 loadJobStatsSuccess: () => new Date().toISOString(),
+            },
+        ],
+        stoppingTrackingIds: [
+            [] as string[],
+            {
+                stopTracking: (state: string[], { issues }: { issues: DataHealthIssueApi[] }) => [
+                    ...new Set([...state, ...issues.filter(canStopTracking).map((issue) => issue.id)]),
+                ],
+                stopTrackingFinished: (state: string[], { ids }: { ids: string[] }) =>
+                    state.filter((id) => !ids.includes(id)),
             },
         ],
         accessDenied: [
@@ -408,6 +442,10 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
         ],
         /** Whether anything is wrong. The health section is hidden when nothing is. */
         hasIssues: [(s: any) => [s.issuesBySeverity], (issues: DataHealthIssueApi[]): boolean => issues.length > 0],
+        hasStoppableIssues: [
+            (s: any) => [s.issuesBySeverity],
+            (issues: DataHealthIssueApi[]): boolean => issues.some(canStopTracking),
+        ],
         /** Running first, then finished newest-first. Model runs are another product's. */
         recentRunRows: [
             (s: any) => [s.recentRuns],
@@ -435,7 +473,7 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
             ): boolean => (jobStatsLoading && jobStats === null) || (healthIssuesLoading && healthIssues === null),
         ],
     }),
-    listeners(({ actions, values, cache }: any) => ({
+    listeners(({ actions, asyncActions, values, cache }: any) => ({
         // A user without access gets a 403 on every call. Polling then only repeats the same
         // refusals every 30 seconds, and each one becomes a new failure report.
         ...Object.fromEntries(
@@ -486,6 +524,58 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
             // The runs list is the one table worth moving under the reader: a sync that starts
             // while the page is open should appear without a refresh.
             actions.loadRecentRuns()
+        },
+        stopTracking: async ({ issues, entry }: { issues: DataHealthIssueApi[]; entry: StopTrackingEntry }) => {
+            const inFlight: Set<string> = (cache.stopTrackingInFlight ??= new Set<string>())
+            const targets = issues.filter((issue) => canStopTracking(issue) && !inFlight.has(issue.id))
+            if (targets.length === 0) {
+                return
+            }
+            const ids = targets.map((issue) => issue.id)
+            ids.forEach((id) => inFlight.add(id))
+            try {
+                const concurrency = new ConcurrencyController(STOP_TRACKING_CONCURRENCY)
+                const results = await Promise.allSettled(
+                    targets.map((issue) =>
+                        concurrency.run({
+                            fn: () =>
+                                externalDataSchemasPartialUpdate(String(values.currentTeamId), issue.id, {
+                                    should_sync: false,
+                                }),
+                        })
+                    )
+                )
+                const failures = results.filter(
+                    (result): result is PromiseRejectedResult => result.status === 'rejected'
+                )
+                const stopped = targets.length - failures.length
+                posthog.capture('warehouse_sync_tracking_stopped', {
+                    entry,
+                    count: stopped,
+                    failed_count: failures.length,
+                    source_types: [...new Set(targets.map((issue) => issue.source_type).filter(Boolean))],
+                })
+                if (failures.length === 0) {
+                    lemonToast.success(`Stopped tracking ${pluralize(stopped, 'table', 'tables')}`)
+                } else {
+                    const reason = failures
+                        .map(({ reason }) => (reason instanceof ApiError ? reason.detail : null))
+                        .find(Boolean)
+                    lemonToast.error(
+                        [
+                            stopped > 0 ? `Stopped tracking ${pluralize(stopped, 'table', 'tables')}` : null,
+                            `Couldn't stop tracking ${pluralize(failures.length, 'table', 'tables')}`,
+                            reason ?? 'Try again in a moment',
+                        ]
+                            .filter(Boolean)
+                            .join('. ')
+                    )
+                }
+                await asyncActions.loadHealthIssues()
+            } finally {
+                ids.forEach((id) => inFlight.delete(id))
+                actions.stopTrackingFinished(ids)
+            }
         },
     })),
     afterMount(({ actions, cache }: any) => {

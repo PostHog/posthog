@@ -1,13 +1,14 @@
-import { useValues } from 'kea'
+import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonSkeleton, LemonTable, LemonTag, Link } from '@posthog/lemon-ui'
 import type { LemonTagType } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { pluralize } from 'lib/utils/strings'
 
 import type { DataHealthIssueApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
-import { pipelineOverviewSceneLogic } from './pipelineOverviewSceneLogic'
+import { canStopTracking, pipelineOverviewSceneLogic } from './pipelineOverviewSceneLogic'
 
 const STATUS_LABELS: Record<string, string> = {
     failed: 'Failed',
@@ -29,7 +30,9 @@ const TYPE_LABELS: Record<string, string> = {
 }
 
 export function PipelineHealth(): JSX.Element {
-    const { issuesBySeverity, healthIssues, healthIssuesLoading } = useValues(pipelineOverviewSceneLogic)
+    const { issuesBySeverity, healthIssues, healthIssuesLoading, hasStoppableIssues, stoppingTrackingIds } =
+        useValues(pipelineOverviewSceneLogic)
+    const { stopTracking } = useActions(pipelineOverviewSceneLogic)
 
     if (healthIssuesLoading && healthIssues === null) {
         return <LemonSkeleton className="h-32 w-full" />
@@ -51,6 +54,41 @@ export function PipelineHealth(): JSX.Element {
             size="small"
             loading={healthIssuesLoading && healthIssues !== null}
             nouns={['issue', 'issues']}
+            bulkSelection={
+                hasStoppableIssues
+                    ? {
+                          getKey: (issue) => issue.id,
+                          isRowSelectable: (issue) =>
+                              canStopTracking(issue)
+                                  ? true
+                                  : { disabledReason: 'Only tables PostHog turned off can stop being tracked' },
+                          rowAriaLabel: (issue) => `Select ${issue.name}`,
+                          noun: ['table', 'tables'],
+                          barClassName: 'mb-2',
+                          renderActions: (ctx) => {
+                              const selected = ctx.selectedRecords.filter(canStopTracking)
+                              return (
+                                  <LemonButton
+                                      type="secondary"
+                                      size="small"
+                                      data-attr="etl-health-bulk-stop-tracking"
+                                      loading={selected.some((issue) => stoppingTrackingIds.includes(issue.id))}
+                                      disabledReason={
+                                          selected.length === 0 ? 'Select a table PostHog turned off' : undefined
+                                      }
+                                      tooltip={`Keep ${pluralize(selected.length, 'this table', 'these tables', false)} off and stop reporting ${pluralize(selected.length, 'it', 'them', false)} here. No sync starts.`}
+                                      onClick={() => {
+                                          stopTracking(selected, 'bulk_selection')
+                                          ctx.clearSelection()
+                                      }}
+                                  >
+                                      Stop tracking
+                                  </LemonButton>
+                              )
+                          },
+                      }
+                    : undefined
+            }
             columns={[
                 {
                     title: 'What',
@@ -107,13 +145,27 @@ export function PipelineHealth(): JSX.Element {
                 {
                     title: '',
                     key: 'actions',
-                    width: 80,
-                    render: (_, issue) =>
-                        issue.url ? (
-                            <LemonButton type="tertiary" size="xsmall" to={issue.url}>
-                                View
-                            </LemonButton>
-                        ) : null,
+                    render: (_, issue) => (
+                        <div className="flex justify-end gap-1 whitespace-nowrap">
+                            {canStopTracking(issue) ? (
+                                <LemonButton
+                                    type="tertiary"
+                                    size="xsmall"
+                                    data-attr="etl-health-stop-tracking"
+                                    loading={stoppingTrackingIds.includes(issue.id)}
+                                    tooltip="Keep this table off and stop reporting it here. No sync starts."
+                                    onClick={() => stopTracking([issue], 'row')}
+                                >
+                                    Stop tracking
+                                </LemonButton>
+                            ) : null}
+                            {issue.url ? (
+                                <LemonButton type="tertiary" size="xsmall" to={issue.url} data-attr="etl-health-view">
+                                    View
+                                </LemonButton>
+                            ) : null}
+                        </div>
+                    ),
                 },
             ]}
         />
