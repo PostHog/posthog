@@ -5,7 +5,12 @@ from urllib.parse import quote
 
 from requests import HTTPError, Request, Response
 
-from products.warehouse_sources.sources.revolut_business.settings import BASE_URLS, ENDPOINTS, RevolutBusinessEndpoint
+from products.warehouse_sources.sources.revolut_business.settings import (
+    BASE_URLS,
+    ENDPOINTS,
+    READ_SCOPES,
+    RevolutBusinessEndpoint,
+)
 from products.warehouse_sources.sources.sdk import (
     BasePaginator,
     BearerTokenAuth,
@@ -31,10 +36,14 @@ AUTH_ERROR = (
     "Revolut Business rejected the API key. Check that the key is valid, matches the selected environment "
     "and has request signing turned off."
 )
-PERMISSION_ERROR = (
-    "Your Revolut Business API key cannot read this table. Add the read permission for it in the API Console."
+PERMISSION_ERROR = "Your Revolut Business API key cannot read this table. Add the table's read permission to the key in the API Console."
+SCOPE_ERROR = (
+    "Your Revolut Business API key cannot read this table. Add the `{scope}` permission to the key in the API Console."
 )
-SANDBOX_EXPENSES_ERROR = "Revolut Business only provides expenses in the Production environment."
+SANDBOX_EXPENSES_ERROR = (
+    "Revolut Business only provides expenses in the Production environment. "
+    "Turn off the expenses table, or connect a Production API key."
+)
 STUCK_PAGE_ERROR = "Revolut Business returned a full page of rows with the same timestamp"
 MISSING_TIMESTAMP_ERROR = "Revolut Business returned a row without a valid timestamp"
 PAGING_ERROR = (
@@ -153,6 +162,10 @@ def incremental_params(
     return {param: format_datetime(start, "iso_z_millis")}
 
 
+def _drop_fields(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
+    return {key: value for key, value in row.items() if key not in fields}
+
+
 def get_resource(name: str, extra_params: dict[str, Any] | None = None, merge: bool = False) -> EndpointResource:
     endpoint = schema_for_resource(ENDPOINTS, name)
     params = {**(endpoint.endpoint.get("params") or {}), **_page_size_params(endpoint), **(extra_params or {})}
@@ -172,10 +185,6 @@ def get_resource(name: str, extra_params: dict[str, Any] | None = None, merge: b
     elif endpoint.dropped_fields:
         resource["data_map"] = partial(_drop_fields, fields=endpoint.dropped_fields)
     return resource
-
-
-def _drop_fields(row: dict[str, Any], fields: tuple[str, ...]) -> dict[str, Any]:
-    return {key: value for key, value in row.items() if key not in fields}
 
 
 def revolut_business_source(
@@ -231,6 +240,30 @@ def revolut_business_source(
     )
 
 
+def _probe(client: RESTClient, endpoint: RevolutBusinessEndpoint, parent_id: str | None = None) -> list[Any]:
+    path = endpoint.endpoint.get("path")
+    if path is None:
+        raise ValueError("Revolut Business endpoint is missing a path.")
+    params: dict[str, Any] = {}
+    path_values: dict[str, str] = {}
+    for key, value in (endpoint.endpoint.get("params") or {}).items():
+        if isinstance(value, dict) and value.get("type") == "resolve":
+            path_values[key] = parent_id or ""
+        else:
+            params[key] = value
+    if endpoint.page_size_param:
+        params[endpoint.page_size_param] = 1
+    return next(
+        client.paginate(
+            path=path.format(**path_values),
+            params=params or None,
+            paginator=SinglePagePaginator(),
+            data_selector=endpoint.endpoint.get("data_selector"),
+            data_selector_required=True,
+        )
+    )
+
+
 def validate_credentials(api_key: str, environment: str, schema_name: str | None = None) -> tuple[bool, str | None]:
     if not api_key or any(not 33 <= ord(char) <= 126 for char in api_key):
         return False, "Enter a Revolut Business API key without spaces or unsupported characters."
@@ -256,30 +289,9 @@ def validate_credentials(api_key: str, environment: str, schema_name: str | None
         if status == 401:
             return False, AUTH_ERROR
         if status == 403:
-            return (True, None) if schema_name is None else (False, PERMISSION_ERROR)
+            if schema_name is None:
+                return True, None
+            scope = READ_SCOPES.get(schema_name)
+            return False, SCOPE_ERROR.format(scope=scope) if scope else PERMISSION_ERROR
         raise
     return True, None
-
-
-def _probe(client: RESTClient, endpoint: RevolutBusinessEndpoint, parent_id: str | None = None) -> list[Any]:
-    path = endpoint.endpoint.get("path")
-    if path is None:
-        raise ValueError("Revolut Business endpoint is missing a path.")
-    params: dict[str, Any] = {}
-    path_values: dict[str, str] = {}
-    for key, value in (endpoint.endpoint.get("params") or {}).items():
-        if isinstance(value, dict) and value.get("type") == "resolve":
-            path_values[key] = parent_id or ""
-        else:
-            params[key] = value
-    if endpoint.page_size_param:
-        params[endpoint.page_size_param] = 1
-    return next(
-        client.paginate(
-            path=path.format(**path_values),
-            params=params or None,
-            paginator=SinglePagePaginator(),
-            data_selector=endpoint.endpoint.get("data_selector"),
-            data_selector_required=True,
-        )
-    )

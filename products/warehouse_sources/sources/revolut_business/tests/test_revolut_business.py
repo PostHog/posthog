@@ -19,6 +19,11 @@ from products.warehouse_sources.sources.sdk.testing import (
     scripted_network,
 )
 
+# The 401 and 403 examples from the Business API reference.
+ERROR_BODIES: dict[int, dict[str, Any]] = {
+    401: {"error_id": "6b043594-38a0-a398-aa83-156fb0a47794", "code": "unauthenticated", "message": "Invalid API key"},
+    403: {"error_id": "c5deadcc-1934-4438-818a-3c7ca1e6c01c", "code": 9002, "message": "This action is forbidden"},
+}
 BOUNDARY = datetime(2026, 1, 1, 0, 0, 0, 500250, tzinfo=UTC)
 NEXT_BOUND = "2026-01-01T00:00:00.501Z"
 
@@ -199,15 +204,13 @@ def test_labels_walk_every_group_page_and_keep_the_group_id() -> None:
         (200, None, True, None, "sandbox", "sandbox-b2b"),
         (401, None, False, "rejected the API key", "production", "b2b"),
         (403, None, True, None, "production", "b2b"),
-        (403, "transactions", False, "read permission", "production", "b2b"),
+        (403, "transactions", False, "`transactions:read`", "production", "b2b"),
     ],
 )
 def test_credential_probe_status_mapping(
     status: int, schema_name: str | None, valid: bool, message: str | None, environment: str, host: str
 ) -> None:
-    with scripted_network(
-        [ScriptedResponse(status=status, json=[] if status == 200 else {"code": status, "message": "Forbidden"})]
-    ) as network:
+    with scripted_network([ScriptedResponse(status=status, json=ERROR_BODIES.get(status, []))]) as network:
         result, error = validate_credentials("test-api-key", environment, schema_name)
 
     assert result is valid

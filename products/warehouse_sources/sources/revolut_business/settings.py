@@ -130,3 +130,22 @@ ENDPOINTS: dict[str, RevolutBusinessEndpoint] = {
 }
 
 INCREMENTAL_FIELDS = {name: endpoint.incremental_fields for name, endpoint in ENDPOINTS.items()}
+
+# The API key permission (scope) that each table needs, from the API reference.
+READ_SCOPES: dict[str, str] = {
+    "accounts": "accounts:read",
+    "transactions": "transactions:read",
+    "expenses": "expenses:read",
+    "counterparties": "counterparties:read",
+    "cards": "cards:read",
+    "card_invitations": "card-invitations:read",
+    "payout_links": "payout-links:read",
+    "team_members": "team-members:read",
+    "roles": "team-members:read",
+    "accounting_categories": "accounting-categories:read",
+    "label_groups": "labels:read",
+    "labels": "labels:read",
+    "tax_rates": "tax-rates:read",
+    "departments": "departments:read",
+    "payment_drafts": "payment-drafts:read",
+}

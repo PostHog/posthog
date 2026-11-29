@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.revolut_business.settings import (
     ENDPOINTS,
     INCREMENTAL_FIELDS,
     INCREMENTAL_LOOKBACK,
+    READ_SCOPES,
 )
 from products.warehouse_sources.sources.sdk import (
     CanonicalDescriptions,
@@ -40,6 +41,14 @@ from products.warehouse_sources.sources.sdk import (
 )
 
 SOURCE_KEY = "RevolutBusiness"
+
+_SCOPES = [f"`{scope}`" for scope in dict.fromkeys(READ_SCOPES.values())]
+CAPTION = f"""Enter a Revolut Business API key to import your accounts, transactions, cards, team and accounting settings.
+
+Create the key in the [API Console](https://developer.revolut.com/docs/guides/api-console/introduction) of the Revolut Business app, for the environment you select below. Turn off request signing for the key, because PostHog does not sign requests.
+
+Give the key the read permission of each table you want to sync: {", ".join(_SCOPES[:-1])} and {_SCOPES[-1]}. Expenses are only available in Production.
+"""
 
 
 @SourceRegistry.register
@@ -145,12 +154,7 @@ class RevolutBusinessSource(ResumableSource[RevolutBusinessSourceConfig, Revolut
             iconPath="/static/warehouse-sources/revolut_business/icon.png",
             docsUrl="https://posthog.com/docs/cdp/sources/revolut-business",
             releaseStatus=ReleaseStatus.BETA,
-            caption="""Enter a Revolut Business API key to import your accounts, transactions, cards, team and accounting settings.
-
-Create the key in the [API Console](https://developer.revolut.com/docs/guides/api-console/introduction) of the Revolut Business app, for the environment you select below. Turn off request signing for the key, because PostHog does not sign requests.
-
-Give the key read permission for each table you want to sync, for example `accounts:read`, `transactions:read`, `expenses:read`, `counterparties:read`, `cards:read` and `team-members:read`. Expenses are only available in Production.
-""",
+            caption=CAPTION,
             fields=cast(
                 list[FieldType],
                 [
