@@ -8,15 +8,7 @@ import { Aws, AwsError } from './aws'
 import { stopCard } from './host'
 import { Manifest, evidenceOf, keyOf, release } from './lease'
 import { CloudProfile } from './profile'
-import {
-    POLL_MS,
-    RUN_TAG,
-    hostVolumesOf,
-    recordHostVolumes,
-    recordedHostVolumesOf,
-    settledStatus,
-    stackStatus,
-} from './stack'
+import { POLL_MS, RUN_TAG, recordedHostVolumesOf, settledStatus, stackStatus } from './stack'
 
 type Resource = { type: string; id: string; madeBy?: string }
 
@@ -35,7 +27,6 @@ const CLUSTER = 'AWS::RDS::DBCluster'
 const RDS_CLUSTER_TAG = 'aws:rds:primaryDBClusterArn'
 const STACK = 'AWS::CloudFormation::Stack'
 const EC2_SNAPSHOT = 'AWS::EC2::Snapshot'
-const INSTANCE = 'AWS::EC2::Instance'
 const VOLUME = 'AWS::EC2::Volume'
 const UNKNOWN = 'unknown'
 const AWS_RESERVED_MAKER_PREFIXES: [string, string][] = [
@@ -48,7 +39,7 @@ const ARN_TYPES: [RegExp, string][] = [
     [/^arn:aws:rds:[^:]*:[^:]*:cluster:(.+)$/, CLUSTER],
     [/^arn:aws:rds:[^:]*:[^:]*:db:(.+)$/, 'AWS::RDS::DBInstance'],
     [/^arn:aws:rds:[^:]*:[^:]*:cluster-snapshot:(.+)$/, 'AWS::RDS::DBClusterSnapshot'],
-    [/^arn:aws:ec2:[^:]*:[^:]*:instance\/(.+)$/, INSTANCE],
+    [/^arn:aws:ec2:[^:]*:[^:]*:instance\/(.+)$/, 'AWS::EC2::Instance'],
     [/^arn:aws:ec2:[^:]*:[^:]*:volume\/(.+)$/, VOLUME],
     [/^arn:aws:ec2:[^:]*:[^:]*:snapshot\/(.+)$/, EC2_SNAPSHOT],
     [/^(arn:aws:secretsmanager:.+)$/, 'AWS::SecretsManager::Secret'],
@@ -124,7 +115,7 @@ async function stateOf(controller: Controller, { type, id }: Resource): Promise<
                 ({ DBClusterAutomatedBackups }) => DBClusterAutomatedBackups[0]?.Status ?? GONE,
                 'DBClusterAutomatedBackupNotFoundFault'
             )
-        case INSTANCE:
+        case 'AWS::EC2::Instance':
             return orGone(
                 aws.call(['ec2', 'describe-instances', '--instance-ids', id]),
                 ({ Reservations }) => {
@@ -202,7 +193,9 @@ async function discover(
         ])) as { ResourceTagMappingList: { ResourceARN: string; Tags?: { Key: string }[] }[] }
         return ResourceTagMappingList.map(resourceOfTagMapping)
     })
-    await discoverHostVolumes(controller, profile, manifest, inventory, list)
+    await list('the host volumes recorded for this run', async () =>
+        (await recordedHostVolumesOf(controller, profile, manifest)).map((id) => ({ type: VOLUME, id }))
+    )
     for (const { id } of [...inventory.values()].filter(({ type }) => type === CLUSTER)) {
         await list(`the secret and backups of cluster ${id}`, async () => {
             const copies = await liveClusterCopiesOf(aws, id)
@@ -227,34 +220,6 @@ export async function receiptsOf(evidence: ReturnType<typeof evidenceOf>, manife
 
 const SECRET = 'AWS::SecretsManager::Secret'
 const BACKUP = 'AWS::RDS::DBClusterAutomatedBackup'
-
-const volumeOf = (id: string): Resource => ({ type: VOLUME, id })
-
-async function discoverHostVolumes(
-    controller: Controller,
-    profile: CloudProfile,
-    manifest: Manifest,
-    inventory: Inventory,
-    list: (source: string, read: () => Promise<Resource[]>) => Promise<Resource[]>
-): Promise<void> {
-    const record: { volumes?: string[] } = {}
-    await list('the host volumes recorded for this run', async () => {
-        record.volumes = await recordedHostVolumesOf(controller, profile, manifest)
-        return record.volumes.map(volumeOf)
-    })
-    const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
-    const live = await list('the volumes of the run host', async () =>
-        (await Promise.all(hosts.map(({ id }) => hostVolumesOf(controller, id)))).flat().map(volumeOf)
-    )
-    const { volumes } = record
-    const unrecorded = live.map(({ id }) => id).filter((id) => !volumes?.includes(id))
-    if (volumes !== undefined && unrecorded.length > 0) {
-        await list('the record of the host volumes', async () => {
-            await recordHostVolumes(controller, profile, manifest, [...volumes, ...unrecorded])
-            return []
-        })
-    }
-}
 
 async function liveClusterCopiesOf(aws: Aws, clusterId: string): Promise<Resource[] | typeof GONE> {
     const cluster = await orGone(

@@ -122,21 +122,14 @@ async function hostStateOf(controller: Controller, stackName: string): Promise<s
     return id === undefined ? undefined : (await instanceOf(controller, id))?.State.Name
 }
 
-export async function hostVolumesOf(controller: Controller, instanceId: string): Promise<string[]> {
-    try {
-        const mappings = (await instanceOf(controller, instanceId))?.BlockDeviceMappings ?? []
-        return mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [Ebs.VolumeId] : []))
-    } catch (error) {
-        if (error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound') {
-            return []
-        }
-        throw error
-    }
+async function hostVolumesOf(controller: Controller, instanceId: string): Promise<string[]> {
+    const mappings = (await instanceOf(controller, instanceId))?.BlockDeviceMappings ?? []
+    return mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [Ebs.VolumeId] : []))
 }
 
 const hostVolumesKey = (manifest: Manifest): string => keyOf(manifest.runId, 'host-volumes.json')
 
-export async function recordHostVolumes(
+async function recordHostVolumes(
     controller: Controller,
     profile: CloudProfile,
     manifest: Manifest,
