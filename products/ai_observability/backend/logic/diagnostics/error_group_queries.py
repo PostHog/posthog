@@ -17,6 +17,7 @@ from ..traces.trace_metrics import BucketSize, bucket_size_for, bucket_starts, h
 from ..traces.trace_metrics_queries import last_moment, period_bucket
 from ..traces.trace_selection import TraceSelection, TraceWindow
 from ..traces.trace_selection_queries import counted_events, execute_selection, period_membership
+from .entity_keys import keyed_in
 from .error_groups import DEFAULT_ERROR_ORDER, ErrorCountsRow, ErrorGroupRow, ErrorView, series_of
 from .group_page_queries import groups_to_sort, page_of
 from .trend_queries import trend_expression
@@ -91,8 +92,8 @@ def _searched(search: str | None) -> ast.Expr:
     )
 
 
-def _named(messages: Sequence[str]) -> ast.Expr:
-    return ast.CompareOperation(op=ast.CompareOperationOp.In, left=_message(), right=ast.Constant(value=list(messages)))
+def _keyed(keys: Sequence[str]) -> ast.Expr:
+    return keyed_in(_message(), keys)
 
 
 def _previous(window: TraceWindow) -> TraceWindow | None:
@@ -209,16 +210,14 @@ def _in_view(team: Team, selection: TraceSelection, view: ErrorView | None) -> a
 
 
 def _bucket(size: BucketSize, window: TraceWindow, previous: TraceWindow | None) -> ast.Expr:
-    previous = previous or window
-    period_start = parse_expr(
-        "if(in_current, {current}, {previous})",
-        placeholders={"current": ast.Constant(value=window.start), "previous": ast.Constant(value=previous.start)},
+    # A previous row moves forward by the period's length onto the range's buckets, so the previous series pairs with
+    # the range's bucket by bucket, partial buckets included, and adds up to the previous count.
+    offset = round((window.start - (previous or window).start).total_seconds())
+    moment = parse_expr(
+        "if(in_current, timestamp, timestamp + toIntervalSecond({offset}))",
+        placeholders={"offset": ast.Constant(value=offset)},
     )
-    period_last_moment = parse_expr(
-        "if(in_current, {current}, {previous})",
-        placeholders={"current": last_moment(window), "previous": last_moment(previous)},
-    )
-    bucket = period_bucket(size, ast.Field(chain=["timestamp"]), period_start, period_last_moment)
+    bucket = period_bucket(size, moment, ast.Constant(value=window.start), last_moment(window))
     return ast.Call(name="toUnixTimestamp", args=[bucket])
 
 
@@ -353,37 +352,38 @@ def load_error_page(
     )
 
 
-def load_error_group(
-    team: Team, user: User | None, selection: TraceSelection, message: str
-) -> ErrorGroupDetailRow | None:
-    """The message's group over the selection, with its series over the previous window's buckets, or None when the
-    message has no flagged event in the range."""
+def load_error_group(team: Team, user: User | None, selection: TraceSelection, key: str) -> ErrorGroupDetailRow | None:
+    """The group of the message whose entity key is `key` over the selection, with the previous window's series over
+    the range's buckets, or None when the message has no flagged event in the range."""
     window = selection.window
     size = bucket_size_for(window)
     query = parse_select(
         "SELECT {columns}, previous_series FROM {groups} LIMIT 1",
         placeholders={
             "columns": ast.Tuple(exprs=_fields(_GROUP_COLUMNS)),
-            "groups": _groups(team, selection, size, _named([message]), ast.Constant(value=True)),
+            "groups": _groups(team, selection, size, _keyed([key]), ast.Constant(value=True)),
         },
     )
     results = execute_selection(team, user, selection, query, ERROR_GROUP_QUERY_NAME)
     if not results:
         return None
     [[values, previous_series]] = results
-    previous = _previous(window)
+    starts = bucket_starts(window, size)
+    has_previous = _previous(window) is not None
     return ErrorGroupDetailRow(
-        row=_row(values, bucket_starts(window, size), has_previous=previous is not None),
-        previous_series=series_of(dict(zip(*previous_series)), bucket_starts(previous, size))
-        if previous is not None
-        else (),
+        row=_row(values, starts, has_previous=has_previous),
+        previous_series=series_of(dict(zip(*previous_series)), starts) if has_previous else (),
     )
 
 
 def has_any_error(team: Team, user: User | None, selection: TraceSelection) -> bool:
-    """Whether any flagged event with a message was captured from the lookback start to the range end."""
+    """Whether any flagged event with a message was captured from the lookback start to the range end. The range's read
+    buffer is left out, so an error after the range never counts."""
     query = parse_select(
-        "SELECT 1 FROM events WHERE {from_lookback} LIMIT 1",
-        placeholders={"from_lookback": _from_lookback(team, selection, ast.Constant(value=True))},
+        "SELECT 1 FROM events WHERE {from_lookback} AND timestamp <= {end} LIMIT 1",
+        placeholders={
+            "from_lookback": _from_lookback(team, selection, ast.Constant(value=True)),
+            "end": ast.Constant(value=selection.window.end),
+        },
     )
     return bool(execute_selection(team, user, lookback_selection(selection), query, ERRORS_CAPTURED_QUERY_NAME))

@@ -6,8 +6,8 @@ from posthog.paging import Page, PageRequest
 
 from ..logic.diagnostics.entity_keys import (
     MalformedEntityKeyError as MalformedEntityKeyError,
-    decode_entity_key,
-    encode_entity_key,
+    checked_entity_key,
+    entity_key,
 )
 from ..logic.diagnostics.error_group_queries import ErrorPageRead, has_any_error, load_error_group, load_error_page
 from ..logic.diagnostics.error_groups import (
@@ -15,7 +15,7 @@ from ..logic.diagnostics.error_groups import (
     ErrorView as ErrorView,
 )
 from ..logic.diagnostics.group_page_queries import MAX_SORTED_GROUPS
-from ..logic.diagnostics.trends import change_label, error_change_tone, paired_with_range
+from ..logic.diagnostics.trends import change_label, error_change_tone
 from ..logic.traces.lookback import has_no_lookback
 from ..logic.traces.trace_metrics import bucket_size_for, bucket_starts, has_too_many_buckets, zoned_selection
 from ..logic.traces.trace_selection import (
@@ -69,18 +69,18 @@ def load_error_list(
 
 def get_error(team: Team, user: User | None, selection: TraceSelection, key: str) -> Callable[[], ErrorGroupDetail]:
     """Reads the error `key` names over the selection, with its series over the previous period, and returns the step
-    that builds it. Raises `MalformedEntityKeyError` for a key that names no message, `ErrorNotFoundError` when the
-    message has no occurrence in the selection, and the range errors of `load_error_list`."""
-    message = decode_entity_key(key)
+    that builds it. Raises `MalformedEntityKeyError` for a key the errors list never hands out, `ErrorNotFoundError`
+    when the message has no occurrence in the selection, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
     zoned = _readable(team, selection)
-    detail = load_error_group(team, user, zoned, message)
+    detail = load_error_group(team, user, zoned, key)
     if detail is None:
         raise ErrorNotFoundError(key)
     starts = bucket_starts(zoned.window, bucket_size_for(zoned.window))
     return lambda: ErrorGroupDetail(
         item=_to_list_item(detail.row),
         bucket_starts=starts,
-        previous_series=list(paired_with_range(detail.previous_series, len(starts))),
+        previous_series=list(detail.previous_series),
     )
 
 
@@ -111,7 +111,7 @@ def _to_error_page(read: ErrorPageRead, nothing_captured: bool) -> ErrorPage:
 
 def _to_list_item(row: ErrorGroupRow) -> ErrorListItem:
     return ErrorListItem(
-        key=encode_entity_key(row.message),
+        key=entity_key(row.message),
         message=row.message,
         occurrences=row.occurrences,
         change_label=change_label(row.occurrences, row.previous_occurrences),

@@ -7,6 +7,7 @@ from parameterized import parameterized
 from posthog.paging import PageRequest
 
 from products.ai_observability.backend.facade.diagnostics_contracts import ErrorOrder
+from products.ai_observability.backend.logic.diagnostics.entity_keys import entity_key
 from products.ai_observability.backend.logic.diagnostics.error_group_queries import (
     ErrorPageRead,
     has_any_error,
@@ -293,12 +294,12 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
         self._seed_trends()
         [page_row] = [row for row in self._page().rows if row.message == CONTEXT]
 
-        detail = load_error_group(self.team, self.user, self._selection(), CONTEXT)
+        detail = load_error_group(self.team, self.user, self._selection(), entity_key(CONTEXT))
 
         assert detail is not None
         assert detail.row == page_row
         assert detail.previous_series == (0, 2, 0)
-        assert load_error_group(self.team, self.user, self._selection(), "Never raised") is None
+        assert load_error_group(self.team, self.user, self._selection(), entity_key("Never raised")) is None
 
     @parameterized.expand(
         [
@@ -322,8 +323,14 @@ class TestErrorGroupQueries(ClickhouseTestMixin, BaseTest):
         assert [row.message for row in read.rows] == expected
         assert read.counts.total == len(expected)
 
-    @parameterized.expand([("inside_the_lookback", 20, True), ("past_the_lookback", 40, False)])
-    def test_any_error_looks_back_from_the_range(self, _name: str, days_before: int, expected: bool) -> None:
-        seed(self.team, [_flagged("Upstream refused the request", -days_before * DAY, "refused")])
+    @parameterized.expand(
+        [
+            ("inside_the_lookback", -20 * DAY, True),
+            ("past_the_lookback", -40 * DAY, False),
+            ("just_after_the_range_end", 125, False),
+        ]
+    )
+    def test_any_error_looks_back_from_the_range(self, _name: str, minute: int, expected: bool) -> None:
+        seed(self.team, [_flagged("Upstream refused the request", minute, "refused")])
 
         assert has_any_error(self.team, self.user, self._selection()) is expected

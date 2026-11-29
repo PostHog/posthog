@@ -12,7 +12,7 @@ from posthog.paging import PageRequest
 
 from products.ai_observability.backend.facade import api, diagnostics
 from products.ai_observability.backend.facade.diagnostics_contracts import ErrorListCounts, ErrorTrend
-from products.ai_observability.backend.logic.diagnostics.entity_keys import encode_entity_key
+from products.ai_observability.backend.logic.diagnostics.entity_keys import entity_key
 from products.ai_observability.backend.logic.traces.trace_selection import TraceSelection, TraceWindow
 
 from .logic.diagnostics.test_error_group_queries import DAY, PERSON_A, _flagged
@@ -102,7 +102,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         rising, new = page.page.results
         assert (rising.change_label, rising.change_tone, rising.trend) == ("+140%", "bad", ErrorTrend.INCREASING)
         assert new.model_dump(by_alias=True) == {
-            "key": encode_entity_key(SCHEMA_REJECTED),
+            "key": entity_key(SCHEMA_REJECTED),
             "message": SCHEMA_REJECTED,
             "occurrences": 2,
             "changeLabel": "was 0",
@@ -131,16 +131,16 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
     def test_get_error_builds_the_list_item_with_both_periods_series(self) -> None:
         self._seed_rising_and_new()
 
-        detail = diagnostics.get_error(self.team, self.user, self.selection, encode_entity_key(TIMED_OUT))()
+        detail = diagnostics.get_error(self.team, self.user, self.selection, entity_key(TIMED_OUT))()
 
         assert detail.item == self._list().page.results[0]
         assert detail.item.series == [2, 8, 2]
         assert detail.bucket_starts == [_bucket(0), _bucket(1), _bucket(2)]
         assert detail.previous_series == [1, 3, 1]
 
-    def test_get_error_pairs_the_previous_series_with_the_range_buckets(self) -> None:
+    def test_get_error_keeps_every_previous_occurrence_on_the_range_buckets(self) -> None:
         # From 06:00 for two and a half days in the project's zone, so the previous period starts at 18:00 and spans one
-        # more day than the range.
+        # more day than the range. Each previous occurrence lands on the range's bucket a period later.
         start = 870
         seed(
             self.team,
@@ -152,9 +152,10 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         )
         selection = TraceSelection(window=TraceWindow(start=at(start), end=at(start + 3600)))
 
-        detail = diagnostics.get_error(self.team, self.user, selection, encode_entity_key(TIMED_OUT))()
+        detail = diagnostics.get_error(self.team, self.user, selection, entity_key(TIMED_OUT))()
 
-        assert (len(detail.bucket_starts), detail.previous_series) == (3, [0, 1, 0])
+        assert (len(detail.bucket_starts), detail.previous_series) == (3, [1, 0, 1])
+        assert detail.item.change_label == "−50%"
 
     def test_an_errors_traces_is_the_total_of_the_traces_list_scoped_to_it(self) -> None:
         gpt_a, gpt_b = {"$ai_model": "gpt-a"}, {"$ai_model": "gpt-b"}
@@ -195,7 +196,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("never_raised", encode_entity_key("Never raised"), diagnostics.ErrorNotFoundError),
+            ("never_raised", entity_key("Never raised"), diagnostics.ErrorNotFoundError),
             ("malformed", "not a key!", diagnostics.MalformedEntityKeyError),
         ]
     )
@@ -219,7 +220,7 @@ _LOADERS: list[tuple[str, Callable[..., Any]]] = [
             page=PageRequest(limit=50),
         ),
     ),
-    ("detail", lambda team, user, selection: diagnostics.get_error(team, user, selection, encode_entity_key("E"))),
+    ("detail", lambda team, user, selection: diagnostics.get_error(team, user, selection, entity_key("E"))),
 ]
 _REFUSED_WINDOWS: list[tuple[str, TraceWindow, type[Exception]]] = [
     (
