@@ -36,8 +36,8 @@ export interface AdventTip {
 
 export const ADVENT_QUESTIONS: Record<number, AdventQuestion> = {
     2: {
-        topic: 'Favorite founder',
-        prompt: 'Who is your favorite founder?',
+        topic: 'Tim or James',
+        prompt: 'Tim or James?',
         options: [
             { id: 'james', label: 'James', reply: 'Noted. Tim will hear about this.', reward: ADVENT_FOUNDERS.james },
             { id: 'tim', label: 'Tim', reply: 'Noted. James will hear about this.', reward: ADVENT_FOUNDERS.tim },
