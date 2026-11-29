@@ -8957,7 +8957,12 @@ class HogFlowViewSet(
             serializer = HogFlowScheduleSerializer(data=request.data, context=self.get_serializer_context())
             serializer.is_valid(raise_exception=True)
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
-            schedule = create_schedule(team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data)
+            try:
+                schedule = create_schedule(
+                    team_id=self.team_id, hog_flow_id=hog_flow.id, fields=serializer.validated_data
+                )
+            except BroadcastLocked:
+                raise SentBroadcastLockedError()
             self._log_schedule_activity(hog_flow, before=None, after=schedule)
             self._report_workflow_action("hog_flow_schedule_created", hog_flow, {"schedule_id": str(schedule.id)})
             return Response(HogFlowScheduleSerializer(schedule).data, status=201)
@@ -9001,9 +9006,15 @@ class HogFlowViewSet(
         if "variables" in serializer.validated_data:
             self._require_replay_vision_caller_access(request, self._edit_state().actions)
         previous = schedule
-        schedule = update_schedule(
-            team_id=self.team_id, hog_flow_id=hog_flow.id, schedule_id=schedule.id, fields=serializer.validated_data
-        )
+        try:
+            schedule = update_schedule(
+                team_id=self.team_id,
+                hog_flow_id=hog_flow.id,
+                schedule_id=schedule.id,
+                fields=serializer.validated_data,
+            )
+        except BroadcastLocked:
+            raise SentBroadcastLockedError()
         self._log_schedule_activity(hog_flow, before=previous, after=schedule)
         self._report_workflow_action("hog_flow_schedule_updated", hog_flow, {"schedule_id": str(schedule.id)})
         return Response(HogFlowScheduleSerializer(schedule).data)

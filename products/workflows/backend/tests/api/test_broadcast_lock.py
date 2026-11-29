@@ -223,6 +223,30 @@ class TestSentBroadcastLock(_BroadcastFixtures, APIBaseTest):
 
     @parameterized.expand(
         [
+            ("create_on_never_sent", (), None, "create", 201),
+            ("create_on_sent", ("completed",), None, "create", 400),
+            ("create_on_one_time_schedule_fired", ("completed",), "completed", "create", 400),
+            ("reactivate_fired_one_time_schedule", ("completed",), "completed", "retime", 400),
+            ("create_on_recurring_between_runs", ("completed",), "active", "create", 201),
+        ]
+    )
+    def test_a_schedule_cannot_reopen_a_sent_broadcast(self, _name, runs, schedule, write, expected_status):
+        flow_id = self._create_broadcast(runs=runs, schedule=schedule)
+        timing = {"rrule": "FREQ=DAILY;COUNT=1", "starts_at": "2026-12-07T09:00:00Z", "timezone": "UTC"}
+
+        if write == "create":
+            response = self.client.post(self._url(flow_id, "/schedules"), timing, format="json")
+        else:
+            schedule_id = HogFlowSchedule.objects.get(hog_flow_id=flow_id).id
+            response = self.client.patch(self._url(flow_id, f"/schedules/{schedule_id}"), timing, format="json")
+
+        assert response.status_code == expected_status, response.json()
+        if expected_status == 400:
+            assert response.json()["code"] == "broadcast_locked", response.json()
+            assert not HogFlowSchedule.objects.filter(hog_flow_id=flow_id).exclude(status="completed").exists()
+
+    @parameterized.expand(
+        [
             ("never_connected", requests.ConnectTimeout("connect timed out"), 200),
             ("no_response", requests.ReadTimeout("read timed out"), 400),
             (
