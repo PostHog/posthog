@@ -57,8 +57,10 @@ import type {
     TopicPreferencesApi,
     TransactionalEmailActivityApi,
     TransactionalEmailImpactApi,
+    TransactionalEmailImpactSessionsApi,
     TransactionalEmailLogDetailApi,
     TransactionalEmailLogImpactRetrieveParams,
+    TransactionalEmailLogImpactSessionsRetrieveParams,
     TransactionalEmailLogListApi,
     TransactionalEmailLogListParams,
     TransactionalEmailLogResultsRetrieveParams,
@@ -92,24 +94,24 @@ type NonReadonly<T> = [T] extends [UnionToIntersection<T>]
       }
     : DistributeReadOnlyOverUnions<T>
 
-export const getMessagingAttachmentsUploadsCreateUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/messaging/attachments/uploads/`
+export const getMessagingSendEmailCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/messaging/send/email/`
 }
 
 /**
- * Before sending an email with files, ask where to upload each one. Name each file by the SHA-256 of its bytes and its size. A file this project already uploaded answers `present` and needs no upload. Any other file answers `upload`: PUT its bytes to `url` with exactly the `headers` given and without your PostHog API key, before `url_expires_at`. Once every upload succeeded, send the email with the files' hashes in `attachments`. Needs the `transactional_email:write` scope.
- * @summary Prepare attachment uploads
+ * Send one transactional email to one recipient. Name a template made transactional in `template_id`, and `message_data` fills its `{{ variables.* }}` placeholders. Or send content your code rendered with a `template_key`, a `subject` and `html` or `text`: PostHog sends it as is, and its metrics and run history group under the key. Transactional emails skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the email twice. Needs the `transactional_email:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
+ * @summary Send a transactional email
  */
-export const messagingAttachmentsUploadsCreate = async (
+export const messagingSendEmailCreate = async (
     projectId: string,
-    attachmentUploadsRequestApi: AttachmentUploadsRequestApi,
+    sendEmailApi: SendEmailApi,
     options?: RequestInit
-): Promise<AttachmentUploadsResponseApi> => {
-    return apiMutator<AttachmentUploadsResponseApi>(getMessagingAttachmentsUploadsCreateUrl(projectId), {
+): Promise<SendTransactionalEmailResponseApi> => {
+    return apiMutator<SendTransactionalEmailResponseApi>(getMessagingSendEmailCreateUrl(projectId), {
         ...options,
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(attachmentUploadsRequestApi),
+        body: JSON.stringify(sendEmailApi),
     })
 }
 
@@ -166,6 +168,27 @@ export const messagingEmailsStatusRetrieve = async (
     })
 }
 
+export const getMessagingAttachmentsUploadsCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/messaging/attachments/uploads/`
+}
+
+/**
+ * Before sending an email with files, ask where to upload each one. Name each file by the SHA-256 of its bytes and its size. A file this project already uploaded answers `present` and needs no upload. Any other file answers `upload`: PUT its bytes to `url` with exactly the `headers` given and without your PostHog API key, before `url_expires_at`. Once every upload succeeded, send the email with the files' hashes in `attachments`. Needs the `transactional_email:write` scope.
+ * @summary Prepare attachment uploads
+ */
+export const messagingAttachmentsUploadsCreate = async (
+    projectId: string,
+    attachmentUploadsRequestApi: AttachmentUploadsRequestApi,
+    options?: RequestInit
+): Promise<AttachmentUploadsResponseApi> => {
+    return apiMutator<AttachmentUploadsResponseApi>(getMessagingAttachmentsUploadsCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(attachmentUploadsRequestApi),
+    })
+}
+
 export const getMessagingPreferencesCreateUrl = (projectId: string) => {
     return `/api/projects/${projectId}/messaging/preferences/`
 }
@@ -184,27 +207,6 @@ export const messagingPreferencesCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(setPreferencesApi),
-    })
-}
-
-export const getMessagingSendEmailCreateUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/messaging/send/email/`
-}
-
-/**
- * Send one transactional email to one recipient. Name a template made transactional in `template_id`, and `message_data` fills its `{{ variables.* }}` placeholders. Or send content your code rendered with a `template_key`, a `subject` and `html` or `text`: PostHog sends it as is, and its metrics and run history group under the key. Transactional emails skip opt-outs and frequency caps. Send an `Idempotency-Key` header to retry safely without sending the email twice. Needs the `transactional_email:write` scope. A key with `hog_flow:write` also works, but that scope reaches the rest of Workflows too.
- * @summary Send a transactional email
- */
-export const messagingSendEmailCreate = async (
-    projectId: string,
-    sendEmailApi: SendEmailApi,
-    options?: RequestInit
-): Promise<SendTransactionalEmailResponseApi> => {
-    return apiMutator<SendTransactionalEmailResponseApi>(getMessagingSendEmailCreateUrl(projectId), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(sendEmailApi),
     })
 }
 
@@ -1314,6 +1316,43 @@ export const transactionalEmailLogImpactRetrieve = async (
         ...options,
         method: 'GET',
     })
+}
+
+export const getTransactionalEmailLogImpactSessionsRetrieveUrl = (
+    projectId: string,
+    params: TransactionalEmailLogImpactSessionsRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/transactional_email_log/impact_sessions/?${stringifiedParams}`
+        : `/api/projects/${projectId}/transactional_email_log/impact_sessions/`
+}
+
+/**
+ * List the newest sessions with a pageview from a link in one email, the sessions `impact` counts.
+ * @summary List the sessions with a pageview from a transactional email
+ */
+export const transactionalEmailLogImpactSessionsRetrieve = async (
+    projectId: string,
+    params: TransactionalEmailLogImpactSessionsRetrieveParams,
+    options?: RequestInit
+): Promise<TransactionalEmailImpactSessionsApi> => {
+    return apiMutator<TransactionalEmailImpactSessionsApi>(
+        getTransactionalEmailLogImpactSessionsRetrieveUrl(projectId, params),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
 }
 
 export const getTransactionalEmailLogResultsRetrieveUrl = (

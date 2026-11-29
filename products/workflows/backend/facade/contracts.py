@@ -9,6 +9,8 @@ from uuid import UUID
 from posthog.dataclasses import frozen
 
 from products.workflows.backend.facade.enums import (
+    AdventCalendarDay,
+    AdventCalendarOption,
     EmailDomainSetupRecordKind,
     EmailDomainSetupRecordStatus,
     EmailDomainSetupRecordType,
@@ -889,6 +891,7 @@ class TransactionalEmailContent:
     message_category_id: UUID | None
     # Sends keep a placeholder instead of the body, and clicks drop the link's query string.
     sensitive: bool = False
+    click_tracking_enabled: bool | None = None
     # Empty values use the sender's own address, name and default reply-to.
     from_email: str = ""
     from_name: str = ""
@@ -1509,3 +1512,23 @@ class ConversionGoalBackfill:
     workflows_read: int
     revisions_read: int
     goals_found: int
+
+
+@frozen
+class AdventCalendarShare:
+    option: AdventCalendarOption
+    share: int
+
+
+@frozen
+class AdventCalendarDoorOpenResult:
+    day: int
+    opened_at: datetime
+    ticket_days: tuple[int, ...]
+
+
+@frozen
+class AdventCalendarQuestionResult:
+    day: AdventCalendarDay
+    answer: AdventCalendarOption | None
+    shares: tuple[AdventCalendarShare, ...]
