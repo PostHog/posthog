@@ -88,6 +88,8 @@ class TestTelnyxSourceResumeBehavior:
             ("MessagingProfiles", "/v2/messaging_profiles", {"page[size]": "250", "page[number]": "1"}),
             ("Connections", "/v2/connections", {"page[size]": "250", "sort": "created_at", "page[number]": "1"}),
             ("Conferences", "/v2/conferences", {"page[size]": "250", "page[number]": "1"}),
+            ("VerifyProfiles", "/v2/verify_profiles", {"page[size]": "250", "page[number]": "1"}),
+            ("SimCards", "/v2/sim_cards", {"page[size]": "250", "page[number]": "1"}),
         ],
     )
     def test_full_refresh_request_shape(

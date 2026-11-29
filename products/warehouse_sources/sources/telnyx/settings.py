@@ -150,6 +150,25 @@ TELNYX_ENDPOINTS: dict[str, TelnyxEndpoint] = {
         path="/v2/conferences",
         page_size=250,
     ),
+    "VerifyProfiles": TelnyxEndpoint(
+        name="VerifyProfiles",
+        table_name="verify_profiles",
+        record_type=None,
+        primary_key=["id"],
+        partition_key="created_at",
+        path="/v2/verify_profiles",
+        page_size=250,
+    ),
+    # The only documented `sort` is current-period data usage, which changes mid-sync, so send none.
+    "SimCards": TelnyxEndpoint(
+        name="SimCards",
+        table_name="sim_cards",
+        record_type=None,
+        primary_key=["id"],
+        partition_key="created_at",
+        path="/v2/sim_cards",
+        page_size=250,
+    ),
 }
 
 ENDPOINTS: tuple[str, ...] = tuple(TELNYX_ENDPOINTS.keys())
