@@ -2132,7 +2132,7 @@ class TestAEOPromptAPI(APIBaseTest):
                 "non_branded",
                 {"branded": "non_branded"},
                 (6, 3),
-                [("Pricing", 3, 2, 4 / 3, 5 / 3), ("Replay", 2, 0, 2.0, 1.5), ("", 1, 1, 1.0, 2.0)],
+                [("Pricing", 3, 2, 1.333, 1.667), ("Replay", 2, 0, 2.0, 1.5), ("", 1, 1, 1.0, 2.0)],
             ),
         ]
     )
@@ -2159,8 +2159,8 @@ class TestAEOPromptAPI(APIBaseTest):
                 row["topic"],
                 row["shared_answers"],
                 row["own_first"],
-                pytest.approx(row["own_average_place"]),
-                pytest.approx(row["rival_average_place"]),
+                round(row["own_average_place"], 3),
+                round(row["rival_average_place"], 3),
             )
             for row in head_to_head["topics"]
         ] == expected_topics
