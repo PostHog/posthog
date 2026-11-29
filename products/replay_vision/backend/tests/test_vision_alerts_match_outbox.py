@@ -8,6 +8,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models import Team
 from posthog.models.utils import uuid7
 
 from products.replay_vision.backend.alert_utils import observation_url
@@ -58,6 +59,16 @@ class TestVisionAlertMatchOutbox(BaseTest):
             model=ScannerModel.GEMINI_3_8_FLASH,
         )
 
+    def _child_environment_scanner(self) -> ReplayScanner:
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        return ReplayScanner.objects.create(
+            team=child,
+            name="Child monitor",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "did the user check out?"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+
     def _make_match_alert(self, **overrides: Any) -> VisionAlertConfiguration:
         fields: dict[str, Any] = {
             "team": self.team,
@@ -73,7 +84,7 @@ class TestVisionAlertMatchOutbox(BaseTest):
     def _make_pending_observation(self) -> ReplayObservation:
         return ReplayObservation.objects.create(
             scanner=self.scanner,
-            team=self.team,
+            team=self.scanner.team,
             session_id=f"s-{uuid7()}",
             status=ObservationStatus.RUNNING,
             scanner_snapshot=snapshot_for(self.scanner),
@@ -159,7 +170,10 @@ class TestVisionAlertMatchOutbox(BaseTest):
             output = _drain_matches(DrainMatchesInput())
         return output, produce
 
-    def test_drain_bundles_and_stamps_only_after_ack(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_drain_bundles_and_stamps_only_after_ack(self, _name: str, in_child: bool) -> None:
+        if in_child:
+            self.scanner = self._child_environment_scanner()
         alert = self._make_match_alert(selection={})
         for _ in range(3):
             self._succeed(self._make_pending_observation())
@@ -175,7 +189,7 @@ class TestVisionAlertMatchOutbox(BaseTest):
         assert props["summary"].count("verdict=yes: checkout broke &amp; stalled") == 3
         assert props["summary_text"].count("verdict=yes: checkout broke & stalled") == 3
         for observation_id in props["observation_ids"]:
-            assert f"<{observation_url(self.team.id, observation_id)}|View>" in props["summary"]
+            assert f"<{observation_url(self.scanner.team_id, observation_id)}|View>" in props["summary"]
         assert "/replay-vision/observations/" not in props["summary_text"]
         assert produce.call_args.kwargs["uuid"] is not None
         assert not VisionAlertMatch.all_teams.filter(alert_id=alert.id, delivered_at__isnull=True).exists()

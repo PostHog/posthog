@@ -223,8 +223,9 @@ def _observation_window_qs(
     alert: VisionAlertConfiguration, window_start: datetime, window_end: datetime
 ) -> QuerySet[ReplayObservation]:
     selection: dict[str, Any] = alert.selection or {}
+    # The alert row's team is the project's main environment, but observations keep the scanner's.
     queryset = ReplayObservation.objects.filter(
-        team_id=alert.team_id,
+        team_id=alert.scanner.team_id,
         scanner_id=alert.scanner_id,
         status=ObservationStatus.SUCCEEDED,
         completed_at__gte=window_start,
@@ -676,13 +677,15 @@ def _drain_matches(inputs: DrainMatchesInput) -> DrainMatchesOutput:
     for chunk in batched(due_alert_ids, MAX_DRAIN_ALERTS_PER_TICK, strict=False):
         if len(bundles) >= MAX_DRAIN_ALERTS_PER_TICK:
             break
-        alerts = (
-            VisionAlertConfiguration.all_teams.filter(id__in=chunk, kind=VisionAlertKind.MATCH)
-            .select_related("team", "scanner")
-            .order_by("id")
-        )
+        by_id = {
+            alert.id: alert
+            for alert in VisionAlertConfiguration.all_teams.filter(
+                id__in=chunk, kind=VisionAlertKind.MATCH
+            ).select_related("team", "scanner")
+        }
 
-        for alert in alerts:
+        # Oldest backlog first, so the bundle cap cuts the newest work rather than whatever sorts last by id.
+        for alert in (by_id[alert_id] for alert_id in chunk if alert_id in by_id):
             if len(bundles) >= MAX_DRAIN_ALERTS_PER_TICK:
                 break
             if not alert.enabled:
@@ -741,7 +744,7 @@ def _emit_match_event(
 ) -> ProduceResult | None:
     observation_ids = [str(observation_id) for _, observation_id in rows]
     summary_rows = ReplayObservation.objects.filter(
-        team_id=alert.team_id, id__in=observation_ids[:MATCH_SUMMARY_LINES]
+        team_id=alert.scanner.team_id, id__in=observation_ids[:MATCH_SUMMARY_LINES]
     ).values_list("id", "scanner_result", "completed_at")
     by_id = {str(row_id): (scanner_result, completed_at) for row_id, scanner_result, completed_at in summary_rows}
     lines: list[str] = []
@@ -761,7 +764,7 @@ def _emit_match_event(
         body = f"{descriptor}: {explanation}" if explanation else descriptor
         line = f"- {stamp}{body}"
         # The link is appended after escaping, which would otherwise mangle its <url|label> syntax.
-        mrkdwn_line = f"{escape_slack_mrkdwn(line)} <{observation_url(alert.team_id, observation_id)}|View>"
+        mrkdwn_line = f"{escape_slack_mrkdwn(line)} <{observation_url(alert.scanner.team_id, observation_id)}|View>"
         # The Slack copy is what has to fit the block, so the budget measures the escaped length.
         cost = len(mrkdwn_line) + 1
         if cost > budget:
