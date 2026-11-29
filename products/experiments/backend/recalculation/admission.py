@@ -1,7 +1,12 @@
-"""``request_recalculation`` — idempotent create: returns the active run if one exists, else creates a pending job."""
+"""``request_recalculation`` — idempotent create: returns the active run if one exists, else creates a pending job.
+
+``start_metrics_recalculation`` requests a run, then starts the workflow of a new pending run.
+"""
 
 import asyncio
 from datetime import datetime, timedelta
+from enum import StrEnum
+from typing import Any
 
 from django.conf import settings
 from django.db import transaction
@@ -10,8 +15,9 @@ from django.utils import timezone
 
 import posthoganalytics
 from prometheus_client import Counter
-from rest_framework.exceptions import Throttled, ValidationError
+from rest_framework.exceptions import APIException, Throttled, ValidationError
 
+from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
 from posthog.models.scoping import team_scope
@@ -27,10 +33,14 @@ from products.experiments.backend.models.experiment import (
 )
 from products.experiments.backend.organization_flags import organization_flag_enabled
 from products.experiments.backend.temporal.models import RECALCULATION_WINDOW_TOO_LONG_ERROR_TYPE
-from products.experiments.backend.temporal.recalculation.dispatch import cancel_superseded_workflows
+from products.experiments.backend.temporal.recalculation.dispatch import (
+    cancel_superseded_workflows,
+    start_metrics_recalculation_workflow,
+)
 from products.experiments.backend.temporal.timeseries.models import ExperimentTimeseriesRecalculationWorkflowInputs
 
 from . import payloads, runs
+from .kill_switch import recalculation_enabled
 
 # rate limiting manual reloads (including agents).
 MIN_USER_RECALCULATION_INTERVAL = timedelta(minutes=5)
@@ -68,6 +78,45 @@ class RecalculationRateLimited(Throttled):
     default_code = "recalculation_rate_limited"
     # DRF appends "Expected available in N seconds." to this, so the wait is not repeated here.
     default_detail = "Metrics were recalculated less than 5 minutes ago."
+
+
+class RecalculationPaused(APIException):
+    """Staff turned off EXPERIMENTS_RECALCULATION_ENABLED, so no run row is created."""
+
+    status_code = 503
+    default_code = "recalculation_paused"
+    default_detail = "Experiment recalculations are paused. Try again later."
+    # The exception handler sends `wait` as Retry-After, and the setting cache lives 60 seconds.
+    wait = 60
+
+
+class MetricsRecalculationStartOutcome(StrEnum):
+    STARTED = "started"
+    # An active run, or a terminal run that is still fresh for a stale refresh. No workflow starts.
+    REUSED = "reused"
+    # A new run that the age limit already marked failed. No workflow starts.
+    REJECTED = "rejected"
+
+
+@frozen
+class MetricsRecalculationStart:
+    outcome: MetricsRecalculationStartOutcome
+    # The `build_job_payload` output of the run, built before the workflow started.
+    job: dict[str, Any]
+
+    @property
+    def recalculation_id(self) -> str:
+        return str(self.job["id"])
+
+
+class RecalculationWorkflowNotStarted(Exception):
+    """The run exists, but its workflow did not start. The dispatch already marked the run failed when that was
+    safe. The message is the dispatch error's message."""
+
+    def __init__(self, recalculation_id: str, cause: Exception) -> None:
+        super().__init__(str(cause))
+        self.recalculation_id = recalculation_id
+        self.cause = cause
 
 
 # Mirrors STALE_RESULTS_THRESHOLD_HOURS in experimentMetricsLogic.ts. The frontend judges staleness with the
@@ -216,7 +265,8 @@ def request_recalculation(experiment: Experiment, user: User | None, trigger: st
     ``RECALCULATION_MAX_EXPERIMENT_AGE`` ago gets a rejected run: status FAILED, ``is_existing=False``, and the
     caller must not start a workflow for it either. A user-driven trigger inside
     ``MIN_USER_RECALCULATION_INTERVAL`` after the latest completed run finished raises
-    ``RecalculationRateLimited`` when the organization has the rate-limit flag on. A ``stale_refresh`` whose
+    ``RecalculationRateLimited`` when the organization has the rate-limit flag on. With no active run to reuse,
+    ``EXPERIMENTS_RECALCULATION_ENABLED`` set to False raises ``RecalculationPaused``. A ``stale_refresh`` whose
     latest terminal run is not stale (``_results_are_stale``) returns that run with ``is_existing=True``, and the
     caller must not start a workflow. Otherwise creates a fresh pending row.
     """
@@ -229,11 +279,47 @@ def request_recalculation_without_age_limit(experiment: Experiment, user: User |
     return _request_recalculation(experiment, user, trigger, max_age=None)
 
 
+def start_metrics_recalculation(experiment: Experiment, user: User | None, trigger: str) -> MetricsRecalculationStart:
+    """``request_recalculation``, then start the workflow when the run is new and pending.
+
+    Raises what ``request_recalculation`` raises, and ``RecalculationWorkflowNotStarted`` when the workflow did not
+    start.
+    """
+    return _start(experiment, request_recalculation(experiment, user, trigger))
+
+
+def start_metrics_recalculation_without_age_limit(
+    experiment: Experiment, user: User | None, trigger: str
+) -> MetricsRecalculationStart:
+    """``start_metrics_recalculation`` without the experiment age limit, so it never returns a rejected run."""
+    return _start(experiment, request_recalculation_without_age_limit(experiment, user, trigger))
+
+
+def _start(experiment: Experiment, job: dict[str, Any]) -> MetricsRecalculationStart:
+    if job["is_existing"]:
+        return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.REUSED, job=job)
+    if job["status"] != ExperimentMetricsRecalculation.Status.PENDING:
+        return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.REJECTED, job=job)
+    recalculation_id = str(job["id"])
+    try:
+        start_metrics_recalculation_workflow(
+            recalculation_id,
+            team_id=experiment.team_id,
+            organization_id=str(experiment.team.organization_id),
+        )
+    except Exception as error:
+        raise RecalculationWorkflowNotStarted(recalculation_id, error) from error
+    return MetricsRecalculationStart(outcome=MetricsRecalculationStartOutcome.STARTED, job=job)
+
+
 def _request_recalculation(
     experiment: Experiment, user: User | None, trigger: str, *, max_age: timedelta | None
 ) -> dict:
     if not experiment.is_launched:
         raise ValidationError("Cannot recalculate metrics for experiment that hasn't started")
+
+    # Read before the transaction: a failed read inside it would abort the transaction instead of failing open.
+    enabled = recalculation_enabled()
 
     with team_scope(experiment.team_id, canonical=True), transaction.atomic():
         # Serialize concurrent POSTs for this experiment by locking the Experiment row up front. Without this,
@@ -265,6 +351,9 @@ def _request_recalculation(
         if queued is not None:
             _recalculation_reuse_counter.inc()
             return payloads.build_job_payload(queued, is_existing=True)
+
+        if not enabled:
+            raise RecalculationPaused()
 
         if trigger in _RATE_LIMITED_TRIGGERS and _refresh_window_enforced(experiment):
             # get the latest terminal run and check against the rate limiting rules
