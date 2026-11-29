@@ -377,6 +377,8 @@ class TestConfigCatEnvelopeEndpoints:
             ConfigCatResumeConfig(done_config_ids=[], config_id="c1", done_setting_ids=["1", "2"]),
             ConfigCatResumeConfig(done_config_ids=["c1"], config_id="c2", done_setting_ids=["3"]),
         ]
+        # A finished walk leaves no cursor, so a later attempt of the job reads the table again.
+        assert result.final_state is None
 
     @parameterized.expand(
         [
@@ -446,6 +448,10 @@ class TestConfigCatSourceResponse:
         # Only the per-flag walk saves a cursor. A table that claims resume without one is handed off on
         # a shutdown and starts again from scratch.
         assert response.supports_resume == (endpoint == "code_references")
+        # The retry budget must agree, or a table that restarts from scratch gets the resumable allowance.
+        assert ConfigCatSource().resume_covers_run(incremental_or_append=False, schema_name=endpoint) == (
+            endpoint == "code_references"
+        )
 
     @parameterized.expand([(name,) for name, config in CONFIGCAT_ENDPOINTS.items() if config.parent is not None])
     def test_fan_out_keys_include_every_parent_in_the_path(self, endpoint: str) -> None:

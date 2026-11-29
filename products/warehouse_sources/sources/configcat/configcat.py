@@ -13,6 +13,7 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SinglePagePaginator,
     SourceResponse,
+    frozen,
     make_tracked_session,
     rest_api_resource,
 )
@@ -32,7 +33,7 @@ AUDIT_LOG_PAGE_SIZE = 100
 ORGANIZATION_MEMBER_GROUPS = (("admins", "admin"), ("billingManagers", "billingManager"), ("members", "member"))
 
 
-@dataclasses.dataclass(frozen=True)
+@frozen
 class ConfigCatResumeConfig:
     # Progress of the `code_references` walk, the only table that resumes: it sends one request per
     # flag, while every other table is a handful of requests. It records ids, not positions, because
@@ -328,9 +329,10 @@ def _code_reference_rows(
             done_setting_ids = (
                 list(resume.done_setting_ids) if resume is not None and resume.config_id == config_id else []
             )
+            handled = set(done_setting_ids)
             for setting in _get_list(session, settings_path.format(configId=config_id)):
                 setting_id = _identifier(setting, "settingId")
-                if setting_id in done_setting_ids:
+                if setting_id in handled:
                     continue
                 # The report rows name neither the flag nor its config, so both are lifted on. The flag
                 # id keeps the integer type the `settings` table stores it under.
@@ -340,6 +342,7 @@ def _code_reference_rows(
                 ]
                 _validate_primary_keys(rows, config.primary_keys)
                 done_setting_ids.append(setting_id)
+                handled.add(setting_id)
                 if rows or wrote_rows:
                     manager.save_state(
                         ConfigCatResumeConfig(
@@ -356,6 +359,9 @@ def _code_reference_rows(
                     manager.safe_point()
             done_config_ids.append(config_id)
             manager.safe_point()
+
+    # Walked to the end: a later attempt of this job must read the table again, not resume past the end.
+    manager.clear_state()
 
 
 def _config_environment_rows(

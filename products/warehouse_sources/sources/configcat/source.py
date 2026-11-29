@@ -160,6 +160,11 @@ Create a Public API credential (a username and password pair) under **Public Man
         # The credential is account-wide, so a single probe validates access to every schema.
         return validate_credentials(config.basic_auth_username, config.basic_auth_password)
 
+    def resume_covers_run(self, *, incremental_or_append: bool, schema_name: str | None = None) -> bool:
+        # Only the per-flag `code_references` walk saves a cursor. Every other table restarts on retry.
+        endpoint = CONFIGCAT_ENDPOINTS.get(schema_name) if schema_name is not None else None
+        return endpoint is None or endpoint.parent == "setting"
+
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[ConfigCatResumeConfig]:
         return ResumableSourceManager[ConfigCatResumeConfig](inputs, ConfigCatResumeConfig)
 
