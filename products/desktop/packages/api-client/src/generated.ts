@@ -12250,6 +12250,10 @@ export namespace Schemas {
          */
         latest_error: string | null;
         incremental: boolean;
+        /**
+         * Whether the backfill_history action can load this table's history without deleting its rows.
+         */
+        history_backfill_available: boolean;
         status: string | null;
         /**
          * Whether this schema is linked to an existing self-managed table that its first sync will import. Until then the table keeps reading the original bucket.
