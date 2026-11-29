@@ -184,6 +184,11 @@ class TestQueriedAccessControlledResources(BaseTest):
                 set(),
             ),
             (
+                "root_cte_in_a_nested_first_branch_does_not_reach_later_branches",
+                "with logs as (select 1 as x) (select x from logs union all select x) union all select event from logs",
+                {"logs"},
+            ),
+            (
                 "recursive_cte_named_logs",
                 "with recursive logs as (select 1 as n union all select n + 1 from logs where n < 3) select n from logs",
                 set(),

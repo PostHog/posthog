@@ -526,11 +526,10 @@ def _scoped_table_collector():
 
         def visit_select_set_query(self, node):
             self.visit(node.initial_select_query)
-            # A root WITH, attached to the first branch, also applies to every later branch.
-            root = node.initial_select_query
-            while isinstance(root, ast.SelectSetQuery):
-                root = root.initial_select_query
-            self._cte_scopes.append(set(root.ctes or {}))
+            # A root WITH on the first branch also applies to every later branch. Like the resolver, only
+            # when that branch is a plain SELECT; a nested set query's WITH stays inside it.
+            initial = node.initial_select_query
+            self._cte_scopes.append(set(initial.ctes or {}) if isinstance(initial, ast.SelectQuery) else set())
             try:
                 for subsequent in node.subsequent_select_queries:
                     self.visit(subsequent.select_query)
