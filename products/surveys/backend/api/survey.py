@@ -498,15 +498,17 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
     return bool(survey.start_date) and not survey.end_date and not survey.archived
 
 
-def sync_survey_flags_active_state(survey: "Survey") -> None:
+def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
     should_be_active = survey_flags_should_be_active(survey)
     for flag in (survey.targeting_flag, survey.internal_targeting_flag):
         # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
         if flag is not None and not flag.archived and flag.active != should_be_active:
             flag.active = should_be_active
+            # The flag's activity log names last_modified_by as the person who changed it.
+            flag.last_modified_by = user
             # The flags may have loaded before a concurrent targeting edit committed, so writing
             # every field would put their stale filters back.
-            flag.save(update_fields=["active", "updated_at"])
+            flag.save(update_fields=["active", "last_modified_by", "updated_at"])
 
 
 @extend_schema_field(
@@ -2120,7 +2122,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             # An attached flag keeps its owner's state until the survey's next update, but a flag minted
             # here exists only for this survey and must match a survey created already running.
             if minted_targeting_flag is not None:
-                sync_survey_flags_active_state(instance)
+                sync_survey_flags_active_state(instance, self.context["request"].user)
             self._add_user_survey_interacted_filters(instance)
             self._associate_actions(instance, validated_data.get("conditions"))
             self._add_internal_response_sampling_filters(instance)
@@ -2254,7 +2256,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             # archive), which survey:write already controls. The flag's definition (its filters)
             # can only be set via the gated targeting_flag_filters path. Enforcement covers
             # definition writes, not this lifecycle mirror.
-            sync_survey_flags_active_state(instance)
+            sync_survey_flags_active_state(instance, self.context["request"].user)
 
             self._add_user_survey_interacted_filters(instance)
             if "conditions" in validated_data:
@@ -2692,13 +2694,13 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
             )
         if survey.start_date and survey.start_date <= now:
             # Already launched: keep start_date, but repair flags that a direct start_date write left inactive.
-            sync_survey_flags_active_state(survey)
+            sync_survey_flags_active_state(survey, cast(User, request.user))
             return Response(SurveySerializer(survey, context=self.get_serializer_context()).data)
 
         previous_start = survey.start_date
         survey.start_date = now
         survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
-        sync_survey_flags_active_state(survey)
+        sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,
@@ -2740,13 +2742,13 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
         if survey.archived:
             raise exceptions.ValidationError("Cannot stop an archived survey. Unarchive it first if needed.")
         if survey.end_date and survey.end_date <= now:
-            sync_survey_flags_active_state(survey)
+            sync_survey_flags_active_state(survey, cast(User, request.user))
             return Response(SurveySerializer(survey, context=self.get_serializer_context()).data)
 
         previous_end = survey.end_date
         survey.end_date = now
         survey.save(update_fields=["end_date"])
-        sync_survey_flags_active_state(survey)
+        sync_survey_flags_active_state(survey, cast(User, request.user))
 
         log_activity(
             organization_id=self.organization.id,

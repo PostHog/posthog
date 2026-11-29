@@ -26,6 +26,7 @@ from posthog.hogql.constants import DEFAULT_RETURNED_ROWS
 from posthog.api.test.test_personal_api_keys import PersonalAPIKeysBaseTest
 from posthog.constants import DEFAULT_SURVEY_APPEARANCE, AvailableFeature
 from posthog.models import Team
+from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.user import User
@@ -8371,6 +8372,23 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
         self.assertTrue(FeatureFlag.objects.get(id=response.json()["targeting_flag"]["id"]).active)
 
+    def test_launch_attributes_the_flag_change_to_the_launching_user(self):
+        other_user = User.objects.create_and_join(self.organization, "flag-editor@example.com", None)
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-attribution", created_by=other_user, active=False
+        )
+        targeting_flag.last_modified_by = other_user
+        targeting_flag.save()
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+
+        self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        activation = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(targeting_flag.id)).latest(
+            "created_at"
+        )
+        self.assertEqual(activation.user, self.user)
+
     def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
         targeting_flag = FeatureFlag.objects.create(
             team=self.team, key="survey-targeting-stale", created_by=self.user, active=False
@@ -8382,7 +8400,7 @@ class TestSurveyLifecycleActions(APIBaseTest):
         edited_filters = {"groups": [{"properties": [], "rollout_percentage": 50}]}
         FeatureFlag.objects.filter(id=targeting_flag.id).update(filters=edited_filters)
 
-        sync_survey_flags_active_state(survey)
+        sync_survey_flags_active_state(survey, self.user)
 
         targeting_flag.refresh_from_db()
         self.assertTrue(targeting_flag.active)
