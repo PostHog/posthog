@@ -221,7 +221,13 @@ class _PagePreview(Protocol):
     def description(self) -> str: ...
 
     @property
+    def url(self) -> str: ...
+
+    @property
     def image_url(self) -> str: ...
+
+    @property
+    def image_alt(self) -> str: ...
 
 
 class _PageGate(Protocol):
@@ -242,7 +248,7 @@ _PROJECT_PREFIX = re.compile(r"^/project/\d+(?=/)")
 
 def _page_path(url: str) -> str | None:
     parts = urlsplit(url)
-    if parts.hostname not in {*_APP_HOST_REGIONS, urlsplit(settings.SITE_URL).hostname}:
+    if parts.hostname not in _APP_HOST_REGIONS:
         return None
     if "false" in parse_qs(parts.query).get(UNFURL_OPT_OUT_PARAM, []):
         return None
@@ -250,20 +256,19 @@ def _page_path(url: str) -> str | None:
     return path if path in _PAGE_CARDS else None
 
 
-def _page_card(ctx: _UnfurlContext, path: str, url: str) -> _UnfurlCard | _SkipReason:
+def _page_card(ctx: _UnfurlContext, path: str) -> _UnfurlCard | _SkipReason:
     page = _PAGE_CARDS[path]
     if not page.enabled(
         team_id=ctx.team.pk, organization_id=ctx.team.organization_id, distinct_id=str(ctx.user.distinct_id)
     ):
         return "no_access"
     preview = page.preview()
-    parts = urlsplit(url)
     return _UnfurlCard(
         label=page.label,
         title=preview.title,
         body=preview.description,
-        image_url=preview.image_url,
-        open_url=urlunsplit((parts.scheme, parts.netloc, path, "", "")),
+        image=_CardImage(url=preview.image_url, alt=preview.image_alt),
+        open_url=preview.url,
     )
 
 
@@ -469,6 +474,12 @@ def _task_artifact_ref(url: str) -> _TaskArtifactRef | None:
 
 
 @frozen
+class _CardImage:
+    url: str
+    alt: str
+
+
+@frozen
 class _UnfurlCard:
     label: str
     title: str
@@ -487,7 +498,7 @@ class _UnfurlCard:
     artifact_image: bool = False
     # Set when the shared link is not the page that shows the resource, such as a file download.
     open_url: str | None = None
-    image_url: str | None = None
+    image: _CardImage | None = None
 
 
 def _tracked_url(url: str, kind: str) -> str:
@@ -534,8 +545,10 @@ def _card_blocks(card: _UnfurlCard, *, kind: str, url: str, compact: bool) -> li
     if body:
         text = _truncate(escape_slack_mrkdwn(body), _MAX_BODY_CHARS)
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
-    if card.image_url:
-        blocks.append({"type": "image", "image_url": slack_fetchable_image_url(card.image_url), "alt_text": card.title})
+    if card.image:
+        blocks.append(
+            {"type": "image", "image_url": slack_fetchable_image_url(card.image.url), "alt_text": card.image.alt}
+        )
     buttons = [{"type": "button", "text": {"type": "plain_text", "text": "Open in PostHog"}, "url": link}]
     if card.button:
         buttons.append(
@@ -1587,7 +1600,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
 
         page_path = _page_path(raw_url)
         if page_path is not None:
-            page_card = _page_card(ctx, page_path, raw_url)
+            page_card = _page_card(ctx, page_path)
             if isinstance(page_card, str):
                 skipped.append({"kind": PAGE_KIND, "ref": page_path, "reason": page_card})
             else:

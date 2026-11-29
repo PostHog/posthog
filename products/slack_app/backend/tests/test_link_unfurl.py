@@ -82,13 +82,17 @@ _RUN_ID = "0192f0a0-0000-4000-8000-000000000003"
 class _FakePagePreview:
     title: str
     description: str
+    url: str
     image_url: str
+    image_alt: str
 
 
 _FAKE_PREVIEW = _FakePagePreview(
     title="A page with no object behind it",
     description="Every viewer sees the same card",
+    url="https://app.posthog.com/a-page",
     image_url="https://us.posthog.com/static/page-preview.png",
+    image_alt="A picture of the page",
 )
 
 
@@ -789,23 +793,11 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("share_link", "https://app.posthog.com/workflows/advent", "https://app.posthog.com/workflows/advent"),
-            ("us_host", "https://us.posthog.com/workflows/advent", "https://us.posthog.com/workflows/advent"),
-            (
-                "other_region_host_with_project",
-                "https://eu.posthog.com/project/7/workflows/advent",
-                "https://eu.posthog.com/workflows/advent",
-            ),
-            (
-                "trailing_slash",
-                "https://us.posthog.com/project/12/workflows/advent/",
-                "https://us.posthog.com/workflows/advent",
-            ),
-            (
-                "query_string",
-                "https://app.posthog.com/workflows/advent?ref=share",
-                "https://app.posthog.com/workflows/advent",
-            ),
+            ("share_link", "https://app.posthog.com/workflows/advent"),
+            ("us_host", "https://us.posthog.com/workflows/advent"),
+            ("other_region_host_with_project", "https://eu.posthog.com/project/7/workflows/advent"),
+            ("trailing_slash", "https://us.posthog.com/project/12/workflows/advent/"),
+            ("query_string", "https://app.posthog.com/workflows/advent?ref=share"),
         ]
     )
     @patch("products.slack_app.backend.api.resolve_slack_user")
@@ -815,7 +807,6 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         self,
         _name: str,
         url: str,
-        opens: str,
         mock_slack_integration_class: MagicMock,
         mock_resolve: MagicMock,
     ) -> None:
@@ -831,10 +822,12 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         text = self._unfurl_text(unfurl)
         assert _FAKE_PREVIEW.title in text
         assert _FAKE_PREVIEW.description in text
-        images = [block["image_url"] for block in unfurl["blocks"] if block["type"] == "image"]
-        assert images == [_FAKE_PREVIEW.image_url]
+        images = [(block["image_url"], block["alt_text"]) for block in unfurl["blocks"] if block["type"] == "image"]
+        assert images == [(_FAKE_PREVIEW.image_url, _FAKE_PREVIEW.image_alt)]
         actions = next(block for block in unfurl["blocks"] if block["type"] == "actions")
-        assert actions["elements"][0]["url"] == f"{opens}?utm_source=slack&utm_medium=unfurl&utm_content=page"
+        assert (
+            actions["elements"][0]["url"] == f"{_FAKE_PREVIEW.url}?utm_source=slack&utm_medium=unfurl&utm_content=page"
+        )
 
     @parameterized.expand(
         [
