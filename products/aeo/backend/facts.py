@@ -36,6 +36,10 @@ def _host(url: str) -> str:
     return host if len(host) <= 255 else ""
 
 
+# Each update sets its rows by id in one CASE per field, which grows with every row it holds.
+FLAG_UPDATE_BATCH_SIZE = 1000
+
+
 def citation_rows(check: AEOCitationCheck) -> list[AEOCheckCitation]:
     urls = [url for url in check.cited_urls or [] if isinstance(url, str) and url]
     cited = [(url, _host(url)) for url in urls]
@@ -107,7 +111,7 @@ def write_facts(checks: list[AEOCitationCheck]) -> None:
             )
         )
         mark_first_citations(rows)
-        citations.bulk_update(rows, ["first_of_domain", "first_of_url"])
+        citations.bulk_update(rows, ["first_of_domain", "first_of_url"], batch_size=FLAG_UPDATE_BATCH_SIZE)
     AEOCheckSearch.objects.for_team(team_id, canonical=True).bulk_create(
         [row for check in checks for row in search_rows(check)], ignore_conflicts=True
     )
