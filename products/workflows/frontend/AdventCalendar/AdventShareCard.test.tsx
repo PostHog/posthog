@@ -49,11 +49,7 @@ describe('AdventShareCard', () => {
         const { container } = render(<AdventShareCard graph={graph} openCount={opened.length} />)
 
         const rows = answerRows(container)
-        expect(rows).toHaveLength(expected.length)
-        expected.forEach(([prompt, pick], index) => {
-            within(rows[index]).getByText(prompt)
-            within(rows[index]).getByText(pick)
-        })
+        expect(rows.map((row) => row.textContent)).toEqual(expected.map(([prompt, pick]) => prompt + pick))
         expect(container.textContent?.includes('Your answers')).toBe(expected.length > 0)
         expect(container.textContent).not.toContain('%')
     })

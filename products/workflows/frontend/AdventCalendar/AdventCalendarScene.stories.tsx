@@ -9,18 +9,20 @@ import { expect, userEvent } from 'storybook/test'
 
 import { AdventCalendarScene } from './AdventCalendarScene'
 
-function pixel(color: string): number[] {
+function pixel(...layers: string[]): number[] {
     const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true })
     if (!context) {
         throw new Error('No 2D canvas to resolve a color')
     }
-    context.fillStyle = color
-    context.fillRect(0, 0, 1, 1)
+    for (const color of layers) {
+        context.fillStyle = color
+        context.fillRect(0, 0, 1, 1)
+    }
     return Array.from(context.getImageData(0, 0, 1, 1).data.slice(0, 3))
 }
 
-function luminance(color: string): number {
-    const [red, green, blue] = pixel(color).map((channel) => {
+function luminance(...layers: string[]): number {
+    const [red, green, blue] = pixel(...layers).map((channel) => {
         const value = channel / 255
         return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
     })
@@ -28,7 +30,7 @@ function luminance(color: string): number {
 }
 
 function contrast(ink: string, tile: string): number {
-    const [light, dark] = [luminance(ink), luminance(tile)].sort((a, b) => b - a)
+    const [light, dark] = [luminance(tile, ink), luminance(tile)].sort((a, b) => b - a)
     return (light + 0.05) / (dark + 0.05)
 }
 
