@@ -5,7 +5,11 @@ from parameterized import parameterized
 
 from products.warehouse_sources.sources.configcat import configcat
 from products.warehouse_sources.sources.configcat._config import ConfigCatSourceConfig
-from products.warehouse_sources.sources.configcat.configcat import CONFIGCAT_BASE_URL, check_access
+from products.warehouse_sources.sources.configcat.configcat import (
+    CONFIGCAT_BASE_URL,
+    ConfigCatResumeConfig,
+    check_access,
+)
 from products.warehouse_sources.sources.configcat.settings import CONFIGCAT_ENDPOINTS, ENDPOINTS
 from products.warehouse_sources.sources.configcat.source import ConfigCatSource
 from products.warehouse_sources.sources.sdk.testing import (
@@ -348,6 +352,67 @@ class TestConfigCatEnvelopeEndpoints:
         ]
         assert result.paths[-2:] == ["/v1/tags/4/settings", "/v1/tags/5/settings"]
 
+    def test_code_references_walk_products_configs_then_settings(self) -> None:
+        bodies = {
+            "/v1/products": [{"productId": "p1"}],
+            "/v1/products/p1/configs": [{"configId": "c1"}, {"configId": "c2"}],
+            "/v1/configs/c1/settings": [{"settingId": 1}, {"settingId": 2}],
+            "/v1/configs/c2/settings": [{"settingId": 3}],
+            "/v1/settings/1/code-references": [],
+            "/v1/settings/2/code-references": [{"codeReferenceId": "r1", "repository": "web"}],
+            "/v1/settings/3/code-references": [{"codeReferenceId": "r1", "repository": "web"}],
+        }
+        result = _run("code_references", bodies)
+
+        # One scan's report comes back for every flag it found, so without the flag lifted onto the
+        # row the two r1 rows would collide in the merge.
+        assert result.raised is None
+        assert [(row["configId"], row["settingId"], row["codeReferenceId"]) for row in result.rows] == [
+            ("c1", 2, "r1"),
+            ("c2", 3, "r1"),
+        ]
+        # A resumed full refresh appends, so a cursor that persisted before the first batch would keep
+        # the previous sync's rows. Flag 1 has no report, so nothing persists until flag 2's batch.
+        assert result.committed_states == [
+            ConfigCatResumeConfig(done_config_ids=[], config_id="c1", done_setting_ids=["1", "2"]),
+            ConfigCatResumeConfig(done_config_ids=["c1"], config_id="c2", done_setting_ids=["3"]),
+        ]
+        # A finished walk leaves no cursor, so a later attempt of the job reads the table again.
+        assert result.final_state is None
+
+    @parameterized.expand(
+        [
+            # Ids, not positions: flag 1 was moved ahead of the handled flag 2, and is still read.
+            (
+                "flag_moved_ahead",
+                ConfigCatResumeConfig(done_config_ids=[], config_id="c1", done_setting_ids=["2"]),
+                [1, 3],
+            ),
+            ("config_done", ConfigCatResumeConfig(done_config_ids=["c1"]), [3]),
+        ]
+    )
+    def test_code_references_resume_skips_handled_configs_and_flags(
+        self, _name: str, resume_state: ConfigCatResumeConfig, expected_flags: list[int]
+    ) -> None:
+        bodies = {
+            "/v1/products": [{"productId": "p1"}],
+            "/v1/products/p1/configs": [{"configId": "c1"}, {"configId": "c2"}],
+            "/v1/configs/c1/settings": [{"settingId": 1}, {"settingId": 2}],
+            "/v1/configs/c2/settings": [{"settingId": 3}],
+            "/v1/settings/1/code-references": [],
+            "/v1/settings/3/code-references": [],
+        }
+        result = _run("code_references", bodies, resume_state=resume_state)
+
+        assert result.raised is None
+        assert [path for path in result.paths if path.startswith("/v1/settings/")] == [
+            f"/v1/settings/{flag}/code-references" for flag in expected_flags
+        ]
+        # An earlier attempt wrote rows, so the safe points persist progress although no flag here has a report.
+        assert result.committed_states[-1] == ConfigCatResumeConfig(
+            done_config_ids=["c1"], config_id="c2", done_setting_ids=["3"]
+        )
+
 
 class TestCheckAccess:
     @parameterized.expand(
@@ -380,12 +445,19 @@ class TestConfigCatSourceResponse:
         partition_key = CONFIGCAT_ENDPOINTS[endpoint].partition_key
         assert response.partition_mode == ("datetime" if partition_key else None)
         assert response.partition_keys == ([partition_key] if partition_key else None)
+        # Only the per-flag walk saves a cursor. A table that claims resume without one is handed off on
+        # a shutdown and starts again from scratch.
+        assert response.supports_resume == (endpoint == "code_references")
+        # The retry budget must agree, or a table that restarts from scratch gets the resumable allowance.
+        assert ConfigCatSource().resume_covers_run(incremental_or_append=False, schema_name=endpoint) == (
+            endpoint == "code_references"
+        )
 
     @parameterized.expand([(name,) for name, config in CONFIGCAT_ENDPOINTS.items() if config.parent is not None])
     def test_fan_out_keys_include_every_parent_in_the_path(self, endpoint: str) -> None:
         # A fan-out table aggregates rows from every parent, so a key missing a parent id seeds
         # duplicates that every later merge multi-matches.
         config = CONFIGCAT_ENDPOINTS[endpoint]
-        for placeholder in ("configId", "environmentId", "tagId", "organizationId"):
+        for placeholder in ("configId", "environmentId", "tagId", "organizationId", "settingId"):
             if f"{{{placeholder}}}" in config.path:
                 assert placeholder in config.primary_keys

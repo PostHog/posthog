@@ -1,3 +1,5 @@
+import './AdventFlowStage.scss'
+
 import { CSSProperties } from 'react'
 
 import { cn } from 'lib/utils/css-classes'
