@@ -980,7 +980,8 @@ const backendPeak =
 
 const increaseAcross = ({ taken, opening, closing }: VacuumStep, value: (read: Vacuumed) => number): Measured => {
     const [from, to] = [opening ?? taken[0], closing ?? taken.at(-1)!]
-    if (value(to) < value(from)) {
+    const series = [from, ...taken, to].map(value)
+    if (series.some((current, i) => i > 0 && current < series[i - 1])) {
         return { value: null, censored: true, unmeasured: 'the statistics went back in the step, as after a reset' }
     }
     return measuredOf(value(to) - value(from), opening === undefined || closing === undefined)
