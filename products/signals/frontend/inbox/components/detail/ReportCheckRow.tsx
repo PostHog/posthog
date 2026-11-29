@@ -1,8 +1,11 @@
+import { useEffect, useRef, useState } from 'react'
+
 import { IconClock, IconTrends } from '@posthog/icons'
 import { LemonButton, LemonTag, Tooltip } from '@posthog/lemon-ui'
 
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { LemonDialog } from 'lib/lemon-ui/LemonDialog'
+import { LemonMarkdown } from 'lib/lemon-ui/LemonMarkdown'
 
 import { asReportMetricSeriesQuery } from '../../utils/reportMetrics'
 import { ReportCheckMetricChart } from './ReportCheckMetricChart'
@@ -10,6 +13,56 @@ import { ReportCheckMonitoringTimeline } from './ReportCheckMonitoringTimeline'
 import { ReportCheckObservation, interimCheckTag, monitoringTimeline } from './reportCheckObservations'
 import { ReportCheckRowData, reportCheckMetric } from './reportCheckPresentation'
 import { ReportCheckTiming } from './ReportCheckTiming'
+
+function CheckExplanation({ explanation }: { explanation: string }): JSX.Element {
+    const [expanded, setExpanded] = useState(false)
+    const [clamped, setClamped] = useState(false)
+    const bodyRef = useRef<HTMLDivElement>(null)
+
+    useEffect(() => {
+        const el = bodyRef.current
+        if (!el || expanded) {
+            return
+        }
+        const measure = (): void => {
+            setClamped(el.scrollHeight > el.clientHeight + 1)
+        }
+        measure()
+        if (typeof ResizeObserver === 'undefined') {
+            return
+        }
+        const observer = new ResizeObserver(measure)
+        observer.observe(el)
+        return () => observer.disconnect()
+    }, [explanation, expanded])
+
+    return (
+        <div className="flex min-w-0 flex-col items-start gap-0.5 pl-[1.375rem]">
+            <div
+                ref={bodyRef}
+                className={`w-full min-w-0 break-words [overflow-wrap:anywhere] ${expanded ? '' : 'line-clamp-3'}`}
+            >
+                <LemonMarkdown
+                    className="min-w-0 break-words [overflow-wrap:anywhere] text-xs leading-snug text-default [&_p]:m-0 [&_p+*]:mt-1"
+                    disableImages
+                >
+                    {explanation}
+                </LemonMarkdown>
+            </div>
+            {(clamped || expanded) && (
+                <LemonButton
+                    type="tertiary"
+                    size="xsmall"
+                    noPadding
+                    onClick={() => setExpanded((prev) => !prev)}
+                    data-attr="signals-report-check-explanation-toggle"
+                >
+                    {expanded ? 'Show less' : 'Show more'}
+                </LemonButton>
+            )}
+        </div>
+    )
+}
 
 export function ReportCheckRow({
     row,
@@ -31,7 +84,7 @@ export function ReportCheckRow({
     suggestionDisabledReason?: string | null
 }): JSX.Element {
     const monitoringEnabled = useFeatureFlag('SIGNALS_REPORT_MONITORING')
-    const { check, reportStatus, detail, cancelled, cancellable } = row
+    const { check, reportStatus, detail, explanation, cancelled, cancellable } = row
     const timeline = monitoringTimeline(row, observations, Date.now())
     const tag = interimCheckTag(row, timeline)
     const checkMetric = monitoringEnabled && !cancelled ? reportCheckMetric(check) : null
@@ -41,7 +94,7 @@ export function ReportCheckRow({
 
     return (
         <div
-            className={`flex flex-col gap-1 rounded border border-primary bg-surface-primary px-2.5 py-2 ${
+            className={`flex min-w-0 flex-col gap-1 rounded border border-primary bg-surface-primary px-2.5 py-2 ${
                 cancelled ? 'opacity-60' : ''
             }`}
         >
@@ -88,13 +141,14 @@ export function ReportCheckRow({
                     />
                 </div>
             )}
-            {(!timeline || !chartQuery) && (
+            {(!timeline || !chartQuery) && (detail || reportStatus === 'monitoring') && (
                 <div className="min-w-0 pl-[1.375rem]">
-                    <span className="min-w-0 flex-1 text-xs leading-snug text-tertiary">
+                    <span className="block min-w-0 break-words [overflow-wrap:anywhere] text-xs leading-snug text-tertiary">
                         <ReportCheckTiming check={check} reportStatus={reportStatus} detail={detail} />
                     </span>
                 </div>
             )}
+            {explanation && <CheckExplanation explanation={explanation} />}
             {timeline && !chartQuery && (
                 <div className="pt-1">
                     <ReportCheckMonitoringTimeline timeline={timeline} />

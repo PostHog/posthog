@@ -7,7 +7,7 @@ import { isGeneratedPlanSection, parseReportSummary } from '../../utils/reportSu
 import { ReportChart } from './ReportChart'
 
 const PROSE_CLASS =
-    'text-[15px] text-secondary leading-relaxed break-words [&>*+*]:mt-3.5 [&_[data-attr=report-chart]]:my-5 [&_li]:my-1 [&_ul]:my-2 [&_ol]:my-2 [&_h1]:mt-8 [&_h1]:text-lg [&_h2]:mt-8 [&_h2]:text-lg [&_h3]:mt-6 [&_h3]:text-base'
+    'min-w-0 text-[15px] text-secondary leading-relaxed break-words [overflow-wrap:anywhere] [&>*+*]:mt-3.5 [&_[data-attr=report-chart]]:my-5 [&_li]:my-1 [&_ul]:my-2 [&_ol]:my-2 [&_h1]:mt-8 [&_h1]:text-lg [&_h2]:mt-8 [&_h2]:text-lg [&_h3]:mt-6 [&_h3]:text-base'
 
 interface SummaryMarkdownProps {
     markdown: string
@@ -107,7 +107,7 @@ export function ReportSummaryBody({
                     markdown={parsed.lead}
                     sourceOffset={parsed.leadOffset}
                     chartPlacements={chartPlacements}
-                    className="text-base text-primary leading-relaxed break-words [&>*+*]:mt-3.5"
+                    className="min-w-0 text-base text-primary leading-relaxed break-words [overflow-wrap:anywhere] [&>*+*]:mt-3.5"
                 />
             )}
             {sections.map((section, index) => (

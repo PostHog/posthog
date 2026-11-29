@@ -84,6 +84,10 @@ const explanations = new Map([
     ['passed', '11 rageclicks in the last 14 days. Expected at most 20, was 64 when set.'],
     ['failed', '14 new events after the fix, on the same stack frame.'],
     ['inconclusive', 'The crash only shows on a physical device, which no tool here can reach.'],
+    [
+        'long-markdown',
+        'Checked after [US deploy marker](https://us.posthog.com/project/2/insights/new?q=SELECT%20count()%20FROM%20events%20WHERE%20event%3D%27%24exception%27%20AND%20timestamp%3Enow()%2Dinterval%207%20day) and saw zero regressions across production workers. Follow-up query URL: https://us.posthog.com/project/2/sql?q=SELECT%20timestamp%2C%20properties.%24exception_message%2C%20properties.%24lib_version%2C%20distinct_id%20FROM%20events%20WHERE%20event%20%3D%20%27%24exception%27%20AND%20properties.%24sentry_issue_id%20%3D%20%27abcdef1234567890abcdef1234567890%27%20ORDER%20BY%20timestamp%20DESC%20LIMIT%2050',
+    ],
 ])
 
 function ChecksSection({
@@ -244,4 +248,18 @@ export const Monitoring: Story = {
 export const MonitoringNarrowRail: Story = {
     ...Monitoring,
     parameters: { railWidth: 'narrow' },
+}
+
+export const LongExplanationNarrowRail: Story = {
+    parameters: { railWidth: 'narrow' },
+    args: {
+        checks: [
+            check({
+                id: 'long-markdown',
+                status: 'passed',
+                title: 'Zero $exception events after the US deploy marker',
+                last_run_at: '2026-09-27T09:00:00Z',
+            }),
+        ],
+    },
 }

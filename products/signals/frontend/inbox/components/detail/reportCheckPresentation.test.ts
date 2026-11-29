@@ -48,9 +48,14 @@ function rowFor(
 ): {
     tag: string
     detail: string
+    explanation?: string
 } {
     const [row] = buildReportCheckRows([makeCheck(overrides)], explanations, 'monitoring')
-    return { tag: row.tag.label, detail: row.detail }
+    return {
+        tag: row.tag.label,
+        detail: row.detail,
+        ...(row.explanation !== undefined ? { explanation: row.explanation } : {}),
+    }
 }
 
 describe('reportCheckPresentation', () => {
@@ -109,7 +114,9 @@ describe('reportCheckPresentation', () => {
                     expect(row.detail).toBe('Checks run only while this report is in Monitoring.')
                     expect(row.check).toBe(checks.find(({ id }) => id === row.check.id))
                 }
-                expect(rows.find(({ check }) => check.id === 'passed')?.detail).toBe('Sep 27 · The expectation held.')
+                const passedRow = rows.find(({ check }) => check.id === 'passed')
+                expect(passedRow?.detail).toBe('Sep 27')
+                expect(passedRow?.explanation).toBe('The expectation held.')
                 expect(reportChecksMeta(checks, reportStatus)).toBe('5 · paused')
             }
         )
@@ -243,35 +250,6 @@ describe('reportCheckPresentation', () => {
                 'Measures the metric again · 1 run',
             ],
             [
-                'a passed check reports the verdict, not the status name',
-                { status: 'passed', last_run_at: '2026-09-27T09:00:00Z' },
-                'Still holds',
-                'Sep 27 · 11 rageclicks in the last 14 days.',
-            ],
-            [
-                'a failed check reads as the claim no longer holding',
-                { status: 'failed', last_run_at: '2026-09-27T09:00:00Z' },
-                'No longer holds',
-                'Sep 27 · 11 rageclicks in the last 14 days.',
-            ],
-            [
-                'an errored check says how many tries it took before giving up',
-                { status: 'errored', last_run_at: '2026-09-27T09:00:00Z', consecutive_errors: 3 },
-                "Couldn't measure",
-                'Gave up after 3 tries · Sep 27 · 11 rageclicks in the last 14 days.',
-            ],
-            [
-                'an inconclusive check reads apart from errored and says why in plain words',
-                {
-                    status: 'inconclusive',
-                    last_run_at: '2026-09-27T09:00:00Z',
-                    last_outcome: 'inconclusive',
-                    last_outcome_reason: 'needs_manual_verification',
-                },
-                'Inconclusive',
-                'Needs a person to verify · Sep 27 · 11 rageclicks in the last 14 days.',
-            ],
-            [
                 'an open check waiting on data says why it looks again',
                 { last_outcome: 'inconclusive', last_outcome_reason: 'awaiting_data', soak_minutes: null },
                 'Runs Sep 27',
@@ -299,6 +277,48 @@ describe('reportCheckPresentation', () => {
             expect(rowFor(overrides, new Map([['check-1', '11 rageclicks in the last 14 days.']]))).toEqual({
                 tag,
                 detail,
+            })
+        })
+
+        it.each<[string, Partial<SignalReportCheckApi>, string, string, string]>([
+            [
+                'a passed check reports the verdict, not the status name',
+                { status: 'passed', last_run_at: '2026-09-27T09:00:00Z' },
+                'Still holds',
+                'Sep 27',
+                '11 rageclicks in the last 14 days.',
+            ],
+            [
+                'a failed check reads as the claim no longer holding',
+                { status: 'failed', last_run_at: '2026-09-27T09:00:00Z' },
+                'No longer holds',
+                'Sep 27',
+                '11 rageclicks in the last 14 days.',
+            ],
+            [
+                'an errored check says how many tries it took before giving up',
+                { status: 'errored', last_run_at: '2026-09-27T09:00:00Z', consecutive_errors: 3 },
+                "Couldn't measure",
+                'Gave up after 3 tries · Sep 27',
+                '11 rageclicks in the last 14 days.',
+            ],
+            [
+                'an inconclusive check reads apart from errored and says why in plain words',
+                {
+                    status: 'inconclusive',
+                    last_run_at: '2026-09-27T09:00:00Z',
+                    last_outcome: 'inconclusive',
+                    last_outcome_reason: 'needs_manual_verification',
+                },
+                'Inconclusive',
+                'Needs a person to verify · Sep 27',
+                '11 rageclicks in the last 14 days.',
+            ],
+        ])('%s', (_name, overrides, tag, detail, explanation) => {
+            expect(rowFor(overrides, new Map([['check-1', '11 rageclicks in the last 14 days.']]))).toEqual({
+                tag,
+                detail,
+                explanation,
             })
         })
 

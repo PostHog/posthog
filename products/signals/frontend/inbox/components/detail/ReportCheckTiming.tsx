@@ -25,7 +25,7 @@ export function ReportCheckTiming({
     const state = timing?.final_verification_state ?? timing?.state ?? ''
     return (
         <span className="flex min-w-0 flex-col gap-1">
-            <span>{detail}</span>
+            {detail ? <span className="min-w-0 break-words [overflow-wrap:anywhere]">{detail}</span> : null}
             {timing && check.soak_minutes != null && (
                 <span>{`Observation window: ${monitoringPeriodLabel(check.soak_minutes)}.`}</span>
             )}
