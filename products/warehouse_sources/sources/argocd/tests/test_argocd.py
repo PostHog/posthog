@@ -618,64 +618,27 @@ class TestFanOut:
             for row in result.rows
         ] == [("team-ns", "team/set", "team-a", "ev-1")]
 
-    @pytest.mark.parametrize(
-        "repo_project, source_project, expected_app_project",
-        [
-            ("team-b", "team-a", "team-b"),
-            (None, "team-a", "team-a"),
-            (None, None, "default"),
-        ],
-    )
-    def test_repository_apps_name_a_project_that_permits_the_repository(
-        self, repo_project, source_project, expected_app_project
-    ):
-        # The server rejects app discovery without a real project name, so an empty one fails.
-        repository = {"repo": "https://github.com/org/repo.git", "type": "git", "project": repo_project}
-        apps = {"items": [{"path": "apps/guestbook", "type": "Kustomize"}, {"path": "charts/web", "type": "Helm"}]}
-        result = _driver(project=source_project).run(
-            "repository_apps",
+    def test_application_sync_windows_preserves_a_denied_manual_sync(self):
+        window = {"kind": "deny", "schedule": "0 0 * * *", "duration": "1h", "manualSync": False}
+        assigned_windows = [window, {**window, "schedule": "0 12 * * *"}]
+        result = _driver().run(
+            "application_sync_windows",
             [
-                ScriptedResponse(json={"items": [repository, {"repo": "https://charts.example.com", "type": "helm"}]}),
-                ScriptedResponse(json=apps),
+                ScriptedResponse(json={"items": [APPLICATION]}),
+                ScriptedResponse(
+                    json={"canSync": False, "activeWindows": [window], "assignedWindows": assigned_windows}
+                ),
             ],
         )
 
-        assert result.paths == [
-            "/api/v1/repositories",
-            "/api/v1/repositories/https%3A%2F%2Fgithub.com%2Forg%2Frepo.git/apps",
-        ]
-        assert result.requests[1].param("appProject") == expected_app_project
-        assert [(row["path"], row["type"], row["app_project"]) for row in result.rows] == [
-            ("apps/guestbook", "Kustomize", expected_app_project),
-            ("charts/web", "Helm", expected_app_project),
-        ]
-
-    @pytest.mark.parametrize(
-        "statuses, expected_paths, raises",
-        [
-            # A repository the project does not permit is refused on its own.
-            ([403, 200], ["apps/guestbook"], False),
-            # Every repository refused means the token lacks the RBAC permission.
-            ([403, 403], [], True),
-        ],
-    )
-    def test_repository_apps_skip_a_refused_repository_unless_all_are(self, statuses, expected_paths, raises):
-        repositories = [{"repo": "https://github.com/org/a.git"}, {"repo": "https://github.com/org/b.git"}]
-        children = [
-            ScriptedResponse(status=status)
-            if status != 200
-            else ScriptedResponse(json={"items": [{"path": "apps/guestbook", "type": "Directory"}]})
-            for status in statuses
-        ]
-        with mock.patch.object(argocd_module, "MAX_CHILD_RETRIES", 1):
-            result = _driver().run("repository_apps", [ScriptedResponse(json={"items": repositories}), *children])
-
-        assert [row["path"] for row in result.rows] == expected_paths
-        if raises:
-            assert isinstance(result.raised, requests.HTTPError)
-            assert result.raised.response.status_code == 403
-        else:
-            assert result.raised is None
+        assert result.raised is None
+        assert result.paths[1].endswith("/syncwindows")
+        assert len(result.rows) == 1
+        assert result.rows[0]["application_namespace"] == APPLICATION["metadata"]["namespace"]
+        assert result.rows[0]["application_name"] == APPLICATION["metadata"]["name"]
+        assert result.rows[0]["can_sync"] is False
+        assert result.rows[0]["active_windows"] == [window]
+        assert result.rows[0]["assigned_windows"] == assigned_windows
 
     def test_resource_tree_flattens_managed_and_orphaned_nodes(self):
         tree = {
@@ -771,19 +734,6 @@ class TestFanOut:
                 {"items": [{"metadata": {"uid": "ev-1"}}]},
             ),
             ("repository_refs", {"repo": "https://github.com/org/repo"}, "/refs", {"branches": ["main"]}),
-            (
-                "applicationset_events",
-                {"metadata": {"name": "guestbook-set", "namespace": "argocd"}},
-                "/events",
-                {"items": [{"metadata": {"uid": "ev-1"}}]},
-            ),
-            (
-                "repository_apps",
-                {"repo": "https://github.com/org/repo"},
-                "/apps",
-                {"items": [{"path": "apps/guestbook", "type": "Kustomize"}]},
-            ),
-            ("application_sync_windows", APPLICATION, "/syncwindows", {"canSync": False}),
         ],
     )
     def test_every_row_carries_its_primary_key_columns(self, endpoint, parent, fragment, json_data):

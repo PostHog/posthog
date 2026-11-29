@@ -120,18 +120,9 @@ ARGOCD_ENDPOINTS: dict[str, ArgocdEndpointConfig] = {
         fan_out=True,
         fan_out_parent="applicationsets",
     ),
-    "repository_apps": ArgocdEndpointConfig(
-        name="repository_apps",
-        path="/api/v1/repositories/{repo}/apps",
-        # The server returns a path -> type map, so a path is unique within a repository.
-        primary_keys=["repo", "path"],
-        fan_out=True,
-        fan_out_parent="repositories",
-    ),
     "application_sync_windows": ArgocdEndpointConfig(
         name="application_sync_windows",
         path="/api/v1/applications/{name}/syncwindows",
-        # One row per application: its current sync permission and the windows that apply.
         primary_keys=["application_namespace", "application_name"],
         fan_out=True,
     ),

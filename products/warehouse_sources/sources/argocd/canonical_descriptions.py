@@ -266,26 +266,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "metadata": "Full Kubernetes object metadata of the event.",
         },
     },
-    "repository_apps": {
-        "description": "Application sources Argo CD discovers in each git repository at its default revision, one row per path, with the tool that renders it (for example Helm, Kustomize or plain directory). Compare it with applications to find paths no application deploys. Helm and OCI repositories are not included.",
-        "docs_url": "https://argo-cd.readthedocs.io/en/stable/user-guide/application_sources/",
-        "columns": {
-            "repo": "URL of the repository.",
-            "repo_project": "Argo CD project the repository is scoped to; empty for a global repository.",
-            "app_project": "Argo CD project the discovery request was made in.",
-            "path": "Path of the application source within the repository.",
-            "type": "Tool that renders the source, such as Helm, Kustomize or Directory.",
-        },
-    },
     "application_sync_windows": {
-        "description": "Sync windows that apply to each Argo CD application, one row per application, with whether a sync is allowed at the time of the sync. Windows come from the application's project.",
+        "description": "Sync windows from each Argo CD application's project, one row per application. Each row shows whether the windows allow a manual sync when PostHog reads them.",
         "docs_url": "https://argo-cd.readthedocs.io/en/stable/user-guide/sync_windows/",
         "columns": {
             "application_name": "Name of the application.",
             "application_namespace": "Namespace of the Application resource.",
             "application_uid": "Kubernetes UID of the Application resource.",
             "project": "Argo CD project the application belongs to.",
-            "can_sync": "Whether the active windows allow the application to sync now.",
+            "can_sync": "Whether the windows allow a manual Argo CD sync when PostHog reads them. Automated Argo CD syncs can still be blocked.",
             "active_windows": "Sync windows that are active now, each with its kind (allow or deny), cron schedule, duration and whether manual syncs are allowed.",
             "assigned_windows": "All sync windows that match the application, active or not.",
         },

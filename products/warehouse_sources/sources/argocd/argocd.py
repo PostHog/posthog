@@ -574,44 +574,6 @@ def _applicationset_event_rows(
         yield {**identity, **_normalize_event(item)}
 
 
-def _repository_app_rows(
-    session: requests.Session,
-    host: str,
-    headers: dict[str, str],
-    repository: dict[str, Any],
-    logger: FilteringBoundLogger,
-    project: str | None,
-    refused: list[requests.HTTPError],
-) -> Iterator[dict[str, Any]]:
-    repo = repository.get("repo") or ""
-    path = ARGOCD_ENDPOINTS["repository_apps"].path.replace("{repo}", quote(repo, safe=""))
-    # The server refuses the request unless it names a project that permits the repository, so
-    # an unscoped repository is listed through the configured project or the built-in `default`.
-    app_project = repository.get("project") or project or "default"
-    try:
-        data = _fetch_child(
-            session, _build_url(host, path, {"appProject": app_project}), headers, logger, f"repository {repo}"
-        )
-    except requests.HTTPError as e:
-        # A 403 also means the repository is not permitted in that project, which is specific to
-        # one repository. The caller fails the table when every repository is refused.
-        if e.response is None or e.response.status_code != 403:
-            raise
-        logger.warning(f"Argo CD: skipping repository {repo} for repository_apps: {e}")
-        refused.append(e)
-        return
-    for item in _items(data):
-        if item.get("path") is None:
-            continue
-        yield {
-            "repo": repo,
-            "repo_project": repository.get("project"),
-            "app_project": app_project,
-            "path": item["path"],
-            "type": item.get("type"),
-        }
-
-
 def _repository_ref_rows(
     session: requests.Session,
     host: str,
@@ -640,17 +602,12 @@ def _child_rows(
     parent: dict[str, Any],
     logger: FilteringBoundLogger,
     deadline: float,
-    project: str | None,
-    refused: list[requests.HTTPError],
 ) -> Iterator[dict[str, Any]]:
     if endpoint == "project_events":
         yield from _project_event_rows(session, host, headers, parent, logger)
         return
     if endpoint == "applicationset_events":
         yield from _applicationset_event_rows(session, host, headers, parent, logger)
-        return
-    if endpoint == "repository_apps":
-        yield from _repository_app_rows(session, host, headers, parent, logger, project, refused)
         return
     if endpoint == "repository_refs":
         yield from _repository_ref_rows(session, host, headers, parent, logger)
@@ -724,10 +681,9 @@ def _fan_out_parents(
     parent = ARGOCD_ENDPOINTS[endpoint].fan_out_parent
     url = _build_url(host, ARGOCD_ENDPOINTS[parent].path, _list_params(parent, project))
     parents = _items(_fetch(session, url, headers, logger))
-    if endpoint in ("repository_refs", "repository_apps"):
-        # Only git repositories have refs, and app discovery checks out git. The same URL can be
-        # registered both globally and per project, and its contents are the same, so it is
-        # fetched once.
+    if endpoint == "repository_refs":
+        # Only git repositories have refs. The same URL can be registered both globally and
+        # per project, and its refs are the same, so it is fetched once.
         seen: set[str] = set()
         git_repositories = []
         for repository in parents:
@@ -760,8 +716,6 @@ def _fan_out_rows(
     rows_per_batch = _MANAGED_RESOURCE_ROWS_PER_BATCH if endpoint == "managed_resources" else _ROWS_PER_BATCH
     deadline = time.monotonic() + MAX_FAN_OUT_SECONDS
     batch: list[dict[str, Any]] = []
-    refused: list[requests.HTTPError] = []
-    walked = 0
     for index, parent in enumerate(parents):
         if time.monotonic() > deadline:
             logger.warning(
@@ -769,17 +723,13 @@ def _fan_out_rows(
                 f"skipping the remaining {len(parents) - index}"
             )
             break
-        walked += 1
-        for row in _child_rows(session, host, headers, endpoint, parent, logger, deadline, project, refused):
+        for row in _child_rows(session, host, headers, endpoint, parent, logger, deadline):
             batch.append(row)
             if len(batch) >= rows_per_batch:
                 yield batch
                 batch = []
     if batch:
         yield batch
-    if refused and len(refused) == walked:
-        # Every parent refused: the token lacks the RBAC permission, not one repository.
-        raise refused[-1]
 
 
 def _fetch(
