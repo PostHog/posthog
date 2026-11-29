@@ -9,7 +9,7 @@ import type { Definition } from '../cards/definitions'
 import type { ObservationName } from '../environment/failover'
 import { ReplicaOf, nameOf } from '../environment/identity'
 import type { QueueCounts, WriterActivity, WriterBackends } from '../probe/cyclotron-probe'
-import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
+import type { IndexReads, VacuumRead, VacuumSample, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
 import { CounterReading, counterDrift } from './drift'
@@ -919,6 +919,67 @@ const perWriterStep =
             }))
         )
 
+type Vacuumed = VacuumSample & { at: number }
+
+const vacuumedOf = (reads: readonly VacuumRead[]): Vacuumed[] =>
+    reads.flatMap((read) => ('error' in read ? [] : [read]))
+
+const unreadVacuumOf = (taken: readonly VacuumRead[]): Measured | undefined => {
+    const failed = taken.find((read) => 'error' in read)
+    if (taken.length === 0) {
+        return { value: null, censored: true, unmeasured: 'no vacuum read landed in the step' }
+    }
+    if (vacuumedOf(taken).length === 0 && failed !== undefined && 'error' in failed) {
+        return { value: null, censored: true, unmeasured: `every vacuum read in the step failed: ${failed.error}` }
+    }
+    return undefined
+}
+
+type VacuumStep = { taken: Vacuumed[]; opening?: Vacuumed; closing?: Vacuumed }
+
+const perVacuumStep =
+    (read: (step: VacuumStep) => Measured[]): MeasurementDefinition['measure'] =>
+    ({ vacuum = [], drive, steps }) =>
+        stepPhasesOf(drive, steps).flatMap(({ scale, step }) => {
+            const taken = inside(vacuum, step)
+            const unread = unreadVacuumOf(taken)
+            if (unread !== undefined) {
+                return [{ key: `${scale}x`, ...unread }]
+            }
+            const vacuumed = vacuumedOf(vacuum)
+            const partly = vacuumedOf(taken).length < taken.length
+            return read({
+                taken: vacuumedOf(taken),
+                opening: vacuumed.filter(({ at }) => at <= step.from).at(-1),
+                closing: vacuumed.find(({ at }) => at >= step.to),
+            }).map(({ key, ...measured }) => ({
+                key: key === undefined ? `${scale}x` : `${key}_${scale}x`,
+                ...measured,
+                ...(partly ? { incomplete: true as const } : {}),
+            }))
+        })
+
+const vacuumPeak = (value: (read: Vacuumed) => number | null): MeasurementDefinition['measure'] =>
+    perVacuumStep(({ taken }) => [measuredOf(maxOf(taken.map((read) => value(read) ?? 0)), false)])
+
+const increaseAcross = ({ taken, opening, closing }: VacuumStep, value: (read: Vacuumed) => number): Measured => {
+    const [from, to] = [opening ?? taken[0], closing ?? taken.at(-1)!]
+    return measuredOf(value(to) - value(from), opening === undefined || closing === undefined)
+}
+
+const vacuumIncrease = (value: (read: Vacuumed) => number): MeasurementDefinition['measure'] =>
+    perVacuumStep((step) => [increaseAcross(step, value)])
+
+const indexIncrease = (value: (reads: IndexReads) => number): MeasurementDefinition['measure'] =>
+    perVacuumStep((step) =>
+        Object.keys((step.closing ?? step.taken.at(-1)!).indexReads)
+            .sort()
+            .map((index) => ({
+                key: index,
+                ...increaseAcross(step, ({ indexReads }) => (indexReads[index] ? value(indexReads[index]) : 0)),
+            }))
+    )
+
 export type Baseline = {
     seconds: number
     scrapedSeconds: number
@@ -1276,6 +1337,48 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         params: z.object({}).strict(),
         unit: 'backends',
         measure: perWriterStep(({ state, wait }) => (state === 'active' ? wait : undefined)),
+    },
+    {
+        name: 'step_xmin_age_peak',
+        params: z.object({}).strict(),
+        unit: 'xids',
+        measure: vacuumPeak(({ oldestXminAge }) => oldestXminAge),
+    },
+    {
+        name: 'step_idle_in_transaction_peak_seconds',
+        params: z.object({}).strict(),
+        unit: 's',
+        measure: vacuumPeak(({ idleInTransactionSeconds }) => idleInTransactionSeconds),
+    },
+    {
+        name: 'step_dead_tuples_peak',
+        params: z.object({}).strict(),
+        unit: 'tuples',
+        measure: vacuumPeak(({ deadTuples }) => deadTuples),
+    },
+    {
+        name: 'step_autovacuums',
+        params: z.object({}).strict(),
+        unit: 'runs',
+        measure: vacuumIncrease(({ autovacuums }) => autovacuums),
+    },
+    {
+        name: 'step_index_blocks_read',
+        params: z.object({}).strict(),
+        unit: 'blocks',
+        measure: indexIncrease(({ blocksRead }) => blocksRead),
+    },
+    {
+        name: 'step_index_blocks_hit',
+        params: z.object({}).strict(),
+        unit: 'blocks',
+        measure: indexIncrease(({ blocksHit }) => blocksHit),
+    },
+    {
+        name: 'step_index_tuples_read',
+        params: z.object({}).strict(),
+        unit: 'tuples',
+        measure: indexIncrease(({ tuplesRead }) => tuplesRead),
     },
     {
         name: 'step_host_busy_percent',

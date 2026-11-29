@@ -11,7 +11,12 @@ export type VacuumSample = {
     heapBytes: number
     toastBytes: number
     indexBytes: Record<string, number>
+    oldestXminAge: number | null
+    idleInTransactionSeconds: number | null
+    indexReads: Record<string, IndexReads>
 }
+
+export type IndexReads = { blocksRead: number; blocksHit: number; tuplesRead: number }
 
 export type VacuumSettings = {
     settings: Record<string, string>
@@ -28,11 +33,12 @@ export interface VacuumProbe {
     settings(): Promise<VacuumSettings>
 }
 
-type SampleRow = Record<Exclude<keyof VacuumSample, 'indexBytes'>, string | null> & {
+type SampleRow = Record<Exclude<keyof VacuumSample, 'indexBytes' | 'indexReads'>, string | null> & {
     indexBytes: Record<string, number>
+    indexReads: Record<string, IndexReads>
 }
 
-const epochMs = (value: string | null): number | null => (value === null ? null : Number(value))
+const numberOrNull = (value: string | null): number | null => (value === null ? null : Number(value))
 
 export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
     return {
@@ -55,7 +61,21 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                          pg_relation_size(s.relid) AS "heapBytes",
                          coalesce(pg_total_relation_size(nullif(c.reltoastrelid, 0)), 0) AS "toastBytes",
                          (SELECT coalesce(json_object_agg(i.indexrelname, pg_relation_size(i.indexrelid)), '{}')
-                          FROM pg_stat_user_indexes i WHERE i.relid = s.relid) AS "indexBytes"
+                          FROM pg_stat_user_indexes i WHERE i.relid = s.relid) AS "indexBytes",
+                         (SELECT max(age(a.backend_xmin))
+                          FROM pg_stat_activity a
+                          WHERE a.datname = current_database() AND a.backend_type = 'client backend'
+                            AND a.pid <> pg_backend_pid()) AS "oldestXminAge",
+                         (SELECT extract(epoch FROM now() - min(a.xact_start))
+                          FROM pg_stat_activity a
+                          WHERE a.datname = current_database() AND a.state LIKE 'idle in transaction%'
+                            AND a.pid <> pg_backend_pid()) AS "idleInTransactionSeconds",
+                         (SELECT coalesce(json_object_agg(i.indexrelname, json_build_object(
+                              'blocksRead', coalesce(io.idx_blks_read, 0),
+                              'blocksHit', coalesce(io.idx_blks_hit, 0),
+                              'tuplesRead', i.idx_tup_read)), '{}')
+                          FROM pg_stat_user_indexes i JOIN pg_statio_user_indexes io ON io.indexrelid = i.indexrelid
+                          WHERE i.relid = s.relid) AS "indexReads"
                      FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid
                      WHERE s.relid = 'cyclotron_jobs'::regclass`
                 )
@@ -65,12 +85,15 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                     deadTuples: Number(row.deadTuples),
                     autovacuums: Number(row.autovacuums),
                     vacuums: Number(row.vacuums),
-                    lastAutovacuumAt: epochMs(row.lastAutovacuumAt),
-                    vacuumingSince: epochMs(row.vacuumingSince),
+                    lastAutovacuumAt: numberOrNull(row.lastAutovacuumAt),
+                    vacuumingSince: numberOrNull(row.vacuumingSince),
                     untrackedWorkers: Number(row.untrackedWorkers),
                     heapBytes: Number(row.heapBytes),
                     toastBytes: Number(row.toastBytes),
                     indexBytes: row.indexBytes,
+                    oldestXminAge: numberOrNull(row.oldestXminAge),
+                    idleInTransactionSeconds: numberOrNull(row.idleInTransactionSeconds),
+                    indexReads: row.indexReads,
                 }
             }, cyclotronUrl),
         settings: () =>
