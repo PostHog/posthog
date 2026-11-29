@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.instagram.instagram import (
     AUTH_ERROR_PREFIX,
     MAX_REQUESTS_PER_SYNC,
     MAX_RETRY_ATTEMPTS,
+    MEDIA_MAX_TRANSIENT_REFUSED_PAGES,
     PERMISSION_ERROR_PREFIX,
     InstagramAuthError,
     InstagramBadRequestError,
@@ -341,7 +342,7 @@ TRANSIENT_CODE_2_PAGE_REFUSAL = ScriptedResponse(
     status=400, json={"error": {"code": 2, "message": "(#2) Service temporarily unavailable"}}
 )
 TRANSIENT_CODE_1_PAGE_REFUSAL = ScriptedResponse(
-    status=500, json={"error": {"code": 1, "message": "Invalid parameter"}}
+    status=500, json={"error": {"code": 1, "message": "An unknown error occurred"}}
 )
 
 
@@ -464,33 +465,84 @@ class TestInstagramEdges:
         assert "/v23.0/1" not in result.paths
 
     @pytest.mark.parametrize(
-        "page_refusal,failing_ids,raises",
+        "second_full_read",
+        [TRANSIENT_CODE_2_PAGE_REFUSAL, VIDEO_NOT_FOUND_PAGE_REFUSAL],
+        ids=["transient_again", "video_not_found"],
+    )
+    def test_a_media_page_refused_with_a_transient_code_is_read_in_full_once_more_then_per_post(
+        self, second_full_read: ScriptedResponse
+    ) -> None:
+        full_reads = 0
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            nonlocal full_reads
+            if request.path == f"/v23.0/{ACCOUNT_ID}/media":
+                if request.param("fields") == MEDIA_PAGE_SAFE_FIELDS:
+                    return ScriptedResponse(json=_page([{"id": "1"}, {"id": "2"}]))
+                full_reads += 1
+                return TRANSIENT_CODE_2_PAGE_REFUSAL if full_reads <= MAX_RETRY_ATTEMPTS else second_full_read
+            if request.path == "/v23.0/2":
+                return VIDEO_NOT_FOUND_PAGE_REFUSAL
+            return ScriptedResponse(json={"id": "1", "owner": {"id": "owner"}})
+
+        result = _drive("media", respond)
+
+        assert result.raised is None
+        assert result.rows == [{"id": "1", "owner": {"id": "owner"}}, {"id": "2"}]
+        assert full_reads == MAX_RETRY_ATTEMPTS + 1
+
+    def test_a_sync_fails_once_too_many_media_pages_are_refused_with_a_transient_code(self) -> None:
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            page = int(request.param("after") or 0)
+            if request.path != f"/v23.0/{ACCOUNT_ID}/media":
+                return ScriptedResponse(json={"id": request.path.rsplit("/", 1)[1]})
+            if request.param("fields") != MEDIA_PAGE_SAFE_FIELDS:
+                return TRANSIENT_CODE_2_PAGE_REFUSAL
+            return ScriptedResponse(json=_page([{"id": f"post-{page}"}], str(page + 1)))
+
+        result = _drive("media", respond)
+
+        assert isinstance(result.raised, InstagramRetryableError)
+        assert [row["id"] for row in result.rows] == [
+            f"post-{page}" for page in range(MEDIA_MAX_TRANSIENT_REFUSED_PAGES)
+        ]
+
+    @pytest.mark.parametrize(
+        "page_refusal,post_count,failing_ids,raises",
         [
-            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"1", "3", "5"}, False),
-            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"1", "2"}, False),
-            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"2", "3", "4"}, True),
-            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"1", "2", "3", "4", "5"}, True),
-            (TRANSIENT_CODE_2_PAGE_REFUSAL, {"3"}, False),
-            (TRANSIENT_CODE_1_PAGE_REFUSAL, {"1", "2"}, False),
-            (TRANSIENT_CODE_2_PAGE_REFUSAL, {"1", "3", "5"}, True),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 5, {"1", "3", "5"}, False),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 5, {"1", "2"}, False),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 5, {"2", "3", "4"}, True),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 5, {"1", "2", "3", "4", "5"}, True),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 7, {"1", "3", "5", "7"}, True),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 40, {"1", "3", "5", "7"}, False),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, 40, {"1", "3", "5", "7", "9"}, True),
+            (TRANSIENT_CODE_2_PAGE_REFUSAL, 5, {"1", "3", "5"}, False),
+            (TRANSIENT_CODE_1_PAGE_REFUSAL, 5, {"1", "2"}, False),
+            (TRANSIENT_CODE_2_PAGE_REFUSAL, 5, {"2", "3", "4"}, True),
         ],
         ids=[
             "scattered",
             "two_in_a_row",
             "three_in_a_row",
             "every_post",
-            "transient_refusal_one_post",
-            "transient_code_1_refusal_two_posts",
+            "scattered_past_three",
+            "scattered_within_a_tenth",
+            "scattered_past_a_tenth",
             "transient_refusal_scattered",
+            "transient_code_1_refusal_two_in_a_row",
+            "transient_refusal_three_in_a_row",
         ],
     )
     def test_a_media_page_meta_refuses_fails_the_sync_when_posts_keep_failing_with_a_retryable_error(
-        self, page_refusal: ScriptedResponse, failing_ids: set[str], raises: bool
+        self, page_refusal: ScriptedResponse, post_count: int, failing_ids: set[str], raises: bool
     ) -> None:
+        post_ids = [str(n) for n in range(1, post_count + 1)]
+
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == f"/v23.0/{ACCOUNT_ID}/media":
                 if request.param("fields") == MEDIA_PAGE_SAFE_FIELDS:
-                    return ScriptedResponse(json=_page([{"id": str(n)} for n in range(1, 6)]))
+                    return ScriptedResponse(json=_page([{"id": post_id} for post_id in post_ids]))
                 return page_refusal
             media_id = request.path.rsplit("/", 1)[1]
             if media_id in failing_ids:
@@ -504,7 +556,7 @@ class TestInstagramEdges:
             assert result.rows == []
         else:
             assert result.raised is None
-            assert [row["id"] for row in result.rows] == ["1", "2", "3", "4", "5"]
+            assert [row["id"] for row in result.rows] == post_ids
             assert {row["id"] for row in result.rows if "owner" not in row} == failing_ids
 
     def test_media_stops_when_the_cursor_is_missing_even_though_next_is_present(self) -> None:

@@ -81,10 +81,14 @@ META_PERMISSION_ERROR_CODE = 10
 # Meta error code 9005, "Video content was not found": a media page asks a video post that Meta can
 # no longer find for one of `MEDIA_REFUSABLE_FIELDS`.
 META_VIDEO_NOT_FOUND_ERROR_CODE = 9005
-# Posts on a refused media page whose refusable-field read may fail with a retryable error before the sync
-# fails, counted in a row or, after a transient refusal of the page, over the page. A throttle or an outage
-# fails many posts, a post Meta cannot serve fails alone.
-MEDIA_MAX_RETRYABLE_SKIPS = 3
+# Posts on a refused media page whose refusable-field read may fail with a retryable error, in a row, before
+# the sync fails. A throttle or an outage fails many posts, a post Meta cannot serve fails alone. A degraded
+# Meta fails posts at random, so the skips on the page may also not exceed a tenth of its posts.
+MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS = 3
+MEDIA_MAX_RETRYABLE_SKIP_SHARE = 0.1
+# Media pages per sync that Meta may refuse with a transient code before the sync fails. Each one costs a
+# request per post, and the checkpoint lets the retry go on from the last page.
+MEDIA_MAX_TRANSIENT_REFUSED_PAGES = 3
 
 
 class InstagramAPIError(Exception):
@@ -276,6 +280,10 @@ class InstagramClient:
         reraise=True,
     )
     def get(self, url: str) -> dict[str, Any]:
+        return self.get_once(url)
+
+    def get_once(self, url: str) -> dict[str, Any]:
+        """Send one request, without the retries of `get`."""
         if self._requests_made >= self._max_requests:
             # Backstop only: every loop that can fan out checks `has_request_budget` and
             # stops cleanly before it gets here, so reaching this is a caller bug and the
@@ -388,7 +396,14 @@ def _insight_points(entry: dict[str, Any]) -> list[dict[str, Any]]:
     return []
 
 
-def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger) -> dict[str, Any]:
+@dataclasses.dataclass
+class _MediaRefusals:
+    transient_pages: int = 0
+
+
+def _media_page(
+    client: InstagramClient, url: str, logger: FilteringBoundLogger, refusals: _MediaRefusals
+) -> dict[str, Any]:
     """Read one page of the media edge, reading it again without the refusable fields if Meta refuses it.
 
     Each post on a refused page then reads the refusable fields on its own, so only the post Meta
@@ -403,24 +418,34 @@ def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger)
         logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
     except InstagramRetryableError as error:
         # Meta can also refuse such a page with a transient code on every retry.
-        if error.code not in META_TRANSIENT_ERROR_CODES:
+        if (
+            error.code not in META_TRANSIENT_ERROR_CODES
+            or refusals.transient_pages >= MEDIA_MAX_TRANSIENT_REFUSED_PAGES
+        ):
             raise
+        refusals.transient_pages += 1
         transient_refusal = True
         logger.warning(f"Instagram: re-reading a media page without its refusable fields: {error}")
 
     body = client.get(_with_query_param(url, "fields", MEDIA_PAGE_SAFE_FIELDS))
     if transient_refusal:
-        # An outage fails the read above too. Meta answered it, so read the full page once more:
+        # An outage fails the read above too. Meta answered it, so try the full page once more:
         # a short outage that ended during the retries then costs one request, not one per post.
         try:
-            return client.get(url)
+            return client.get_once(url)
+        except InstagramBadRequestError as error:
+            if error.code != META_VIDEO_NOT_FOUND_ERROR_CODE:
+                raise
         except InstagramRetryableError as error:
             if error.code not in META_TRANSIENT_ERROR_CODES:
                 raise
 
     rows = body.get("data")
+    rows = rows if isinstance(rows, list) else []
+    max_retryable_skips = max(MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS, int(len(rows) * MEDIA_MAX_RETRYABLE_SKIP_SHARE))
+    consecutive_retryable_skips = 0
     retryable_skips = 0
-    for row in rows if isinstance(rows, list) else []:
+    for row in rows:
         if not isinstance(row, dict) or not row.get("id"):
             continue
         if not client.has_request_budget():
@@ -431,18 +456,22 @@ def _media_page(client: InstagramClient, url: str, logger: FilteringBoundLogger)
         try:
             extra = client.get(client.build_url(media_id, {"fields": MEDIA_REFUSABLE_FIELDS}))
         except InstagramBadRequestError as error:
-            retryable_skips = retryable_skips if transient_refusal else 0
+            consecutive_retryable_skips = 0
             logger.warning(f"Instagram: skipping refusable fields for media {media_id}: {error}")
             continue
         except InstagramRetryableError as error:
             # Meta already refused this page, so a post it cannot serve can answer with a transient error
-            # instead of 9005. Several point at a throttle or an outage: fail so the sync retries.
+            # instead of 9005. Many point at a throttle or an outage: fail so the sync retries.
+            consecutive_retryable_skips += 1
             retryable_skips += 1
-            if retryable_skips >= MEDIA_MAX_RETRYABLE_SKIPS:
+            if (
+                consecutive_retryable_skips >= MEDIA_MAX_CONSECUTIVE_RETRYABLE_SKIPS
+                or retryable_skips > max_retryable_skips
+            ):
                 raise
             logger.warning(f"Instagram: skipping refusable fields for media {media_id}: {error}")
             continue
-        retryable_skips = retryable_skips if transient_refusal else 0
+        consecutive_retryable_skips = 0
         row.update({name: value for name, value in extra.items() if name != "id"})
     return body
 
@@ -464,7 +493,10 @@ def _media_rows(
         _account_path(instagram_account_id, config.edge), params
     )
 
-    get_page = (lambda page_url: _media_page(client, page_url, logger)) if config.fields == MEDIA_FIELDS else None
+    refusals = _MediaRefusals()
+    get_page = (
+        (lambda page_url: _media_page(client, page_url, logger, refusals)) if config.fields == MEDIA_FIELDS else None
+    )
     for rows, next_url in _iter_pages(client, url, MAX_PAGES_PER_STREAM, get=get_page):
         if rows:
             yield [_normalize_row(row, config.timestamp_fields) for row in rows]
