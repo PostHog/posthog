@@ -3415,10 +3415,10 @@ Today (8): `Contacts`, `Courses`, `Districts`, `Events`, `Schools`, `Sections`, 
 
 Diffed against: <https://raw.githubusercontent.com/Clever/swagger-api/master/v3.1.yml>
 
-- [ ] `Resources (GET /v3.1/resources)` — identify learning resources and compare their distribution across the district (medium)
-- [ ] `Resource users (GET /v3.1/resources/{id}/users)` — connect learning resources to students and teachers for access and allocation analysis (medium)
-- [ ] `Course resources (GET /v3.1/courses/{id}/resources)` — compare learning resource allocation across courses (medium)
-- [ ] `Section resources (GET /v3.1/sections/{id}/resources)` — connect classroom sections to assigned learning resources (medium)
+- [x] `Resources (GET /v3.1/resources)` — identify learning resources and compare their distribution across the district (medium)
+- [x] `Resource users (GET /v3.1/resources/{id}/users)` — connect learning resources to students and teachers for access and allocation analysis (medium)
+- [x] `Course resources (GET /v3.1/courses/{id}/resources)` — compare learning resource allocation across courses (medium)
+- [ ] `Section resources (GET /v3.1/sections/{id}/resources)` — connect classroom sections to assigned learning resources (medium) Skipped: Clever assigns resources only to courses, so this is Sections.course joined to course resources, at one request per section.
 
 Note: The official Swagger specification was parsed for all GET operations, including nested resource relationships. Section student and teacher IDs, school memberships, and contact relationships already occur in synced objects. The missing LMS resource relationships need requests for each parent. Availability depends on API version and district access.
 
@@ -6901,11 +6901,11 @@ Diffed against: <https://docs.growthbook.io/openapi.yaml>
 - [x] `Experiment results (GET /v1/experiments/results; GET /v1/experiments/{id}/results)` — analyze measured lift, uncertainty, sample sizes, and variation performance beyond experiment metadata and result summaries (high). Added as `experiment_results` from the list endpoint, which returns each experiment's latest snapshot; the per-experiment endpoint is only needed for older phases or dimension breakdowns
 - [x] `Teams (GET /v1/teams)` — resolve team IDs on synced members and compare experiment ownership across named teams (high)
 - [x] `Namespaces (GET /v1/namespaces)` — resolve namespace references in feature rules and explain mutually exclusive experiment allocation (high)
-- [ ] `Feature revisions (GET /v2/feature-revisions; GET /v1/revisions)` — track feature rule changes, approval state, and rollout history instead of keeping only current feature definitions (medium)
-- [ ] `Contextual Bandits (GET /v1/contextual-bandits; GET /v1/contextual-bandits/{id}/results)` — compare adaptive allocation and measured rewards across contexts and optimization strategies (medium)
+- [x] `Feature revisions (GET /v2/feature-revisions; GET /v1/revisions)` — track feature rule changes, approval state, and rollout history instead of keeping only current feature definitions (medium). Added as `feature_revisions` from the v2 route; the v1 route is deprecated
+- [x] `Contextual Bandits (GET /v1/contextual-bandits; GET /v1/contextual-bandits/{id}/results)` — compare adaptive allocation and measured rewards across contexts and optimization strategies (medium). Added as `contextual_bandits` and `contextual_bandit_results` (one row per bandit, fanned out from the list)
 - [x] `Holdouts (GET /v1/holdouts)` — identify persistent control groups and explain long-term exposure differences across experiments (medium)
-- [ ] `Saved-group revisions (GET /v1/saved-groups-revisions)` — track targeting group changes and explain changes in experiment eligibility over time (medium)
-- [ ] `Reports (GET /v1/reports)` — bring saved analysis definitions and reporting context into portfolio comparisons (medium)
+- [x] `Saved-group revisions (GET /v1/saved-groups-revisions)` — track targeting group changes and explain changes in experiment eligibility over time (medium). Added as `saved_group_revisions`
+- [x] `Reports (GET /v1/reports)` — bring saved analysis definitions and reporting context into portfolio comparisons (medium). Added as `reports`
 
 Note: Parsed all GET operations in the official OpenAPI specification, including nested experiment and revision resources. Compared them with the twelve static source tables; experiment records contain result summaries rather than full statistical results. Feature revision routes must match the selected feature API version, and contextual bandit results need parent fan-out. Excluded SDK connection plumbing, settings, hooks, and schema introspection.
 
