@@ -1,4 +1,6 @@
+import re
 import json
+from collections.abc import Callable
 from typing import Any, cast
 from urllib.parse import urlparse
 
@@ -19,6 +21,9 @@ from posthog.models.user import User
 from posthog.templatetags.posthog_filters import TolerantJSONEncoder
 from posthog.utils import add_user_app_context, feature_flag_bootstrap, full_stage_user_app_context, render_template
 from posthog.views import login_required
+
+from products.workflows.backend.facade.advent_calendar import advent_link_preview
+from products.workflows.backend.facade.contracts import AdventLinkPreview
 
 APP_POSTHOG_HOST = "app.posthog.com"
 # Canonical per-region hosts a `ph_current_instance` cookie is allowed to resolve to.
@@ -52,6 +57,39 @@ _PUBLIC_PAGE_METADATA: dict[str, _PageMetadata] = {
         self_hosted_description="Create an account on your self-hosted PostHog instance.",
     ),
 }
+
+
+@frozen
+class _LoginLinkPreview:
+    next_pattern: re.Pattern[str]
+    build: Callable[[], AdventLinkPreview]
+
+
+_LOGIN_LINK_PREVIEWS: tuple[_LoginLinkPreview, ...] = (
+    _LoginLinkPreview(
+        next_pattern=re.compile(r"(?:/project/[0-9]+)?/workflows/advent/?"),
+        build=advent_link_preview,
+    ),
+)
+
+
+def _login_link_preview_context(request: HttpRequest) -> dict[str, str]:
+    next_path = request.GET.get("next")
+    if next_path is None:
+        return {}
+    for login_link_preview in _LOGIN_LINK_PREVIEWS:
+        if login_link_preview.next_pattern.fullmatch(next_path):
+            link_preview = login_link_preview.build()
+            return {
+                "preview_title": link_preview.title,
+                "preview_description": link_preview.description,
+                "preview_url": link_preview.url,
+                "preview_image_url": link_preview.image_url,
+                "preview_image_alt": link_preview.image_alt,
+                "preview_image_width": str(link_preview.image_width),
+                "preview_image_height": str(link_preview.image_height),
+            }
+    return {}
 
 
 def _structured_data_json(metadata: _PageMetadata, canonical_url: str) -> str:
@@ -115,6 +153,7 @@ def public_page_metadata_context(request: HttpRequest) -> dict[str, str]:
         "preview_image_url": _PREVIEW_IMAGE_URL,
         "twitter_site": "@PostHog",
         "structured_data_json": _structured_data_json(metadata, canonical_url),
+        **(_login_link_preview_context(request) if path == "/login" else {}),
     }
 
 

@@ -52,11 +52,17 @@
     <link rel="canonical" href="{{ canonical_url }}">
     <meta property="og:type" content="website">
     <meta property="og:site_name" content="PostHog">
-    <meta property="og:title" content="{{ page_title }}">
-    <meta property="og:description" content="{{ page_description }}">
-    <meta property="og:url" content="{{ canonical_url }}">
+    <meta property="og:title" content="{{ preview_title|default:page_title }}">
+    <meta property="og:description"
+          content="{{ preview_description|default:page_description }}">
+    <meta property="og:url" content="{{ preview_url|default:canonical_url }}">
     {% if preview_image_url %}
         <meta property="og:image" content="{{ preview_image_url }}">
+        {% if preview_image_alt %}
+            <meta property="og:image:width" content="{{ preview_image_width }}">
+            <meta property="og:image:height" content="{{ preview_image_height }}">
+            <meta property="og:image:alt" content="{{ preview_image_alt }}">
+        {% endif %}
         <meta name="twitter:card" content="summary_large_image">
     {% else %}
         <meta name="twitter:card" content="summary">
