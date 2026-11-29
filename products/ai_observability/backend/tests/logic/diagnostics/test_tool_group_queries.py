@@ -13,9 +13,15 @@ from products.ai_observability.backend.logic.diagnostics.tool_group_queries impo
     has_any_tool_call,
     load_tool_group,
     load_tool_page,
+    load_tool_trace_calls,
     load_tool_traces,
 )
-from products.ai_observability.backend.logic.diagnostics.tool_groups import ToolCountsRow, ToolGroupRow, ToolView
+from products.ai_observability.backend.logic.diagnostics.tool_groups import (
+    ToolCountsRow,
+    ToolGroupRow,
+    ToolTraceCallsRow,
+    ToolView,
+)
 from products.ai_observability.backend.logic.traces.trace_metrics import BucketSize, bucket_starts
 from products.ai_observability.backend.logic.traces.trace_selection import TraceSelection
 
@@ -288,6 +294,25 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
         )
 
         assert traces == {entity_key(FETCH_PAGE): 3, entity_key(LOOKUP): 2}
+
+    def test_trace_calls_count_each_traces_calls_and_failures_of_the_tool_with_the_latest_of_each(self) -> None:
+        seed(
+            self.team,
+            [
+                _generation(10, "repeats", called="search, search"),
+                _generation(30, "repeats", called="search, fetch"),
+                _generation(31, "repeats", errors="search"),
+                _generation(20, "other-tool", called="fetch"),
+            ],
+        )
+
+        calls = load_tool_trace_calls(
+            self.team, self.user, self._selection(), entity_key("search"), ["repeats", "other-tool", "unknown"]
+        )
+
+        assert calls == {
+            "repeats": ToolTraceCallsRow(calls=3, last_call_at=at(30), failures=1, last_failure_at=at(31)),
+        }
 
     @parameterized.expand(
         [

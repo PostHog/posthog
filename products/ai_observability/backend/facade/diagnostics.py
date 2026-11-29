@@ -28,6 +28,7 @@ from ..logic.diagnostics.tool_group_queries import (
     has_any_tool_call,
     load_tool_group,
     load_tool_page,
+    load_tool_trace_calls,
     load_tool_traces,
 )
 from ..logic.diagnostics.tool_groups import (
@@ -59,6 +60,8 @@ from .diagnostics_contracts import (
     ToolListCounts,
     ToolOrder as ToolOrder,
     ToolPage as ToolPage,
+    ToolTraceCallList,
+    ToolTraceCalls,
     ToolTraceShare,
     ToolTraceShareList,
 )
@@ -68,6 +71,7 @@ DIAGNOSTICS_PAGE_MAX_OFFSET: Final = MAX_SORTED_GROUPS - DIAGNOSTICS_PAGE_MAX_LI
 # The errors list asks when each error of a page was first seen, so one request takes a page of keys.
 ERROR_FIRST_SEEN_MAX_KEYS: Final = DIAGNOSTICS_PAGE_MAX_LIMIT
 TOOL_TRACE_SHARES_MAX_KEYS: Final = DIAGNOSTICS_PAGE_MAX_LIMIT
+TOOL_TRACE_CALLS_MAX_TRACES: Final = DIAGNOSTICS_PAGE_MAX_LIMIT
 
 
 class DiagnosticsRangeTooLongError(Exception):
@@ -87,6 +91,10 @@ class ToolTraceSharesTooManyKeysError(ValueError):
 
 
 class ToolNotFoundError(Exception):
+    pass
+
+
+class ToolTraceCallsTooManyTracesError(ValueError):
     pass
 
 
@@ -224,6 +232,32 @@ def load_tool_trace_shares(
     traces = load_tool_traces(team, user, zoned, requested)
     return ToolTraceShareList(
         items=[ToolTraceShare(key=key, trace_share=trace_share(traces.get(key, 0), total_traces)) for key in requested]
+    )
+
+
+def load_tool_trace_calls_list(
+    team: Team, user: User | None, selection: TraceSelection, key: str, trace_ids: Sequence[str]
+) -> ToolTraceCallList:
+    """How many times the tool `key` names was called and failed in each of `trace_ids` over the selection, with the
+    latest of each, one entry per distinct trace id in request order. Raises `ToolTraceCallsTooManyTracesError` past
+    `TOOL_TRACE_CALLS_MAX_TRACES` trace ids, `MalformedEntityKeyError`, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
+    requested = list(dict.fromkeys(trace_ids))
+    if len(requested) > TOOL_TRACE_CALLS_MAX_TRACES:
+        raise ToolTraceCallsTooManyTracesError(f"Send at most {TOOL_TRACE_CALLS_MAX_TRACES} trace ids.")
+    zoned = _readable(team, selection)
+    rows = load_tool_trace_calls(team, user, zoned, key, requested)
+    return ToolTraceCallList(
+        items=[
+            ToolTraceCalls(
+                trace_id=trace_id,
+                calls=row.calls if row else 0,
+                last_call_at=row.last_call_at if row else None,
+                failures=row.failures if row else 0,
+                last_failure_at=row.last_failure_at if row else None,
+            )
+            for trace_id, row in ((trace_id, rows.get(trace_id)) for trace_id in requested)
+        ]
     )
 
 

@@ -36,6 +36,16 @@ class ToolGroupRow:
 
 
 @frozen
+class ToolTraceCallsRow:
+    """A tool's calls and failed results in one trace over the selection's range, with the latest of each."""
+
+    calls: int
+    last_call_at: datetime | None
+    failures: int
+    last_failure_at: datetime | None
+
+
+@frozen
 class ToolCountsRow:
     total: int
     failing: int

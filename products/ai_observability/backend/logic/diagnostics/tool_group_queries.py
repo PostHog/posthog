@@ -29,7 +29,7 @@ from .group_page_queries import (
     rows_in_periods,
     since_lookback,
 )
-from .tool_groups import DEFAULT_TOOL_ORDER, ToolCountsRow, ToolGroupRow, ToolView
+from .tool_groups import DEFAULT_TOOL_ORDER, ToolCountsRow, ToolGroupRow, ToolTraceCallsRow, ToolView
 from .trend_queries import failing_expression, failure_rate_expression
 from .trends import series_of
 
@@ -37,6 +37,7 @@ TOOLS_PAGE_QUERY_NAME = "ai_diagnostics_tools_page"
 TOOL_GROUP_QUERY_NAME = "ai_diagnostics_tool_group"
 TOOLS_CAPTURED_QUERY_NAME = "ai_diagnostics_tools_captured"
 TOOL_TRACES_QUERY_NAME = "ai_diagnostics_tool_traces"
+TOOL_TRACE_CALLS_QUERY_NAME = "ai_diagnostics_tool_trace_calls"
 
 # Each value is ascending in the page's sort, so a descending order negates its value.
 _ORDER_KEYS: dict[ToolOrder, tuple[str, ...]] = {
@@ -359,6 +360,61 @@ def load_tool_traces(team: Team, user: User | None, selection: TraceSelection, k
     )
     results = execute_selection(team, user, selection, query, TOOL_TRACES_QUERY_NAME, list_time_limit=False)
     return {entity_key(name): traces for name, traces in results}
+
+
+def load_tool_trace_calls(
+    team: Team, user: User | None, selection: TraceSelection, key: str, trace_ids: Sequence[str]
+) -> dict[str, ToolTraceCallsRow]:
+    """The calls and failed results of the tool whose entity key is `key` in each of `trace_ids`, over the counted
+    generations of the range. A trace with neither has no entry."""
+    if not trace_ids:
+        return {}
+    query = parse_select(
+        """
+        SELECT
+            trace_id,
+            countIf(part = {call}) AS calls,
+            maxIf(timestamp, part = {call}) AS last_call_at,
+            countIf(part = {failure}) AS failures,
+            maxIf(timestamp, part = {failure}) AS last_failure_at
+        FROM (
+            SELECT trace_id, timestamp, tupleElement(tool_part, 1) AS name, tupleElement(tool_part, 2) AS part
+            FROM (
+                SELECT properties.$ai_trace_id AS trace_id, timestamp,
+                    arrayJoin(arrayConcat({calls}, {failures})) AS tool_part
+                FROM events
+                WHERE {counted} AND event = '$ai_generation' AND properties.$ai_trace_id IN {trace_ids}
+            )
+        )
+        WHERE {keyed}
+        GROUP BY trace_id
+        """,
+        placeholders={
+            "call": ast.Constant(value=_Part.CALL.value),
+            "failure": ast.Constant(value=_Part.FAILURE.value),
+            "calls": parse_expr(
+                "arrayMap(name -> tuple(name, {part}), {names})",
+                placeholders={"part": ast.Constant(value=_Part.CALL.value), "names": _names("$ai_tools_called")},
+            ),
+            "failures": parse_expr(
+                "arrayMap(name -> tuple(name, {part}), {names})",
+                placeholders={"part": ast.Constant(value=_Part.FAILURE.value), "names": _names("$ai_tool_errors")},
+            ),
+            "counted": counted_events(team, selection),
+            "trace_ids": ast.Constant(value=list(trace_ids)),
+            "keyed": keyed_in(ast.Field(chain=["name"]), [key]),
+        },
+    )
+    results = execute_selection(team, user, selection, query, TOOL_TRACE_CALLS_QUERY_NAME)
+    return {
+        trace_id: ToolTraceCallsRow(
+            calls=calls,
+            last_call_at=last_call_at.astimezone(UTC) if calls else None,
+            failures=failures,
+            last_failure_at=last_failure_at.astimezone(UTC) if failures else None,
+        )
+        for trace_id, calls, last_call_at, failures, last_failure_at in results
+    }
 
 
 def has_any_tool_call(team: Team, user: User | None, selection: TraceSelection) -> bool:
