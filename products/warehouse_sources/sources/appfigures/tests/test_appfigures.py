@@ -390,6 +390,157 @@ class TestIterFeatured:
         assert [path.split("/")[4] for path in result.paths[1:]] == expected_products
 
 
+def _resultset_page(results: list[dict[str, Any]], page: int = 1, total_pages: int = 1) -> dict[str, Any]:
+    return {"metadata": {"resultset": {"page": page, "total_pages": total_pages}}, "results": results}
+
+
+def _catalog(*product_ids: int) -> dict[str, Any]:
+    return {str(product_id): {"id": product_id, "type": "app"} for product_id in product_ids}
+
+
+class TestIterDemographics:
+    def test_chunks_products_and_flattens_age_brackets(self) -> None:
+        product_ids = list(range(1, 52))
+        result = _driver().run(
+            "demographics",
+            [
+                ScriptedResponse(json={**_catalog(*product_ids), "999": {"id": 999, "type": "inapp"}}),
+                ScriptedResponse(
+                    json={
+                        "metadata": {"unsupported_products": [2], "resultset": {"page": 1, "total_pages": 1}},
+                        "results": [
+                            {
+                                "product_id": 1,
+                                "total_reviews": 120,
+                                "demographics": {"age_18_to_24": {"female": 3, "even": 4, "male": 5}},
+                            }
+                        ],
+                    }
+                ),
+                ScriptedResponse(json=_resultset_page([])),
+            ],
+        )
+        assert result.raised is None
+        # Product ids sort as strings, so "10" comes before "2"; the in-app purchase is left out.
+        expected = sorted(str(product_id) for product_id in product_ids)
+        assert [request.param("products") for request in result.requests[1:]] == [
+            ",".join(expected[:50]),
+            expected[50],
+        ]
+        assert result.requests[1].param("count") == "50"
+        assert result.rows == [
+            {
+                "product_id": "1",
+                "total_reviews": 120,
+                "demographics_age_18_to_24_female": 3,
+                "demographics_age_18_to_24_even": 4,
+                "demographics_age_18_to_24_male": 5,
+            }
+        ]
+        assert result.saved_states == [AppfiguresResumeConfig(product_id=expected[50])]
+
+
+class TestIterComplementary:
+    def test_walks_pages_per_product_with_one_row_per_app(self) -> None:
+        def category(category_id: str, *app_ids: str) -> dict[str, Any]:
+            return {
+                "type": "complementary-unified-category",
+                "id": category_id,
+                "depth": 31,
+                "unified_apps": [
+                    {"type": "unified-complementary-app", "id": app_id, "complementary_score": "0.4"}
+                    for app_id in app_ids
+                ],
+            }
+
+        result = _driver().run(
+            "complementary_apps",
+            [
+                ScriptedResponse(json=_catalog(1, 2)),
+                ScriptedResponse(json=_resultset_page([category("uc_a", "ua_1", "ua_2")], page=1, total_pages=2)),
+                ScriptedResponse(json=_resultset_page([category("uc_b", "ua_3")], page=2, total_pages=2)),
+                ScriptedResponse(json=_resultset_page([])),
+            ],
+        )
+        assert result.raised is None
+        assert [(request.param("product"), request.param("page")) for request in result.requests[1:]] == [
+            ("1", "1"),
+            ("1", "2"),
+            ("2", "1"),
+        ]
+        assert [
+            (row["product_id"], row["category_id"], row["unified_app_id"], row["rank_in_category"])
+            for row in result.rows
+        ] == [("1", "uc_a", "ua_1", 1), ("1", "uc_a", "ua_2", 2), ("1", "uc_b", "ua_3", 1)]
+        assert "type" not in result.rows[0]
+        # Each position is staged before the batch it covers, so a hand-off never re-reads a page.
+        assert result.saved_states == [
+            AppfiguresResumeConfig(product_id="1", next_page=2),
+            AppfiguresResumeConfig(product_id="2"),
+        ]
+
+    @parameterized.expand(
+        [
+            ("saved_page_of_product_in_catalog", AppfiguresResumeConfig(product_id="2", next_page=3), [("2", "3")]),
+            (
+                "saved_product_gone_starts_over",
+                AppfiguresResumeConfig(product_id="404", next_page=3),
+                [("1", "1"), ("2", "1")],
+            ),
+        ]
+    )
+    def test_resume(self, _name: str, resume_state: AppfiguresResumeConfig, expected: list[tuple[str, str]]) -> None:
+        result = _driver().run(
+            "complementary_apps",
+            [ScriptedResponse(json=_catalog(1, 2))] + [ScriptedResponse(json=_resultset_page([])) for _ in expected],
+            resume_state=resume_state,
+        )
+        assert result.raised is None
+        assert [(request.param("product"), request.param("page")) for request in result.requests[1:]] == expected
+
+    def test_page_limit_stops_the_product_and_moves_to_the_next(self) -> None:
+        result = _driver().run(
+            "complementary_apps",
+            [
+                ScriptedResponse(json=_catalog(1, 2)),
+                ScriptedResponse(status=400, body=_PAGE_LIMIT_REASON.encode()),
+                ScriptedResponse(json=_resultset_page([])),
+            ],
+        )
+        assert result.raised is None
+        assert [request.param("product") for request in result.requests[1:]] == ["1", "2"]
+
+
+class TestIterSearchAds:
+    @time_machine.travel("2024-02-15", tick=False)
+    def test_requests_every_country_and_stamps_the_sync_day(self) -> None:
+        result = _driver("us, gb").run(
+            "search_ads_keywords",
+            [
+                ScriptedResponse(json=_catalog(1)),
+                ScriptedResponse(
+                    json=_resultset_page(
+                        [
+                            {"keyword_id": "k1", "keyword_term": "games", "product_id": 1, "impressions_share": "5.79"},
+                            {"keyword_term": "no id"},
+                        ]
+                    )
+                ),
+            ],
+        )
+        assert result.raised is None
+        request = result.requests[1]
+        assert request.path == "/v2/search-ads/products"
+        assert (request.param("product"), request.param("countries"), request.param("start")) == (
+            "1",
+            "US,GB",
+            "2024-01-17",
+        )
+        assert [(row["date"], row["product_id"], row["keyword_id"]) for row in result.rows] == [
+            ("2024-02-15", "1", "k1")
+        ]
+
+
 class TestCheckCredentials:
     @pytest.mark.parametrize("status", [403])
     def test_returns_status_code(self, status: int) -> None:
@@ -416,7 +567,11 @@ class TestAppfiguresSourceResponse:
             ("usage_report", ["date", "network", "product_id"], "date"),
             ("estimates_report", ["date", "product_id"], "date"),
             ("featured", ["product_id", "featured_category_id"], None),
+            ("demographics", ["product_id"], None),
+            ("complementary_apps", ["product_id", "category_id", "unified_app_id"], None),
+            ("search_ads_keywords", ["date", "product_id", "keyword_id"], "date"),
             ("events", ["id"], None),
+            ("external_accounts", ["id"], None),
             # The /data lookups carry no date field, so they sync unpartitioned.
             ("stores", ["id"], None),
             ("categories", ["id"], None),

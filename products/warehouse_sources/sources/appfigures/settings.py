@@ -21,7 +21,15 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 #               product and country instead of a list.
 #   - "featured": /featured/full — one object per product keyed by featured category id, with the
 #               product id and date range in the URL path, so we fan out over the account's products.
-EndpointKind = Literal["paged", "object", "report", "ranks", "aso", "aso_stats", "featured"]
+#   - "demographics": /demographics — a `results` list paged by `metadata.resultset`, taking up to 50
+#               product ids per request, so we fan out over the account's products in chunks.
+#   - "complementary": /complementary-apps — one product per request, paged by category, each category
+#               holding its top complementary apps. One row per product, category, and app.
+#   - "search_ads": /search-ads/products — one product per request, a paged `results` list of the paid
+#               keywords it appeared for. Like /aso it has no dated series, so each sync stamps its day.
+EndpointKind = Literal[
+    "paged", "object", "report", "ranks", "aso", "aso_stats", "featured", "demographics", "complementary", "search_ads"
+]
 
 
 @frozen
@@ -62,8 +70,8 @@ class AppfiguresEndpointConfig:
     # Max days fetched per request — daily granularity is capped at 30 days by Appfigures.
     window_days: Optional[int] = None
 
-    # "ranks" endpoints
-    # How many product ids to put in one /ranks path. Appfigures caps products x date range per
+    # "ranks" and "demographics" endpoints
+    # How many product ids to put in one request. Appfigures caps products x date range per
     # request, so keep chunks well inside it rather than sending the whole catalog.
     products_per_request: int = 20
 
@@ -309,6 +317,58 @@ APPFIGURES_ENDPOINTS: dict[str, AppfiguresEndpointConfig] = {
         partition_key="date",
         should_sync_default=False,
         probe_path="/products/mine",
+    ),
+    # Estimated age and gender split of each product's reviewers. Appfigures needs 50 reviews before it
+    # estimates an app, and leaves the rest out of the response.
+    "demographics": AppfiguresEndpointConfig(
+        name="demographics",
+        path="/demographics",
+        kind="demographics",
+        primary_keys=["product_id"],
+        data_key="results",
+        # The documented maximum. One request holds this many products, and costs 5 partner credits.
+        page_size=50,
+        products_per_request=50,
+        # Needs the Public Data API add-on and spends partner credits.
+        should_sync_default=False,
+        # The request needs product ids. Demographics and reviews both need `public:read`.
+        probe_path="/reviews",
+    ),
+    # Apps whose users also use each of the account's products, grouped by category, with overlap scores.
+    "complementary_apps": AppfiguresEndpointConfig(
+        name="complementary_apps",
+        path="/complementary-apps",
+        kind="complementary",
+        primary_keys=["product_id", "category_id", "unified_app_id"],
+        data_key="results",
+        # Pages count categories, not apps. Each request costs 5 partner credits, so ask for more
+        # categories per page than the default of 5.
+        page_size=20,
+        should_sync_default=False,
+        probe_path="/reviews",
+    ),
+    # Apple Search Ads keywords each product appeared for in paid results over the last 30 days, with its
+    # estimated impression share per country. A daily snapshot, like the ASO tables.
+    "search_ads_keywords": AppfiguresEndpointConfig(
+        name="search_ads_keywords",
+        path="/search-ads/products",
+        kind="search_ads",
+        primary_keys=["date", "product_id", "keyword_id"],
+        data_key="results",
+        start_param="start",
+        window_days=30,
+        page_size=100,
+        partition_key="date",
+        should_sync_default=False,
+        # The request needs a product id, and the fan-out reads the product catalog first.
+        probe_path="/products/mine",
+    ),
+    # The store and ad accounts connected to Appfigures, which the account's reports are imported from.
+    "external_accounts": AppfiguresEndpointConfig(
+        name="external_accounts",
+        path="/external_accounts",
+        kind="object",
+        primary_keys=["id"],
     ),
     # Store metadata resolving the `store` / `store_id` codes on products and rank rows.
     "stores": AppfiguresEndpointConfig(
