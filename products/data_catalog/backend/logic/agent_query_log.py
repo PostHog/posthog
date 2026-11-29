@@ -66,6 +66,11 @@ LIMIT %(row_limit)s
 
 # One row is one SQL text in one session, so the cap bounds the worker's memory, not the runs.
 MAX_AGENT_ROWS = 200_000
+# The team activity of the proposed metrics flow fails after 30 minutes without a heartbeat, and it sends no
+# heartbeat during this read. So the server stops the query first, and the socket timeout stops a read from a
+# server that stopped answering. Both stay well below that heartbeat timeout.
+_READ_SECONDS = 15 * 60
+_SOCKET_SECONDS = _READ_SECONDS + 60
 
 
 class AgentQueriesTruncated(Exception):
@@ -109,8 +114,10 @@ def fetch_agent_runs(
                 "scout_client_names": sorted(excluded_client_names),
                 "row_limit": MAX_AGENT_ROWS + 1,
             },
+            settings={"max_execution_time": _READ_SECONDS},
             team_id=team.id,
             workload=Workload.OFFLINE,
+            send_receive_timeout=_SOCKET_SECONDS,
         )
     if len(rows) > MAX_AGENT_ROWS:
         raise AgentQueriesTruncated(f"The agent queries fill more than {MAX_AGENT_ROWS} rows.")
