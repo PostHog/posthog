@@ -935,6 +935,7 @@ def get_monetization_rows(
         last_timestamp = state.last_timestamp if settlements else None
         boundary_ids = list(state.boundary_ids or []) if settlements else []
         resumed_ids = set(boundary_ids)
+        resumed_at = last_timestamp
         end = utc_now()
         start = monetization_start(last_value, last_timestamp, end)
         if not settlements:
@@ -956,7 +957,7 @@ def get_monetization_rows(
             items = result.get(key) or []
             built = [(item.get("Timestamp"), build(client, item)) for item in items]
             # A resumed run starts at its newest timestamp, so it skips the settlements it already yielded there.
-            rows = [row for _, row in built if row["id"] not in resumed_ids]
+            rows = [row for timestamp, row in built if timestamp != resumed_at or row["id"] not in resumed_ids]
             timestamps = [timestamp for timestamp, _ in built if isinstance(timestamp, int | float)]
             if settlements and timestamps:
                 newest = max([*timestamps, last_timestamp or 0])

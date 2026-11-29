@@ -1099,16 +1099,22 @@ def test_settlement_backfill_resumes_and_keeps_the_id_when_a_payment_settles() -
 def test_resumed_settlement_backfill_skips_ids_already_yielded_at_its_timestamp() -> None:
     first = driver_run("settlement_records", [ScriptedResponse(json={"Settlements": [SETTLEMENT]})], scope="CLOUDFRONT")
     other = {**SETTLEMENT, "RequestId": "request-2"}
+    later = {**SETTLEMENT, "Status": "SETTLED", "Timestamp": SETTLEMENT["Timestamp"] + 60}
     result = driver_run(
         "settlement_records",
-        [ScriptedResponse(json={"Settlements": [SETTLEMENT, other]})],
+        [ScriptedResponse(json={"Settlements": [SETTLEMENT, other, later]})],
         scope="CLOUDFRONT",
         resume_state=AwsWafResumeConfig(last_timestamp=SETTLEMENT["Timestamp"], boundary_ids=[first.rows[0]["id"]]),
     )
     assert result.raised is None
-    assert [row["request_id"] for row in result.rows] == ["request-2"]
+    assert [(row["request_id"], row["status"]) for row in result.rows] == [
+        ("request-2", "PENDING"),
+        ("request-1", "SETTLED"),
+    ]
     assert result.requests[0].json()["TimeWindow"]["StartTime"] == SETTLEMENT["Timestamp"]
-    assert result.saved_states[-1].boundary_ids == sorted(row["id"] for row in [first.rows[0], *result.rows])
+    assert result.saved_states[-1] == AwsWafResumeConfig(
+        last_timestamp=later["Timestamp"], boundary_ids=[first.rows[0]["id"]]
+    )
 
 
 def test_settlements_without_a_request_id_keep_distinct_ids() -> None:
