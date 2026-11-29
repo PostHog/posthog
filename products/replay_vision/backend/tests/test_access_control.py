@@ -132,8 +132,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         )
         self.assertEqual(allowed.status_code, 200, allowed.json())
 
-    @patch("products.replay_vision.backend.api.trigger.sync_connect")
-    @patch("products.replay_vision.backend.api.trigger.async_to_sync")
+    @patch("products.replay_vision.backend.scan_trigger.sync_connect")
+    @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
     def test_bulk_observe_requires_replay_scanner_editor_level(
         self, mock_async_to_sync: MagicMock, mock_sync_connect: MagicMock
     ) -> None:
@@ -154,8 +154,8 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         allowed = self.client.post(bulk_url, data={"session_ids": ["s1"]}, format="json")
         self.assertEqual(allowed.status_code, 202, allowed.json())
 
-    @patch("products.replay_vision.backend.api.trigger.sync_connect")
-    @patch("products.replay_vision.backend.api.trigger.async_to_sync")
+    @patch("products.replay_vision.backend.scan_trigger.sync_connect")
+    @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
     def test_inline_scan_requires_resource_level_editor(
         self, mock_async_to_sync: MagicMock, mock_sync_connect: MagicMock
     ) -> None:
