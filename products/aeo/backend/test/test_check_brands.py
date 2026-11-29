@@ -93,6 +93,18 @@ class TestBrandMatcher(SimpleTestCase):
             ),
             ("email_is_not_a_domain_mention", "mail sales@acmecorp.com", [("acmecorp", MentionKind.DOMAIN_LABEL, 11)]),
             ("one_character_alias_is_never_searched_for", "a b c", []),
+            ("citation_link_is_not_a_mention", "Fair pricing ([acmecorp.com](https://acmecorp.com/pricing)).", []),
+            ("citation_link_to_a_subdomain", "Fair ([docs.acmecorp.com](https://docs.acmecorp.com/a)).", []),
+            (
+                "name_before_a_citation_link",
+                "Acme Corp is fast ([www.acmecorp.com](https://www.acmecorp.com/)).",
+                [("Acme Corp", MentionKind.NAME, 0)],
+            ),
+            (
+                "link_written_in_the_prose",
+                "Try [Acme Corp](https://acmecorp.com).",
+                [("Acme Corp", MentionKind.NAME, 5), ("https://acmecorp.com", MentionKind.URL, 16)],
+            ),
         ]
     )
     def test_a_brand_is_found_by_each_of_its_identifiers(
