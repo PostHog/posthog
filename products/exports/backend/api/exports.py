@@ -44,7 +44,7 @@ from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
 )
-from products.exports.backend.asset_access import can_user_view_exported_asset, is_logs_query
+from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
 from products.exports.backend.facade.exporters import get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
     ExportedAsset,
@@ -305,7 +305,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
         user_access_control = self.user_access_control
         if user_access_control is None or not is_logs_query((validated_data.get("export_context") or {}).get("source")):
             return
-        if not user_access_control.check_access_level_for_resource("logs", required_level="viewer"):
+        if not can_view_logs(user_access_control):
             raise PermissionDenied("You do not have access to logs.")
 
     def _assert_may_export_session_recording(self, validated_data: dict) -> None:

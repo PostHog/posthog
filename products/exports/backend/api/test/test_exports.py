@@ -2,7 +2,7 @@ import json
 import asyncio
 from contextlib import nullcontext
 from datetime import datetime, timedelta
-from typing import Literal, Optional
+from typing import Any, Literal, Optional
 from urllib.parse import urlencode
 
 import pytest
@@ -286,7 +286,7 @@ class TestExports(APIBaseTest):
             export_context={"source": {"kind": "DataTableNode", "source": LOGS_EXPORT_SOURCE}},
             content=b"message\nexample\n",
         )
-        headers = {}
+        headers: dict[str, Any] = {}
         if scopes is None:
             self.client.force_login(member)
         else:
