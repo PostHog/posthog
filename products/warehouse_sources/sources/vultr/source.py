@@ -97,7 +97,6 @@ class VultrSource(SimpleSource[VultrSourceConfig]):
     def get_endpoint_permissions(
         self, config: VultrSourceConfig, team_id: int, endpoints: list[str], api_version: str | None = None
     ) -> dict[str, str | None]:
-        # A sub-user key can lack account access while it reads every other endpoint.
         permissions: dict[str, str | None] = dict.fromkeys(endpoints)
         if "account" in permissions:
             permissions["account"] = account_permission(config.api_key)

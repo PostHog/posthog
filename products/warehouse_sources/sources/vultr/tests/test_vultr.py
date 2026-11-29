@@ -54,10 +54,7 @@ class TestValidateCredentials:
     @pytest.mark.parametrize(
         "schema_name,expected_valid,expected_error",
         [
-            # A sub-user token whose ACL blocks /v2/account but permits /v2/instances is usable, so a
-            # create-time 403 on the account endpoint is confirmed against a real data endpoint.
             pytest.param(None, True, None, id="create_accepts_subuser_token"),
-            # The same token cannot sync the account table, and the cause is its ACL, not an IP block.
             pytest.param("account", False, VULTR_ACCOUNT_ACCESS_ERROR, id="account_schema_names_account_access"),
         ],
     )
@@ -81,7 +78,6 @@ class TestEndpointPermissions:
         [
             pytest.param(403, ACCOUNT_PERMISSION_REASON, id="403_denied"),
             pytest.param(200, None, id="200_reachable"),
-            # A server error is not a missing permission.
             pytest.param(500, None, id="5xx_not_a_denial"),
         ],
     )

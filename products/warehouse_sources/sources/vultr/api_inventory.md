@@ -15,7 +15,7 @@ Source: Vultr API v2 (<https://www.vultr.com/api/>), cross-checked against the o
 
 ## Endpoints
 
-| Schema name           | Path                        | Response array key | Primary key | Stable date field |
+| Schema name           | Path                        | Response key       | Primary key | Stable date field |
 | --------------------- | --------------------------- | ------------------ | ----------- | ----------------- |
 | `instances`           | `/v2/instances`             | `instances`        | `id`        | `date_created`    |
 | `bare_metals`         | `/v2/bare-metals`           | `bare_metals`      | `id`        | `date_created`    |
@@ -34,8 +34,9 @@ Source: Vultr API v2 (<https://www.vultr.com/api/>), cross-checked against the o
 | `operating_systems`   | `/v2/os`                    | `os`               | `id`        | (none)            |
 | `applications`        | `/v2/applications?type=all` | `applications`     | `id`        | (none)            |
 
-All `id` values are unique per account, so `["id"]` is a table-wide unique primary key on every
-top-level endpoint except `account`. `id` is an integer on the billing, operating system and application endpoints and a string elsewhere.
+All top-level tables except `account` use `id` as their primary key.
+Billing, operating system and application endpoints use integer IDs.
+Other endpoints that return an `id` use string IDs.
 Region and plan ids are global Vultr catalog ids (`ewr`, `vc2-1c-1gb`, `vbm-4c-32gb`), the values the `region` and `plan` columns of the resource tables hold.
 `/v2/account` returns one object with no id, not a list, and no `meta` cursor.
 The `account` table holds that one row, keyed by `email`.
