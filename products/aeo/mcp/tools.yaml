@@ -95,7 +95,11 @@ tools:
         description: >
             Turn an answer engine on or off for the project, or set how often it checks each prompt (`daily` or
             `weekly`). The next daily run uses the change. Every check is a paid model call, so ask the user before you
-            turn an engine on or make it daily. Get engine ids from `aeo-engines-list`.
+            turn an engine on or make it daily. Get engine ids from `aeo-engines-list`. Engines whose `options` are not
+            null (`openai-web-search`) also take opt-in request `options`, all off by default and replaced as a whole:
+            `consumer_instructions`, `user_country` (a two-letter code for the search location) and
+            `search_context_size` (low, medium or high). Each check records the options it ran with, so ask the user
+            before you change them: they change what the engine answers from that day on.
         feature_flag: web-analytics-content-autopilot
     aeo-keywords-create:
         operation: aeo_keywords_create

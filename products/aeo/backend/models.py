@@ -421,6 +421,12 @@ class AEOEngineSetting(TeamScopedRootMixin, UpdatedMetaFields, UUIDModel):
         default=CheckFrequency.DAILY.value,
         help_text="How often each prompt gets a check from this engine.",
     )
+    options = models.JSONField(
+        default=dict,
+        db_default={},
+        blank=True,
+        help_text="Opt-in request options for an engine that takes them, such as a consumer-assistant instruction or a search location. Empty means the engine's defaults.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

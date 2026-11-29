@@ -18,7 +18,7 @@ import time
 import hashlib
 import threading
 from collections.abc import Callable
-from dataclasses import field
+from dataclasses import field, replace
 from typing import Any, Protocol
 from urllib.parse import urlparse
 
@@ -36,7 +36,7 @@ from posthog.security.llm_prompt_sanitization import (
 )
 
 from products.aeo.backend.brand import names_brand
-from products.aeo.backend.facade.contracts import CheckMode
+from products.aeo.backend.facade.contracts import CheckMode, EngineOptions
 
 logger = structlog.get_logger(__name__)
 
@@ -62,6 +62,14 @@ MAX_ANSWER_TOKENS = 4096
 # answer; too small a cap yields incomplete, citation-less responses that would
 # otherwise read as "not cited".
 OPENAI_MAX_OUTPUT_TOKENS = 12000
+# Sent only to a project that turns on `consumer_instructions`. It names no product or brand, so it asks for
+# the shape of a consumer chat answer without steering which tools it recommends. Bump the version when the
+# text changes: checks record it in `mode_config`, which keeps the two texts apart in one history.
+CONSUMER_INSTRUCTIONS_VERSION = "consumer-v1"
+CONSUMER_INSTRUCTIONS = (
+    "You are a helpful general-purpose assistant answering a person in a consumer chat app. "
+    "Give a thorough, well-structured answer, with specific recommendations where the question calls for them."
+)
 
 # Property-size guards so a single check event stays small.
 MAX_URLS_PER_CHECK = 40
@@ -95,6 +103,8 @@ class CitationCheck:
     billed_searches: int | None = None
     trace_id: str | None = None
     error: str | None = None
+    # The opt-in request options the check ran with, as `mode_config_for` records them. Empty for the defaults.
+    mode_config: dict[str, str] = field(default_factory=dict)
 
 
 @frozen
@@ -579,6 +589,7 @@ def build_check_fields(
         "top_cited_domains": _safe_values(top_domains(check.cited_urls)),
         "cost_usd": check.cost_usd,
         "billed_searches": check.billed_searches,
+        "mode_config": check.mode_config,
         "gateway_trace_id": check.trace_id,
     }
 
@@ -658,28 +669,41 @@ def _post_gateway_responses(
 class OpenAIWebSearchEngine:
     """An OpenAI model with its web search tool, via the AI gateway's /responses path.
 
-    With `search=False` the request carries no tool, the same as ClaudeWebSearchEngine, and runs as `openai-no-search`."""
+    With `search=False` the request carries no tool, the same as ClaudeWebSearchEngine, and runs as `openai-no-search`.
+    `options` are the project's opt-in request options; the defaults send none of them."""
 
-    def __init__(self, model: str | None = None, *, search: bool = True) -> None:
+    def __init__(self, model: str | None = None, *, search: bool = True, options: EngineOptions | None = None) -> None:
         self.model = model or settings.AEO_OPENAI_MODEL
         self.mode = CheckMode.WEB_SEARCH if search else CheckMode.NO_SEARCH
         self.name = OPENAI_WEB_SEARCH if search else OPENAI_NO_SEARCH
+        self.options = options or EngineOptions()
         gateway = resolve_ai_gateway_config()
         if gateway is None:
             raise ValueError("AI gateway is not configured (AI_GATEWAY_URL / AI_GATEWAY_API_KEY)")
         self._gateway = gateway
         self._sessions = _gateway_sessions()
 
-    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+    def payload(self, prompt: str) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "model": self.model,
             "input": prompt,
             "max_output_tokens": OPENAI_MAX_OUTPUT_TOKENS,
         }
+        if self.options.consumer_instructions:
+            payload["instructions"] = CONSUMER_INSTRUCTIONS
         if self.mode == CheckMode.WEB_SEARCH:
-            payload["tools"] = [{"type": "web_search"}]
+            tool: dict[str, Any] = {"type": "web_search"}
+            if self.options.search_context_size is not None:
+                tool["search_context_size"] = self.options.search_context_size.value
+            if self.options.user_country is not None:
+                tool["user_location"] = {"type": "approximate", "country": self.options.user_country}
+            payload["tools"] = [tool]
             # The same search budget as the Claude engine's max_uses, so the two engines' citation rates compare.
             payload["max_tool_calls"] = MAX_WEB_SEARCHES_PER_PROMPT
+        return payload
+
+    def run(self, prompt: str, *, trace_id: str, custom_properties: dict[str, str]) -> CitationCheck:
+        payload = self.payload(prompt)
         try:
             body = _post_gateway_responses(
                 self._gateway, self._sessions, payload, trace_id=trace_id, custom_properties=custom_properties
@@ -692,7 +716,10 @@ class OpenAIWebSearchEngine:
         self._warn_over_search_cap(billed)
         if (error := openai_response_error(body)) is not None:
             return self._check(trace_id, error=error, billed_searches=billed)
-        return _answered_check(self, trace_id, parse_openai_responses_citations(body))
+        return replace(
+            _answered_check(self, trace_id, parse_openai_responses_citations(body)),
+            mode_config=mode_config_for(self.options),
+        )
 
     def _warn_over_search_cap(self, searches: int | None) -> None:
         # OpenAI does not always enforce max_tool_calls, and each search over the cap is billed.
@@ -713,7 +740,20 @@ class OpenAIWebSearchEngine:
             trace_id=trace_id,
             error=error,
             billed_searches=billed_searches,
+            mode_config=mode_config_for(self.options),
         )
+
+
+def mode_config_for(options: EngineOptions) -> dict[str, str]:
+    """The options a check ran with, only the ones turned on, so a check on the defaults records `{}`."""
+    config: dict[str, str] = {}
+    if options.consumer_instructions:
+        config["instructions"] = CONSUMER_INSTRUCTIONS_VERSION
+    if options.user_country is not None:
+        config["user_country"] = options.user_country
+    if options.search_context_size is not None:
+        config["search_context_size"] = options.search_context_size.value
+    return config
 
 
 def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer) -> CitationCheck:
@@ -837,6 +877,8 @@ class EngineSpec:
     default_enabled: bool
     build: Callable[[], CitationEngine]
     is_configured: Callable[[], bool]
+    # Set for an engine that takes the project's `EngineOptions`.
+    build_with_options: Callable[[EngineOptions], CitationEngine] | None = None
 
 
 def _gateway_configured() -> bool:
@@ -858,6 +900,7 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
         default_enabled=True,
         build=OpenAIWebSearchEngine,
         is_configured=_gateway_configured,
+        build_with_options=lambda options: OpenAIWebSearchEngine(options=options),
     ),
     EngineSpec(
         engine=PERPLEXITY_WEB_SEARCH,

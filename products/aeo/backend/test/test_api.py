@@ -32,7 +32,7 @@ from posthog.rate_limit import (
 from products.aeo.backend import brand, catalog
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
-from products.aeo.backend.engines import top_domains
+from products.aeo.backend.engines import OpenAIWebSearchEngine, top_domains
 from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
     create_keywords,
@@ -1035,6 +1035,36 @@ class TestAEOPromptAPI(APIBaseTest):
         assert unknown.status_code == status.HTTP_404_NOT_FOUND
         assert [engine.name for engine in schedule.weekly] == ["claude-no-search"]
         assert "claude-no-search" not in [engine.name for engine in schedule.daily]
+
+    def test_openai_options_are_off_until_set_and_reach_the_scheduled_engine(self) -> None:
+        engines_url = f"/api/projects/{self.team.id}/aeo_engines/"
+        options = {"consumer_instructions": True, "user_country": "us", "search_context_size": "high"}
+        with patch(
+            "products.aeo.backend.engines.resolve_ai_gateway_config",
+            return_value=SimpleNamespace(url="https://gw.test/v1", api_key="k"),
+        ):
+            listed = {row["engine"]: row["options"] for row in self.client.get(engines_url).json()}
+            updated = self.client.patch(f"{engines_url}openai-web-search/", {"options": options}, format="json")
+            refused = self.client.patch(f"{engines_url}claude-web-search/", {"options": options}, format="json")
+            frequency_only = self.client.patch(
+                f"{engines_url}openai-web-search/", {"frequency": "weekly"}, format="json"
+            )
+            schedule = engine_schedule(self.team.id)
+
+        expected = {"consumer_instructions": True, "user_country": "US", "search_context_size": "high"}
+        assert listed["openai-web-search"] == {
+            "consumer_instructions": False,
+            "user_country": None,
+            "search_context_size": None,
+        }
+        assert listed["claude-web-search"] is None
+        assert updated.status_code == status.HTTP_200_OK, updated.json()
+        assert updated.json()["options"] == expected
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST
+        assert frequency_only.json()["options"] == expected
+        openai = next(engine for engine in schedule.weekly if engine.name == "openai-web-search")
+        assert isinstance(openai, OpenAIWebSearchEngine)
+        assert openai.payload("q")["tools"][0]["user_location"]["country"] == "US"
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_overview_counts_the_set_per_window_engine_and_topic(self) -> None:

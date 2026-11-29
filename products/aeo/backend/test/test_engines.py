@@ -16,6 +16,7 @@ from parameterized import parameterized
 
 from products.aeo.backend.engines import (
     ANTHROPIC_WEB_SEARCH_TOOL_TYPE,
+    CONSUMER_INSTRUCTIONS,
     ENGINE_SPECS,
     ENGINE_SPECS_BY_ID,
     GATEWAY_MAX_ATTEMPTS,
@@ -41,6 +42,7 @@ from products.aeo.backend.engines import (
     target_position,
     top_domains,
 )
+from products.aeo.backend.facade.contracts import EngineOptions, SearchContextSize
 
 ANTHROPIC_BODY = {
     "id": "msg_01",
@@ -467,6 +469,70 @@ def test_gateway_engines_send_the_search_tool_only_with_search(
     assert bool(fields["cited_urls"] and fields["search_queries"]) is search
     if not search:
         assert (fields["retrieved_urls"], fields["target_urls"], fields["target_best_position"]) == ([], [], None)
+
+
+@parameterized.expand(
+    [
+        ("defaults_send_none", EngineOptions(), None, {"type": "web_search"}, {}),
+        (
+            "consumer_instructions",
+            EngineOptions(consumer_instructions=True),
+            CONSUMER_INSTRUCTIONS,
+            {"type": "web_search"},
+            {"instructions": "consumer-v1"},
+        ),
+        (
+            "user_country",
+            EngineOptions(user_country="US"),
+            None,
+            {"type": "web_search", "user_location": {"type": "approximate", "country": "US"}},
+            {"user_country": "US"},
+        ),
+        (
+            "search_context_size",
+            EngineOptions(search_context_size=SearchContextSize.HIGH),
+            None,
+            {"type": "web_search", "search_context_size": "high"},
+            {"search_context_size": "high"},
+        ),
+    ]
+)
+def test_openai_options_reach_the_request_and_the_checks_mode_config(
+    _name: str,
+    options: EngineOptions,
+    expected_instructions: str | None,
+    expected_tool: dict[str, Any],
+    expected_mode_config: dict[str, str],
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_post(_session, _url, _headers, payload, **_kwargs):
+        captured.update(payload=payload)
+        return OPENAI_RESPONSES_BODY
+
+    with (
+        patch(
+            "products.aeo.backend.engines.resolve_ai_gateway_config",
+            return_value=SimpleNamespace(url="https://gw.test/v1", api_key="k"),
+        ),
+        patch("products.aeo.backend.engines.gateway_post_json", side_effect=fake_post),
+    ):
+        check = OpenAIWebSearchEngine(options=options).run(
+            "best session replay tool", trace_id="t1", custom_properties={}
+        )
+
+    fields = build_check_fields(
+        check=check,
+        run_id="run-1",
+        prompt_id="prompt-1",
+        prompt_text="best session replay tool",
+        prompt_source="manual",
+        prompt_hash="abc",
+        target_domains=["posthog.com"],
+    )
+    assert captured["payload"].get("instructions") == expected_instructions
+    assert captured["payload"]["tools"] == [expected_tool]
+    assert fields["mode_config"] == expected_mode_config
 
 
 @parameterized.expand(

@@ -72,6 +72,12 @@ class CheckFrequency(LabeledStrEnum):
     WEEKLY = "weekly", "Weekly"
 
 
+class SearchContextSize(LabeledStrEnum):
+    LOW = "low", "Low context"
+    MEDIUM = "medium", "Medium context"
+    HIGH = "high", "High context"
+
+
 AEO_CITATION_TRACKING_FLAG = "aeo-citation-tracking"
 AI_VISIBILITY_ACCESS_FLAG = "web-analytics-content-autopilot"
 DEFAULT_MAX_ACTIVE_PROMPTS = 100
@@ -625,27 +631,45 @@ class BrandCreateError(Exception):
 
 
 @frozen
+class EngineOptions:
+    """Opt-in request options for an engine that takes them, all off by default. Each check records the
+    options it ran with in its `mode_config`, so a change never mixes into one history unseen."""
+
+    consumer_instructions: bool = False
+    # ISO 3166-1 alpha-2, sent as the web search's approximate location.
+    user_country: str | None = None
+    search_context_size: SearchContextSize | None = None
+
+
+@frozen
 class EngineSetting:
     """One engine as the project runs it. `available` is false when the deployment cannot run the engine,
-    for example without the API key it needs, and then it never runs whatever `enabled` says."""
+    for example without the API key it needs, and then it never runs whatever `enabled` says.
+    `options` is None for an engine that takes none."""
 
     engine: str
     mode: CheckMode
     available: bool
     enabled: bool
     frequency: CheckFrequency
+    options: EngineOptions | None = None
 
 
 @frozen
 class EngineSettingUpdate:
-    """A partial edit of one engine's setting. None leaves the field as it is."""
+    """A partial edit of one engine's setting. None leaves the field as it is; `options` replaces them all."""
 
     enabled: bool | None = None
     frequency: CheckFrequency | None = None
+    options: EngineOptions | None = None
 
 
 class EngineNotFoundError(Exception):
     pass
+
+
+class EngineOptionsError(Exception):
+    """The engine takes no options. The message is safe to show the user."""
 
 
 class PromptUpdateError(Exception):

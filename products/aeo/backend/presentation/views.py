@@ -100,6 +100,8 @@ from products.aeo.backend.facade.contracts import (
     CheckFrequency,
     CompetitorCandidate,
     EngineNotFoundError,
+    EngineOptions,
+    EngineOptionsError,
     EngineSetting,
     EngineSettingUpdate,
     InvalidDateRangeError,
@@ -150,6 +152,7 @@ from products.aeo.backend.facade.contracts import (
     RankedBrandDay,
     RankedDomain,
     RankedPage,
+    SearchContextSize,
     SuggestedCompetitor,
     VisibilityDashboard,
     is_findable_brand_name,
@@ -2237,7 +2240,44 @@ class AEOBrandViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         return Response(AEOBrandSerializer(brand).data)
 
 
+_CONSUMER_INSTRUCTIONS_HELP = "Send a fixed, neutral instruction to answer as a consumer chat assistant: thorough and well structured. It names no product or brand."
+_USER_COUNTRY_HELP = "Two-letter country code (ISO 3166-1) sent as the web search's approximate location, for example 'US'. Null sends no location."
+_SEARCH_CONTEXT_SIZE_HELP = "How much search context the engine reads per search: 'low', 'medium' or 'high'. Null leaves the provider's default."
+
+
+class AEOEngineOptionsSerializer(DataclassSerializer):
+    class Meta:
+        dataclass = EngineOptions
+        ref_name = "AEOEngineOptions"
+        extra_kwargs = {
+            "consumer_instructions": {"help_text": _CONSUMER_INSTRUCTIONS_HELP},
+            "user_country": {"help_text": _USER_COUNTRY_HELP},
+            "search_context_size": {"help_text": _SEARCH_CONTEXT_SIZE_HELP},
+        }
+
+
+class AEOEngineOptionsRequestSerializer(serializers.Serializer):
+    consumer_instructions = serializers.BooleanField(
+        required=False, default=False, help_text=_CONSUMER_INSTRUCTIONS_HELP
+    )
+    user_country = serializers.RegexField(
+        r"^[A-Za-z]{2}$", required=False, allow_null=True, default=None, help_text=_USER_COUNTRY_HELP
+    )
+    search_context_size = serializers.ChoiceField(
+        choices=SearchContextSize.choices,
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text=_SEARCH_CONTEXT_SIZE_HELP,
+    )
+
+
 class AEOEngineSettingSerializer(DataclassSerializer):
+    options = AEOEngineOptionsSerializer(
+        allow_null=True,
+        help_text="Opt-in request options, all off by default. Null for an engine that takes none. Each check records the options it ran with, so its history shows when they changed.",
+    )
+
     class Meta:
         dataclass = EngineSetting
         ref_name = "AEOEngineSetting"
@@ -2264,6 +2304,10 @@ class AEOEngineSettingUpdateRequestSerializer(serializers.Serializer):
         choices=CheckFrequency.choices,
         required=False,
         help_text="'daily' or 'weekly'. Weekly checks each prompt once a week and costs a seventh as much.",
+    )
+    options = AEOEngineOptionsRequestSerializer(
+        required=False,
+        help_text="Opt-in request options, replaced as a whole; fields left out are off. Only engines whose 'options' are not null take them.",
     )
 
 
@@ -2293,12 +2337,24 @@ class AEOEngineViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
     )
     def partial_update(self, request: ValidatedRequest, pk: str, **kwargs: Any) -> Response:
         data = request.validated_data
+        options = data.get("options")
         change = EngineSettingUpdate(
             enabled=data.get("enabled"),
             frequency=CheckFrequency(data["frequency"]) if "frequency" in data else None,
+            options=EngineOptions(
+                consumer_instructions=options["consumer_instructions"],
+                user_country=options["user_country"].upper() if options["user_country"] else None,
+                search_context_size=SearchContextSize(options["search_context_size"])
+                if options["search_context_size"]
+                else None,
+            )
+            if options is not None
+            else None,
         )
         try:
             setting = update_engine_setting(self.team_id, pk, change)
         except EngineNotFoundError:
             raise NotFound()
+        except EngineOptionsError as error:
+            raise ValidationError({"options": str(error)})
         return Response(AEOEngineSettingSerializer(setting).data)

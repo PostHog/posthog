@@ -125,6 +125,7 @@ A project with no setting for an engine gets its default, so only the engines so
 - The web-search engines (Claude, OpenAI, Perplexity, Exa) default to on and daily. An engine the deployment cannot run (no gateway, no Exa key, or the Perplexity gate off) never runs, whatever its setting says.
 - `claude-no-search` and `openai-no-search` send the same model the prompt without its web search tool, so the answer comes from training data alone. They default to off. They are their own engines, so they get their own column wherever engines are split.
 - A daily engine checks every due prompt. A weekly engine checks a prompt on the run day whose UTC weekday equals a SHA-256 hash of its id modulo 7, so about a seventh of the set runs each day and a prompt keeps its day. An engine set to every 72 hours does the same over a 3-day period, so about a third of the set runs each day. A dispatch that resumes a killed run skips the weekly engines a prompt already has a check from that run day.
+- `openai-web-search` takes opt-in request `options`, all off by default: `consumer_instructions` (a fixed, neutral instruction to answer as a consumer chat assistant, with no product or brand in it), `user_country` (sent as the search's approximate location) and `search_context_size`. Each check records the options it ran with in `mode_config` (`{}` for the defaults), so a change shows in the history instead of mixing into it.
 - A no-search check stores `mode = 'no_search'`, the answer text, and empty citations, retrieved URLs and searches. It is never `cited`, so only the mention rate and sentiment apply.
 - The overview, rankings, gaps, opportunities, the "needs improvement" filter and the prompt page KPIs read web-search checks only. A prompt's per-engine stats, check history and the prompts table show every engine, no-search ones included.
 
@@ -234,6 +235,7 @@ After each daily run, `sync_brands_from_run` in `catalog.py` adds every domain t
 A newly cited domain is only ever labeled `publisher` or `unknown`; a domain becomes `own` only when a person adds or relabels it.
 It only inserts, so a rename, a new label or an ignored brand survives every run. How often a brand is cited is computed from the checks when it is read, not stored on the brand.
 People review the catalog over the API (`/api/projects/<id>/aeo_brands/`) or the `aeo-brands-*` MCP tools.
+A person can add a sub-brand that lives on a subdomain of its parent's site, such as `analytics.example.com` next to `example.com`, by sending `keep_subdomain: true`. The brand keeps the host as given, and answers that name it or link to that host count for the sub-brand, not for the parent.
 
 ## Keywords
 
