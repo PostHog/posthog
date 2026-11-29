@@ -9,7 +9,7 @@ import dataclasses
 from collections.abc import Callable, Iterable, Mapping
 from datetime import timedelta
 
-from django.db import transaction
+from django.db import connection, transaction
 
 import structlog
 from pydantic import TypeAdapter
@@ -107,6 +107,13 @@ def store_suggestions(
         for digest, draft in drafted.items()
     ]
     with transaction.atomic():
+        # Two overlapping runs for one team would each clear the list and write their own rows, which leaves the
+        # union of both lists. This lock holds the second run until the first commits, so the later list wins.
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                [f"data-catalog-metric-suggestions:{canonical_team_id}"],
+            )
         rows.bulk_create(
             new_rows,
             update_conflicts=True,
