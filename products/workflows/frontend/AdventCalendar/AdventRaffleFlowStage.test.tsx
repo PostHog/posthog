@@ -20,7 +20,7 @@ const DESKTOP = { width: 1200, height: 830 }
 const PHONE = { width: 375, height: 700 }
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
-function calendarMocks(tickets: number[]): Mocks {
+function calendarMocks(tickets: number[], earns = true): Mocks {
     return {
         get: {
             '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: tickets },
@@ -28,7 +28,8 @@ function calendarMocks(tickets: number[]): Mocks {
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                 const { day } = (await request.json()) as { day: number }
-                return [200, { day, opened_at: new Date().toISOString(), ticket_days: [...tickets, day] }]
+                const ticketDays = earns ? [...tickets, day] : tickets
+                return [200, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays }]
             },
         },
     }
@@ -57,6 +58,9 @@ describe('AdventRaffleFlowStage', () => {
     const door = (day: number): HTMLElement =>
         document.querySelector(`[data-attr="advent-door-${day}"], [data-attr="advent-hog-${day}"]`) as HTMLElement
     const flight = (): HTMLElement | null => document.querySelector('[data-attr="advent-ticket-flight"]')
+    const track = (): HTMLElement => document.querySelector('.AdventFlowStage__track') as HTMLElement
+    const textOf = (dataAttr: string): string | null =>
+        document.querySelector(`[data-attr="${dataAttr}"]`)?.textContent ?? null
     const advance = async (...steps: number[]): Promise<void> => {
         for (const step of steps) {
             await act(async () => {
@@ -115,6 +119,59 @@ describe('AdventRaffleFlowStage', () => {
             screen.queryByRole('dialog') === card,
             !!within(card).queryByText('Open each door on its day to enter the raffle.'),
         ]).toEqual([true, null, true, true])
+    })
+
+    it.each([
+        [
+            'on a phone, at the opened door without scrolling',
+            PHONE,
+            3,
+            true,
+            false,
+            [null, '1 ticket added to the raffle', '2 tickets'],
+        ],
+        [
+            'on a desktop, at the present once it has landed',
+            DESKTOP,
+            3,
+            true,
+            false,
+            [null, '1 ticket added to the raffle', '2 tickets'],
+        ],
+        ['nowhere for a door opened late', PHONE, 4, false, false, [null, null, '1 ticket']],
+        ['nowhere under the open door card', DESKTOP, 3, true, true, [null, null, '2 tickets']],
+        ['nowhere under a door card opened after it', PHONE, 3, true, true, [null, null, '2 tickets']],
+    ])('shows the ticket notice %s', async (_, size, today, earns, isCovered, expected) => {
+        useMocks(calendarMocks([1], earns))
+        await renderOn(new Date(2026, 11, today, 9, 0), [1, 2], size)
+        act(() => {
+            track().scrollTop = 40
+        })
+        const top = track().scrollTop
+
+        act(() => fireEvent.click(door(3)))
+        await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
+        const card = document.querySelector('[data-attr="advent-door-card"]')
+        if (card && size === PHONE) {
+            act(() => fireEvent.click(within(card as HTMLElement).getByLabelText('Close')))
+        }
+        await advance(300, 300, 100)
+        const noticeBeforeLanding = textOf('advent-ticket-notice')
+        const flying = flight()
+        if (isCovered) {
+            measure.mockReturnValue({ ...size, left: 0, top: 0, right: 200, bottom: 200 } as DOMRect)
+        }
+        if (flying) {
+            act(() => fireEvent.animationEnd(flying))
+        }
+        if (isCovered && size === PHONE) {
+            act(() => fireEvent.click(door(2)))
+            await advance(300)
+        }
+        const notice = textOf('advent-ticket-notice')
+
+        expect([noticeBeforeLanding, notice, textOf('advent-ticket-count')]).toEqual(expected)
+        expect([track().scrollTop, textOf('advent-ticket-live')]).toEqual([top, notice ?? ''])
     })
 
     it('holds the ticket flight while the door card covers the phone column', async () => {

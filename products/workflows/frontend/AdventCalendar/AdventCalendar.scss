@@ -82,6 +82,58 @@
     border-radius: 4px;
 }
 
+.AdventTicketNotice {
+    position: absolute;
+    z-index: 11;
+    display: flex;
+    gap: 4px;
+    align-items: center;
+    padding: 2px 8px 2px 6px;
+    font-size: 11px;
+    font-weight: 700;
+    line-height: 16px;
+    color: var(--advent-ink);
+    white-space: nowrap;
+    pointer-events: none;
+    background: var(--advent-paper);
+    border: 1px solid var(--advent-gold);
+    border-radius: 4px;
+    transform: translate(-50%, -100%);
+    animation: AdventTicketNotice__rise 1800ms ease-out both;
+}
+
+@keyframes AdventTicketNotice__rise {
+    0% {
+        opacity: 0;
+        transform: translate(-50%, calc(-100% + 4px));
+    }
+
+    15%,
+    70% {
+        opacity: 1;
+    }
+
+    100% {
+        opacity: 0;
+        transform: translate(-50%, calc(-100% - 36px));
+    }
+}
+
+@keyframes AdventTicketNotice__fade {
+    0% {
+        opacity: 0;
+    }
+
+    15%,
+    70% {
+        opacity: 1;
+    }
+
+    100% {
+        opacity: 0;
+    }
+}
+
 .AdventTicketFlight {
     position: absolute;
     z-index: 11;
@@ -132,6 +184,10 @@
     .AdventTicketFlight,
     .AdventTicketFlight__arc {
         animation-duration: 1ms;
+    }
+
+    .AdventTicketNotice {
+        animation-name: AdventTicketNotice__fade;
     }
 }
 
