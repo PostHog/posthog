@@ -62,6 +62,18 @@ LAMBDA_LABS_ENDPOINTS: dict[str, LambdaLabsEndpoint] = {
         page_token_path="data.page_token",
         partition_key="created_at",
     ),
+    # The default `view=membership` lists the workspaces the key's identity belongs to. `view=all`
+    # needs the `iam:workspace:read` permission and fails with 403 for keys without it.
+    "workspaces": LambdaLabsEndpoint(
+        name="workspaces", path="/workspaces", primary_keys=["id"], partition_key="created"
+    ),
+    "groups": LambdaLabsEndpoint(name="groups", path="/groups", primary_keys=["id"], page_token_path="page_token"),
+    "identities": LambdaLabsEndpoint(
+        name="identities", path="/identities", primary_keys=["id"], page_token_path="page_token"
+    ),
+    "roles": LambdaLabsEndpoint(
+        name="roles", path="/roles", primary_keys=["id"], page_token_path="page_token", partition_key="created_at"
+    ),
 }
 
 ENDPOINTS = tuple(LAMBDA_LABS_ENDPOINTS.keys())
