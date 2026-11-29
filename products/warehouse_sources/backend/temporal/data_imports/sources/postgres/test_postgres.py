@@ -5964,8 +5964,8 @@ class TestValidateCredentialsErrorMapping:
             (
                 'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
                 'private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
-                "The client key you configured isn't a valid PEM private key. Paste the complete key, "
-                "including the BEGIN/END lines, or clear the client certificate.",
+                "PostHog can't read the client key you configured. Paste the complete key in PEM format "
+                "(PKCS#8 or PKCS#1), or clear the client certificate.",
             ),
             # A valid key for a different certificate fails at the same libpq step with another reason.
             (

@@ -35,8 +35,8 @@ _INVALID_CA_CERTIFICATE_ERROR = (
 )
 
 _INVALID_CLIENT_KEY_ERROR = (
-    "The client key you configured isn't a valid PEM private key. Paste the complete key, including "
-    "the BEGIN/END lines, or clear the client certificate."
+    "PostHog can't read the client key you configured. Paste the complete key in PEM format (PKCS#8 or "
+    "PKCS#1), or clear the client certificate."
 )
 
 _MISMATCHED_CLIENT_KEY_ERROR = (
