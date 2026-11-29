@@ -1272,6 +1272,8 @@ class OAuthAccessTokenAuthentication(ActivityCredentialMixin, authentication.Bas
             user_id=user.pk,
             team_id=user.current_team_id,
             access_method=AccessMethod.OAUTH,
+            # A bearer request has no impersonated session, so only the token can mark staff impersonation.
+            is_impersonated=access_token.impersonated_by_id is not None,
         )
         if access_token.sandbox_task_id is not None and "scout_experiment_internal:read" in access_token.scope.split():
             tag_queries(is_scout_experiment=True)

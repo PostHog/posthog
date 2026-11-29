@@ -763,6 +763,7 @@ def tag_authentication(
     user_id: int | None = None,
     api_key_mask: str | None = None,
     api_key_label: str | None = None,
+    is_impersonated: bool | None = None,
 ) -> None:
     """Single funnel for authenticator query tagging — add new auth tags here, not in each authenticator."""
     tag_queries(
@@ -772,6 +773,10 @@ def tag_authentication(
         api_key_mask=api_key_mask,
         api_key_label=api_key_label,
     )
+    # CHQueries sets this tag from the session before DRF authenticates. A credential type without
+    # an impersonation marker passes None, so the tag from the session stays.
+    if is_impersonated is not None:
+        tag_queries(is_impersonated=is_impersonated)
 
 
 def tag_contains_user_hogql() -> None:

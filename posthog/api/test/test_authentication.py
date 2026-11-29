@@ -3329,6 +3329,18 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
             with self.assertRaises(PermissionDenied):
                 OAuthAccessTokenAuthentication().authenticate(request)
 
+    @parameterized.expand([("customer_token", False), ("impersonation_token", True)])
+    def test_authenticate_tags_queries_with_token_impersonation(self, _name: str, impersonated: bool) -> None:
+        if impersonated:
+            self.access_token.impersonated_by = User.objects.create_user(
+                email="staff@example.com", password="x", first_name="Staff"
+            )
+            self.access_token.save()
+        request = Request(self.factory.get("/", HTTP_AUTHORIZATION=f"Bearer {self.access_token.token}"))
+        with tags_context(is_impersonated=None):
+            self.assertIsNotNone(OAuthAccessTokenAuthentication().authenticate(request))
+            self.assertIs(get_query_tags().is_impersonated, impersonated)
+
     @covers_authentication(OAuthAccessTokenAuthentication)
     def test_authenticate_with_valid_oauth_token(self):
         wsgi_request = self.factory.get(
@@ -3425,6 +3437,7 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
             user_id=self.user.pk,
             team_id=self.team.pk,
             access_method="oauth",
+            is_impersonated=False,
         )
 
     def test_authenticate_header_returns_correct_value(self):
@@ -3534,6 +3547,7 @@ class TestOAuthAccessTokenAuthentication(APIBaseTest):
                 user_id=self.user.pk,
                 team_id=self.user.current_team_id,
                 access_method="oauth",
+                is_impersonated=False,
             )
 
     def test_authenticate_without_pha_prefix_returns_none(self):
