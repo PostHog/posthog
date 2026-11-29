@@ -1,6 +1,5 @@
 import { createMockJobQueue } from '~/tests/helpers/mocks/job-queue.mock'
 
-import { SESv2Client } from '@aws-sdk/client-sesv2'
 import { randomUUID } from 'crypto'
 import { once } from 'events'
 import fs, {
@@ -21,7 +20,7 @@ import { KafkaConsumer } from 'node-rdkafka'
 import os from 'os'
 import path from 'path'
 import { Client } from 'pg'
-import { Registry, collectDefaultMetrics } from 'prom-client'
+import { Counter, Registry, collectDefaultMetrics, register } from 'prom-client'
 // eslint-disable-next-line no-restricted-imports
 import { ProxyAgent } from 'undici'
 import { stringify } from 'yaml'
@@ -38,6 +37,7 @@ import {
     WARPSTREAM_CYCLOTRON_PRODUCER,
     WARPSTREAM_INGESTION_PRODUCER,
 } from '~/cdp/outputs/producers'
+import { SesTransport } from '~/cdp/services/messaging/ses-transport'
 import { template as emailTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import { template as webhookTemplate } from '~/cdp/templates/_destinations/webhook/webhook.template'
 import { CyclotronJobInvocation } from '~/cdp/types'
@@ -60,17 +60,26 @@ import { FakeCloud } from '../cloud/fake-cloud'
 import { pinClockAfterMinuteStart } from '../cloud/fixtures'
 import { devEnvironment, devTarget } from '../dev-target/target'
 import { Environment, RoleExit, createEnvironment, defaultStateDir } from '../environment/environment'
-import { Role, RoleSpec, SCENARIO_SESSION_PREFIX, consumerGroupsOf, roleSpecs, secretsOf } from '../environment/roles'
+import {
+    Role,
+    RoleSpec,
+    SCENARIO_SESSION_PREFIX,
+    SES_WEBHOOKS_GROUP,
+    consumerGroupsOf,
+    roleSpecs,
+    secretsOf,
+} from '../environment/roles'
 import { RESIDENT_TEAMS_FROM, cyclotronUrlOf, scratchSchema, withPostgres } from '../environment/stack'
 import { KafkaGroup, WORKFLOWS_ADAPTER, Wiring, wiringOf } from '../environment/topology'
 import { JournalEntry } from '../judge/judge'
+import { DriveWindow } from '../judge/measurements'
 import { main } from '../main'
-import { ProviderEdge, TruthRecord, WEBHOOK_HOST, startProviderEdge } from '../provider-edge'
+import { FeedbackShares, ProviderEdge, TruthRecord, WEBHOOK_HOST, startProviderEdge } from '../provider-edge'
 import { FakeProjectApi, startFakeProjectApi } from '../scorecard/fake-project-api'
 import { STORE_URL } from '../store/client'
 import { TestStore, UNREACHABLE_STORE, startTestStore, storeEnvOf } from '../store/test-store'
 import { LIVE_FILE, LiveRecord } from './live'
-import { RunResult, Runner, TargetRun, createRunner } from './runner'
+import { RunResult, RunWindow, Runner, TargetRun, createRunner } from './runner'
 import { EXIT_CODE, exitCodeOf } from './status'
 
 jest.mock('~/common/utils/request', () => {
@@ -80,6 +89,7 @@ jest.mock('~/common/utils/request', () => {
 
 const SMOKE_CARD = path.join(__dirname, '..', 'cards', 'smoke.yaml')
 const SMOKE = load(SMOKE_CARD)
+const RUN_CONFIG = { config_hash: 'c0ffee', service_versions: ['db postgres:15.12-alpine sha256:feed'] }
 const RAMP_INVARIANTS = SMOKE.card.invariants.filter(({ name }) => name !== 'no_loss')
 const PROCESS_DATABASE_URL = 'postgres://scenario:scenario@127.0.0.1:2/scenario'
 const PROFILE_DATABASE_URL = 'postgres://scenario:scenario@127.0.0.1:1/scenario'
@@ -94,7 +104,10 @@ const withSettings = (settings: Record<string, string>): LoadedCard => ({
 // The loader refuses an email claim target of 500 a second at a 2x step on the default SES limiter.
 const SES_ROOM = { CDP_SES_RATE_LIMIT_REFILL_PER_SECOND: '2200', CDP_SES_RATE_LIMIT_CAPACITY: '500' }
 
+const SES_SENDS = 'cdp_ses_send_results_total'
+
 let processMetrics: { url: string; server: http.Server }
+let servingSends = false
 let janitor: { scrapes: number; resetsAfterFirstScrape: number }
 
 beforeAll(async () => {
@@ -104,7 +117,11 @@ beforeAll(async () => {
         const resets = req.url?.includes('role=cdp-cyclotron-v2-janitor')
             ? [`cdp_cyclotron_v2_janitor_stalled ${janitor.scrapes++ === 0 ? 0 : janitor.resetsAfterFirstScrape}`]
             : []
-        res.end([await registry.metrics(), ...resets].join('\n'))
+        const sends =
+            servingSends && req.url?.includes('role=cdp-cyclotron-worker-email')
+                ? [await register.getSingleMetricAsString(SES_SENDS)]
+                : []
+        res.end([await registry.metrics(), ...sends, ...resets].join('\n'))
     })
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
     processMetrics = { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}/_metrics`, server }
@@ -155,6 +172,7 @@ describe('runner', () => {
         actuate: () => Promise.reject(new Error('these runs schedule no valves')),
         writerCpu: () => Promise.reject(new Error('these runs read no writer CPU')),
         dependencyHealth: () => Promise.resolve({ healthy: true, down: [] }),
+        runConfig: () => Promise.resolve({ configHash: null, services: null }),
         exits: () => [],
         groupLag: () => Promise.resolve(0),
         wiring: () =>
@@ -253,6 +271,36 @@ describe('runner', () => {
         ])
     })
 
+    it("resets a pair's control with the Cyclotron routing of its faulted run", async () => {
+        const routings: unknown[] = []
+        const pairing = createRunner(
+            {
+                ...environment,
+                reset: (_settings, _replicas, through) => {
+                    routings.push(through)
+                    return Promise.resolve()
+                },
+            },
+            { ...processEnv, XDG_CACHE_HOME: cacheHome, DATABASE_URL: PROCESS_DATABASE_URL, ...api.credentials },
+            { topologyEveryMs: 10 }
+        )
+        const loaded = withSettings({ DATABASE_URL: PROFILE_DATABASE_URL })
+        const refusing = {
+            ...loaded,
+            card: {
+                ...loaded.card,
+                valves: [{ valve: 'pg.enqueue_refused', target: 'cyclotron', dose: { count: 1 }, at: '1s', for: '1s' }],
+            },
+        }
+        try {
+            await pairing.runPair(refusing, NEVER_ABORTED)
+        } finally {
+            await pairing.down()
+        }
+
+        expect(routings).toEqual([{ cyclotronThroughEdge: true }, { cyclotronThroughEdge: true }])
+    })
+
     it('runs one card under the run id of its run manifest', async () => {
         const runId = '6b0c8f4e-2d1a-4c55-9a7e-1f3b5d7e9a2c'
         const manifest = path.join(cacheHome, 'manifest.json')
@@ -289,6 +337,7 @@ describe('runner', () => {
         const closed: TargetRun = {
             truth: { head: () => Promise.resolve(0), after: (next) => Promise.resolve({ records: [], next }) },
             fetchRetries: 0,
+            drainsFeedback: false,
             probe: { unfinishedJobs: () => Promise.resolve(0), runningJobs: () => Promise.resolve(0) },
             groups: [],
             connect: () => Promise.reject(new Error('the given target refused the connection')),
@@ -670,7 +719,13 @@ describe('runner', () => {
                 expect(result).toMatchObject({
                     status: 'invalid',
                     statusReason: expect.stringMatching(new RegExp(`^the run stopped: .*${statusReason.source}`)),
+                    stopped: {
+                        phase: 'seed',
+                        stack: expect.stringMatching(new RegExp(`${statusReason.source}.*\\n +at `)),
+                    },
                 })
+                const ended = readFileSync(path.join(result.evidenceDir, LIVE_FILE), 'utf8').trim().split('\n').at(-1)
+                expect(parseJSON(ended!)).toMatchObject({ type: 'end', stopped: result.stopped })
                 expect(rows).toEqual([])
             } finally {
                 await holder.end()
@@ -961,13 +1016,13 @@ async function startDeliveringRoles(
         },
     ] = consumerGroupsOf(specs)
     const cyclotronUrl = cyclotronUrlOf(specs[0])
-    const ses = new SESv2Client({
+    const ses = new SesTransport({
         endpoint: worker.SES_ENDPOINT,
         region: worker.SES_REGION,
         credentials: { accessKeyId: worker.AWS_ACCESS_KEY_ID!, secretAccessKey: worker.AWS_SECRET_ACCESS_KEY! },
         maxAttempts: 1,
     })
-    cdp.email.emailService.sesV2Client = ses
+    cdp.email.emailService.sesTransport = ses
     let jobsToLeaveRunning = leaveOneJobRunning ? 1 : 0
     const failures: unknown[] = []
     let work = Promise.resolve()
@@ -1056,6 +1111,8 @@ describe('runner through seed, drive and judge', () => {
     let cacheHome: string
     let env: NodeJS.ProcessEnv
     let edge: ProviderEdge
+    let feedbackReceiver: http.Server
+    let feedbackPosts: string[]
     let throughTheEdge: ProxyAgent
     let api: FakeProjectApi
     let roles: DeliveringRoles | undefined
@@ -1110,6 +1167,7 @@ describe('runner through seed, drive and judge', () => {
             return Promise.resolve({ observed: () => Promise.resolve(true), release: () => Promise.resolve() })
         },
         dependencyHealth: () => Promise.resolve({ healthy: true, down: [] }),
+        runConfig: () => Promise.resolve({ configHash: RUN_CONFIG.config_hash, services: RUN_CONFIG.service_versions }),
         exits: () => [...exits],
         groupLag: () => Promise.resolve(0),
         wiring: (signal) => {
@@ -1158,7 +1216,7 @@ describe('runner through seed, drive and judge', () => {
         {
             replicas = {},
             parks = 0,
-            measures = SMOKE.card.measure,
+            measures = SMOKE.card.measure.filter(({ name }) => name !== 'counter_drift'),
             load: loadTargets,
             backlog,
             ramp,
@@ -1166,9 +1224,12 @@ describe('runner through seed, drive and judge', () => {
             stopOnBreak,
             bars = [],
             driveFor = '2s',
+            warmUp,
             convergeWithin,
             settings = {},
+            feedback,
         }: {
+            feedback?: Profile['feedback']
             replicas?: Profile['replicas']
             parks?: number
             invariants?: Named[]
@@ -1179,6 +1240,7 @@ describe('runner through seed, drive and judge', () => {
             stopOnBreak?: true
             bars?: Named[]
             driveFor?: string
+            warmUp?: string
             convergeWithin?: string
             settings?: Profile['settings']
         } = {}
@@ -1196,6 +1258,7 @@ describe('runner through seed, drive and judge', () => {
                     traffic: [{ name: traffic }],
                     ramp,
                     stopOnBreak,
+                    warmUp,
                 },
                 invariants,
                 measure: measures,
@@ -1212,6 +1275,7 @@ describe('runner through seed, drive and judge', () => {
                 replicas,
                 ...(loadTargets ? { load: loadTargets } : {}),
                 ...(backlog ? { backlog } : {}),
+                ...(feedback ? { feedback } : {}),
                 settings: {
                     CDP_EVENTS_CONSUMER_TOPIC: topic,
                     KAFKA_PRODUCER_METADATA_BROKER_LIST: defaultConfig.KAFKA_HOSTS,
@@ -1261,10 +1325,23 @@ describe('runner through seed, drive and judge', () => {
             CYCLOTRON_NODE_DATABASE_URL: cyclotronUrl,
             ...api.credentials,
         }
+        feedbackPosts = []
+        feedbackReceiver = http.createServer((request, response) => {
+            let body = ''
+            request.on('data', (chunk) => (body += chunk))
+            request.on('end', () => {
+                feedbackPosts.push(
+                    (parseJSON((parseJSON(body) as { Message: string }).Message) as { eventType: string }).eventType
+                )
+                response.writeHead(200, { 'content-type': 'application/json' }).end('{}')
+            })
+        })
+        await new Promise<void>((resolve) => feedbackReceiver.listen(0, '127.0.0.1', resolve))
         edge = await startProviderEdge({
             port: 0,
             trackingKeys: secretsOf(env).encryptionSaltKeys,
             caDir: path.join(cacheHome, 'edge-ca'),
+            feedbackUrl: `http://127.0.0.1:${(feedbackReceiver.address() as AddressInfo).port}/public/m/ses_webhook`,
         })
         throughTheEdge = new ProxyAgent({
             uri: edge.url,
@@ -1294,6 +1371,8 @@ describe('runner through seed, drive and judge', () => {
     const cleanUp = async (): Promise<void> => {
         await throughTheEdge.close()
         await edge.close()
+        feedbackReceiver.closeAllConnections()
+        await new Promise((resolve) => feedbackReceiver.close(resolve))
         const teams = [
             ...new Set(
                 results.flatMap((result) =>
@@ -1333,6 +1412,7 @@ describe('runner through seed, drive and judge', () => {
         const result = await createRunner(environmentOf(delivering), env, {
             topologyWithinMs: 1000,
             topologyEveryMs: 10,
+            counterRead: { withinMs: 5000, quietMs: 0, pollMs: 100 },
         }).run(shortSmoke(valves, traffic, options), signal)
         results.push(result)
         return result
@@ -1450,6 +1530,38 @@ describe('runner through seed, drive and judge', () => {
         },
         30_000
     )
+    it.each<['all' | 'all, leaving one job running', (sent: number) => number | null]>([
+        ['all', (sent) => -sent],
+        ['all, leaving one job running', () => null],
+    ])(
+        'scores the email sends no app metric counted when delivering %s',
+        async (delivering, drift) => {
+            const result = await run(delivering, [], 'event_email', {
+                measures: [{ name: 'counter_drift', params: {} }],
+                ...(delivering !== 'all' && { convergeWithin: '1s' }),
+            })
+
+            const sent = (evidenceOf(result, 'truth.json') as TruthRecord[]).filter(
+                ({ kind, status }) => kind === 'ses.send' && status === 200
+            )
+            const owed = (evidenceOf(result, 'journal.json') as JournalEntry[]).filter(
+                ({ answer, expect }) => answer.accepted && expect.deliveries.includes('email')
+            )
+            expect(sent).not.toHaveLength(0)
+            expect(api.captured[0]?.properties).toMatchObject({
+                ...(delivering === 'all' && { m_counter_drift_owed: owed.length }),
+                m_counter_drift_email_sent: drift(sent.length),
+                m_counter_drift_email_sent_counted: 0,
+                m_counter_drift_email_sent_sink: sent.length,
+                m_counter_drift_email_failed_counted: 0,
+            })
+            expect(evidenceOf(result, 'counters.json')).toEqual({
+                counted: { email_sent: 0, email_delivered: 0, email_failed: 0 },
+                consumers: 1,
+            })
+        },
+        30_000
+    )
     it.each([
         ['lets duplicate_sends pass a duplicate the janitor reset accounts for, which no_loss still fails', 1, true],
         ['fails a duplicate send that no janitor reset accounts for', 0, false],
@@ -1502,6 +1614,34 @@ describe('runner through seed, drive and judge', () => {
         })
     }, 30_000)
 
+    it('records the warm-up, the baseline after it, and a first step scheduled at the drive start', async () => {
+        const result = await createRunner(environmentOf('none'), env).run(
+            shortSmoke([], 'transactional_email', { driveFor: '3s', warmUp: '1s' }),
+            NEVER_ABORTED
+        )
+        results.push(result)
+
+        const journal = evidenceOf(result, 'journal.json') as JournalEntry[]
+        const { drive } = evidenceOf(result, 'probes.json') as { drive: DriveWindow }
+        const saved = evidenceOf(result, 'scorecard.json') as {
+            warmUp: RunWindow
+            baseline: RunWindow
+            units: { steps: { startedAt: number }[] }
+        }
+        const [warmUpFrom, warmUpTo] = [Date.parse(saved.warmUp.from), Date.parse(saved.warmUp.to)]
+        expect({
+            warmUp: [warmUpFrom - drive.startedAt, warmUpTo - drive.startedAt],
+            trafficFrom: saved.units.steps[0].startedAt - drive.startedAt,
+            offeredAfter: journal.some(({ offeredAt }) => offeredAt >= warmUpTo),
+            baseline: saved.baseline,
+        }).toEqual({
+            warmUp: [0, 1000],
+            trafficFrom: 0,
+            offeredAfter: true,
+            baseline: { from: saved.warmUp.to, to: new Date(drive.endedAt).toISOString() },
+        })
+    }, 30_000)
+
     it('ends a run invalid when Postgres refuses two checks in a row, and keeps the refusal in its evidence', async () => {
         const refused = { name: 'postgres', reason: 'connect ECONNREFUSED 127.0.0.1:5432', unanswered: false }
         const result = await createRunner(
@@ -1521,6 +1661,30 @@ describe('runner through seed, drive and judge', () => {
             ),
             dependencies: expect.objectContaining({ name: 'postgres', kind: 'gone', reason: refused.reason }),
         })
+    }, 30_000)
+
+    it('posts the feedback shares the profile names for each email the edge accepts', async () => {
+        await run('all', [], 'event_email', { feedback: FeedbackShares.parse({ delivery: 1 }) })
+
+        expect(edge.sent.length).toBeGreaterThan(0)
+        expect(feedbackPosts).toEqual(edge.sent.map(() => 'Delivery'))
+    }, 30_000)
+
+    it('does not converge a feedback run while the SES webhooks group still holds a notification', async () => {
+        const result = await createRunner(
+            {
+                ...environmentOf('all'),
+                groupLag: (group) => Promise.resolve(group === SES_WEBHOOKS_GROUP ? 1 : 0),
+            },
+            env,
+            { topologyWithinMs: 1000, topologyEveryMs: 10, counterRead: { withinMs: 5000, quietMs: 0, pollMs: 100 } }
+        ).run(
+            shortSmoke([], 'event_email', { feedback: FeedbackShares.parse({ delivery: 1 }), convergeWithin: '1s' }),
+            NEVER_ABORTED
+        )
+        results.push(result)
+
+        expect(result.convergence?.converged).toBe(false)
     }, 30_000)
 
     it('spreads the intake offers over every cdp-api replica the profile starts', async () => {
@@ -1683,6 +1847,78 @@ describe('runner through seed, drive and judge', () => {
         30_000
     )
 
+    it('records the alerts a profile names in the evidence, the live record and the result', async () => {
+        const rules = path.join(cacheHome, 'rules.yaml')
+        const labels = path.join(cacheHome, 'labels.yaml')
+        writeFileSync(
+            rules,
+            stringify({
+                groups: [
+                    {
+                        name: 'synthetic',
+                        interval: '1s',
+                        rules: [
+                            {
+                                alert: 'SyntheticEmailSent',
+                                expr: `sum by (environment) (${SES_SENDS}{environment="synthetic-env"}) > 0`,
+                            },
+                            { alert: 'SyntheticNeedsMissingSeries', expr: 'sum(synthetic_lost_total) > 0' },
+                        ],
+                    },
+                ],
+            })
+        )
+        writeFileSync(labels, stringify({ labels: { environment: 'synthetic-env' } }))
+        const { card, profile } = shortSmoke([], 'event_email', { driveFor: '5s' })
+        const profilePath = path.join(cacheHome, 'profile.yaml')
+        writeFileSync(
+            profilePath,
+            stringify({ ...profile, alerts: { rules: 'rules.yaml', labels: 'labels.yaml', exclude: [] } })
+        )
+        const cardPath = path.join(cacheHome, 'card.yaml')
+        writeFileSync(cardPath, stringify(card))
+        const loaded = load(cardPath, { profilePath })
+        const sends = register.getSingleMetric(SES_SENDS) as Counter
+        sends.reset()
+        sends.labels({ result: 'success' }).inc(0)
+        servingSends = true
+
+        const result = await createRunner(environmentOf('all'), env, {
+            topologyWithinMs: 1000,
+            topologyEveryMs: 10,
+            counterRead: { withinMs: 5000, quietMs: 0, pollMs: 100 },
+            alertScrapeIntervalMs: 1000,
+        })
+            .run(loaded, NEVER_ABORTED)
+            .finally(() => (servingSends = false))
+        results.push(result)
+
+        expect(result.alerts).toEqual({
+            evaluated: ['SyntheticEmailSent'],
+            fired: ['SyntheticEmailSent'],
+            unevaluable: [{ rule: 'SyntheticNeedsMissingSeries', selectors: ['synthetic_lost_total'] }],
+            excluded: [],
+            gaps: expect.any(Array),
+        })
+        const linesOf = (file: string): Record<string, unknown>[] =>
+            readFileSync(path.join(result.evidenceDir, file), 'utf8')
+                .trim()
+                .split('\n')
+                .map((line) => parseJSON(line) as Record<string, unknown>)
+        expect(linesOf('alerts.jsonl')).toContainEqual(
+            expect.objectContaining({
+                type: 'transition',
+                rule: 'SyntheticEmailSent',
+                state: 'firing',
+                labels: expect.objectContaining({ environment: 'synthetic-env' }),
+                sinceDriveMs: expect.any(Number),
+            })
+        )
+        expect(linesOf(LIVE_FILE)).toContainEqual(
+            expect.objectContaining({ type: 'alert', rule: 'SyntheticEmailSent', state: 'firing' })
+        )
+    }, 60_000)
+
     const KILL_EMAIL_WORKER: ValveEntry = {
         valve: 'role.kill',
         target: 'cdp-cyclotron-worker-email',
@@ -1692,31 +1928,11 @@ describe('runner through seed, drive and judge', () => {
     }
 
     it.each<[string, (role: Role) => RoleExit[], object, Parameters<typeof shortSmoke>[2]]>([
-        ['passes a run whose only exit is the kill its card scheduled', exitOfTheKill, { status: 'passed' }, {}],
         [
-            'calls a run invalid whose valve left too short a baseline to admit its load, and measures the kill',
+            'passes a run whose only exit is the kill its card scheduled, and measures the kill',
             exitOfTheKill,
-            {
-                status: 'invalid',
-                statusReason: expect.stringMatching(
-                    /^the load admission failed: the baseline was too short to measure: /
-                ),
-                admissions: [
-                    {
-                        name: 'load',
-                        passed: false,
-                        reason: expect.stringMatching(
-                            /^the baseline was too short to measure: [0-9.]+s, under the 30s minimum$/
-                        ),
-                    },
-                ],
-                measurements: [{ name: 'pg_client_errors', unit: 'errors', value: 0 }],
-            },
-            {
-                measures: [{ name: 'pg_client_errors', params: {} }],
-                load: { targets: { claimsPerSecond: { email: 500 } }, tolerance: 0.1 },
-                settings: SES_ROOM,
-            },
+            { status: 'passed', measurements: [{ name: 'pg_client_errors', unit: 'errors', value: 0 }] },
+            { measures: [{ name: 'pg_client_errors', params: {} }] },
         ],
         [
             'fails a run in which a role exits that no valve killed',
@@ -1755,13 +1971,41 @@ describe('runner through seed, drive and judge', () => {
                 ],
             })
             expect(api.captured[0]?.properties.valve_timeline).toEqual(result.timeline)
+            expect(evidenceOf(result, 'faults.json')).toEqual({
+                seed: SMOKE.card.seed,
+                faults: [
+                    {
+                        valve: 'role.kill',
+                        target: 'cdp-cyclotron-worker-email',
+                        dose: {},
+                        requestedAt: expect.any(String),
+                        intentAt: expect.any(String),
+                        appliedAt: expect.any(String),
+                        observedAt: expect.any(String),
+                        releasedAt: expect.any(String),
+                    },
+                ],
+            })
+            expect(api.captured[0]?.properties).toMatchObject(RUN_CONFIG)
             expect(api.captured[0]?.properties.admissions).toEqual(result.admissions)
             expect(evidenceOf(result, 'probes.json')).toEqual({
                 drive: { startedAt: expect.any(Number), endedAt: expect.any(Number) },
                 writer: expect.arrayContaining([expect.objectContaining({ ok: true, inRecovery: false })]),
                 queue: expect.arrayContaining([expect.objectContaining({ due: expect.any(Number) })]),
+                vacuum: expect.arrayContaining([expect.objectContaining({ deadTuples: expect.any(Number) })]),
+                vacuumSettings: expect.objectContaining({
+                    settings: expect.objectContaining({ autovacuum: expect.stringMatching(/^(on|off)$/) }),
+                    storage: expect.objectContaining({ cyclotron_jobs: null }),
+                }),
+                activity: expect.arrayContaining([{ at: expect.any(Number), backends: expect.any(Array) }]),
                 dependencies: [],
             })
+            const { drive, vacuum } = evidenceOf(result, 'probes.json') as {
+                drive: { endedAt: number }
+                vacuum: { at: number }[]
+            }
+            expect(vacuum.at(-1)).toMatchObject({ at: expect.any(Number), deadTuples: expect.any(Number) })
+            expect(vacuum.at(-1)!.at).toBeGreaterThanOrEqual(drive.endedAt)
             expect(existsSync(path.join(result.evidenceDir, 'writer-cpu.json'))).toBe(false)
         },
         30_000
@@ -2268,9 +2512,26 @@ describe('runner through seed, drive and judge', () => {
             const [first, ...later] = result.units?.steps ?? []
             const ranMs = first.endedAt - first.startedAt
 
-            expect({ ranUnderPlan: ranMs < 10_000, later, result }).toMatchObject({
+            expect({
+                ranUnderPlan: ranMs < 10_000,
+                later,
+                loadTargets: evidenceOf(result, 'load-targets.json'),
+                result,
+            }).toMatchObject({
                 ranUnderPlan: true,
                 later: [],
+                loadTargets: {
+                    targets: { claimsPerSecond: { email: 500 } },
+                    derived: [
+                        {
+                            rate: 'claimsPerSecond.email',
+                            from: ['transactional_email'],
+                            profileTarget: 500,
+                            share: 1,
+                            target: 500,
+                        },
+                    ],
+                },
                 result: {
                     status: 'invalid',
                     ramp: {
