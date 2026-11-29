@@ -1,0 +1,77 @@
+.AdventPicture__spot {
+    position: absolute;
+    width: 0;
+    height: 0;
+}
+
+.AdventPicture__hog {
+    position: absolute;
+    bottom: 0;
+    left: 0;
+    display: block;
+    width: var(--advent-hog-size);
+    height: var(--advent-hog-size);
+    margin-left: calc(var(--advent-hog-size) / -2);
+    transform-origin: 50% 100%;
+    animation: AdventPicture__land 560ms cubic-bezier(0.2, 0.9, 0.3, 1.3) both;
+}
+
+.AdventPicture__shadow {
+    position: absolute;
+    right: 12%;
+    bottom: -3%;
+    left: 12%;
+    height: 12%;
+    background: color-mix(in oklab, var(--advent-ink) 30%, transparent);
+    border-radius: 50%;
+}
+
+.AdventPicture__pick {
+    position: absolute;
+    top: 0.2cqw;
+    left: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 0.25cqw 0.7cqw 0.3cqw;
+    line-height: 1.15;
+    color: var(--advent-ink);
+    white-space: nowrap;
+    background: var(--advent-paper);
+    border: 0.1cqw solid var(--advent-gold);
+    border-radius: 0.6cqw;
+    box-shadow: 0 0.15cqw 0.4cqw color-mix(in oklab, var(--advent-ink) 30%, transparent);
+    transform: translateX(-50%);
+}
+
+.AdventPicture__pick-topic {
+    font-size: max(0.8cqw, 9px);
+    opacity: 0.75;
+}
+
+.AdventPicture__pick-answer {
+    font-size: max(1.05cqw, 11px);
+    font-weight: 700;
+}
+
+@keyframes AdventPicture__land {
+    0% {
+        opacity: 0;
+        transform: translateY(-30%) scale(0.9, 1.1);
+    }
+
+    55% {
+        opacity: 1;
+        transform: translateY(0) scale(1.14, 0.84);
+    }
+
+    100% {
+        transform: scale(1);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .AdventPicture__hog {
+        animation: none;
+    }
+}

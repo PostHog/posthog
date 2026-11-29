@@ -1,16 +1,36 @@
-import { type ReactNode, useCallback, useState } from 'react'
+import './SectionTile.css'
 
-import { IconChevronDown, IconChevronRight, IconDrag } from '@posthog/icons'
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, Input } from '@posthog/quill'
+import clsx from 'clsx'
+import { type ReactNode, useCallback, useMemo, useState } from 'react'
 
-import { GRID, type SectionWidget, type Tile, spanPx } from '../dashboard/dashboardTypes'
-import { useDashboardV2 } from '../dashboard/dashboardV2Context'
+import { IconChevronRight } from '@posthog/icons'
+import {
+    AlertDialog,
+    AlertDialogClose,
+    AlertDialogContent,
+    AlertDialogDescription,
+    AlertDialogFooter,
+    AlertDialogHeader,
+    AlertDialogTitle,
+    Button,
+    Card,
+    CardContent,
+    CardHeader,
+    CardTitle,
+    Input,
+} from '@posthog/quill'
+
+import { useDashboard } from '../dashboard/core/dashboardContext'
+import { GRID, type SectionPanel, type Tile, isSection, spanPx } from '../dashboard/document/dashboardTypes'
+import { everyTile } from '../dashboard/document/tileTree'
 import type { OnSectionRows } from '../grid/TileGrid'
-import { AddTileMenu } from './AddTileMenu'
-import { TileContextMenu, hasTileMenu, useSectionActions } from './TileContextMenu'
-import { TileMenuButton } from './TileMenuButton'
+import { TileActions } from './core/TileActions'
+import { showsBorder, tileBackgroundStyle } from './core/tileAppearance'
+import { TileContextMenu, hasTileMenu } from './core/TileContextMenu'
+import { AddTileMenu } from './menu/AddTileMenu'
+import { useSectionActions, useSectionPlacementActions } from './menu/tileMenuActions'
 
-export interface SectionGridProps {
+export type SectionGridProps = {
     gridId: string
     tiles: Tile[]
     cols: number
@@ -21,28 +41,30 @@ export interface SectionGridProps {
 
 export function SectionTile({
     id,
-    widget,
-    columns,
-    columnPx,
+    panel,
+    layout,
     editable,
     onSectionRows,
     renderGrid,
 }: {
     id: string
-    widget: SectionWidget
-    columns: number
-    columnPx: number
+    panel: SectionPanel
+    /** The section's width in grid columns, and the width of one column in pixels. */
+    layout: { columns: number; columnPx: number }
     editable: boolean
     onSectionRows: OnSectionRows
     /** Draws the section's own grid. Passed in because that grid draws sections too. */
     renderGrid: (grid: SectionGridProps) => ReactNode
 }): JSX.Element {
-    const { onEdit, onSectionFoldedChange, can } = useDashboardV2()
-    const collapsed = !!widget.collapsed
+    const { onEdit, onSectionFoldedChange, can } = useDashboard()
+    const collapsed = !!panel.collapsed
     const [draft, setDraft] = useState<string | null>(null)
-    const actions = useSectionActions(id, widget, () => setDraft(widget.title))
+    const ownActions = useSectionActions(id, panel, () => setDraft(panel.title))
+    const [confirmingRemove, setConfirmingRemove] = useState(false)
+    const placementActions = useSectionPlacementActions(id, panel, () => setConfirmingRemove(true))
+    const actions = useMemo(() => [...ownActions, ...placementActions], [ownActions, placementActions])
     const hasMenu = hasTileMenu(actions)
-    const showAdd = editable && can('addTile')
+    const showAdd = can('addTile')
 
     const onLiveRows = useCallback(
         (rows: number | null): void =>
@@ -50,62 +72,94 @@ export function SectionTile({
                 id,
                 rows === null
                     ? null
-                    : Math.max(widget.minRows ?? 0, GRID.sectionChromeRows + Math.max(GRID.emptySectionRows, rows))
+                    : Math.max(panel.minRows ?? 0, GRID.sectionChromeRows + Math.max(GRID.emptySectionRows, rows))
             ),
-        [id, onSectionRows, widget.minRows]
+        [id, onSectionRows, panel.minRows]
     )
 
     const emptyLabel = editable ? 'Drag tiles here' : 'No tiles'
 
     return (
-        <TileContextMenu actions={actions}>
-            <Section collapsed={collapsed}>
-                <SectionHeader
-                    draggable={editable}
-                    actions={
-                        (showAdd || hasMenu) && (
-                            <SectionActions>
-                                {showAdd && <AddTileMenu gridId={id} />}
-                                {hasMenu && <TileMenuButton />}
-                            </SectionActions>
-                        )
-                    }
-                >
-                    <SectionTitle
-                        title={widget.title}
-                        collapsed={collapsed}
-                        canEdit={editable && can('updateSection')}
-                        onToggle={() => onSectionFoldedChange(id, !collapsed)}
-                        onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
-                        draft={draft}
-                        onDraftChange={setDraft}
-                    />
-                    <SectionCount count={widget.tiles.length} />
-                </SectionHeader>
-                {!collapsed && (
-                    <SectionBody emptyLabel={widget.tiles.length === 0 ? emptyLabel : null}>
-                        {renderGrid({
-                            gridId: id,
-                            tiles: widget.tiles,
-                            cols: columns,
-                            width: spanPx(columns, columnPx) - 2 * GRID.sectionInsetPx,
-                            editable,
-                            onLiveRows,
-                        })}
-                    </SectionBody>
-                )}
-            </Section>
-        </TileContextMenu>
+        <>
+            {/* Outside the menu's trigger, so a right-click in the dialog does not open the section's menu. */}
+            <AlertDialog open={confirmingRemove} onOpenChange={setConfirmingRemove}>
+                <AlertDialogContent data-attr="dashboard-v2-section-remove-confirm">
+                    <AlertDialogHeader>
+                        <AlertDialogTitle>Remove this section and its tiles?</AlertDialogTitle>
+                        <AlertDialogDescription>{removeWarning(panel)}</AlertDialogDescription>
+                    </AlertDialogHeader>
+                    <AlertDialogFooter>
+                        <AlertDialogClose render={<Button variant="outline" />}>Cancel</AlertDialogClose>
+                        <AlertDialogClose
+                            render={<Button variant="destructive-outline" />}
+                            data-attr="dashboard-v2-section-remove-confirm-button"
+                            onClick={() => onEdit({ edit: 'removeTile', id })}
+                        >
+                            Remove section
+                        </AlertDialogClose>
+                    </AlertDialogFooter>
+                </AlertDialogContent>
+            </AlertDialog>
+            <TileContextMenu actions={actions}>
+                <Section border={showsBorder(panel)} backgroundColor={panel.appearance?.backgroundColor}>
+                    <SectionHeader
+                        actions={
+                            (showAdd || hasMenu) && (
+                                <TileActions menu={hasMenu}>{showAdd && <AddTileMenu gridId={id} />}</TileActions>
+                            )
+                        }
+                    >
+                        <SectionTitle
+                            title={panel.title}
+                            collapsed={collapsed}
+                            canEdit={can('updateSection')}
+                            onToggle={() => onSectionFoldedChange(id, !collapsed)}
+                            onRename={(title) => onEdit({ edit: 'updateSection', id, patch: { title } })}
+                            draft={draft}
+                            onDraftChange={setDraft}
+                        />
+                        <SectionCount count={panel.tiles.length} />
+                    </SectionHeader>
+                    {!collapsed && (
+                        <SectionBody emptyLabel={panel.tiles.length === 0 ? emptyLabel : null}>
+                            {renderGrid({
+                                gridId: id,
+                                tiles: panel.tiles,
+                                cols: layout.columns,
+                                width: spanPx(layout.columns, layout.columnPx) - 2 * GRID.sectionInsetPx,
+                                editable,
+                                onLiveRows,
+                            })}
+                        </SectionBody>
+                    )}
+                </Section>
+            </TileContextMenu>
+        </>
     )
 }
 
+function removeWarning(panel: SectionPanel): string {
+    const count = everyTile(panel.tiles).filter((tile) => !isSection(tile)).length
+    const tiles = count === 1 ? 'the 1 tile' : `the ${count} tiles`
+    return `This removes "${panel.title}" and ${tiles} in it from the dashboard.`
+}
+
 /** A section is a quill card, so it reads like a tile that holds tiles. */
-export function Section({ collapsed, children }: { collapsed: boolean; children: ReactNode }): JSX.Element {
+export function Section({
+    border = true,
+    backgroundColor,
+    children,
+}: {
+    border?: boolean
+    backgroundColor?: string
+    children: ReactNode
+}): JSX.Element {
     return (
         <Card
             size="sm"
             role="group"
-            className={collapsed ? 'DashboardV2__section DashboardV2__section--collapsed' : 'DashboardV2__section'}
+            className={border ? 'SectionTile' : 'SectionTile SectionTile--no-border'}
+            style={tileBackgroundStyle(backgroundColor)}
             data-attr="dashboard-v2-section"
         >
             {children}
@@ -114,21 +168,10 @@ export function Section({ collapsed, children }: { collapsed: boolean; children:
 }
 
 /** The section's title bar, which is also what the section is dragged by. */
-export function SectionHeader({
-    draggable,
-    actions,
-    children,
-}: {
-    draggable: boolean
-    actions?: ReactNode
-    children: ReactNode
-}): JSX.Element {
+export function SectionHeader({ actions, children }: { actions?: ReactNode; children: ReactNode }): JSX.Element {
     return (
-        <CardHeader className="DashboardV2__section-header DashboardV2__handle">
-            <div className="flex items-center gap-1 min-w-0">
-                {draggable && <IconDrag className="DashboardV2__chrome size-4 shrink-0 text-muted-foreground" />}
-                {children}
-            </div>
+        <CardHeader className="SectionTile__header TileGrid__handle">
+            <div className="flex items-center gap-1 min-w-0">{children}</div>
             {actions}
         </CardHeader>
     )
@@ -181,7 +224,7 @@ export function SectionTitle({
         label = (
             <Button
                 size="xs"
-                className="quill-card__title min-w-0 max-w-full"
+                className="quill-card__title min-w-0 max-w-full shrink"
                 tooltip="Rename"
                 data-attr="dashboard-v2-section-rename"
                 onClick={() => setDraft(title)}
@@ -190,19 +233,23 @@ export function SectionTitle({
             </Button>
         )
     } else {
-        label = <CardTitle className="truncate">{title}</CardTitle>
+        label = <CardTitle className="TileGrid__text truncate">{title}</CardTitle>
     }
 
     return (
         <div className="flex items-center gap-1 min-w-0">
             <Button
                 size="icon-xs"
+                className="SectionTile__toggle"
                 aria-label={collapsed ? 'Expand' : 'Collapse'}
                 aria-expanded={!collapsed}
                 data-attr="dashboard-v2-section-toggle"
                 onClick={onToggle}
             >
-                {collapsed ? <IconChevronRight /> : <IconChevronDown />}
+                {/* One icon turned, because the down chevron's glyph is drawn smaller than the right one. */}
+                <IconChevronRight
+                    className={clsx('transition-transform motion-reduce:transition-none', !collapsed && 'rotate-90')}
+                />
             </Button>
             {label}
         </div>
@@ -213,17 +260,10 @@ export function SectionCount({ count }: { count: number }): JSX.Element {
     return <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{count}</span>
 }
 
-/** Pushed to the end of the header, and shown only while the header is hovered or focused. */
-export function SectionActions({ children }: { children: ReactNode }): JSX.Element {
-    return <CardAction className="DashboardV2__chrome flex items-center gap-1">{children}</CardAction>
-}
-
 export function SectionBody({ emptyLabel, children }: { emptyLabel: string | null; children: ReactNode }): JSX.Element {
     return (
-        <CardContent className="DashboardV2__section-body">
-            {emptyLabel && (
-                <span className="DashboardV2__section-empty text-sm text-muted-foreground">{emptyLabel}</span>
-            )}
+        <CardContent className="SectionTile__body">
+            {emptyLabel && <span className="SectionTile__empty text-sm text-muted-foreground">{emptyLabel}</span>}
             {children}
         </CardContent>
     )

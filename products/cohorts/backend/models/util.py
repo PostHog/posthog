@@ -30,6 +30,7 @@ from posthog.hogql.constants import (
     MAX_SELECT_RETURNED_ROWS,
     HogQLGlobalSettings,
     LimitContext,
+    cap_flag_call_memory_settings,
     get_default_hogql_global_settings,
 )
 from posthog.hogql.database.database import Database
@@ -1117,6 +1118,8 @@ def _recalculate_cohortpeople_for_team_hogql(
         )
         if hogql_context is not None:
             settings.update(events_read_settings(hogql_context.uses_new_events_schema()))
+            if hogql_context.cap_flag_call_memory:
+                cap_flag_call_memory_settings(settings)
 
         return sync_execute(
             recalculate_cohortpeople_sql,
@@ -1486,6 +1489,8 @@ def insert_actors_into_cohort_by_query(
         # trims it so the query can be embedded), so the native read settings travel on the INSERT.
         **events_read_settings(context.uses_new_events_schema()),
     }
+    if context.cap_flag_call_memory:
+        cap_flag_call_memory_settings(base_settings)
     if replace_marker is not None:
         formatted_sql = INSERT_COHORT_ALL_PEOPLE_FOR_REPLACE.format(
             cohort_table=PERSON_STATIC_COHORT_TABLE, query=query
