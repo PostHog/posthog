@@ -133,10 +133,10 @@ export interface todayHomeLogicMeta {
         matching: (products: TodayPaneProduct[], searchQuery: string) => TodayPaneProduct[]
         starredRows: (
             shortcutData: FileSystemEntry[],
-            navProducts: any,
+            navProducts: FileSystemImport[],
             products: TodayPaneProduct[]
         ) => TodayPaneProduct[]
-        matchingStarred: (starredRows: any, searchQuery: string) => TodayPaneProduct[]
+        matchingStarred: (starredRows: TodayPaneProduct[], searchQuery: string) => TodayPaneProduct[]
         isSearching: (searchQuery: string) => boolean
         pinnedRows: (shortcutData: FileSystemEntry[]) => HomeObjectRow[]
         matchingPinnedRows: (pinnedRows: HomeObjectRow[], searchQuery: string) => HomeObjectRow[]
@@ -159,7 +159,7 @@ export interface todayHomeLogicMeta {
         noMatches: (
             isSearching: boolean,
             matching: TodayPaneProduct[],
-            matchingStarred: any,
+            matchingStarred: TodayPaneProduct[],
             matchingPinnedRows: HomeObjectRow[],
             matchingRecentRows: HomeObjectRow[]
         ) => boolean
@@ -174,7 +174,7 @@ export interface todayHomeLogicMeta {
                 pathname: string
                 search: string
             },
-            starredRows: any
+            starredRows: TodayPaneProduct[]
         ) => string | null
         activePath: (location: { hash: string; pathname: string; search: string }) => string
     }

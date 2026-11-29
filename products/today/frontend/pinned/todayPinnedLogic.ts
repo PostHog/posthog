@@ -55,11 +55,11 @@ export interface todayPinnedLogicMeta {
         isSearching: (searchQuery: string) => boolean
         pinnedRows: (shortcutData: FileSystemEntry[]) => HomeObjectRow[]
         matchingRows: (pinnedRows: HomeObjectRow[], searchQuery: string) => HomeObjectRow[]
-        starredProductHrefs: (shortcutData: FileSystemEntry[], navProducts: any) => Set<string>
+        starredProductHrefs: (shortcutData: FileSystemEntry[], navProducts: FileSystemImport[]) => Set<string>
         groups: (
             matchingRows: HomeObjectRow[],
             arrangedPanes: TodayRailPane[],
-            starredProductHrefs: any
+            starredProductHrefs: Set<string>
         ) => TodayPinnedGroup[]
         listState: (
             shortcutDataHasLoaded: boolean,
