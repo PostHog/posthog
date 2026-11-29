@@ -27,6 +27,7 @@ from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
+    AEOPromptCoverageBurstRateThrottle,
     AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
@@ -686,6 +687,57 @@ class TestAEOPromptAPI(APIBaseTest):
         ] == [("gap?", ["acme.co.uk"])]
         rankings = self.client.get(f"/api/projects/{self.team.id}/aeo_prompts/rankings/", {"branded": "all"}).json()
         assert [brand["domain"] for brand in rankings["brands"] if not brand["is_target"]] == ["acme.co.uk"]
+
+    def test_brand_filter_finds_a_catalog_brand_on_a_publisher_subdomain(self) -> None:
+        create_own_brand(self.team, "example.com")
+        with team_scope(self.team.pk):
+            AEOBrand.objects.create(
+                team=self.team,
+                name="Hacker News",
+                domain="news.ycombinator.com",
+                kind="competitor",
+                status="confirmed",
+                source="manual",
+            )
+        ids = self._import_prompts([{"prompt": "forum?"}, {"prompt": "other?"}])
+        self._record_check(ids["forum?"], "exa-answer", minutes_ago=10, answer_text="Hacker News is popular.")
+        self._record_check(ids["other?"], "exa-answer", minutes_ago=10, answer_text="Nobody stands out.")
+
+        response = self.client.get(self.url, {"brand": "news.ycombinator.com"}).json()
+
+        assert [row["prompt"] for row in response["results"]] == ["forum?"]
+
+    def test_a_gap_page_with_its_brands_resolves_the_tracked_competitors_once(self) -> None:
+        self._record_coverage_set()
+
+        with patch.object(
+            prompt_coverage, "ranked_competitors", wraps=prompt_coverage.ranked_competitors
+        ) as ranked_competitors:
+            response = self.client.get(self.url, {"coverage": "gap", "include_brand_coverage": "true"})
+
+        assert [row["prompt"] for row in response.json()["results"]] == ["gap?"]
+        assert ranked_competitors.call_count == 1
+
+    @parameterized.expand(
+        [
+            ("coverage", {"coverage": "gap"}, True),
+            ("brand", {"brand": "acme.co.uk"}, True),
+            ("brand_coverage", {"include_brand_coverage": "true"}, True),
+            ("plain_page", {}, False),
+        ]
+    )
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_coverage_reads_are_throttled_for_the_session_authenticated_ui(
+        self, _name: str, query: dict[str, str], throttled: bool, _rate_limit_enabled: MagicMock
+    ) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOPromptCoverageBurstRateThrottle, "rate", "2/minute"):
+            statuses = [self.client.get(self.url, query).status_code for _ in range(3)]
+
+        assert statuses[-1] == (status.HTTP_429_TOO_MANY_REQUESTS if throttled else status.HTTP_200_OK)
+        assert statuses[:2] == [status.HTTP_200_OK, status.HTTP_200_OK]
 
     @parameterized.expand([("matching", "_MATCHING_PROMPTS_SQL"), ("totals", "_PROMPT_TOTALS_SQL")])
     def test_coverage_reads_each_brand_row_once(self, _name: str, statement: str) -> None:
