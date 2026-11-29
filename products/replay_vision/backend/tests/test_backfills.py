@@ -41,6 +41,7 @@ from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.scanner_candidate_query import CandidateSession
 from products.replay_vision.backend.quota import QuotaState, compute_quota_snapshot, spend_projection
 from products.replay_vision.backend.temporal.activities.backfill import (
+    _active_backfills_by_id,
     advance_backfill_cursor_activity,
     delete_backfill_schedule_activity,
     find_backfill_candidates_activity,
@@ -344,6 +345,13 @@ class TestBackfillTickActivities:
         scanner.save()
         running = _make_backfill(scanner)
         assert prepare_backfill_tick_activity(self._tick_inputs(running)).action == BackfillTickAction.SKIP
+
+    def test_reaper_reads_a_child_environment_backfill_under_the_scanners_team(self) -> None:
+        parent = _make_scanner().team
+        child = Team.objects.create(organization=parent.organization, project=parent.project, parent_team=parent)
+        scanner = _make_scanner(team=child)
+        backfill = _make_backfill(scanner)
+        assert _active_backfills_by_id()[backfill.id] == (child.id, scanner.id, BackfillStatus.RUNNING)
 
     def test_prepare_repauses_a_quota_paused_row(self) -> None:
         # The reaper can recreate a paused backfill's schedule unpaused; a SKIP here would tick forever.
