@@ -17,8 +17,11 @@ from django.db import connection, transaction
 from django.db.models import Q
 from django.utils import timezone
 
+from redis.lock import Lock
+
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
+from posthog.redis import get_client
 
 from products.aeo.backend.models import AEOCheckKeyword, AEOCitationCheck, AEOKeyword
 from products.aeo.backend.stored_results import bump_data_version_on_commit
@@ -155,7 +158,14 @@ def match_run_keywords(team_id: int, run_id: str) -> KeywordMatchResult:
 
 
 def has_new_keywords(team_id: int) -> bool:
+    team_id = resolve_effective_team_id(team_id)
     return AEOKeyword.objects.for_team(team_id, canonical=True).filter(history_matched_at__isnull=True).exists()
+
+
+def keyword_enrich_lock(team_id: int, *, timeout: int) -> Lock:
+    """The team's lock for matching keywords. The task and the backfill command both take it, so two passes
+    never delete and insert the same rows at once."""
+    return get_client().lock(f"aeo_check_keywords_enrich:{team_id}", timeout=timeout)
 
 
 @frozen
