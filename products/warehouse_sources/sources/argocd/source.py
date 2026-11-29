@@ -46,7 +46,7 @@ class ArgocdSource(SimpleSource[ArgocdSourceConfig]):
             label="Argo CD",
             keywords=["argo", "gitops", "kubernetes", "deployments"],
             releaseStatus=ReleaseStatus.BETA,
-            caption="""Sync applications, ApplicationSets, deployment history, application and project events, managed resources, commit and Helm chart metadata, projects, repositories with their branches and tags, and clusters from your Argo CD server, e.g. to track deployment frequency and configuration drift.
+            caption="""Sync applications, ApplicationSets, deployment history, application, ApplicationSet and project events, sync windows, managed resources, commit and Helm chart metadata, projects, repositories with their branches, tags and discovered apps, and clusters from your Argo CD server, e.g. to track deployment frequency and configuration drift.
 
 Generate an API token with `argocd account generate-token`. The account needs the `apiKey` capability enabled and read access to the resources you want to sync, for example:
 - `applications, get`
@@ -54,6 +54,8 @@ Generate an API token with `argocd account generate-token`. The account needs th
 - `projects, get`
 - `repositories, get`
 - `clusters, get`
+
+The repository apps table also needs `applications, create` or `applications, update`, because Argo CD checks out the repository to discover its apps.
 
 Your Argo CD API server must be reachable from PostHog over HTTPS with a publicly trusted certificate — servers on a private network can't be synced.""",
             iconPath="/static/services/argocd.png",

@@ -597,6 +597,86 @@ class TestFanOut:
             ("git@github.com:org/scoped.git", "branch", "main"),
         ]
 
+    def test_applicationset_events_are_fetched_with_the_set_namespace(self):
+        appset = {
+            "metadata": {"name": "team/set", "namespace": "team-ns", "uid": "set-1"},
+            "spec": {"template": {"spec": {"project": "team-a"}}},
+        }
+        events = {"items": [{"metadata": {"uid": "ev-1"}, "reason": "ApplicationSetError"}]}
+        result = _driver(project="team-a").run(
+            "applicationset_events",
+            [ScriptedResponse(json={"items": [appset]}), ScriptedResponse(json=events)],
+        )
+
+        assert result.requests[0].path == "/api/v1/applicationsets"
+        assert result.requests[0].param("projects") == "team-a"
+        # Without the namespace the server looks the set up in the control-plane namespace.
+        assert result.paths[1] == "/api/v1/applicationsets/team%2Fset/events"
+        assert result.requests[1].param("appsetNamespace") == "team-ns"
+        assert [
+            (row["applicationset_namespace"], row["applicationset_name"], row["project"], row["uid"])
+            for row in result.rows
+        ] == [("team-ns", "team/set", "team-a", "ev-1")]
+
+    @pytest.mark.parametrize(
+        "repo_project, source_project, expected_app_project",
+        [
+            ("team-b", "team-a", "team-b"),
+            (None, "team-a", "team-a"),
+            (None, None, "default"),
+        ],
+    )
+    def test_repository_apps_name_a_project_that_permits_the_repository(
+        self, repo_project, source_project, expected_app_project
+    ):
+        # The server rejects app discovery without a real project name, so an empty one fails.
+        repository = {"repo": "https://github.com/org/repo.git", "type": "git", "project": repo_project}
+        apps = {"items": [{"path": "apps/guestbook", "type": "Kustomize"}, {"path": "charts/web", "type": "Helm"}]}
+        result = _driver(project=source_project).run(
+            "repository_apps",
+            [
+                ScriptedResponse(json={"items": [repository, {"repo": "https://charts.example.com", "type": "helm"}]}),
+                ScriptedResponse(json=apps),
+            ],
+        )
+
+        assert result.paths == [
+            "/api/v1/repositories",
+            "/api/v1/repositories/https%3A%2F%2Fgithub.com%2Forg%2Frepo.git/apps",
+        ]
+        assert result.requests[1].param("appProject") == expected_app_project
+        assert [(row["path"], row["type"], row["app_project"]) for row in result.rows] == [
+            ("apps/guestbook", "Kustomize", expected_app_project),
+            ("charts/web", "Helm", expected_app_project),
+        ]
+
+    @pytest.mark.parametrize(
+        "statuses, expected_paths, raises",
+        [
+            # A repository the project does not permit is refused on its own.
+            ([403, 200], ["apps/guestbook"], False),
+            # Every repository refused means the token lacks the RBAC permission.
+            ([403, 403], [], True),
+        ],
+    )
+    def test_repository_apps_skip_a_refused_repository_unless_all_are(self, statuses, expected_paths, raises):
+        repositories = [{"repo": "https://github.com/org/a.git"}, {"repo": "https://github.com/org/b.git"}]
+        children = [
+            ScriptedResponse(status=status)
+            if status != 200
+            else ScriptedResponse(json={"items": [{"path": "apps/guestbook", "type": "Directory"}]})
+            for status in statuses
+        ]
+        with mock.patch.object(argocd_module, "MAX_CHILD_RETRIES", 1):
+            result = _driver().run("repository_apps", [ScriptedResponse(json={"items": repositories}), *children])
+
+        assert [row["path"] for row in result.rows] == expected_paths
+        if raises:
+            assert isinstance(result.raised, requests.HTTPError)
+            assert result.raised.response.status_code == 403
+        else:
+            assert result.raised is None
+
     def test_resource_tree_flattens_managed_and_orphaned_nodes(self):
         tree = {
             "nodes": [{"kind": "Pod", "name": "frontend-abc", "namespace": "web", "uid": "pod-1"}],
@@ -691,6 +771,19 @@ class TestFanOut:
                 {"items": [{"metadata": {"uid": "ev-1"}}]},
             ),
             ("repository_refs", {"repo": "https://github.com/org/repo"}, "/refs", {"branches": ["main"]}),
+            (
+                "applicationset_events",
+                {"metadata": {"name": "guestbook-set", "namespace": "argocd"}},
+                "/events",
+                {"items": [{"metadata": {"uid": "ev-1"}}]},
+            ),
+            (
+                "repository_apps",
+                {"repo": "https://github.com/org/repo"},
+                "/apps",
+                {"items": [{"path": "apps/guestbook", "type": "Kustomize"}]},
+            ),
+            ("application_sync_windows", APPLICATION, "/syncwindows", {"canSync": False}),
         ],
     )
     def test_every_row_carries_its_primary_key_columns(self, endpoint, parent, fragment, json_data):
