@@ -138,6 +138,33 @@ class TestEntitlementChangeLog(TestCase):
         assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 2, "unit": None}], result.version)}
         assert OrganizationEntitlementAppliedState.objects.get(organization=self.organization).applied_at > moved_from
 
+    @parameterized.expand(
+        [
+            ("snapshot_differs_from_previous", 5, []),
+            ("earlier_change_not_applied", 1, ["fixture"]),
+        ]
+    )
+    def test_keeps_a_checkpoint_with_pending_work_applied_inline(
+        self, _name: str, checkpoint_limit: int, earlier_changed_keys: list[str]
+    ) -> None:
+        self.checkpoint("fixture", [product_feature("fixture", limit=checkpoint_limit)], applied_version=0)
+        if earlier_changed_keys:
+            OrganizationEntitlementChange.objects.create(
+                organization=self.organization, version=1, changed_keys=earlier_changed_keys
+            )
+        kept = OrganizationEntitlementAppliedState.objects.get(organization=self.organization)
+
+        self.record(
+            [product_feature("fixture", limit=1)],
+            [product_feature("fixture", limit=2)],
+            applied_inline=frozenset({"fixture"}),
+        )
+
+        assert self.checkpoints() == {"fixture": (kept.snapshot, 0)}
+        assert OrganizationEntitlementAppliedState.objects.get(organization=self.organization).applied_at == (
+            kept.applied_at
+        )
+
     def test_change_to_unwatched_keys_seeds_nothing(self) -> None:
         result = self.record(
             [product_feature("fixture", limit=1), product_feature("second", limit=1), product_feature("other")],

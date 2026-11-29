@@ -681,6 +681,50 @@ class TestBillingManager(BaseTest):
 
     @parameterized.expand(
         [
+            ("reactor_flag_off", {"return_value": False}),
+            ("reactor_flag_check_fails", {"side_effect": RuntimeError("flag")}),
+        ]
+    )
+    def test_update_org_details_keeps_a_pending_logs_checkpoint_when_the_reactor_turns_off(
+        self, _name: str, flag_patch: dict[str, Any]
+    ):
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+        downgrade = {"customer": {"available_product_features": [{"key": "surveys", "name": "Surveys"}]}}
+        unrelated_addition = {
+            "customer": {
+                "available_product_features": [
+                    {"key": "surveys", "name": "Surveys"},
+                    {"key": "group_analytics", "name": "Group analytics"},
+                ]
+            }
+        }
+
+        with patch("posthog.entitlements.flags.feature_enabled_or_false", return_value=True):
+            BillingManager(license).update_org_details(organization, cast(BillingStatus, downgrade))
+        with patch("posthog.entitlements.flags.feature_enabled_or_false", **flag_patch):
+            BillingManager(license).update_org_details(organization, cast(BillingStatus, unrelated_addition))
+
+        assert list(
+            OrganizationEntitlementChange.objects.filter(organization=organization)
+            .order_by("version")
+            .values_list("version", flat=True)
+        ) == [1, 2]
+        assert list(
+            OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
+                "reactor_key", "snapshot", "applied_version"
+            )
+        ) == [(LOGS_RETENTION_REACTOR_KEY, [{"key": "logs_retention_30d", "limit": None, "unit": None}], 0)]
+
+    @parameterized.expand(
+        [
             (
                 "unchanged",
                 {"available_product_features": [{"key": "logs_retention_30d", "name": "30-day logs retention"}]},

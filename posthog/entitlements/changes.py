@@ -56,14 +56,25 @@ def record_entitlement_change(
         OrganizationEntitlementAppliedState.objects.using("default").bulk_create(seeded, ignore_conflicts=True)
 
     for reactor in registry:
-        if reactor.key in applied_inline - enabled_reactors:
-            OrganizationEntitlementAppliedState.objects.using("default").filter(
-                organization_id=organization_id, reactor_key=reactor.key
-            ).update(
-                snapshot=current.restricted_to(reactor.feature_keys).to_snapshot(),
-                applied_version=version,
-                applied_at=applied_at,
-            )
+        if reactor.key not in applied_inline - enabled_reactors:
+            continue
+        # The inline path applies only this change. A checkpoint with older pending work stays where it is,
+        # so the reactor or the repair sweep still applies that work.
+        checkpoint = OrganizationEntitlementAppliedState.objects.using("default").filter(
+            organization_id=organization_id,
+            reactor_key=reactor.key,
+            snapshot=previous.restricted_to(reactor.feature_keys).to_snapshot(),
+        )
+        state = checkpoint.first()
+        if state is None or has_unapplied_change(
+            organization_id, reactor.feature_keys, after_version=state.applied_version, up_to_version=version - 1
+        ):
+            continue
+        checkpoint.filter(applied_version=state.applied_version).update(
+            snapshot=current.restricted_to(reactor.feature_keys).to_snapshot(),
+            applied_version=version,
+            applied_at=applied_at,
+        )
 
     return RecordedEntitlementChange(version=version, watched_value_changed=bool(seeded))
 
