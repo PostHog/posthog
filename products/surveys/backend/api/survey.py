@@ -2367,10 +2367,6 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             internal_targeting_flag = self._create_or_update_targeting_flag(
                 instance.internal_targeting_flag, serialized_data_filters, flag_name_suffix="-custom"
             )
-
-            internal_targeting_flag.active = should_flag_be_active
-            internal_targeting_flag.save()
-
             instance.internal_targeting_flag_id = internal_targeting_flag.id
 
             instance.save()

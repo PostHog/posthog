@@ -8328,14 +8328,21 @@ class TestSurveyLifecycleActions(APIBaseTest):
         self.assertEqual(self.survey.start_date, original_start)
         self.assertTrue(response.json()["internal_targeting_flag"]["active"])
 
-    def test_launch_leaves_an_archived_survey_flag_disabled(self):
+    @parameterized.expand([("launch",), ("patch_start",)])
+    def test_starting_leaves_an_archived_survey_flag_disabled(self, via: str):
         internal_flag = FeatureFlag.objects.create(
             team=self.team, key="survey-targeting-archived-custom", created_by=self.user, active=False, archived=True
         )
         self.survey.internal_targeting_flag = internal_flag
         self.survey.save()
+        url = f"/api/projects/{self.team.id}/surveys/{self.survey.id}/"
 
-        response = self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+        if via == "launch":
+            response = self.client.post(f"{url}launch/")
+        else:
+            response = self.client.patch(
+                url, data={"start_date": datetime.now(UTC) - timedelta(hours=1)}, format="json"
+            )
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         internal_flag.refresh_from_db()
