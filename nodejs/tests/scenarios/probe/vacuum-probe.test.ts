@@ -64,9 +64,7 @@ describe('vacuum probe', () => {
             `DELETE FROM cyclotron_jobs WHERE ctid IN (SELECT ctid FROM cyclotron_jobs WHERE state IS NULL LIMIT 100)`
         )
 
-        const sent = Date.now()
         const sample = await probe.sample()
-        const answered = Date.now()
         const sizes = await sizesOfTable()
 
         expect(sample).toMatchObject({ liveTuples: 300, deadTuples: 101, autovacuums: 0, lastAutovacuumAt: null })
@@ -77,8 +75,6 @@ describe('vacuum probe', () => {
         expect(Object.keys(sample.indexBytes)).toContain('cyclotron_jobs_pkey')
         expect(Object.values(sample.indexBytes).every((bytes) => bytes > 0)).toBe(true)
         expect(sample.vacuumingSince).toBeNull()
-        expect(sample.readAt).toBeGreaterThanOrEqual(sent - 1000)
-        expect(sample.readAt).toBeLessThanOrEqual(answered + 1000)
     })
 
     it('counts a vacuum and reads the dead tuples it removed', async () => {

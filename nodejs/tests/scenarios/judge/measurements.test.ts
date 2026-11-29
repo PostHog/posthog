@@ -1656,44 +1656,79 @@ describe('measurements', () => {
         ])
     })
 
-    it('counts a vacuum read in the step the database took it in, not the one it was sent in', async () => {
-        const reads: [sent: number, taken: number][] = [5, 15, 25, 35, 45, 55, 58, 75, 85, 95, 105, 115].map(
-            (second) => [second, second === 58 ? 62 : second]
-        )
-        let sentAt = 0
-        const pending = [...reads]
-        const read = readVacuumOf(
-            {
-                sample: () => {
-                    const [, taken] = pending.shift()!
-                    const { at, ...sample } = vacuumAt(taken, { autovacuums: taken < 60 ? 0 : 6 })
-                    return Promise.resolve({ ...(sample as VacuumSample), readAt: at })
+    describe('stamping vacuum reads when their answer arrives', () => {
+        const readAll = async (
+            reads: { sent: number; arrived: number; failed?: boolean }[],
+            autovacuumsAt: (second: number) => number
+        ): Promise<VacuumRead[]> => {
+            let clock = 0
+            let current = reads[0]
+            const read = readVacuumOf(
+                {
+                    sample: () => {
+                        clock = atS(current.arrived)
+                        if (current.failed) {
+                            return Promise.reject(new Error('timeout'))
+                        }
+                        const { at: _sentAt, ...sample } = vacuumAt(current.arrived, {
+                            autovacuums: autovacuumsAt(current.sent),
+                        })
+                        return Promise.resolve(sample as VacuumSample)
+                    },
                 },
-            },
-            () => sentAt
-        )
-        const vacuum: VacuumRead[] = []
-        for (const [sent] of reads) {
-            sentAt = atS(sent)
-            vacuum.push(await read())
+                () => clock
+            )
+            const vacuum: VacuumRead[] = []
+            for (const each of reads) {
+                current = each
+                clock = atS(each.sent)
+                vacuum.push(await read())
+            }
+            return vacuum
         }
-
-        expect(
+        const twoSteps = {
+            drive: { startedAt: atS(0), endedAt: atS(120) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+            ],
+        }
+        const autovacuumsOf = (vacuum: VacuumRead[]) =>
             measure(
                 VACUUM_MEASUREMENTS.filter(({ name }) => name === 'step_autovacuums'),
-                evidence({
-                    vacuum,
-                    drive: { startedAt: atS(0), endedAt: atS(120) },
-                    steps: [
-                        { scale: 1, fromMs: 0, toMs: 60_000 },
-                        { scale: 10, fromMs: 60_000, toMs: 120_000 },
-                    ],
-                })
+                evidence({ vacuum, ...twoSteps })
             )
-        ).toEqual([
-            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 0, incomplete: true },
-            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 6 },
-        ])
+
+        it('counts a read whose answer arrives after a step boundary in the next step, not the one it was sent in', async () => {
+            const vacuum = await readAll(
+                [5, 15, 25, 35, 45, 55, 58, 75, 85, 95, 105, 115].map((sent) => ({
+                    sent,
+                    arrived: sent === 58 ? 62 : sent,
+                })),
+                (sent) => (sent < 58 ? 0 : 6)
+            )
+
+            expect(autovacuumsOf(vacuum)).toEqual([
+                { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 0, incomplete: true },
+                { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 6 },
+            ])
+        })
+
+        it('stamps a failed read near a boundary on the same clock as the others, so the reads stay in order', async () => {
+            const vacuum = await readAll(
+                [
+                    { sent: 45, arrived: 46 },
+                    { sent: 56, arrived: 58 },
+                    { sent: 58, arrived: 63, failed: true },
+                    { sent: 63, arrived: 64 },
+                    { sent: 74, arrived: 75 },
+                ],
+                () => 0
+            )
+
+            expect(vacuum.map(({ at }) => at)).toEqual([46, 58, 63, 64, 75].map(atS))
+            expect(vacuum.map((read) => 'error' in read)).toEqual([false, false, true, false, false])
+        })
     })
 
     it("calls a step's vacuum reads unmeasured when none landed in it or every one failed, and marks one whose reads failed in part", () => {
