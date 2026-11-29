@@ -20,12 +20,7 @@ import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { makeQuota } from '../utils/quotaTestUtils'
 import { newScanner } from './newScanner'
 import { replayFiltersScannerLogic } from './replayFiltersScannerLogic'
-import {
-    goalSpendChoice,
-    leaveScannerEditor,
-    replayScannerLogic,
-    shouldGuardScannerNavigation,
-} from './replayScannerLogic'
+import { leaveScannerEditor, replayScannerLogic, shouldGuardScannerNavigation } from './replayScannerLogic'
 import { readScannerDraft, writeScannerDraft } from './scannerDraft'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
 import { scannerEstimateLogic } from './scannerEstimateLogic'
@@ -37,6 +32,7 @@ import {
 } from './scannerHandoffIntent'
 import { scannerObservationsLogic } from './scannerObservationsLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
+import { goalSpendChoice, scannerWizardLogic } from './scannerWizardLogic'
 import { ClassifierScanner, ScorerScanner } from './types'
 
 jest.mock('lib/forms/scrollToFormError', () => ({
@@ -45,6 +41,7 @@ jest.mock('lib/forms/scrollToFormError', () => ({
 
 describe('replayScannerLogic', () => {
     let logic: ReturnType<typeof replayScannerLogic.build>
+    let wizardLogic: ReturnType<typeof scannerWizardLogic.build>
     let observeSpy: jest.Mock
     let retrySpy: jest.Mock
     let createSpy: jest.Mock
@@ -79,11 +76,17 @@ describe('replayScannerLogic', () => {
         initKeaTests()
         logic = replayScannerLogic({ id: 'new' })
         logic.mount()
+        // The new-scanner path always mounts the wizard, which loads the form.
+        wizardLogic = scannerWizardLogic({ id: 'new' })
+        wizardLogic.mount()
         // The submit handler reads the wizard step from scannerEditorSceneLogic, so mount it too.
         scannerEditorSceneLogic.mount()
     })
 
     afterEach(() => {
+        if (wizardLogic?.isMounted()) {
+            wizardLogic.unmount()
+        }
         logic?.unmount()
         scannerEditorSceneLogic.unmount()
     })
@@ -1029,7 +1032,7 @@ describe('replayScannerLogic', () => {
         it('announces the draft on the way out, once an edit has been saved', async () => {
             const info = jest.spyOn(lemonToast, 'info')
             logic.actions.setScannerValues({ name: 'Drafted' })
-            logic.unmount()
+            wizardLogic.unmount()
             expect(info).toHaveBeenCalledWith(
                 'Draft saved',
                 expect.objectContaining({ button: expect.objectContaining({ label: 'Resume' }) })
@@ -1046,7 +1049,7 @@ describe('replayScannerLogic', () => {
             try {
                 editorLogic.actions.setStep('budget')
                 logic.actions.setScannerValues({ name: 'Drafted' })
-                logic.unmount()
+                wizardLogic.unmount()
 
                 info.mock.calls[0][1]?.button?.action?.()
                 expect(router.values.location.pathname).toContain(urls.replayVisionScannerBudget('new'))
@@ -1059,13 +1062,13 @@ describe('replayScannerLogic', () => {
 
         it('stays quiet on the way out when the draft was only restored', async () => {
             logic.actions.setScannerValues({ name: 'Drafted' })
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            wizardLogic.unmount()
+            wizardLogic = scannerWizardLogic({ id: 'new' })
+            wizardLogic.mount()
+            await expectLogic(wizardLogic).toFinishAllListeners()
 
             const info = jest.spyOn(lemonToast, 'info')
-            logic.unmount()
+            wizardLogic.unmount()
             expect(info).not.toHaveBeenCalled()
             info.mockRestore()
         })

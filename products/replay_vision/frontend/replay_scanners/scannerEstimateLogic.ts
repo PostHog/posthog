@@ -24,7 +24,7 @@ import type { DraftScannerResponseApi } from '../generated/api.schemas'
 import { scannerExperimentScope } from './experimentTargeting'
 import type { ExperimentScannerContext } from './experimentTargeting'
 import { ReplayScannerLogicProps, replayScannerLogic } from './replayScannerLogic'
-import type { GoalDraftRequest } from './replayScannerLogic'
+import type { GoalDraftRequest } from './scannerWizardLogic'
 import { MAX_CREDIT_LIMIT, OBSERVATION_CREDITS_BY_MODEL, ScannerFormValues } from './types'
 
 // Multiplier applied to the forecast when seeding a fresh limit, so a limit set from the suggestion
