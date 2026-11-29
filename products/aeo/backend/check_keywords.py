@@ -11,10 +11,11 @@ uses without overlaps. So a stored row says what the read-time match said for th
 from __future__ import annotations
 
 import uuid
+import datetime as dt
 from collections.abc import Iterable, Sequence
 
 from django.db import connection, transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from redis.lock import Lock
@@ -71,7 +72,8 @@ def write_check_keywords(
     """Write the keyword rows of checks that are already saved, and return how many rows it wrote.
 
     The rows of these checks are replaced, so a repeated call writes the same rows. With `keyword_ids`,
-    only those keywords' rows are replaced; without, every keyword of the team's list is matched."""
+    only those keywords' rows are replaced; without, every keyword of the team's list is matched and the
+    checks are marked matched."""
     if not check_ids:
         return 0
     team_id = resolve_effective_team_id(team_id)
@@ -89,23 +91,37 @@ def write_check_keywords(
                     "keyword_ids": list(keyword_ids) if keyword_ids is not None else None,
                 },
             )
-            return cursor.rowcount
+            written = cursor.rowcount
+        if keyword_ids is None:
+            AEOCitationCheck.objects.for_team(team_id, canonical=True).filter(id__in=check_ids).update(
+                keywords_matched_at=timezone.now()
+            )
+        return written
 
 
-def _check_id_pages(team_id: int, *, run_id: str | None = None) -> Iterable[list[uuid.UUID]]:
+@frozen
+class _ResumePoint:
+    """The last check a pass matched. Pages run from the newest check down, so the pass resumes below it."""
+
+    created_at: dt.datetime
+    id: uuid.UUID
+
+
+def _check_id_pages(
+    checks: QuerySet[AEOCitationCheck], *, after: _ResumePoint | None = None
+) -> Iterable[tuple[list[uuid.UUID], _ResumePoint]]:
     # Keyset pages from the newest check down, which the team's window index serves.
-    checks = AEOCitationCheck.objects.for_team(team_id, canonical=True)
-    if run_id is not None:
-        checks = checks.filter(run_id=run_id)
     query = checks.order_by("-created_at", "-id").values_list("created_at", "id")
-    last = None
+    last = after
     while page := list(
-        (query.filter(Q(created_at__lt=last[0]) | Q(created_at=last[0], id__lt=last[1])) if last else query)[
-            :MATCH_BATCH_SIZE
-        ]
+        (
+            query.filter(Q(created_at__lt=last.created_at) | Q(created_at=last.created_at, id__lt=last.id))
+            if last
+            else query
+        )[:MATCH_BATCH_SIZE]
     ):
-        last = page[-1]
-        yield [check_id for _, check_id in page]
+        last = _ResumePoint(created_at=page[-1][0], id=page[-1][1])
+        yield [check_id for _, check_id in page], last
 
 
 @frozen
@@ -116,40 +132,67 @@ class KeywordMatchResult:
 
 
 def match_new_keywords(team_id: int) -> KeywordMatchResult:
-    """Write the rows of the keywords that were never matched against the stored answers: keywords added
-    since, and every keyword the rows predate. The runner matches each new check against the whole list,
-    so once a keyword's history is matched it stays complete.
+    """Write the rows of the keywords that were never matched against the stored answers. Checks that were
+    never matched get every keyword from `match_unmatched_checks`, and the runner matches each new check
+    against the whole list, so once a keyword's history is matched it stays complete.
 
-    A pass that its task's time limit stops leaves its keywords unmatched, and the next pass writes
-    their rows again; the rows are replaced, so the result is the same."""
+    The pass saves each keyword's place after every page, so one that its task's time limit stops
+    resumes there."""
     team_id = resolve_effective_team_id(team_id)
-    keyword_ids = list(
-        AEOKeyword.objects.for_team(team_id, canonical=True)
-        .filter(history_matched_at__isnull=True)
-        .values_list("id", flat=True)
+    keywords = AEOKeyword.objects.for_team(team_id, canonical=True)
+    pending = list(
+        keywords.filter(history_matched_at__isnull=True).only(
+            "id", "history_matched_before", "history_matched_before_id"
+        )
     )
-    if not keyword_ids:
+    if not pending:
         return KeywordMatchResult(checks=0, keywords=0, rows=0)
+    groups: dict[_ResumePoint | None, list[uuid.UUID]] = {}
+    for keyword in pending:
+        resume = None
+        if keyword.history_matched_before and keyword.history_matched_before_id:
+            resume = _ResumePoint(created_at=keyword.history_matched_before, id=keyword.history_matched_before_id)
+        groups.setdefault(resume, []).append(keyword.id)
+    matched = AEOCitationCheck.objects.for_team(team_id, canonical=True).filter(keywords_matched_at__isnull=False)
     read = 0
     written = 0
-    for page in _check_id_pages(team_id):
-        written += write_check_keywords(team_id, page, keyword_ids=keyword_ids)
-        read += len(page)
-    AEOKeyword.objects.for_team(team_id, canonical=True).filter(id__in=keyword_ids).update(
-        history_matched_at=timezone.now()
-    )
+    for resume, keyword_ids in groups.items():
+        for page, last in _check_id_pages(matched, after=resume):
+            with transaction.atomic():
+                written += write_check_keywords(team_id, page, keyword_ids=keyword_ids)
+                keywords.filter(id__in=keyword_ids).update(
+                    history_matched_before=last.created_at, history_matched_before_id=last.id
+                )
+            read += len(page)
+        keywords.filter(id__in=keyword_ids).update(
+            history_matched_at=timezone.now(), history_matched_before=None, history_matched_before_id=None
+        )
     bump_data_version_on_commit(team_id)
-    return KeywordMatchResult(checks=read, keywords=len(keyword_ids), rows=written)
+    return KeywordMatchResult(checks=read, keywords=len(pending), rows=written)
+
+
+def match_unmatched_checks(team_id: int) -> KeywordMatchResult:
+    """Write the keyword rows of the checks that have none yet: checks recorded before the rows existed,
+    and any whose write failed after its check. A matched check leaves the set, so a pass that its task's
+    time limit stops resumes with the checks it did not reach."""
+    team_id = resolve_effective_team_id(team_id)
+    unmatched = AEOCitationCheck.objects.for_team(team_id, canonical=True).filter(keywords_matched_at__isnull=True)
+    return _match_every_keyword(team_id, unmatched)
 
 
 def match_run_keywords(team_id: int, run_id: str) -> KeywordMatchResult:
     """Write the keyword rows of one run's checks again, against the list of now. The runner matched them
-    against the list of the moment, which a keyword added during the run changed since, and a failed
-    write left them without rows."""
+    against the list of the moment, which a keyword added during the run changed since."""
     team_id = resolve_effective_team_id(team_id)
+    return _match_every_keyword(
+        team_id, AEOCitationCheck.objects.for_team(team_id, canonical=True).filter(run_id=run_id)
+    )
+
+
+def _match_every_keyword(team_id: int, checks: QuerySet[AEOCitationCheck]) -> KeywordMatchResult:
     read = 0
     written = 0
-    for page in _check_id_pages(team_id, run_id=run_id):
+    for page, _ in _check_id_pages(checks):
         written += write_check_keywords(team_id, page)
         read += len(page)
     if read:
@@ -157,9 +200,23 @@ def match_run_keywords(team_id: int, run_id: str) -> KeywordMatchResult:
     return KeywordMatchResult(checks=read, keywords=0, rows=written)
 
 
+def has_unmatched_checks(team_id: int) -> bool:
+    """Whether any check waits for its keyword rows. `aeo_check_kw_unmatched_idx` holds only those checks."""
+    return (
+        AEOCitationCheck.objects.for_team(resolve_effective_team_id(team_id), canonical=True)
+        .filter(keywords_matched_at__isnull=True)
+        .exists()
+    )
+
+
 def has_new_keywords(team_id: int) -> bool:
     team_id = resolve_effective_team_id(team_id)
     return AEOKeyword.objects.for_team(team_id, canonical=True).filter(history_matched_at__isnull=True).exists()
+
+
+def has_pending_keyword_rows(team_id: int) -> bool:
+    """Whether a keyword waits for the pass over its history, or a check for its rows."""
+    return has_new_keywords(team_id) or has_unmatched_checks(team_id)
 
 
 def keyword_enrich_lock(team_id: int, *, timeout: int) -> Lock:
@@ -171,11 +228,14 @@ def keyword_enrich_lock(team_id: int, *, timeout: int) -> Lock:
 @frozen
 class KeywordEnrichResult:
     new: KeywordMatchResult
+    unmatched: KeywordMatchResult
     run: KeywordMatchResult | None
 
 
 def enrich_check_keywords(team_id: int, *, run_id: str | None = None) -> KeywordEnrichResult:
-    """Bring the team's keyword rows up to date: match the history of new keywords, then the run's checks."""
+    """Bring the team's keyword rows up to date: match the history of new keywords, then the checks that
+    have no rows, then the run's checks."""
     new = match_new_keywords(team_id)
+    unmatched = match_unmatched_checks(team_id)
     run = match_run_keywords(team_id, run_id) if run_id else None
-    return KeywordEnrichResult(new=new, run=run)
+    return KeywordEnrichResult(new=new, unmatched=unmatched, run=run)

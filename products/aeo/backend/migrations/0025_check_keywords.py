@@ -20,6 +20,33 @@ class Migration(migrations.Migration):
                 null=True,
             ),
         ),
+        migrations.AddField(
+            model_name="aeokeyword",
+            name="history_matched_before",
+            field=models.DateTimeField(
+                blank=True,
+                help_text="The pass under way matched every check created after this instant, and the checks at it with an id above `history_matched_before_id`.",
+                null=True,
+            ),
+        ),
+        migrations.AddField(
+            model_name="aeokeyword",
+            name="history_matched_before_id",
+            field=models.UUIDField(
+                blank=True,
+                help_text="Id of the last check the pass under way matched.",
+                null=True,
+            ),
+        ),
+        migrations.AddField(
+            model_name="aeocitationcheck",
+            name="keywords_matched_at",
+            field=models.DateTimeField(
+                blank=True,
+                help_text="When the keywords this check uses were written to `posthog_aeo_check_keyword`, against the whole list. Null until then.",
+                null=True,
+            ),
+        ),
         migrations.CreateModel(
             name="AEOCheckKeyword",
             fields=[

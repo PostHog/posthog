@@ -32,7 +32,7 @@ from posthog.scoping_audit import skip_team_scope_audit
 from products.aeo.backend import auto_setup, jev, keyword_suggestions, run_stop, shadow, suggestions
 from products.aeo.backend.catalog import recompute_own_citations, sync_brands_from_run
 from products.aeo.backend.check_brands import enrich_check_brands, enrich_lock, has_stale_brands, has_unresolved_checks
-from products.aeo.backend.check_keywords import enrich_check_keywords, has_new_keywords, keyword_enrich_lock
+from products.aeo.backend.check_keywords import enrich_check_keywords, has_pending_keyword_rows, keyword_enrich_lock
 from products.aeo.backend.credits import out_of_ai_credits
 from products.aeo.backend.facade.contracts import (
     AEO_CITATION_TRACKING_FLAG,
@@ -167,9 +167,9 @@ def refresh_aeo_stored_results_for_team_task(team_id: int) -> None:
     if has_unresolved_checks(team.id) or has_stale_brands(team.id):
         enrich_aeo_check_brands_task.delay(team.id)
         return
-    # A keyword whose history is not matched yet would read as unused. The match fills it and then
-    # starts this task again.
-    if has_new_keywords(team.id):
+    # A keyword whose history is not matched yet, or a check without its keyword rows, would read as
+    # unused. The match fills them and then starts this task again.
+    if has_pending_keyword_rows(team.id):
         enrich_aeo_check_keywords_task.delay(team.id)
         return
     refresh_stored_results(team.id, timezone_name=team.timezone)
@@ -481,6 +481,7 @@ def enrich_aeo_check_keywords_task(self: Task, team_id: int, run_id: str | None 
             team_id=team_id,
             new_keywords=result.new.keywords,
             new_keyword_rows=result.new.rows,
+            unmatched_checks=result.unmatched.checks,
             run_checks=result.run.checks if result.run else 0,
         )
         try:

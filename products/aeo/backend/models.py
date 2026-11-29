@@ -239,6 +239,11 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
         blank=True,
         help_text="When the brands this check names, cites or retrieved were written to `posthog_aeo_check_brand`. Null until then.",
     )
+    keywords_matched_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the keywords this check uses were written to `posthog_aeo_check_keyword`, against the whole list. Null until then.",
+    )
 
     brand_sentiment = models.CharField(
         max_length=16,
@@ -300,6 +305,12 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
                 fields=["team_id"],
                 condition=models.Q(brands_resolved_at__isnull=True),
                 name="aeo_check_unresolved_idx",
+            ),
+            # The same for a check that waits for its keyword rows.
+            models.Index(
+                fields=["team_id"],
+                condition=models.Q(keywords_matched_at__isnull=True),
+                name="aeo_check_kw_unmatched_idx",
             ),
         ]
 
@@ -431,6 +442,14 @@ class AEOKeyword(TeamScopedRootMixin, UUIDModel):
         null=True,
         blank=True,
         help_text="When the keyword's rows in `posthog_aeo_check_keyword` were written for every check recorded before it. Null until then.",
+    )
+    history_matched_before = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="The pass under way matched every check created after this instant, and the checks at it with an id above `history_matched_before_id`.",
+    )
+    history_matched_before_id = models.UUIDField(
+        null=True, blank=True, help_text="Id of the last check the pass under way matched."
     )
 
     class Meta:

@@ -23,7 +23,7 @@ from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
 from products.aeo.backend.brand import brand_names
-from products.aeo.backend.check_keywords import has_new_keywords
+from products.aeo.backend.check_keywords import has_pending_keyword_rows
 from products.aeo.backend.facade.contracts import (
     KEYWORD_MAX_LENGTH,
     MAX_KEYWORD_MODIFIERS,
@@ -172,8 +172,9 @@ def get_keyword_report(
     if isinstance(cached, KeywordReport):
         return cached
     report = _build_keyword_report(team_id, window, keywords, target_domains=target_domains, scope=scope)
-    # A keyword whose history is still being matched counts only part of the window, so that report is not kept.
-    if not has_new_keywords(team_id):
+    # A keyword whose history is still being matched, or a check still without its rows, counts only part of
+    # the window, so that report is not kept.
+    if not has_pending_keyword_rows(team_id):
         cache.set(cache_key, report, KEYWORD_REPORT_CACHE_SECONDS)
     return report
 

@@ -35,6 +35,8 @@ The catalog is small, so the join is cheap, and a relabel needs no recompute.
 
 A new keyword has no rows for the answers stored before it.
 `enrich_aeo_check_keywords_task` matches its history right after it is added, the refresh starts the same pass for a keyword whose `history_matched_at` is null, and `backfill_aeo_check_keywords` does it on demand.
+The pass saves each keyword's place after every page, so a pass that its task's time limit stops resumes there.
+A check whose keyword write failed keeps a null `keywords_matched_at`, and the same pass writes its rows against the whole list.
 The match runs in SQL with the expressions the report ran at read time, so the rows count what the report counted.
 
 ### Brand rows

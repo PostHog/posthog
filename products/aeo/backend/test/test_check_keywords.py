@@ -4,11 +4,15 @@ import datetime as dt
 from typing import Any
 
 from posthog.test.base import BaseTest
+from unittest.mock import patch
 
 from django.db import connection
 
+from celery.exceptions import SoftTimeLimitExceeded
+
 from posthog.models.team import Team
 
+from products.aeo.backend import check_keywords
 from products.aeo.backend.check_keywords import has_new_keywords, match_new_keywords, write_check_keywords
 from products.aeo.backend.models import AEOCheckKeyword, AEOCitationCheck, AEOKeyword, AEOPrompt
 
@@ -123,4 +127,33 @@ class TestKeywordRows(BaseTest):
             == kept
         )
         assert (result.checks, result.keywords) == (30, 1)
+        assert not has_new_keywords(self.team.id)
+
+    def test_a_pass_stopped_by_its_time_limit_resumes_where_it_stopped(self) -> None:
+        rng = random.Random(3)
+        checks = [self._check(rng, answer_text=f"session replay {n}") for n in range(3)]
+        write_check_keywords(self.team.id, [check.id for check in checks])
+        AEOKeyword.objects.for_team(self.team.id).create(team=self.team, keyword="session replay")
+        write = check_keywords.write_check_keywords
+        pages: list[int] = []
+
+        def stop_after_the_first_page(*args: Any, **kwargs: Any) -> int:
+            if pages:
+                raise SoftTimeLimitExceeded()
+            pages.append(1)
+            return write(*args, **kwargs)
+
+        with (
+            patch.object(check_keywords, "MATCH_BATCH_SIZE", 1),
+            patch.object(check_keywords, "write_check_keywords", side_effect=stop_after_the_first_page),
+            self.assertRaises(SoftTimeLimitExceeded),
+        ):
+            match_new_keywords(self.team.id)
+        assert has_new_keywords(self.team.id)
+
+        with patch.object(check_keywords, "MATCH_BATCH_SIZE", 1):
+            result = match_new_keywords(self.team.id)
+
+        assert result.checks == 2
+        assert AEOCheckKeyword.objects.for_team(self.team.id).filter(keyword__keyword="session replay").count() == 3
         assert not has_new_keywords(self.team.id)
