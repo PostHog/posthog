@@ -56,6 +56,8 @@ EXA_ANSWER_URL = "https://api.exa.ai/answer"
 # Anthropic's server-side web search tool. The gateway passes server tool
 # blocks through unchanged on the native /messages path.
 ANTHROPIC_WEB_SEARCH_TOOL_TYPE = "web_search_20260209"
+# Our benchmark measured 3 searches as closer to consumer ChatGPT than 0 or 1. Raising it does not make
+# answers longer: their length comes from the model's default style, not from this cap.
 MAX_WEB_SEARCHES_PER_PROMPT = 3
 MAX_ANSWER_TOKENS = 4096
 # Reasoning models spend output budget on reasoning before emitting the annotated
