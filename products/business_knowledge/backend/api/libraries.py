@@ -14,12 +14,13 @@ from rest_framework.viewsets import ViewSet
 
 from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.auth import ProjectSecretAPIKeyAuthentication
 from posthog.permissions import APIScopePermission, PostHogFeatureFlagPermission
-from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 
 from ..github_repos import selected_repositories
+from ..key_libraries import key_library_id
 from ..libraries import (
     LibraryNotFound,
     LibraryRejected,
@@ -30,6 +31,7 @@ from ..libraries import (
     rename_library,
     replace_library_repos,
     replace_library_sources,
+    set_receives_learned_sources,
     visible_repos,
 )
 from ..models import KnowledgeLibrary
@@ -39,6 +41,7 @@ from .library_serializers import (
     KnowledgeLibraryUpdateSerializer,
 )
 from .settings import CanonicalTeamTokenPermission, canonical_user_access_control
+from .throttles import KNOWLEDGE_THROTTLES
 
 _READ_ACTIONS = frozenset({"list", "retrieve"})
 _WRITE_ACTIONS = frozenset({"create", "partial_update", "destroy"})
@@ -49,6 +52,9 @@ class KnowledgeLibraryViewSet(TeamAndOrgViewSetMixin, ViewSet):
     # A library is project-wide, not an access-controlled object. Without this flag, editor
     # access to one source passes the list check for a member whose resource-level access is "none".
     requires_resource_level_access = True
+    authentication_classes = [ProjectSecretAPIKeyAuthentication]
+    # Every action listed here must apply the key's library limit from `key_libraries`.
+    psak_allowed_actions = ["list", "retrieve"]
     permission_classes = [
         IsAuthenticated,
         APIScopePermission,
@@ -56,7 +62,7 @@ class KnowledgeLibraryViewSet(TeamAndOrgViewSetMixin, ViewSet):
         CanonicalTeamTokenPermission,
     ]
     posthog_feature_flag = "product-business-knowledge"
-    throttle_classes = [BurstRateThrottle, SustainedRateThrottle]
+    throttle_classes = KNOWLEDGE_THROTTLES
     pagination_class = None
 
     @cached_property
@@ -79,7 +85,8 @@ class KnowledgeLibraryViewSet(TeamAndOrgViewSetMixin, ViewSet):
         operation_id="business_knowledge_libraries_list",
     )
     def list(self, request: ValidatedRequest, **kwargs: Any) -> Response:
-        libraries = list_libraries(self.team_id)
+        limit = key_library_id(request)
+        libraries = [library for library in list_libraries(self.team_id) if limit is None or library.id == limit]
         repos = visible_repos(self.team_id, [library.id for library in libraries], self._allowlist())
         return Response(
             KnowledgeLibrarySerializer(
@@ -107,12 +114,15 @@ class KnowledgeLibraryViewSet(TeamAndOrgViewSetMixin, ViewSet):
         operation_id="business_knowledge_libraries_retrieve",
     )
     def retrieve(self, request: Request, pk: str, **kwargs: Any) -> Response:
+        limit = key_library_id(request)
+        if limit is not None and _parse_library_id(pk) != limit:
+            raise exceptions.NotFound()
         return Response(self._one(self._get(pk)))
 
     @validated_request(
         request_serializer=KnowledgeLibraryUpdateSerializer,
         responses={200: OpenApiResponse(response=KnowledgeLibrarySerializer)},
-        summary="Rename a library or replace its sources and repositories",
+        summary="Rename a library, replace its sources and repositories, or choose whether learned sources join it",
         description=(
             "Send only the fields you want to change. `source_ids` replaces every source in the library. "
             "`repos` replaces this environment's repositories and leaves repositories that only another environment allows."
@@ -130,6 +140,8 @@ class KnowledgeLibraryViewSet(TeamAndOrgViewSetMixin, ViewSet):
                     library = rename_library(self.team_id, library.id, data["name"])
                 if "source_ids" in data:
                     library = replace_library_sources(self.team_id, library.id, data["source_ids"])
+                if "is_default" in data:
+                    library = set_receives_learned_sources(self.team_id, library.id, data["is_default"])
                 if "repos" in data:
                     library = replace_library_repos(
                         self.team_id,

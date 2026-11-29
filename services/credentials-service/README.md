@@ -123,7 +123,8 @@ The service holds only the public keys, so a leak of the service's secret does n
 Each file holds one or more PEM `PUBLIC KEY` blocks (SPKI), newest first.
 To rotate, add the new block, move the caller to the new private key, then remove the old block.
 The load fails on a file with any other name, a private key, a key that is not Ed25519, or one key listed for two deployments.
-A failed reload keeps the previous keys (see the metrics).
+A failed reload keeps the previous keys (see the metrics), except for each key the edit removed.
+Removing the last `.pub` file is not a failure: a running pod then refuses every integration caller.
 
 ```bash
 openssl genpkey -algorithm ed25519 -out posthog-web-django.key   # stays with the caller
@@ -165,9 +166,10 @@ A test pins the whole table, so a change to it is visible in review.
 
 | Deployment                                                                                     | Ops                                                                                      | Kinds                                                                                                                            |
 | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `posthog-web-django` (the web-two, frontdoor and streaming pools sign with its key)            | all except `reverse_sync`                                                                | any                                                                                                                              |
+| `posthog-web-django` (the web-two, frontdoor and streaming pools sign with its key)            | all except `reverse_sync`, `mirror` and `mirror_purge`                                   | any                                                                                                                              |
 | `posthog-integrations-reverse-sync` (dedicated Celery queue, Phase 7 removes it)               | `reverse_sync` only                                                                      | any                                                                                                                              |
-| `posthog-worker-django` (Celery), `posthog-admin-django`, `temporal-worker-general-purpose`    | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                               | any                                                                                                                              |
+| `posthog-worker-django` (Celery)                                                               | `read`, `resolve`, `write`, `refresh`, `list_across_teams`, `mirror`, `mirror_purge`     | any                                                                                                                              |
+| `posthog-admin-django`, `temporal-worker-general-purpose`                                      | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                               | any                                                                                                                              |
 | `posthog-query-django`                                                                         | `read`                                                                                   | any (HogQL `system.integrations`)                                                                                                |
 | `temporal-worker-data-warehouse`, `warehouse-sources-load`                                     | `read`, `resolve`, `write`, `refresh`, `list_across_teams`                               | the warehouse OAuth and destination kinds, plus warehouse source rows                                                            |
 | `temporal-worker-batch-exports`                                                                | `read`, `resolve`, `refresh`                                                             | `aws-redshift`, `aws-s3`, `azure-blob`, `databricks`, `google-cloud-service-account`, `postgresql`, `s3-compatible`, `snowflake` |
@@ -177,7 +179,7 @@ A test pins the whole table, so a change to it is visible in review.
 | the listed `cdp-*` deployments and `ingestion-*` lanes (hog functions and hog transformations) | `resolve`                                                                                | any                                                                                                                              |
 
 `temporal-worker-health-check`, `temporal-worker-stamphog` and every other name get nothing.
-Only `posthog-web-django` holds `delete`, `revoke`, `oauth_exchange`, `write_by_external_id`, `delete_by_external_id` and `delete_owner`. `read_by_external_id` also goes to `temporal-worker-tasks-agent`, for the Slack kinds only.
+Only `posthog-worker-django` holds `mirror` and `mirror_purge`. Only `posthog-web-django` holds `delete`, `revoke`, `oauth_exchange`, `write_by_external_id`, `delete_by_external_id` and `delete_owner`. `read_by_external_id` also goes to `temporal-worker-tasks-agent`, for the Slack kinds only.
 
 A warehouse source row holds the typed-in credentials of a warehouse source and is marked by `config.warehouse_source_type`.
 There are about a thousand such kinds, so the policy gives the warehouse deployments a `sourceRows` flag instead of a list.
@@ -202,6 +204,11 @@ The service reads it from one of two sources, set by `CREDENTIALS_SERVICE_SECRET
 Each source yields the whole Secret at one version.
 The service applies that one snapshot to the signing keys first and then to the credentials.
 So a revocation and a rotation in one edit land together, and a revoked caller never reads the new values.
+That includes an edit that removes the last caller key: a running pod then refuses every caller.
+Only boot refuses a secret with no caller keys.
+When the signing-key load refuses a snapshot, the service still applies what the snapshot takes away: removed keys, removed credentials, and new names on the recovery list.
+It holds every credential value that the snapshot adds or changes, until a snapshot loads.
+A resolve request reads the credentials in the same tick as the keys, so a reload during signature verification cannot mix the two.
 
 The kubernetes source:
 
@@ -291,7 +298,7 @@ carry it; anything else collapses to a constant, and the `caller` claim is not a
 | `credentials_service_store_errors_total`                                 | source reads that returned nothing                            |
 | `credentials_service_watch_restarts_total{reason}`                       | Kubernetes watch restarts, by why the previous watch ended    |
 | `credentials_service_signing_keys_last_loaded_timestamp`                 | staleness means a revocation has not landed on this pod       |
-| `credentials_service_signing_key_reload_failures_total`                  | reloads that kept the previous key set                        |
+| `credentials_service_signing_key_reload_failures_total`                  | reloads that kept the previous keys and credential values     |
 | `credentials_service_integration_keys_last_loaded_timestamp`             | as above, for the integrations public keys                    |
 | `credentials_service_integration_key_reload_failures_total`              | reloads that kept the previous integrations public keys       |
 | `credentials_service_auth_failures_total{reason}`                        | rejected tokens, by why                                       |
@@ -301,12 +308,14 @@ carry it; anything else collapses to a constant, and the `caller` claim is not a
 | `credentials_service_http_request_duration_seconds{method,route,status}` | request latency                                               |
 | `credentials_service_audit_dropped_total{reason}`                        | read audit rows lost: `queue_full` or `write_failed`          |
 | `credentials_service_audit_written_total`                                | read audit rows written by the async queue                    |
+| `credentials_service_integration_mirror_rows_total{origin,outcome}`      | mirrored rows, by sender origin and per-row outcome           |
+| `credentials_service_integration_mirror_purge_rows_total{outcome}`       | purged mirror rows: `purged`, or `dry_run` for a matched row  |
 | `credentials_service_audit_exported_total{outcome}`                      | audit rows sent to capture: `sent` or `failed` (retried)      |
 | `credentials_service_audit_export_lag_seconds`                           | age of the oldest audit row not exported yet, 0 when none     |
 | `credentials_service_shutting_down`                                      | 1 while draining                                              |
 
 Two of these exist because a fail-open needs to be visible: the signing-key reload keeps the
-previous keys when an edit is malformed, and an unreadable mount keeps what is already held. Alert
+previous keys and credential values when an edit is malformed, and an unreadable mount keeps what is already held. Alert
 on the two staleness signals, or neither degradation is observable.
 
 `/metrics` listens on its own port, which the chart keeps off the ingress; in-cluster Prometheus
@@ -354,12 +363,12 @@ In single-role local development it falls back to `CREDENTIALS_SERVICE_DATABASE_
 
 The service uses two Postgres roles:
 
-- The **migrate role** owns the tables. Only the migration Job and the maintenance commands use it (`CREDENTIALS_SERVICE_MIGRATE_DATABASE_URL`).
+- The **migrate role** owns the tables. Only the migration Job connects as it (`CREDENTIALS_SERVICE_MIGRATE_DATABASE_URL`). The pg_partman job in pg_cron also runs as it (see "Audit partitions").
 - The **runtime role** is the one the service connects as (`CREDENTIALS_SERVICE_DATABASE_URL`). It does not own any table.
 
 The runtime role gets `SELECT, INSERT, UPDATE, DELETE` on `integrations`, `integration_secrets`, `idempotency_keys` and `auth_jti`.
 On `audit_log` it gets only `SELECT, INSERT`: it cannot `UPDATE`, `DELETE` or `TRUNCATE` audit rows, so a compromised pod cannot erase its own trail.
-Audit retention runs under the migrate or a maintenance role, outside the service process.
+Audit retention runs in the database as the migrate role, outside the service process.
 
 In `prod-us`, `prod-eu` and any environment whose name contains `prod` (any case), the service checks the runtime role at startup.
 It refuses to start the integration features when the runtime role owns `audit_log` or one of its partitions, can `UPDATE` (also per column), `DELETE` or `TRUNCATE` any of them, or has the same user as `CREDENTIALS_SERVICE_MIGRATE_DATABASE_URL`.
@@ -375,10 +384,38 @@ An advisory lock makes two Jobs that start together run one after the other.
 
 ### Audit partitions
 
-`audit_log` is partitioned by range on `occurred_at`, with one default partition, `audit_log_default`.
-Infra runs pg_partman for the daily partitions: `create_parent('public.audit_log', 'occurred_at', '1 day', p_premake => 7, p_default_table => false)`, because the migration already made the default partition.
-Set pg_partman up before the service writes audit rows.
-Rows that land in the default partition stop pg_partman from making a partition for that day, until they are moved with `partition_data_proc`.
+`audit_log` is partitioned by range on `occurred_at`, with daily partitions and one default partition, `audit_log_default`.
+pg_partman makes the daily partitions and drops them for retention. pg_cron runs its maintenance every hour.
+The migration `1794400000002_audit-partman.sql` sets this up as the migrate role:
+
+- `partman.create_parent('public.audit_log', 'occurred_at', '1 day', p_premake => 7, p_default_table => false)`. The initial migration already made the default partition.
+- In `partman.part_config`: `retention = '30 days'`, `retention_keep_table = false` and `infinite_time_partitions = true`.
+- The pg_cron job `credentials-service-audit-partman` runs `CALL public.audit_log_maintenance()` at minute 17 of each hour.
+
+A pg_cron job runs as the role that scheduled it.
+Thus the migrate role makes, owns and drops every partition, and no scheduled job outside the database holds its credential.
+The runtime role gets no grant on a partition. For DML through `audit_log`, Postgres checks the privileges on `audit_log` only.
+The startup role check still checks every partition.
+
+Before this migration runs, infra must do these steps on the database, as the master user:
+
+- Set `shared_preload_libraries` to include `pg_cron`, and set `cron.database_name` to this database.
+- Create extension `pg_partman` in schema `partman`, and create extension `pg_cron`.
+- Give the migrate role `USAGE` and `CREATE` on schema `partman`, `SELECT, INSERT, UPDATE, DELETE` on the tables in schema `partman`, and `EXECUTE` on its functions and procedures. `create_parent` makes a template table in schema `partman` and writes `part_config`.
+- Give the migrate role `USAGE` on schema `cron` and `EXECUTE` on its functions.
+
+When an extension is missing, the migration fails and names it.
+Set `CREDENTIALS_SERVICE_PARTMAN_OPTIONAL=true` only for a database where retention is optional.
+The migration then skips the setup with a notice. Rows stay in the default partition, and no retention runs.
+
+A row in the default partition stops pg_partman from attaching a partition for that day.
+The migration moves the rows of the default partition out before `create_parent`, and moves them back after it.
+It then runs `partman.partition_data_time` until the default partition is empty, because `partition_data_proc` cannot run in a transaction.
+`partman.create_parent` holds an ACCESS EXCLUSIVE lock on `audit_log` until the migration commits.
+Reads and writes pause during that lock. The 10-second `lock_timeout` limits the wait to get the lock, not the pause after it.
+Run the migration while the default partition is small.
+The maintenance procedure uses a 5-second lock timeout, moves default-partition rows into daily partitions, and then runs pg_partman maintenance.
+The down migration puts every row back in the default partition. It removes the pg_partman configuration, the pg_cron job, and the procedure.
 
 ### Audit export and retention
 
@@ -390,23 +427,22 @@ One pod at a time exports: it holds `pg_try_advisory_lock`, and it selects batch
 A failed send keeps the rows for the next pass. The row id is the event `uuid`, so a repeat send does not create a second event.
 The distinct id is always `credentials-service`, with `$process_person_profile` off. The user id is an event property.
 An event carries key names in `fields`, never values. It carries no `details` and no `jti`.
-The request uses plain `fetch`, so it goes direct unless Node itself is set to use the proxy environment.
+Every event has an `environment` property. Its value is `CREDENTIALS_SERVICE_ENV` (`dev`, `prod-us` or `prod-eu`), so one project can receive events from all environments.
+By default the request goes direct, because Node's `fetch` ignores `HTTP_PROXY` and `HTTPS_PROXY`. Use this for an in-cluster capture host.
+For an external capture host, such as PostHog US cloud, set `CREDENTIALS_SERVICE_AUDIT_CAPTURE_VIA_PROXY=true`.
+The request then goes through the egress proxy in the pod's `HTTPS_PROXY`. Boot fails if `HTTPS_PROXY` is missing or the capture host is not `https`. `NO_PROXY` is not used.
 
 The runtime role has `UPDATE (exported_at)` on `audit_log` and no other update right. The exporter marks rows by primary key `(id, occurred_at)`, with the values it read in its select.
 
-**Retention** does not run in the service, because the runtime role cannot delete audit rows.
-It runs as a separate command under the migrate (maintenance) role, from the same image, as a Kubernetes CronJob:
+The server measures export lag every 30 seconds when the integrations database pool exists, even when export is off.
+A failed lag query logs a warning and keeps the last gauge value.
+In `dev`, `prod-us`, and `prod-eu`, the service refuses to start with a database unless audit export is on.
+Without a database, the service can start with audit export off.
 
-```bash
-node credentials-service-maintenance.mjs audit-retention
-pnpm --filter @posthog/credentials-service maintenance audit-retention   # from source
-```
-
-It reads `CREDENTIALS_SERVICE_MIGRATE_DATABASE_URL` (it does not fall back to the runtime URL) and `CREDENTIALS_SERVICE_AUDIT_RETENTION_DAYS` (default 30, maximum 60).
-It deletes only rows that the export already marked with `exported_at`, so an export that is off or behind keeps its rows.
-Set `CREDENTIALS_SERVICE_AUDIT_RETENTION_DELETE_UNEXPORTED=true` to delete old rows without an export. The stdout audit lines in Loki are then the only copy.
-It deletes older rows in batches under an advisory lock, and logs `maintenance:complete`.
-Run it hourly. When infra runs pg_partman retention on `audit_log`, drop the CronJob.
+**Retention** drops each daily partition when it is older than 30 days (see "Audit partitions"). The service does not delete audit rows.
+A dropped partition can contain rows that the export did not send. This is an accepted risk.
+The stdout audit lines in Loki are then the only copy of those rows.
+The export lag alert (`credentials_service_audit_export_lag_seconds`) reports the oldest unexported row, including when export is off.
 
 **Alerts.** Alert on service metrics and on the stdout audit lines (`integrations:audited`) in Loki.
 Never alert on `$credentials_access` events: anyone with the project key can forge them, so the events are for analysis only.
@@ -436,6 +472,8 @@ Every query binds the owner from the token.
 | `DELETE /v1/integrations/by-external-id/:kind/:external_id` | `delete_by_external_id` | Soft-deletes those rows and their secrets in one transaction. Web only       |
 | `DELETE /v1/integrations?owner=<team id>`                   | `delete_owner`          | Soft-deletes every row and secret of the token's owner, in batches. Web only |
 | `GET /v1/integrations/changes`                              | `reverse_sync`          | Rows of every team changed after a cursor, with secrets. Reverse-sync only   |
+| `PUT /v1/integrations/mirror`                               | `mirror`                | Upserts or tombstones up to 100 Django rows by legacy id. Celery worker only |
+| `POST /v1/integrations/mirror/purge`                        | `mirror_purge`          | Hard-deletes one page of the mirrored rows of a kind. Celery worker only     |
 
 - A record mirrors the Python `IntegrationRecord`, plus `reference`, `version`, `legacy_id` and `is_source_row`. No read returns a secret.
 - `resolve` returns the decrypted secret blob without `refresh_token`, and without `client_secret` for an `oauth` row. `expires_at` is `refreshed_at + expires_in` from the config, or null.
@@ -445,6 +483,19 @@ Every query binds the owner from the token.
   Rows come oldest first by `created_at`. `next` in the response is the `after` of the next page.
 - `list-across-teams` takes `kinds` (required), `auth_types`, `source_rows`, `team_ids`, `exclude_team_ids`, `created_by_ids`, `external_id`, `where`, `where_in`, `where_iexact`, `has_config_key`, `newest_first`, `limit` (default and maximum 1000) and `after`.
 - A row of another team answers 404, the same as a row that does not exist, so a caller cannot probe ids.
+- `mirror` copies Django rows, keyed by `legacy_id`, for the token's owner. Each row carries the Django `row_version` as `source_version`.
+  An older version answers `stale`, the same version answers `unchanged` (no KMS call, no audit row) unless `force` is set, and a newer one replaces every field and seals the secret again.
+  A delete soft-deletes the row and removes its secret, whatever its `source_version`, because a deleted Django id never comes back. `tombstone: true` on an unknown id stores a deleted row, so a late upsert of that id answers `stale`.
+  Each row answers `created`, `updated`, `deleted`, `unchanged`, `stale`, `absent`, `owner_mismatch`, `conflict` (with `conflicting_legacy_id`, or with `code: concurrent_write` when the row lost a race twice and can be sent again) or `rejected` (with `code`), and one bad row does not fail the others.
+  [`tests/fixtures/mirror-request.json`](tests/fixtures/mirror-request.json) is a request the route must accept as-is.
+- `mirror/purge` is the rollback of the mirror: turn the dual-write flag off, then purge each kind.
+  It takes `kind` (required), `after_legacy_id`, `limit` (1 to 500, default 500), `team_ids` (up to 1000) and `dry_run`, and answers `{purged, legacy_ids, next_after_legacy_id}`.
+  It touches only rows the mirror wrote (a `legacy_id` and a `source_version`), tombstones included, and never a row the service created itself.
+  A tombstone sent without a version stores `source_version` 0 for this reason.
+  It hard-deletes each row and its secret, so a later backfill answers `created` and not `stale`.
+  Each page is one transaction, with one audit row per purged row (`legacy_id`, `source_version`) that outlives the row.
+  `dry_run` returns the legacy ids of the page, deletes nothing, answers `purged: 0` and writes one audit row for the page.
+  The op crosses teams, so the token has no owner, and it must carry a `kinds` claim that holds the kind of the request.
 
 Web-only routes (the web deployment is the only one whose policy holds these ops):
 
@@ -544,7 +595,7 @@ The mount must keep `__PROVIDER_` entries for the registry in the exchange and r
 
 Every provider HTTP call goes through smokescreen. The chart sets `NODE_USE_ENV_PROXY=1` and an egress NetworkPolicy.
 The exchange and refresh PR must use the proxy-aware `fetch`, and must not open its own connection.
-KMS and the internal capture host are the only direct egress.
+KMS and an in-cluster capture host are the only direct egress. An external capture host goes through smokescreen (`CREDENTIALS_SERVICE_AUDIT_CAPTURE_VIA_PROXY=true`).
 
 ## Local development
 
@@ -579,7 +630,7 @@ mount.
 The `aws` provider makes one attempt and two retries, each limited to 2s.
 It connects to KMS directly and ignores `HTTP_PROXY` and `HTTPS_PROXY`, unless `CREDENTIALS_SERVICE_KMS_PROXY_URL` is set.
 KMS traffic uses the AWS KMS VPC endpoint (`CREDENTIALS_SERVICE_KMS_ENDPOINT`) and does not use the HTTP proxy.
-This is the only direct egress of the service, besides the internal capture host.
+This is the only direct egress of the service, besides an in-cluster capture host.
 The `local` provider wraps data keys with AES-256-GCM under keys from config, for dev, CI and hobby.
 Its wrapped keys go into the same columns. The service refuses it when `CREDENTIALS_SERVICE_ENV` contains `prod`, in any case.
 

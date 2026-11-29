@@ -4,25 +4,33 @@ import { z } from 'zod'
 
 import { internalFetch } from '~/common/utils/request'
 
-import type { Named } from '../cards'
+import type { CdpRole, Named, Step } from '../cards'
 import type { Definition } from '../cards/definitions'
+import type { ObservationName } from '../environment/failover'
 import { ReplicaOf, nameOf } from '../environment/identity'
-import type { QueueCounts } from '../probe/cyclotron-probe'
+import type { QueueCounts, WriterActivity, WriterBackends } from '../probe/cyclotron-probe'
+import type { VacuumRead, VacuumSettingsRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { ValveTimelineEntry } from '../valves/valves'
+import { CounterReading, counterDrift } from './drift'
 import { deliveryKey } from './invariants'
 import type { JudgeEvidence } from './invariants'
+import { SCRAPE_GAP_MS, WORKER_OF } from './pickups'
 
 export type MetricSample = {
     role: string
     replica: number
     at: number
+    fetchedAt?: number
     startedAt: number
     cpuSeconds: number
     rssBytes: number
     processed: Record<string, number>
     pgClientErrors: number
     consumerLoopErrors: number
+    janitorStalled: number
+    lateness: Record<string, Record<string, number>>
+    sesNotifications: Record<string, number>
 }
 
 export type MissedScrape = { role: string; replica: number; at: number }
@@ -33,27 +41,59 @@ export type Sampled = { samples: MetricSample[]; missed: MissedScrape[]; host: H
 
 export type QueueSample = { at: number } & (QueueCounts | { error: string })
 
-export type Probed = { writer: WriterSample[]; queue: QueueSample[] }
+export type ActivitySample = { at: number } & ({ backends: WriterBackends } | { error: string })
 
-export type DriveWindow = { startedAt: number; endedAt: number }
+export function readActivity(
+    read: () => Promise<WriterActivity>,
+    now: () => number = Date.now
+): Promise<ActivitySample> {
+    const at = now()
+    return read().then(
+        (answer) => answer,
+        (error: unknown) => ({ at, error: error instanceof Error ? error.message : String(error) })
+    )
+}
+
+export type Probed = {
+    writer: WriterSample[]
+    queue: QueueSample[]
+    activity?: ActivitySample[]
+    vacuum?: VacuumRead[]
+    vacuumSettings?: VacuumSettingsRead
+}
+
+export type DriveWindow = { startedAt: number; endedAt: number; warmedAt?: number }
 
 type Value = { value: number; censored?: true } | { value: null; censored: true }
 
-type Measured = { key?: string; incomplete?: true } & Value
+type Measured = { key?: string; incomplete?: true; unmeasured?: string } & Value
 
 export type Measurement = { name: string; unit: string } & Measured
 
-export type MeasureEvidence = JudgeEvidence &
+export type MeasureEvidence = Omit<JudgeEvidence, 'janitorResets' | 'boundary'> &
     Readonly<Sampled> &
-    Readonly<Probed> & { sampledFrom: number; drive: DriveWindow; timeline: readonly ValveTimelineEntry[] }
+    Readonly<Probed> & {
+        sampledFrom: number
+        drive: DriveWindow
+        steps: readonly Step[]
+        timeline: readonly ValveTimelineEntry[]
+        counters?: CounterReading
+        truthFrom: number
+        unread?: string
+        horizonAt?: number
+        horizonSeq?: number
+        converged?: boolean
+        unsettled?: string
+        feedbackInFlight?: number
+    }
 
 export type MeasurementDefinition = Definition & {
     unit: string
     measure(evidence: MeasureEvidence): Measured[]
 }
 
-const SAMPLE_INTERVAL_MS = 5000
-const SCRAPE_TIMEOUT_MS = 2000
+export const SAMPLE_INTERVAL_MS = 5000
+export const SCRAPE_TIMEOUT_MS = 2000
 const BASELINE_WITHIN_MS = 10_000
 const BASELINE_RETRY_MS = 500
 
@@ -81,8 +121,15 @@ const increaseOf = (ofReplica: readonly MetricSample[], read: Counter, since: nu
         return sum + read(lifetime.at(-1)!) - (startedWhileSampled ? 0 : read(lifetime[0]))
     }, 0)
 
-const cpuSecondsOf = (ofReplica: readonly MetricSample[], sampledFrom: number): number =>
-    increaseOf(ofReplica, ({ cpuSeconds }) => cpuSeconds, sampledFrom)
+const increaseAcrossReplicas = (replicas: readonly MetricSample[][], read: Counter, since: number): number =>
+    replicas.reduce((sum, ofReplica) => sum + increaseOf(ofReplica, read, since), 0)
+
+const JANITOR: z.infer<typeof CdpRole> = 'cdp-cyclotron-v2-janitor'
+
+export function janitorResetsOf({ samples, sampledFrom }: Pick<Sampled, 'samples'> & { sampledFrom: number }): number {
+    const replicas = replicasOf(byRole(samples).get(JANITOR) ?? [])
+    return increaseAcrossReplicas(replicas, ({ janitorStalled }) => janitorStalled, sampledFrom)
+}
 
 export const roleCpuSeconds: MeasurementDefinition = {
     name: 'role_cpu_seconds',
@@ -90,14 +137,17 @@ export const roleCpuSeconds: MeasurementDefinition = {
     unit: 's',
     measure: ({ samples, missed, sampledFrom }) =>
         [...byRole(samples)].map(([role, ofRole]) => {
-            const replicas = [...Map.groupBy(ofRole, ({ replica }) => replica).values()]
+            const replicas = replicasOf(ofRole)
             return {
                 key: role,
-                value: replicas.reduce((sum, ofReplica) => sum + cpuSecondsOf(ofReplica, sampledFrom), 0),
+                value: increaseAcrossReplicas(replicas, ({ cpuSeconds }) => cpuSeconds, sampledFrom),
                 ...(replicas.some((ofReplica) => lostCpu(ofReplica, missed)) ? { incomplete: true as const } : {}),
             }
         }),
 }
+
+export const maxOf = (values: readonly number[]): number =>
+    values.reduce((max, value) => Math.max(max, value), -Infinity)
 
 export const roleRssMaxBytes: MeasurementDefinition = {
     name: 'role_rss_max_bytes',
@@ -106,7 +156,7 @@ export const roleRssMaxBytes: MeasurementDefinition = {
     measure: ({ samples, missed }) =>
         [...byRole(samples)].map(([role, ofRole]) => ({
             key: role,
-            value: Math.max(...ofRole.map(({ rssBytes }) => rssBytes)),
+            value: maxOf(ofRole.map(({ rssBytes }) => rssBytes)),
             ...completeness(role, missed),
         })),
 }
@@ -144,23 +194,275 @@ export const deliveryLatencyMs: MeasurementDefinition = {
     },
 }
 
+type FeedbackPost = { durationMs: number; status: number; timed: boolean }
+
+function feedbackPostsByStep({ journal, truth, drive, steps }: MeasureEvidence): [Step, FeedbackPost[]][] {
+    const units = new Set(journal.map(({ unitId }) => unitId))
+    const reached = steps.filter(
+        ({ fromMs, toMs }) => drive.startedAt + fromMs < Math.min(drive.startedAt + toMs, drive.endedAt)
+    )
+    const byStep = new Map(reached.map((step) => [step, [] as FeedbackPost[]]))
+    for (const { kind, unitId, status, detail } of truth) {
+        if (kind !== 'ses.feedback' || detail.feedback === undefined || unitId === undefined || !units.has(unitId)) {
+            continue
+        }
+        const postedAt = Date.parse(detail.feedback.postedAt)
+        const step = reached.findLast(({ fromMs }) => drive.startedAt + fromMs <= postedAt)
+        if (step !== undefined) {
+            byStep.get(step)!.push({
+                durationMs: detail.feedback.durationMs,
+                status,
+                timed: status !== 0 && detail.feedback.bodyUnread !== true,
+            })
+        }
+    }
+    return [...byStep]
+}
+
+const feedbackCompleteness = ({ converged, unsettled }: MeasureEvidence): { incomplete?: true } =>
+    converged === false || unsettled !== undefined ? { incomplete: true } : {}
+
+const truthUnread = (evidence: MeasureEvidence, unread: string): Measured[] => [
+    {
+        value: null,
+        censored: true,
+        unmeasured: `the truth could not be read (${unread})`,
+        ...feedbackCompleteness(evidence),
+    },
+]
+
+const unansweredOf = (posts: FeedbackPost[]): { censored?: true; unmeasured?: string } => {
+    const unanswered = posts.filter(({ timed }) => !timed).length
+    return unanswered === 0
+        ? {}
+        : {
+              censored: true,
+              unmeasured: `${unanswered} SES feedback post${unanswered === 1 ? '' : 's'} in this step got no status or no whole answer, so its latency leaves ${unanswered === 1 ? 'it' : 'them'} out`,
+          }
+}
+
+export const sesFeedbackMs: MeasurementDefinition = {
+    name: 'ses_feedback_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: (evidence) =>
+        evidence.unread !== undefined
+            ? truthUnread(evidence, evidence.unread)
+            : feedbackPostsByStep(evidence).flatMap(([{ scale }, posts]) => {
+                  const answered = posts
+                      .filter(({ timed }) => timed)
+                      .map(({ durationMs }) => durationMs)
+                      .sort((a, b) => a - b)
+                  return (
+                      [
+                          ['p50', 0.5],
+                          ['p99', 0.99],
+                      ] as const
+                  ).map(([percentile, share]) => ({
+                      key: `${percentile}_${scale}x`,
+                      ...feedbackCompleteness(evidence),
+                      ...(answered.length === 0
+                          ? {
+                                value: null,
+                                censored: true as const,
+                                unmeasured: 'no SES feedback post in this step got an answer',
+                            }
+                          : { value: nearestRank(answered, share), ...unansweredOf(posts) }),
+                  }))
+              }),
+}
+
+export const sesFeedbackPosts: MeasurementDefinition = {
+    name: 'ses_feedback_posts',
+    params: z.object({}).strict(),
+    unit: 'posts',
+    measure: (evidence) => {
+        if (evidence.unread !== undefined) {
+            return truthUnread(evidence, evidence.unread)
+        }
+        const byStep = feedbackPostsByStep(evidence)
+        const nonePosted = byStep.every(([, posts]) => posts.length === 0)
+        const noneUnmeasured =
+            evidence.feedbackInFlight === undefined
+                ? 'no SES feedback post went out in this run'
+                : 'SES feedback posts were still in flight at the final read'
+        return byStep.flatMap(([{ scale }, posts]) =>
+            [
+                { key: `posted_${scale}x`, value: posts.length },
+                {
+                    key: `errors_${scale}x`,
+                    value: posts.filter(({ status }) => status === 0 || status >= 500).length,
+                },
+                {
+                    key: `rejected_${scale}x`,
+                    value: posts.filter(({ status }) => status >= 400 && status < 500).length,
+                },
+            ].map(({ key, value }) => ({
+                key,
+                ...(nonePosted ? { value: null, censored: true as const, unmeasured: noneUnmeasured } : { value }),
+                ...feedbackCompleteness(evidence),
+            }))
+        )
+    },
+}
+
+const SES_NOTIFICATION_STAGES = ['queued', 'recorded', 'skipped', 'failed'] as const
+
+const RECORDING_ROLE = 'cdp-ses-webhooks'
+
+const QUEUEING_AND_RECORDING_ROLES: readonly string[] = ['cdp-api', RECORDING_ROLE]
+
+const feedbackAnswersOf = ({ truth }: MeasureEvidence): { status: number; answeredAt: number; seq: number }[] =>
+    truth
+        .filter(({ kind, detail }) => kind === 'ses.feedback' && detail.feedback !== undefined)
+        .map(({ status, at, seq }) => ({ status, answeredAt: Date.parse(at), seq }))
+
+const lossUnknown = (
+    evidence: MeasureEvidence,
+    failed: number,
+    lost: number,
+    consumerUncounted: boolean
+): string | undefined => {
+    const { converged, unread, unsettled, horizonAt, horizonSeq } = evidence
+    const answers = feedbackAnswersOf(evidence)
+    return converged === false
+        ? 'the run did not converge, so the consumer may still have been recording'
+        : unread !== undefined
+          ? `the truth could not be read (${unread}), so a late or unanswered SES feedback post may be missing from it`
+          : unsettled !== undefined
+            ? `the truth never settled (${unsettled}), so cdp-api may have queued notifications after the counters were read`
+            : answers.some(({ status }) => status === 0)
+              ? 'an SES feedback post got no status, so cdp-api may have queued it after the counters were read'
+              : answers.some(
+                      ({ answeredAt, seq }) =>
+                          (horizonAt !== undefined && answeredAt > horizonAt) ||
+                          (horizonSeq !== undefined && seq > horizonSeq)
+                  )
+                ? 'an SES feedback post was answered after the run converged, so the consumer may not have recorded it when the counters were read'
+                : consumerUncounted
+                  ? 'a cdp-ses-webhooks replica restarted, missed its last scrape or was never scraped, so the consumer may have recorded notifications its counters do not show'
+                  : failed > 0
+                    ? `the consumer failed ${failed} notifications and replayed their batches, so recorded may count some twice`
+                    : lost < 0
+                      ? 'recorded and skipped add up to more than queued; the counters do not show why'
+                      : undefined
+}
+
+export const sesNotificationsLost: MeasurementDefinition = {
+    name: 'ses_notifications_lost',
+    params: z.object({}).strict(),
+    unit: 'notifications',
+    measure: (evidence) => {
+        const { samples, missed, sampledFrom } = evidence
+        const replicas = [...byRole(samples).values()]
+            .flatMap(replicasOf)
+            .filter((ofReplica) => QUEUEING_AND_RECORDING_ROLES.includes(ofReplica[0].role))
+        const uncounted = (role: string): boolean =>
+            missed.some(
+                (miss) =>
+                    miss.role === role &&
+                    !replicas.some((ofReplica) => ofReplica[0].role === role && ofReplica[0].replica === miss.replica)
+            ) || replicas.some((ofReplica) => ofReplica[0].role === role && lostCpu(ofReplica, missed))
+        const incomplete = QUEUEING_AND_RECORDING_ROLES.some(uncounted) ? { incomplete: true as const } : {}
+        if (
+            !replicas.some((ofReplica) =>
+                ofReplica.some(({ sesNotifications }) => Object.keys(sesNotifications).length > 0)
+            )
+        ) {
+            return incomplete.incomplete
+                ? [
+                      {
+                          key: 'lost_floor',
+                          value: null,
+                          censored: true,
+                          unmeasured:
+                              'no replica counted an SES notification, but a replica restarted or missed a scrape, so the counters may hold some',
+                          ...incomplete,
+                      },
+                  ]
+                : []
+        }
+        const [queued, recorded, skipped, failed] = SES_NOTIFICATION_STAGES.map((stage) =>
+            increaseAcrossReplicas(replicas, ({ sesNotifications }) => sesNotifications[stage] ?? 0, sampledFrom)
+        )
+        const lost = queued - recorded - skipped
+        const unknown = lossUnknown(evidence, failed, lost, uncounted(RECORDING_ROLE))
+        return [
+            {
+                key: 'lost_floor',
+                ...(unknown === undefined
+                    ? { value: lost }
+                    : { value: null, censored: true as const, unmeasured: unknown }),
+                ...incomplete,
+            },
+            { key: 'queued', value: queued, ...incomplete },
+            { key: 'recorded', value: recorded, ...incomplete },
+            { key: 'skipped', value: skipped, ...incomplete },
+            { key: 'failed', value: failed, ...incomplete },
+        ]
+    },
+}
+
+const terminationsOf = (
+    timeline: readonly ValveTimelineEntry[]
+): (ValveTimelineEntry & Required<Pick<ValveTimelineEntry, 'exit'>>)[] =>
+    timeline.flatMap((entry) => (entry.exit === undefined ? [] : [{ ...entry, exit: entry.exit }]))
+
+const unmeasured = (reason: string): Measured => ({ value: null, censored: true, unmeasured: reason })
+
+export const roleExitMs: MeasurementDefinition = {
+    name: 'role_exit_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: ({ timeline }) => {
+        const terminations = terminationsOf(timeline)
+        if (timeline.filter(({ valve }) => valve === 'role.terminate').length > 1) {
+            return [unmeasured('the card terminates more than one role, so its exits have no stable key')]
+        }
+        return terminations.map(({ target, exit }) =>
+            exit.exitedAt === undefined
+                ? { key: 'sigterm', ...unmeasured(`${target} did not exit`) }
+                : exit.signal === 'SIGKILL'
+                  ? { key: 'sigterm', ...unmeasured('a SIGKILL exit is not measured in this release') }
+                  : { key: 'sigterm', value: Date.parse(exit.exitedAt) - Date.parse(exit.signalledAt) }
+        )
+    },
+}
+
+export const leaseReclaimMs: MeasurementDefinition = {
+    name: 'lease_reclaim_ms',
+    params: z.object({}).strict(),
+    unit: 'ms',
+    measure: () => [unmeasured('not measured in this release')],
+}
+
+export const resentInvocations: MeasurementDefinition = {
+    name: 'resent_invocations',
+    params: z.object({}).strict(),
+    unit: 'invocations',
+    measure: () => [{ key: 'total', ...unmeasured('not measured: a run-scoped resend count is a follow-up') }],
+}
+
 export type Phase = { from: number; to: number }
 
 export type Phases = { baseline: Phase; valve?: Phase; failback?: Phase }
 
+const appliedDuring = (drive: DriveWindow, timeline: readonly ValveTimelineEntry[]): ValveTimelineEntry[] =>
+    timeline.filter(({ intentAt }) => intentAt !== undefined && Date.parse(intentAt) < drive.endedAt)
+
 export function phasesOf(drive: DriveWindow, timeline: readonly ValveTimelineEntry[]): Phases {
-    const applied = timeline.flatMap(({ intentAt, releasedAt }) =>
-        intentAt === undefined
-            ? []
-            : [{ intent: Date.parse(intentAt), released: releasedAt === undefined ? Infinity : Date.parse(releasedAt) }]
-    )
+    const applied = appliedDuring(drive, timeline).map(({ intentAt, releaseIntentAt, releasedAt }) => {
+        const released = releaseIntentAt ?? releasedAt
+        return { intent: Date.parse(intentAt!), released: released === undefined ? Infinity : Date.parse(released) }
+    })
+    const from = Math.min(drive.warmedAt ?? drive.startedAt, drive.endedAt)
     if (applied.length === 0) {
-        return { baseline: { from: drive.startedAt, to: drive.endedAt } }
+        return { baseline: { from, to: drive.endedAt } }
     }
-    const intent = Math.max(Math.min(...applied.map(({ intent }) => intent)), drive.startedAt)
+    const intent = Math.max(Math.min(...applied.map(({ intent }) => intent)), from)
     const released = Math.max(...applied.map(({ released }) => released))
     return {
-        baseline: { from: drive.startedAt, to: intent },
+        baseline: { from, to: intent },
         valve: { from: intent, to: Math.min(released, drive.endedAt) },
         ...(released < drive.endedAt ? { failback: { from: released, to: drive.endedAt } } : {}),
     }
@@ -176,6 +478,19 @@ const lastBefore = <T extends { at: number }>(series: readonly T[], at: number):
 const byTime = <T extends { at: number }>(series: readonly T[]): T[] => [...series].sort((a, b) => a.at - b.at)
 
 const committedAt = ({ at, latencyMs }: WriterSample): number => at + latencyMs
+
+function longestIdle(writer: readonly WriterSample[], from: number, to: number): number {
+    let probedUntil = from
+    let longest = 0
+    for (const sample of byTime(writer)) {
+        if (sample.at >= to || committedAt(sample) <= probedUntil) {
+            continue
+        }
+        longest = Math.max(longest, sample.at - probedUntil)
+        probedUntil = committedAt(sample)
+    }
+    return Math.max(longest, to - probedUntil)
+}
 
 type Outage = { from: number; to?: number }
 
@@ -279,6 +594,37 @@ const spanning = <T extends { at: number }>(series: readonly T[], phase: Phase):
     return [...(reference ? [reference] : []), ...series.filter(({ at }) => within(phase, at))]
 }
 
+const inside = <T extends { at: number }>(series: readonly T[], phase: Phase): T[] =>
+    series.filter(({ at }) => within(phase, at))
+
+type Opened<T> = { window: T[]; from: number; fromOpening: boolean; before: (read: (sample: T) => number) => number }
+
+// Opening at the scrape before the baseline lets a quiet warm-up dilute the rate, so the counter is interpolated at the
+// baseline's start. Across a restart nothing can be interpolated, so the rate opens at the first scrape after it.
+function openedAt<T extends { at: number; startedAt?: number }>(series: readonly T[], phase: Phase): Opened<T> {
+    const window = spanning(series, phase)
+    const [reference, first] = window
+    if (first === undefined || reference.at >= phase.from) {
+        return { window, from: reference?.at ?? phase.from, fromOpening: false, before: () => 0 }
+    }
+    if (reference.startedAt !== first.startedAt) {
+        return { window: window.slice(1), from: first.at, fromOpening: true, before: () => 0 }
+    }
+    const share = (phase.from - reference.at) / (first.at - reference.at)
+    return { window, from: phase.from, fromOpening: true, before: (read) => (read(first) - read(reference)) * share }
+}
+
+// Start times are whole seconds, so the opening lifetime is told by identity, not by its start time.
+const increaseFromOpening = (window: readonly MetricSample[], read: Counter): number =>
+    [...Map.groupBy(window, ({ startedAt }) => startedAt)].reduce(
+        (sum, [startedAt, lifetime]) =>
+            sum + read(lifetime.at(-1)!) - (startedAt === window[0].startedAt ? read(lifetime[0]) : 0),
+        0
+    )
+
+const openedSpanOf = ({ window, from }: Opened<{ at: number }>): number =>
+    window.length < 2 ? 0 : window.at(-1)!.at - from
+
 const bracketing = <T extends { at: number }>(series: readonly T[], phase: Phase): T[] => {
     const closing = series.find(({ at }) => at >= phase.to)
     return [...spanning(series, phase), ...(closing ? [closing] : [])]
@@ -322,19 +668,154 @@ const spanOf = (window: readonly { at: number }[]): number => (window.length < 2
 
 function phaseRate(samples: readonly MetricSample[], read: Counter, phase: Phase): number {
     return replicasOf(samples).reduce((sum, ofReplica) => {
-        const window = spanning(ofReplica, phase)
-        const span = spanOf(window)
-        return span <= 0 ? sum : sum + increaseOf(window, read, window[0].at) / seconds(span)
+        const opened = openedAt(ofReplica, phase)
+        const span = openedSpanOf(opened)
+        return span <= 0
+            ? sum
+            : sum +
+                  ((opened.fromOpening
+                      ? increaseFromOpening(opened.window, read)
+                      : increaseOf(opened.window, read, opened.from)) -
+                      opened.before(read)) /
+                      seconds(span)
     }, 0)
 }
 
+const queuesOf = (samples: readonly MetricSample[]): string[] => [
+    ...new Set(samples.flatMap(({ processed }) => Object.keys(processed))),
+]
+
+const claimRate = (samples: readonly MetricSample[], queue: string, phase: Phase): number =>
+    phaseRate(samples, ({ processed }) => processed[queue] ?? 0, phase)
+
 function scrapedSeconds(samples: readonly MetricSample[], phase: Phase): number {
     const spans = replicasOf(samples)
-        .map((ofReplica) => spanning(ofReplica, phase))
+        .map((ofReplica) => openedAt(ofReplica, phase).window)
         .filter((window) => window.length > 0)
         .map((window) => seconds(spanOf(window)))
     return spans.length === 0 ? 0 : Math.min(...spans)
 }
+
+function busyShareOf(span: readonly HostSample[], before: Opened<HostSample>['before'] = () => 0): number | undefined {
+    const [first, last] = [span.at(0), span.at(-1)]
+    if (first === undefined || last === undefined) {
+        return undefined
+    }
+    const total = last.totalTicks - first.totalTicks - before(({ totalTicks }) => totalTicks)
+    return total > 0 ? (last.busyTicks - first.busyTicks - before(({ busyTicks }) => busyTicks)) / total : undefined
+}
+
+export const stepHostBusyShareOf = (host: readonly HostSample[], step: Phase): number | undefined =>
+    busyShareOf(inside(byTime(host), step))
+
+type StepRates = { rates: number[]; incomplete: boolean }
+
+function gappedIn(window: readonly MetricSample[], step: Phase): boolean {
+    const edges = [step.from, ...window.map(({ at }) => at), step.to]
+    return (
+        spanOf(window) <= 0 ||
+        edges.some((at, i) => i > 0 && at - edges[i - 1] > SCRAPE_GAP_MS) ||
+        window.some(({ startedAt }) => startedAt * 1000 > step.from)
+    )
+}
+
+function stepRatesOf(replicas: readonly MetricSample[][], read: Counter, step: Phase): StepRates {
+    const rates: number[] = []
+    let incomplete = false
+    for (const ofReplica of replicas) {
+        const window = inside(ofReplica, step)
+        const span = spanOf(window)
+        incomplete ||= gappedIn(window, step)
+        if (span > 0) {
+            rates.push(increaseOf(window, read, window[0].at) / seconds(span))
+        }
+    }
+    return { rates, incomplete }
+}
+
+const measuredOf = (value: number, incomplete: boolean): Measured => ({
+    value,
+    ...(incomplete ? { incomplete: true as const } : {}),
+})
+
+function stepClaimRate(samples: readonly MetricSample[], queue: string, step: Phase): Measured {
+    const claiming = replicasOf(samples).filter((series) => series.some(({ processed }) => queue in processed))
+    const { rates, incomplete } = stepRatesOf(claiming, ({ processed }) => processed[queue] ?? 0, step)
+    return measuredOf(
+        rates.reduce((sum, rate) => sum + rate, 0),
+        incomplete
+    )
+}
+
+const stepCpuOf = (ofRole: readonly MetricSample[], step: Phase): StepRates =>
+    stepRatesOf(replicasOf(ofRole), ({ cpuSeconds }) => cpuSeconds, step)
+
+type ScaledPhase = { scale: number; step: Phase }
+
+const stepPhasesOf = (drive: DriveWindow, steps: readonly Step[]): ScaledPhase[] =>
+    steps.flatMap(({ scale, fromMs, toMs }) => {
+        const step = { from: drive.startedAt + fromMs, to: Math.min(drive.startedAt + toMs, drive.endedAt) }
+        return step.to <= step.from ? [] : [{ scale, step }]
+    })
+
+const perRoleStep = (
+    samples: readonly MetricSample[],
+    drive: DriveWindow,
+    steps: readonly Step[],
+    read: (ofRole: readonly MetricSample[], step: Phase) => Measured[]
+): Measured[] => {
+    const roles = [...byRole(samples)].sort(([a], [b]) => a.localeCompare(b))
+    return stepPhasesOf(drive, steps).flatMap(({ scale, step }) =>
+        roles.flatMap(([role, ofRole]) =>
+            read(ofRole, step).map((measured) => ({ key: `${role}_${scale}x`, ...measured }))
+        )
+    )
+}
+
+const meanBackendsOf = (
+    activity: readonly ActivitySample[],
+    step: Phase,
+    keyOf: (backend: WriterBackends[number]) => string | undefined
+): Measured[] => {
+    const taken = inside(activity, step)
+    const read = taken.flatMap((sample) => ('backends' in sample ? [sample.backends] : []))
+    const failed = taken.find((sample) => 'error' in sample)
+    if (taken.length === 0) {
+        return [{ value: null, censored: true, unmeasured: 'no pg_stat_activity read landed in the step' }]
+    }
+    if (read.length === 0 && failed !== undefined && 'error' in failed) {
+        return [
+            {
+                value: null,
+                censored: true,
+                unmeasured: `every pg_stat_activity read in the step failed: ${failed.error}`,
+            },
+        ]
+    }
+    const totals = new Map<string, number>()
+    for (const backend of read.flat()) {
+        const key = keyOf(backend)
+        if (key !== undefined) {
+            totals.set(key, (totals.get(key) ?? 0) + backend.count)
+        }
+    }
+    if (totals.size === 0 && read.length < taken.length) {
+        return [measuredOf(0, true)]
+    }
+    return [...totals]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, total]) => ({ key, ...measuredOf(total / read.length, read.length < taken.length) }))
+}
+
+const perWriterStep =
+    (keyOf: (backend: WriterBackends[number]) => string | undefined): MeasurementDefinition['measure'] =>
+    ({ activity = [], drive, steps }) =>
+        stepPhasesOf(drive, steps).flatMap(({ scale, step }) =>
+            meanBackendsOf(activity, step, keyOf).map(({ key, ...measured }) => ({
+                key: key === undefined ? `${scale}x` : `${key}_${scale}x`,
+                ...measured,
+            }))
+        )
 
 export type Baseline = {
     seconds: number
@@ -344,39 +825,192 @@ export type Baseline = {
     hostBusyShare?: number
 }
 
-export function baselineOf({ samples, queue, host, drive, timeline }: MeasureEvidence): Baseline {
+export function baselineOf({
+    samples,
+    queue,
+    host,
+    drive,
+    timeline,
+}: Pick<MeasureEvidence, 'samples' | 'queue' | 'host' | 'drive' | 'timeline'>): Baseline {
     const { baseline } = phasesOf(drive, timeline)
     const length = seconds(baseline.to - baseline.from)
     const scraped = scrapedSeconds(samples, baseline)
     if (length < MIN_BASELINE_SECONDS) {
         return { seconds: length, scrapedSeconds: scraped, claimsPerSecond: {} }
     }
-    const queues =
-        scraped < MIN_BASELINE_SECONDS ? [] : [...new Set(samples.flatMap(({ processed }) => Object.keys(processed)))]
-    const claimsPerSecond = Object.fromEntries(
-        queues.map((name) => [name, phaseRate(samples, ({ processed }) => processed[name] ?? 0, baseline)])
-    )
-    const inserted = spanning(counted(queue), baseline)
-    const hostSpan = spanning(byTime(host), baseline)
-    const [firstHost, lastHost] = [hostSpan.at(0), hostSpan.at(-1)]
+    const queues = scraped < MIN_BASELINE_SECONDS ? [] : queuesOf(samples)
+    const claimsPerSecond = Object.fromEntries(queues.map((name) => [name, claimRate(samples, name, baseline)]))
+    const inserted = openedAt(counted(queue), baseline)
+    const insertedSpan = openedSpanOf(inserted)
+    const openedHost = openedAt(byTime(host), baseline)
+    const hostBusyShare = busyShareOf(openedHost.window, openedHost.before)
     return {
         seconds: length,
         scrapedSeconds: scraped,
         claimsPerSecond,
-        ...(inserted.length > 1 && inserted.at(-1)!.at > inserted[0].at
+        ...(insertedSpan > 0
             ? {
                   newJobsPerSecond:
-                      (inserted.at(-1)!.inserted - inserted[0].inserted) /
-                      seconds(inserted.at(-1)!.at - inserted[0].at),
+                      (inserted.window.at(-1)!.inserted -
+                          inserted.window[0].inserted -
+                          inserted.before(({ inserted }) => inserted)) /
+                      seconds(insertedSpan),
               }
             : {}),
-        ...(firstHost !== undefined && lastHost !== undefined && lastHost.totalTicks > firstHost.totalTicks
-            ? {
-                  hostBusyShare:
-                      (lastHost.busyTicks - firstHost.busyTicks) / (lastHost.totalTicks - firstHost.totalTicks),
-              }
-            : {}),
+        ...(hostBusyShare === undefined ? {} : { hostBusyShare }),
     }
+}
+
+export const RECOVERY_BAR_MULTIPLE = 2
+const SERIES_WINDOW_MS = 60_000
+const WRITER_PROBE_GAP_MS = 10_000
+const WRITER_PROBE_LONGEST_IDLE_MS = 1_500
+
+type WindowP99 = { value: number | null; clean: boolean; censored?: true; incomplete?: true; unmeasured?: string }
+
+type SeriesPoint = {
+    offsetS: number
+    value: number | null
+    recovered: boolean
+    censored?: true
+    incomplete?: true
+    unmeasured?: string
+}
+
+const NO_WHOLE_MINUTE = 'the valve phase holds no whole minute'
+const UNBOUNDED_PICKUPS = "scrape windows cannot bound a minute's pickups"
+
+type Series = {
+    baseline: number | null
+    bar: number | null
+    unmeasured?: string
+    points: SeriesPoint[]
+    valve: Phase
+}
+
+const recentBaselineOf = (baseline: Phase): Phase | undefined =>
+    seconds(baseline.to - baseline.from) < MIN_BASELINE_SECONDS
+        ? undefined
+        : { from: Math.max(baseline.from, baseline.to - ENVELOPE_MS), to: baseline.to }
+
+function windowsOf(phase: Phase): Phase[] {
+    const windows: Phase[] = []
+    for (let from = phase.from; from < phase.to; from += SERIES_WINDOW_MS) {
+        windows.push({ from, to: Math.min(from + SERIES_WINDOW_MS, phase.to) })
+    }
+    return windows
+}
+
+function seriesOver(
+    { drive, timeline }: Pick<MeasureEvidence, 'drive' | 'timeline'>,
+    p99: (window: Phase, baseline: boolean) => WindowP99,
+    { wholeMinutes = false } = {}
+): Series | undefined {
+    const { baseline, valve } = phasesOf(drive, timeline)
+    const recent = recentBaselineOf(baseline)
+    if (valve === undefined || recent === undefined) {
+        return undefined
+    }
+    const reference = p99(recent, true)
+    const usable = reference.value !== null && reference.clean && !reference.censored
+    const bar = usable ? RECOVERY_BAR_MULTIPLE * reference.value! : null
+    const judged = wholeMinutes
+        ? {
+              from: valve.from,
+              to: valve.from + Math.floor((valve.to - valve.from) / SERIES_WINDOW_MS) * SERIES_WINDOW_MS,
+          }
+        : valve
+    const windows = windowsOf(judged)
+    const points =
+        windows.length === 0
+            ? [{ offsetS: 0, value: null, recovered: false, censored: true as const, unmeasured: NO_WHOLE_MINUTE }]
+            : windows.map((window): SeriesPoint => {
+                  const { value, clean, censored, incomplete, unmeasured } = p99(window, false)
+                  return {
+                      offsetS: seconds(window.from - valve.from),
+                      value,
+                      recovered: bar !== null && value !== null && clean && value <= bar,
+                      ...(censored ? { censored } : {}),
+                      ...(incomplete ? { incomplete } : {}),
+                      ...(unmeasured ? { unmeasured } : {}),
+                  }
+              })
+    return {
+        baseline: usable ? reference.value : null,
+        bar,
+        ...(reference.unmeasured ? { unmeasured: reference.unmeasured } : {}),
+        points,
+        valve,
+    }
+}
+
+const valueOf = (value: number | null, censored?: true): Value =>
+    value === null ? { value, censored: true } : censored ? { value, censored } : { value }
+
+const pointsOf = ({ baseline, bar, unmeasured, points }: Series, prefix = ''): Measured[] => [
+    { key: `${prefix}baseline`, ...valueOf(baseline), ...(unmeasured ? { unmeasured } : {}) },
+    { key: `${prefix}bar`, ...valueOf(bar), ...(unmeasured ? { unmeasured } : {}) },
+    ...points.map(
+        ({ offsetS, value, censored, incomplete, unmeasured }): Measured => ({
+            key: `${prefix}t${offsetS}`,
+            ...valueOf(value, censored),
+            ...(incomplete ? { incomplete } : {}),
+            ...(unmeasured ? { unmeasured } : {}),
+        })
+    ),
+]
+
+function recoveryOf({ bar, points }: Series, unknown?: string): Measured {
+    if (unknown !== undefined) {
+        return { value: null, censored: true, unmeasured: unknown }
+    }
+    const lastUnrecovered = points.findLastIndex(({ recovered }) => !recovered)
+    return bar === null || lastUnrecovered === points.length - 1
+        ? { value: null, censored: true }
+        : { value: lastUnrecovered < 0 ? 0 : points[lastUnrecovered + 1].offsetS }
+}
+
+function writeLatencySeries({ writer, drive, timeline }: MeasureEvidence): Series | undefined {
+    const ends = writer.map(committedAt).sort((a, b) => a - b)
+    return seriesOver(
+        { drive, timeline },
+        (window, baseline) => {
+            const ended = writer.filter(
+                (sample) => within(window, committedAt(sample)) && (!baseline || within(window, sample.at))
+            )
+            const committed = ended
+                .filter(({ ok }) => ok)
+                .map(({ latencyMs }) => latencyMs)
+                .sort((a, b) => a - b)
+            const failed = ended.some(({ ok }) => !ok)
+            const previous = ends.findLast((at) => at < window.from) ?? window.from
+            const next = ends.find((at) => at >= window.to) ?? window.to
+            const inside = baseline ? ended.map(committedAt) : ends.filter((at) => within(window, at))
+            const bounds = [previous, ...inside.sort((a, b) => a - b), next]
+            const silent = bounds.some((at, i) => i > 0 && at - bounds[i - 1] > WRITER_PROBE_GAP_MS)
+            return {
+                value: committed.length === 0 ? null : nearestRank(committed, 0.99),
+                clean: !silent && !failed,
+                ...(silent ? { incomplete: true as const } : {}),
+            }
+        },
+        { wholeMinutes: true }
+    )
+}
+
+function pickupSeries({ samples, drive, timeline }: MeasureEvidence): [string, Series][] {
+    return Object.entries(WORKER_OF).flatMap(([queue, role]) => {
+        if (!samples.some((sample) => sample.role === role)) {
+            return []
+        }
+        const series = seriesOver({ drive, timeline }, () => ({
+            value: null,
+            clean: false,
+            censored: true,
+            unmeasured: UNBOUNDED_PICKUPS,
+        }))
+        return series ? [[queue, series] as [string, Series]] : []
+    })
 }
 
 type PhaseName = 'valve' | 'failback'
@@ -397,13 +1031,41 @@ const inPhase = (
     },
 })
 
+function sinceIntent(
+    drive: DriveWindow,
+    timeline: readonly ValveTimelineEntry[],
+    name: ObservationName
+): Measured[] | undefined {
+    const journalled = appliedDuring(drive, timeline).find(({ observations }) => observations)
+    if (journalled === undefined) {
+        return undefined
+    }
+    const observation = journalled.observations!.find((candidate) => candidate.name === name)
+    return observation === undefined
+        ? [{ value: null, censored: true }]
+        : [{ value: seconds(Date.parse(observation.at) - Date.parse(journalled.intentAt!)) }]
+}
+
+const observed = (name: string, observation: ObservationName): MeasurementDefinition => ({
+    name,
+    params: z.object({}).strict(),
+    unit: 's',
+    measure: ({ drive, timeline }) => sinceIntent(drive, timeline, observation) ?? [],
+})
+
 export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
+    observed('seconds_to_cluster_writer', 'cluster_writer'),
+    observed('seconds_to_sql_writer', 'sql_writer'),
     inPhase('writer_unavailable_seconds', 's', 'valve', ({ writer }, phase) => writerUnavailable(writer, phase)),
     inPhase('failback_writer_unavailable_seconds', 's', 'failback', ({ writer }, phase) =>
         writerUnavailable(writer, phase)
     ),
-    inPhase('seconds_to_first_probe_commit', 's', 'valve', ({ writer }, phase) =>
-        firstCommitAfterFailure(writer, phase)
+    inPhase(
+        'seconds_to_first_probe_commit',
+        's',
+        'valve',
+        ({ writer, drive, timeline }, phase) =>
+            sinceIntent(drive, timeline, 'first_probe_commit') ?? firstCommitAfterFailure(writer, phase)
     ),
     inPhase('queue_lag_peak_seconds', 's', 'valve', ({ queue }, phase) => {
         const ages = counted(queue)
@@ -411,7 +1073,7 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
             .map(({ oldestDueSeconds }) => oldestDueSeconds)
         return ages.length === 0
             ? []
-            : [{ value: Math.max(...ages), ...(readThroughout(queue, phase) ? {} : { incomplete: true as const }) }]
+            : [{ value: maxOf(ages), ...(readThroughout(queue, phase) ? {} : { incomplete: true as const }) }]
     }),
     inPhase('drain_seconds', 's', 'valve', ({ queue }, phase, { baseline }) => drain(queue, baseline, phase)),
     inPhase('failback_drain_seconds', 's', 'failback', ({ queue }, phase, { baseline }) =>
@@ -424,11 +1086,129 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         phaseIncrease(samples, missed, ({ consumerLoopErrors }) => consumerLoopErrors, phase),
     ]),
     {
+        name: 'write_latency_p99_ms',
+        params: z.object({}).strict(),
+        unit: 'ms',
+        measure: (evidence) => {
+            const series = writeLatencySeries(evidence)
+            return series ? pointsOf(series) : []
+        },
+    },
+    {
+        name: 'write_latency_recovery_seconds',
+        params: z.object({}).strict(),
+        unit: 's',
+        measure: (evidence) => {
+            const series = writeLatencySeries(evidence)
+            if (series === undefined) {
+                return []
+            }
+            const { from, to } = series.valve
+            const settled = from + Math.floor((to - from) / SERIES_WINDOW_MS) * SERIES_WINDOW_MS
+            const inFlight = evidence.writer.some((sample) => sample.at < to && committedAt(sample) >= to)
+            const unsettled = evidence.writer.some((sample) => {
+                const end = committedAt(sample)
+                const late = !sample.ok || (series.bar !== null && sample.latencyMs > series.bar)
+                return settled < to && ((end >= settled && end < to && late) || (sample.at < settled && end >= settled))
+            })
+            const unsampled = settled < to && longestIdle(evidence.writer, settled, to) > WRITER_PROBE_LONGEST_IDLE_MS
+            return [
+                recoveryOf(
+                    series,
+                    inFlight
+                        ? 'a write probe was in flight at the valve end'
+                        : unsettled
+                          ? 'a write after the last whole minute of the valve failed or passed the bar'
+                          : unsampled
+                            ? 'the remainder after the last whole minute of the valve went unsampled'
+                            : undefined
+                ),
+            ]
+        },
+    },
+    {
+        name: 'pickup_p99_seconds',
+        params: z.object({}).strict(),
+        unit: 's',
+        measure: (evidence) => pickupSeries(evidence).flatMap(([queue, series]) => pointsOf(series, `${queue}_`)),
+    },
+    {
+        name: 'pickup_recovery_seconds',
+        params: z.object({}).strict(),
+        unit: 's',
+        measure: (evidence) =>
+            pickupSeries(evidence).map(([key]) => ({
+                key,
+                value: null,
+                censored: true as const,
+                unmeasured: UNBOUNDED_PICKUPS,
+            })),
+    },
+    {
         name: 'baseline_claims_per_second',
         params: z.object({}).strict(),
         unit: 'jobs/s',
         measure: (evidence) =>
             Object.entries(baselineOf(evidence).claimsPerSecond).map(([key, value]) => ({ key, value })),
+    },
+    {
+        name: 'step_claims_per_second',
+        params: z.object({}).strict(),
+        unit: 'jobs/s',
+        measure: ({ samples, drive, steps }) =>
+            stepPhasesOf(drive, steps).flatMap(({ scale, step }) =>
+                queuesOf(samples).map((queue) => ({
+                    key: `${queue}_${scale}x`,
+                    ...stepClaimRate(samples, queue, step),
+                }))
+            ),
+    },
+    {
+        name: 'step_writer_backends',
+        params: z.object({}).strict(),
+        unit: 'backends',
+        measure: perWriterStep(({ state }) => state.replace(/ /g, '_')),
+    },
+    {
+        name: 'step_writer_active_waits',
+        params: z.object({}).strict(),
+        unit: 'backends',
+        measure: perWriterStep(({ state, wait }) => (state === 'active' ? wait : undefined)),
+    },
+    {
+        name: 'step_host_busy_percent',
+        params: z.object({}).strict(),
+        unit: '%',
+        measure: ({ host, drive, steps }) =>
+            stepPhasesOf(drive, steps).flatMap(({ scale, step }) => {
+                const share = stepHostBusyShareOf(host, step)
+                return share === undefined ? [] : [{ key: `${scale}x`, value: share * 100 }]
+            }),
+    },
+    {
+        name: 'step_role_cpu_cores',
+        params: z.object({}).strict(),
+        unit: 'cores',
+        measure: ({ samples, drive, steps }) =>
+            perRoleStep(samples, drive, steps, (ofRole, step) => {
+                const { rates, incomplete } = stepCpuOf(ofRole, step)
+                return [
+                    measuredOf(
+                        rates.reduce((sum, rate) => sum + rate, 0),
+                        incomplete
+                    ),
+                ]
+            }),
+    },
+    {
+        name: 'step_role_busiest_cpu_cores',
+        params: z.object({}).strict(),
+        unit: 'cores',
+        measure: ({ samples, drive, steps }) =>
+            perRoleStep(samples, drive, steps, (ofRole, step) => {
+                const { rates, incomplete } = stepCpuOf(ofRole, step)
+                return [measuredOf(Math.max(0, ...rates), incomplete)]
+            }),
     },
     {
         name: 'baseline_new_jobs_per_second',
@@ -445,6 +1225,13 @@ export const MEASUREMENTS: MeasurementDefinition[] = [
     roleCpuSeconds,
     roleRssMaxBytes,
     deliveryLatencyMs,
+    sesFeedbackMs,
+    sesFeedbackPosts,
+    sesNotificationsLost,
+    roleExitMs,
+    leaseReclaimMs,
+    resentInvocations,
+    counterDrift,
     ...RECOVERY_MEASUREMENTS,
 ]
 
@@ -492,6 +1279,27 @@ function processedOf(text: string): Record<string, number> {
     return processed
 }
 
+function sesNotificationsOf(text: string): Record<string, number> {
+    const stages: Record<string, number> = {}
+    for (const { labels, value } of seriesOf(text, 'email_tracking_ses_queued_notifications_total')) {
+        if (labels.stage !== undefined) {
+            stages[labels.stage] = (stages[labels.stage] ?? 0) + value
+        }
+    }
+    return stages
+}
+
+function latenessOf(text: string): Record<string, Record<string, number>> {
+    const lateness: Record<string, Record<string, number>> = {}
+    for (const { labels, value } of seriesOf(text, 'cdp_cyclotron_job_lateness_seconds_bucket')) {
+        if (labels.queue !== undefined && labels.le !== undefined) {
+            const buckets = (lateness[labels.queue] ??= {})
+            buckets[labels.le] = (buckets[labels.le] ?? 0) + value
+        }
+    }
+    return lateness
+}
+
 export function sampleOf({ role, replica }: Target, at: number, text: string): MetricSample | undefined {
     const startedAt = gauge(text, 'process_start_time_seconds')
     const cpuSeconds = gauge(text, 'process_cpu_seconds_total')
@@ -508,6 +1316,9 @@ export function sampleOf({ role, replica }: Target, at: number, text: string): M
               processed: processedOf(text),
               pgClientErrors: totalOf(text, 'cdp_cyclotron_v2_pg_client_errors_total'),
               consumerLoopErrors: totalOf(text, 'cdp_cyclotron_v2_consumer_loop_errors_total'),
+              janitorStalled: totalOf(text, 'cdp_cyclotron_v2_janitor_stalled'),
+              lateness: latenessOf(text),
+              sesNotifications: sesNotificationsOf(text),
           }
 }
 
@@ -523,7 +1334,12 @@ export function hostSampleOf(at: number, procStat: string): HostSample | undefin
     return { at, busyTicks: totalTicks - ticks[3] - ticks[4], totalTicks }
 }
 
-export type Sampler = { sampledFrom: number; stop(): Promise<Sampled> }
+export type Sampler = {
+    sampledFrom: number
+    taken(): readonly MetricSample[]
+    host(): readonly HostSample[]
+    stop(): Promise<Sampled>
+}
 
 type Target = ReplicaOf & { metricsUrl: string }
 
@@ -559,9 +1375,10 @@ export async function startSampler(
                 const text = await internalFetch(target.metricsUrl, { timeoutMs })
                     .then((response) => (response.status === 200 ? response.text() : ''))
                     .catch(() => '')
+                const fetchedAt = Date.now()
                 const sample = sampleOf(target, at, text)
                 if (sample) {
-                    samples.push(sample)
+                    samples.push({ ...sample, fetchedAt })
                 } else {
                     failed.push({ role: target.role, replica: target.replica, at })
                 }
@@ -601,6 +1418,8 @@ export async function startSampler(
     let stopping: Promise<Sampled> | undefined
     return {
         sampledFrom,
+        taken: () => samples,
+        host: () => host,
         stop: () =>
             (stopping ??= (async () => {
                 stopped.abort()

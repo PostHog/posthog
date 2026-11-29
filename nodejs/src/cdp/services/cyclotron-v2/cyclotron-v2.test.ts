@@ -1,5 +1,5 @@
 import { AddressInfo, Socket, connect, createServer } from 'net'
-import { Client, Pool } from 'pg'
+import { Client, Pool, PoolClient } from 'pg'
 import { Histogram, register } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
@@ -12,6 +12,7 @@ import { sleep } from '~/common/utils/utils'
 import { waitForExpect } from '~/tests/helpers/expectations'
 import { createPromise } from '~/tests/helpers/promises'
 
+import { CYCLOTRON_QUEUE_ROLES, EMAIL_QUEUES, FAIR_DEQUEUE_QUEUES } from '../../types'
 import {
     HOGFLOW_BATCH_RESOLVE_QUEUE,
     deserializeResolverState,
@@ -24,7 +25,7 @@ import {
 } from '../monitoring/hog-invocation-results.service'
 import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronV2Manager, IDEMPOTENCY_KEY_TTL_MS } from './manager'
+import { CyclotronV2Manager } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -50,6 +51,7 @@ function createManager(overrides?: Record<string, unknown>): CyclotronV2Manager 
         pool: { dbUrl: DB_URL },
         depthLimit: 1_000_000,
         depthCheckIntervalMs: 0, // always re-check in tests
+        ...CYCLOTRON_QUEUE_ROLES,
         ...overrides,
     })
 }
@@ -58,6 +60,7 @@ function createWorker(queueName = QUEUE, overrides?: Record<string, unknown>): C
     return new CyclotronV2Worker({
         pool: { dbUrl: DB_URL },
         queueName,
+        fairDequeueQueues: FAIR_DEQUEUE_QUEUES,
         batchMaxSize: 100,
         pollDelayMs: 10,
         includeEmptyBatches: true,
@@ -128,6 +131,7 @@ interface RawJobRow {
     action_id: string | null
     cancel_requested_at: string | Date | null
     dequeue_seq: string | null
+    pending_wake: Record<string, unknown> | null
 }
 
 async function queryJob(id: string): Promise<RawJobRow> {
@@ -1598,11 +1602,11 @@ describe('Cyclotron V2', () => {
             const IN_TWO_DAYS = new Date(Date.now() + 2 * 24 * 3600 * 1000)
             const storedState = { state: { scheduledAt: 'original', html: 'a\u0000b' }, queueParameters: { x: 1 } }
 
-            async function seedScheduledEmail(teamId = 1): Promise<string> {
+            async function seedScheduledEmail(teamId = 1, queueName: string = 'email'): Promise<string> {
                 const [id] = await manager.bulkCreateJobs([
                     {
                         teamId,
-                        queueName: 'email',
+                        queueName,
                         functionId: uuidv7(),
                         scheduled: IN_A_WEEK(),
                         state: Buffer.from(JSON.stringify(storedState)),
@@ -1623,45 +1627,51 @@ describe('Cyclotron V2', () => {
                 ],
             ] as const
 
-            it('cancels an unclaimed email job so no worker claims it, once', async () => {
-                const id = await seedScheduledEmail()
+            it.each(EMAIL_QUEUES)(
+                'cancels an unclaimed job on the %s queue so no worker claims it, once',
+                async (queueName) => {
+                    const id = await seedScheduledEmail(1, queueName)
 
-                const first = await manager.cancelUnclaimed(1, id)
-                const repeat = await manager.cancelUnclaimed(1, id)
+                    const first = await manager.cancelUnclaimed(1, id)
+                    const repeat = await manager.cancelUnclaimed(1, id)
 
-                expect(first).toMatchObject({
-                    outcome: 'canceled',
-                    job: { id, teamId: 1, queueName: 'email', state: Buffer.from(JSON.stringify(storedState)) },
-                })
-                expect(repeat).toEqual({
-                    outcome: 'already_canceled',
-                    job: first.outcome === 'canceled' ? first.job : null,
-                })
-                expect(await queryJob(id)).toMatchObject({ status: 'canceled', transition_count: 0, lock_id: null })
-            })
+                    expect(first).toMatchObject({
+                        outcome: 'canceled',
+                        job: { id, teamId: 1, queueName, state: Buffer.from(JSON.stringify(storedState)) },
+                    })
+                    expect(repeat).toEqual({
+                        outcome: 'already_canceled',
+                        job: first.outcome === 'canceled' ? first.job : null,
+                    })
+                    expect(await queryJob(id)).toMatchObject({ status: 'canceled', transition_count: 0, lock_id: null })
+                }
+            )
 
-            it('moves an unclaimed email job and its stored scheduledAt, keeping its place in the fair order', async () => {
-                const id = await seedScheduledEmail()
-                const before = await queryJob(id)
+            it.each(EMAIL_QUEUES)(
+                'moves an unclaimed job on the %s queue and its stored scheduledAt, keeping its place in the fair order',
+                async (queueName) => {
+                    const id = await seedScheduledEmail(1, queueName)
+                    const before = await queryJob(id)
 
-                const result = await manager.rescheduleUnclaimed(1, id, IN_TWO_DAYS)
+                    const result = await manager.rescheduleUnclaimed(1, id, IN_TWO_DAYS)
 
-                const row = await queryJob(id)
-                expect(result).toMatchObject({ outcome: 'rescheduled', job: { id, teamId: 1, state: row.state } })
-                expect(new Date(row.scheduled)).toEqual(IN_TWO_DAYS)
-                expect(parseJSON(row.state!.toString())).toEqual({
-                    ...storedState,
-                    state: {
-                        ...storedState.state,
-                        scheduledAt: IN_TWO_DAYS.toISOString(),
-                        statusAt: (result as { rescheduledAt: Date }).rescheduledAt.toISOString(),
-                    },
-                })
-                expect(row).toMatchObject({ status: 'available', transition_count: 0 })
-                expect(row.dequeue_seq).toEqual(before.dequeue_seq)
-            })
+                    const row = await queryJob(id)
+                    expect(result).toMatchObject({ outcome: 'rescheduled', job: { id, teamId: 1, state: row.state } })
+                    expect(new Date(row.scheduled)).toEqual(IN_TWO_DAYS)
+                    expect(parseJSON(row.state!.toString())).toEqual({
+                        ...storedState,
+                        state: {
+                            ...storedState.state,
+                            scheduledAt: IN_TWO_DAYS.toISOString(),
+                            statusAt: (result as { rescheduledAt: Date }).rescheduledAt.toISOString(),
+                        },
+                    })
+                    expect(row).toMatchObject({ status: 'available', transition_count: 0 })
+                    expect(row.dequeue_seq).toEqual(before.dequeue_seq)
+                }
+            )
 
-            it('keeps a keyed job claimed for a day past the latest time it was rescheduled to', async () => {
+            it('keeps a keyed email claimed for 7 days past the latest time it was rescheduled to', async () => {
                 const id = uuidv7()
                 await manager.createJobsIdempotently([
                     {
@@ -1683,7 +1693,7 @@ describe('Cyclotron V2', () => {
                 const extended = await claimExpiry()
                 await manager.rescheduleUnclaimed(1, id, IN_TWO_DAYS)
 
-                expect(extended).toEqual(new Date(inTwentyDays.getTime() + IDEMPOTENCY_KEY_TTL_MS))
+                expect(extended).toEqual(new Date(inTwentyDays.getTime() + 7 * 24 * 60 * 60 * 1000))
                 expect(await claimExpiry()).toEqual(extended)
             })
 
@@ -1821,6 +1831,28 @@ describe('Cyclotron V2', () => {
                 expect(await totalJobCount()).toBe(1)
             })
 
+            it('gives up on a claim that waits on a locked key once the statement timeout passes', async () => {
+                const id = uuidv7()
+                const holder = await assertPool.connect()
+                const bounded = createManager({ pool: { dbUrl: DB_URL, statementTimeoutMs: 200 } })
+                try {
+                    await holder.query('BEGIN')
+                    await holder.query(
+                        `INSERT INTO cyclotron_idempotency_keys (id, team_id, fingerprint, expires_at)
+                         VALUES ($1, 1, 'a', NOW() + interval '1 day')`,
+                        [id]
+                    )
+
+                    await expect(bounded.createJobsIdempotently([keyed(id, 'a')])).rejects.toThrow(
+                        'canceling statement due to statement timeout'
+                    )
+                } finally {
+                    await holder.query('ROLLBACK')
+                    holder.release()
+                    await bounded.disconnect()
+                }
+            })
+
             it('leaves no key behind when the job insert fails, so the retry queues the job', async () => {
                 const id = uuidv7()
 
@@ -1835,7 +1867,7 @@ describe('Cyclotron V2', () => {
 
             it.each([
                 ['reclaims it once its job is gone', true, null, ['created']],
-                ['keeps it while its job still exists', false, { fingerprint: 'a' }, ['mismatch']],
+                ['keeps it while its job still exists', false, { fingerprint: 'a', reply: null }, ['mismatch']],
             ])('for an expired key the janitor has not swept, %s', async (_name, jobGone, found, expected) => {
                 const id = uuidv7()
                 await manager.createJobsIdempotently([keyed(id, 'a')])
@@ -1850,6 +1882,55 @@ describe('Cyclotron V2', () => {
                 expect(await manager.findIdempotencyKey(id)).toEqual(found)
                 expect(await manager.createJobsIdempotently([keyed(id, 'b')])).toEqual(expected)
                 expect(await totalJobCount()).toBe(1)
+            })
+
+            it.each([
+                ['an email with the same request', 'email', 'a', 'replayed', 0, EMAIL_QUEUES],
+                ['an email with a different request', 'email', 'b', 'mismatch', 0, EMAIL_QUEUES],
+                ['any other queue', QUEUE, 'a', 'created', 1, EMAIL_QUEUES],
+                ['another queue the email worker drains', QUEUE, 'a', 'replayed', 0, [QUEUE]],
+            ])(
+                'answers a retry of %s, an hour before its 7 days run out and once its job is gone',
+                async (_name, queueName, fingerprint, outcome, jobs, emailQueues) => {
+                    const keyedManager = createManager({ emailQueues })
+                    await keyedManager.connect()
+                    try {
+                        const id = uuidv7()
+                        await keyedManager.createJobsIdempotently([keyed(id, 'a', { queueName })])
+                        await assertPool.query('DELETE FROM cyclotron_jobs WHERE id = $1', [id])
+                        await assertPool.query(
+                            `UPDATE cyclotron_idempotency_keys SET expires_at = expires_at - interval '6 days 23 hours' WHERE id = $1`,
+                            [id]
+                        )
+
+                        expect(
+                            await keyedManager.createJobsIdempotently([keyed(id, fingerprint, { queueName })])
+                        ).toEqual([outcome])
+                        expect(await totalJobCount()).toBe(jobs)
+                    } finally {
+                        await keyedManager.disconnect()
+                    }
+                }
+            )
+
+            it('reads claims in bulk by any spelling of their id, in the order asked', async () => {
+                const first = uuidv7()
+                const second = uuidv7()
+                await manager.createJobsIdempotently([keyed(first, 'a'), keyed(second, 'b')])
+
+                expect(
+                    await manager.findIdempotencyKeys([
+                        second.toUpperCase(),
+                        uuidv7(),
+                        first.replace(/-/g, ''),
+                        `{${second}}`,
+                    ])
+                ).toEqual([
+                    { fingerprint: 'b', reply: null },
+                    null,
+                    { fingerprint: 'a', reply: null },
+                    { fingerprint: 'b', reply: null },
+                ])
             })
 
             it('reports the stored fingerprint of a key that answers replayed or mismatch', async () => {
@@ -2163,6 +2244,7 @@ describe('Cyclotron V2', () => {
                         {
                             pool: { dbUrl: DB_URL },
                             queueName: 'loop-errors-limited',
+                            fairDequeueQueues: FAIR_DEQUEUE_QUEUES,
                             batchMaxSize: 100,
                             pollDelayMs: 10,
                         },
@@ -2201,7 +2283,14 @@ describe('Cyclotron V2', () => {
             batchLimit: CyclotronV2BatchLimit | undefined = undefined
         ): CyclotronV2Worker =>
             new CyclotronV2RateLimitedWorker(
-                { pool: { dbUrl: DB_URL }, queueName: queue, batchMaxSize: 100, pollDelayMs: 10, ...overrides },
+                {
+                    pool: { dbUrl: DB_URL },
+                    queueName: queue,
+                    fairDequeueQueues: FAIR_DEQUEUE_QUEUES,
+                    batchMaxSize: 100,
+                    pollDelayMs: 10,
+                    ...overrides,
+                },
                 () => Promise.resolve(batchLimit)
             )
 
@@ -2649,6 +2738,7 @@ describe('Cyclotron V2', () => {
                     {
                         pool: { dbUrl: DB_URL },
                         queueName: QUEUE,
+                        fairDequeueQueues: FAIR_DEQUEUE_QUEUES,
                         batchMaxSize: 100,
                         pollDelayMs: 10,
                         includeEmptyBatches: true,
@@ -2771,6 +2861,7 @@ describe('Cyclotron V2', () => {
                     {
                         pool: { dbUrl: DB_URL },
                         queueName: QUEUE,
+                        fairDequeueQueues: FAIR_DEQUEUE_QUEUES,
                         batchMaxSize: 100,
                         pollDelayMs: 10,
                         includeEmptyBatches: true,
@@ -2858,6 +2949,60 @@ describe('Cyclotron V2', () => {
 
             expect((await queryJob(id)).janitor_touch_count).toBe(0)
         })
+
+        it.each([
+            {
+                written: 'during the hold, for the step it parks on',
+                key: 'wait-a',
+                at: 'clock_timestamp()',
+                opts: true,
+                due: true,
+                kept: true,
+            },
+            {
+                written: 'before the hold',
+                key: 'wait-a',
+                at: "last_transition - interval '1 second'",
+                opts: true,
+                due: false,
+                kept: false,
+            },
+            {
+                written: 'during the hold, for another step',
+                key: 'wait-b',
+                at: 'clock_timestamp()',
+                opts: true,
+                due: false,
+                kept: false,
+            },
+            {
+                written: 'during the hold, by a park that keeps its backoff',
+                key: 'wait-a',
+                at: 'clock_timestamp()',
+                opts: false,
+                due: false,
+                kept: true,
+            },
+        ])(
+            'reschedule() onto a wait with a wake recorded $written wakes it: $due',
+            async ({ key, at, opts, due, kept }) => {
+                const { id, job } = await seedAndDequeue({ actionId: 'wait-a' })
+                await assertPool.query(
+                    `UPDATE cyclotron_jobs SET pending_wake = jsonb_build_object($2::text, jsonb_build_object('kind', 'match', 'at', ${at})) WHERE id = $1`,
+                    [id, key]
+                )
+
+                await job.reschedule({
+                    actionId: 'wait-a',
+                    scheduledAt: new Date(Date.now() + 3600_000),
+                    wakeOnPendingWake: opts,
+                })
+
+                expect(await jobIsDue(id)).toBe(due)
+                const row = await queryJob(id)
+                expect(Object.keys(row.pending_wake ?? {})).toEqual(kept ? ['wait-a'] : [])
+            }
+        )
 
         it('reschedule() returns job to available', async () => {
             const { id, job } = await seedAndDequeue()
@@ -3359,7 +3504,13 @@ describe('Cyclotron V2', () => {
                 async (dbUrl) => {
                     const { polled, markPolled } = pollSignal()
                     const worker = new CyclotronV2RateLimitedWorker(
-                        { pool: { dbUrl }, queueName: BACKLOG_QUEUE, pollDelayMs: 10, boundedPolls: true },
+                        {
+                            pool: { dbUrl },
+                            queueName: BACKLOG_QUEUE,
+                            fairDequeueQueues: FAIR_DEQUEUE_QUEUES,
+                            pollDelayMs: 10,
+                            boundedPolls: true,
+                        },
                         () => {
                             markPolled()
                             return Promise.resolve({ limit: 0 })
@@ -3482,8 +3633,22 @@ describe('Cyclotron V2', () => {
     // email from one team isn't blocked behind another team's 2M-row
     // campaign. Counter state lives in cyclotron_email_team_seq.
 
-    describe('Email fair dequeue', () => {
-        const EMAIL_QUEUE = 'email'
+    describe.each(FAIR_DEQUEUE_QUEUES)('Fair dequeue on the %s queue', (EMAIL_QUEUE) => {
+        it('has a partial index that orders its dequeue', async () => {
+            const { rows } = await assertPool.query<{ indexdef: string }>(
+                `SELECT pg_get_indexdef(i.indexrelid) AS indexdef
+                 FROM pg_index i
+                 JOIN pg_class t ON t.oid = i.indrelid
+                 JOIN pg_namespace n ON n.oid = t.relnamespace
+                 WHERE n.nspname = current_schema() AND t.relname = 'cyclotron_jobs' AND i.indisvalid
+                   AND pg_get_indexdef(i.indexrelid) LIKE $1`,
+                [
+                    `%(priority, dequeue_seq NULLS FIRST, scheduled) WHERE ((status = 'available'::cyclotronjobstatus) AND (queue_name = '${EMAIL_QUEUE}'::text))`,
+                ]
+            )
+
+            expect(rows).toHaveLength(1)
+        })
 
         const readDequeueSeq = async (id: string): Promise<bigint | null> => {
             const res = await assertPool.query<{ dequeue_seq: string | null }>(
@@ -4857,8 +5022,11 @@ describe('Cyclotron V2', () => {
             }
             const expired = uuidv7()
             const live = uuidv7()
-            await insertWatcher(expired, new Date(Date.now() - 60_000))
+            // Kept past its expiry while the matcher may still hold an event that arrived before it.
+            const justExpired = uuidv7()
+            await insertWatcher(expired, new Date(Date.now() - 600_000))
             await insertWatcher(live, new Date(Date.now() + 3_600_000))
+            await insertWatcher(justExpired, new Date(Date.now() - 60_000))
             const insertKey = async (id: string, expiresAt: Date): Promise<void> => {
                 await assertPool.query(
                     `INSERT INTO cyclotron_idempotency_keys (id, team_id, fingerprint, expires_at)
@@ -4885,9 +5053,9 @@ describe('Cyclotron V2', () => {
             writer.release()
 
             const remaining = await assertPool.query(`SELECT id FROM conversion_watchers WHERE id = ANY($1::uuid[])`, [
-                [expired, live],
+                [expired, live, justExpired],
             ])
-            expect(remaining.rows.map((r) => r.id)).toEqual([live])
+            expect(remaining.rows.map((r) => r.id).sort()).toEqual([live, justExpired].sort())
             const remainingKeys = await assertPool.query(
                 `SELECT id FROM cyclotron_idempotency_keys WHERE id = ANY($1::uuid[])`,
                 [[expiredKey, liveKey, expiredKeyWithJob, lockedKey]]
@@ -5082,6 +5250,296 @@ describe('Cyclotron V2', () => {
             await janitor.runOnce()
             const retried = await dequeueOneBatch(worker)
             expect(retried.map((j) => j.id)).toEqual([id])
+        })
+
+        describe('a release write whose connection drops', () => {
+            const jobRow = (id: string): [string, unknown[]] => [
+                'SELECT id FROM cyclotron_jobs WHERE id = $1 FOR UPDATE',
+                [id],
+            ]
+
+            async function interruptReleaseWrite(
+                release: () => Promise<void>,
+                {
+                    lock,
+                    interrupt = 'pg_terminate_backend',
+                    interrupts = 1,
+                    beforeRetry = (holder) => holder.query('ROLLBACK'),
+                }: {
+                    lock: [string, unknown[]]
+                    interrupt?: 'pg_terminate_backend' | 'pg_cancel_backend'
+                    interrupts?: number
+                    beforeRetry?: (holder: PoolClient) => Promise<unknown>
+                }
+            ): Promise<'released' | 'rejected'> {
+                const holder = await assertPool.connect()
+                try {
+                    await holder.query('BEGIN')
+                    await holder.query(...lock)
+                    const write = release().then(
+                        () => 'released' as const,
+                        () => 'rejected' as const
+                    )
+                    const waitingWrite = async (): Promise<number | undefined> => {
+                        const { rows } = await assertPool.query<{ pid: number }>(
+                            `SELECT pid FROM pg_stat_activity WHERE application_name = $1 AND wait_event_type = 'Lock'`,
+                            [DROP_APP]
+                        )
+                        return rows[0]?.pid
+                    }
+                    for (let i = 0; i < interrupts; i++) {
+                        let pid: number | undefined
+                        await waitForExpect(async () => expect((pid = await waitingWrite())).toBeDefined(), 2000, 10)
+                        await assertPool.query(`SELECT ${interrupt}($1)`, [pid])
+                        await waitForExpect(async () => expect(await waitingWrite()).not.toBe(pid), 2000, 10)
+                    }
+                    await beforeRetry(holder)
+                    return await write
+                } finally {
+                    holder.release(true)
+                }
+            }
+
+            async function janitorResets(id: string): Promise<number> {
+                const janitor = createJanitor({ cleanupGraceMs: 60_000 })
+                stops.push(() => janitor.stop())
+                await janitor.runOnce()
+                return (await queryJob(id)).janitor_touch_count
+            }
+
+            async function dequeueOnDropTestPool(
+                overrides: Record<string, unknown>,
+                queueName = QUEUE
+            ): Promise<CyclotronV2DequeuedJob> {
+                const worker = createWorker(queueName, { pool: { dbUrl: DROP_DB_URL }, ...overrides })
+                stops.push(() => worker.disconnect())
+                const [job] = await dequeueOneBatch(worker)
+                return job
+            }
+
+            it.each([
+                ['ack', 'completed', (job: CyclotronV2DequeuedJob) => job.ack()],
+                ['fail', 'failed', (job: CyclotronV2DequeuedJob) => job.fail()],
+                ['cancel', 'canceled', (job: CyclotronV2DequeuedJob) => job.cancel()],
+                ['reschedule', 'available', (job: CyclotronV2DequeuedJob) => job.reschedule()],
+                ['defer', 'available', (job: CyclotronV2DequeuedJob) => job.defer({ scheduledAt: new Date() })],
+            ])(
+                'retries %s once on a fresh connection, so the job ends released and the janitor never resets it',
+                async (_operation, status, release) => {
+                    const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                    const job = await dequeueOnDropTestPool({ releaseWriteRetry: true })
+
+                    expect(await interruptReleaseWrite(() => release(job), { lock: jobRow(id) })).toBe('released')
+
+                    const row = await queryJob(id)
+                    expect({ status: row.status, lock_id: row.lock_id }).toEqual({ status, lock_id: null })
+                    expect(await janitorResets(id)).toBe(0)
+                }
+            )
+
+            it.each([
+                ['an email defer', 'email', (job: CyclotronV2DequeuedJob) => job.defer({ scheduledAt: new Date() })],
+                [
+                    'a reschedule into the email queue',
+                    QUEUE,
+                    (job: CyclotronV2DequeuedJob) => job.reschedule({ queueName: 'email' }),
+                ],
+            ])(
+                'retries %s once on the slot it reserved, behind an email job the team enqueued while it ran',
+                async (_operation, queueName, release) => {
+                    const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName }])
+                    const job = await dequeueOnDropTestPool({ releaseWriteRetry: true }, queueName)
+                    const [enqueuedWhileRunning] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                    const teamEmailCounter = async (): Promise<bigint> =>
+                        BigInt(
+                            (
+                                await assertPool.query<{ counter: string }>(
+                                    'SELECT counter FROM cyclotron_email_team_seq WHERE team_id = 1'
+                                )
+                            ).rows[0].counter
+                        )
+                    const counterBefore = await teamEmailCounter()
+
+                    expect(await interruptReleaseWrite(() => release(job), { lock: jobRow(id) })).toBe('released')
+
+                    expect((await teamEmailCounter()) - counterBefore).toBe(1n)
+                    const emailWorker = createWorker('email', { batchMaxSize: 1 })
+                    stops.push(() => emailWorker.disconnect())
+                    const [next] = await dequeueOneBatch(emailWorker)
+                    expect(next.id).toBe(enqueuedWhileRunning)
+                }
+            )
+
+            it('retries an email defer whose dequeue slot reservation lost its connection', async () => {
+                const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                const job = await dequeueOnDropTestPool({ releaseWriteRetry: true }, 'email')
+
+                expect(
+                    await interruptReleaseWrite(() => job.defer({ scheduledAt: new Date() }), {
+                        lock: ['SELECT counter FROM cyclotron_email_team_seq WHERE team_id = $1 FOR UPDATE', [1]],
+                    })
+                ).toBe('released')
+
+                const row = await queryJob(id)
+                expect({ status: row.status, lock_id: row.lock_id }).toEqual({ status: 'available', lock_id: null })
+            })
+
+            it('opens no more retry connections than the worker pool holds when one dropped slot reservation fails a batch', async () => {
+                const ids = await manager.bulkCreateJobs(
+                    Array.from({ length: 4 }, () => ({ teamId: 1, queueName: 'email' }))
+                )
+                const worker = createWorker('email', {
+                    pool: { dbUrl: DROP_DB_URL, maxConnections: 2 },
+                    batchMaxSize: 4,
+                    releaseWriteRetry: true,
+                    releaseWriteHeartbeatLimitMs: 1000,
+                })
+                stops.push(() => worker.disconnect())
+                const jobs = await dequeueOneBatch(worker)
+                let defers!: Promise<PromiseSettledResult<void>[]>
+                let mostRetriesWaiting = 0
+
+                const outcome = await interruptReleaseWrite(
+                    async () => {
+                        defers = Promise.allSettled(jobs.map((job) => job.defer({ scheduledAt: new Date() })))
+                        if ((await defers).some((result) => result.status === 'rejected')) {
+                            throw new Error('a defer failed')
+                        }
+                    },
+                    {
+                        lock: ['SELECT counter FROM cyclotron_email_team_seq WHERE team_id = $1 FOR UPDATE', [1]],
+                        beforeRetry: async (holder) => {
+                            let settled = false
+                            void defers.then(() => (settled = true))
+                            while (!settled) {
+                                mostRetriesWaiting = Math.max(mostRetriesWaiting, await backendsWaitingOnLocks())
+                            }
+                            await holder.query('ROLLBACK')
+                        },
+                    }
+                )
+
+                expect({ jobs: jobs.length, outcome, mostRetriesWaiting }).toEqual({
+                    jobs: 4,
+                    outcome: 'rejected',
+                    mostRetriesWaiting: 2,
+                })
+                const rows = await Promise.all(ids.map((id) => queryJob(id)))
+                expect(rows.map((row) => row.status)).toEqual(['running', 'running', 'running', 'running'])
+
+                const laterId = await manager.createJob({ teamId: 1, queueName: 'email' })
+                const [laterJob] = await dequeueOneBatch(worker)
+                expect(await interruptReleaseWrite(() => laterJob.ack(), { lock: jobRow(laterId) })).toBe('released')
+            }, 10_000)
+
+            const OTHER_WORKER_LOCK = '01a1e3aa-0000-7000-8000-000000000001'
+
+            it.each([
+                [
+                    'its first write committed before the connection dropped',
+                    `UPDATE cyclotron_jobs SET status = 'completed', lock_id = NULL WHERE id = $1`,
+                    { status: 'completed', lock_id: null },
+                ],
+                [
+                    'another worker claimed the job',
+                    `UPDATE cyclotron_jobs SET lock_id = '${OTHER_WORKER_LOCK}' WHERE id = $1`,
+                    { status: 'running', lock_id: OTHER_WORKER_LOCK },
+                ],
+            ])('a retry matches no row and leaves it alone when %s', async (_case, landedFirst, expected) => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const job = await dequeueOnDropTestPool({ releaseWriteRetry: true })
+
+                const outcome = await interruptReleaseWrite(() => job.fail(), {
+                    lock: jobRow(id),
+                    beforeRetry: async (holder) => {
+                        await holder.query(landedFirst, [id])
+                        await holder.query('COMMIT')
+                    },
+                })
+
+                expect(outcome).toBe('released')
+                const row = await queryJob(id)
+                expect({ status: row.status, lock_id: row.lock_id }).toEqual(expected)
+            })
+
+            it('cancels a retry that stalls past the heartbeat limit, so nothing waits on the job once the write gives up', async () => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const job = await dequeueOnDropTestPool({ releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: 500 })
+                let ack!: Promise<void>
+                let waitingWhileLocked: number | undefined
+
+                const outcome = await interruptReleaseWrite(() => (ack = job.ack()), {
+                    lock: jobRow(id),
+                    beforeRetry: async (holder) => {
+                        await ack.catch(() => undefined)
+                        waitingWhileLocked = await backendsWaitingOnLocks()
+                        await holder.query('ROLLBACK')
+                    },
+                })
+
+                expect({ outcome, waitingWhileLocked }).toEqual({ outcome: 'rejected', waitingWhileLocked: 0 })
+                expect((await queryJob(id)).status).toBe('running')
+                expect(await janitorResets(id)).toBe(1)
+            }, 10_000)
+
+            it('gives up a retry at the heartbeat limit even when an earlier statement of the retry used up most of it', async () => {
+                const limitMs = 60_000
+                const [id] = await manager.bulkCreateJobs([{ teamId: 1, queueName: 'email' }])
+                const job = await dequeueOnDropTestPool(
+                    { releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: limitMs },
+                    'email'
+                )
+                const jobHolder = await assertPool.connect()
+                await jobHolder.query('BEGIN')
+                await jobHolder.query(...jobRow(id))
+                const releasedAt = Date.now()
+                const clock = jest.spyOn(Date, 'now').mockReturnValue(releasedAt)
+
+                try {
+                    const outcome = await interruptReleaseWrite(() => job.defer({ scheduledAt: new Date() }), {
+                        lock: ['SELECT counter FROM cyclotron_email_team_seq WHERE team_id = $1 FOR UPDATE', [1]],
+                        beforeRetry: async (holder) => {
+                            await waitForExpect(async () => expect(await backendsWaitingOnLocks()).toBe(1), 2000, 10)
+                            clock.mockReturnValue(releasedAt + limitMs - 100)
+                            await holder.query('ROLLBACK')
+                        },
+                    })
+
+                    expect(outcome).toBe('rejected')
+                } finally {
+                    clock.mockRestore()
+                    await jobHolder.query('ROLLBACK')
+                    jobHolder.release()
+                }
+                expect(await janitorResets(id)).toBe(1)
+            })
+
+            it.each([
+                ['the retry switch is off', 'pg_terminate_backend' as const, { releaseWriteRetry: false }, 1],
+                [
+                    'the statement was canceled on a live connection',
+                    'pg_cancel_backend' as const,
+                    { releaseWriteRetry: true },
+                    1,
+                ],
+                [
+                    'the write outlived the heartbeat limit',
+                    'pg_terminate_backend' as const,
+                    { releaseWriteRetry: true, releaseWriteHeartbeatLimitMs: -1 },
+                    1,
+                ],
+                ['the retry loses its connection too', 'pg_terminate_backend' as const, { releaseWriteRetry: true }, 2],
+            ])('leaves the job to the janitor when %s', async (_case, interrupt, overrides, interrupts) => {
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const job = await dequeueOnDropTestPool(overrides)
+
+                expect(await interruptReleaseWrite(() => job.ack(), { lock: jobRow(id), interrupt, interrupts })).toBe(
+                    'rejected'
+                )
+
+                expect((await queryJob(id)).status).toBe('running')
+                expect(await janitorResets(id)).toBe(1)
+            })
         })
     })
 })
