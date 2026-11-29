@@ -425,10 +425,7 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "403 Client Error: Forbidden for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "Expired API Key provided": "Your Stripe credentials have expired. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
             # Stripe's generic 401, with none of the detail "Invalid"/"Expired API Key provided"
-            # carry. Observed only on the v2 money-management list path, moments after the same
-            # credential passed validate_credentials — so the cause may be the v2 API rejecting a
-            # credential the v1 endpoints accept, not a dead key. Surface Stripe's own text (None)
-            # rather than asserting revocation.
+            # carry and no named cause. Surface Stripe's own text (None) instead of asserting one.
             "The request does not have valid authentication credentials": None,
             "Invalid API Key provided": None,
             # Stripe rejects the request when the restricted key has an IP allowlist that doesn't

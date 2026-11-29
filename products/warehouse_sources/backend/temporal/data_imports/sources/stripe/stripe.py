@@ -928,6 +928,7 @@ def _build_resources(
     logger: Optional[FilteringBoundLogger] = None,
     client_factory: Optional[ClientFactory] = None,
     include_zero_balance_customers: bool = False,
+    v2_client: Optional[StripeClient] = None,
 ) -> dict[str, Union[StripeResource, StripeNestedResource]]:
     """Single source of truth for the resources we sync from Stripe and how they relate.
 
@@ -938,6 +939,10 @@ def _build_resources(
     `logger` and `client_factory` are only consumed by the invoice and credit note line expansion;
     pass None when the caller doesn't need it (e.g. validation, which just probes the list
     endpoint). The factory gives each of its worker threads a client of its own.
+
+    `v2_client` carries the Stripe-Context account scoping the v2 money-management lists need
+    (see `_stripe_v2_client`); callers that pass no account scoping at all (validation, the
+    shape-only lookups) can omit it and fall back to `client`.
     """
     invoices = StripeResource(
         method=(
@@ -1112,7 +1117,7 @@ def _build_resources(
             parent_name=CREDIT_NOTE_RESOURCE_NAME,
             nested_from_parent=_embedded_lines,
         ),
-        **{name: StripeResource(method=_v2_lister(client, path)) for name, path in V2_LIST_PATHS.items()},
+        **{name: StripeResource(method=_v2_lister(v2_client or client, path)) for name, path in V2_LIST_PATHS.items()},
     }
 
 
@@ -1139,6 +1144,21 @@ def _stripe_client(
     return StripeClient(
         api_key,
         stripe_account=account_id,
+        stripe_version=api_version,
+        max_network_retries=2,
+        base_addresses=_stripe_base_addresses(),
+        http_client=http_client,
+    )
+
+
+def _stripe_v2_client(
+    api_key: str, account_id: Optional[str], api_version: str, http_client: RequestsClient
+) -> StripeClient:
+    # Stripe's v2 APIs scope a request to a connected account with the Stripe-Context header, a
+    # separate mechanism from v1's Stripe-Account that v2 does not recognize.
+    return StripeClient(
+        api_key,
+        stripe_context=account_id,
         stripe_version=api_version,
         max_network_retries=2,
         base_addresses=_stripe_base_addresses(),
@@ -1204,12 +1224,14 @@ def get_rows(
 ):
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
+    v2_client = _stripe_v2_client(api_key, account_id, api_version, _tracked_stripe_http_client())
     default_params = {"limit": DEFAULT_LIMIT}
     resources = _build_resources(
         client,
         logger=logger,
         client_factory=new_client,
         include_zero_balance_customers=include_zero_balance_customers,
+        v2_client=v2_client,
     )
 
     batcher = Batcher(logger=logger, chunk_size=STRIPE_CHUNK_SIZE)

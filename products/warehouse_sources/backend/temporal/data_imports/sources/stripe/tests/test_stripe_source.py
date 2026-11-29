@@ -360,6 +360,27 @@ class TestStripeApiVersionDispatch:
         assert isinstance(result.raised, StripeUnsupportedVersionError)
         assert result.requests == []
 
+    def test_v2_list_scopes_a_connected_account_with_stripe_context_not_stripe_account(self):
+        # v1 lists (test_v1_list_sends_the_resolved_version) scope a connected account with
+        # Stripe-Account; v2's money-management lists reject that header and need Stripe-Context
+        # instead (see _stripe_v2_client). A request carrying the wrong one 401s every time.
+        driver = SourceDriver(
+            StripeSource(),
+            StripeSourceConfig(
+                auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test"),
+                stripe_account_id="acct_connected",
+            ),
+        )
+        pages: dict[str | None, dict[str, Any]] = {
+            None: {"data": [{"id": "obp_1"}], "next_page_url": None, "previous_page_url": None}
+        }
+
+        result = driver.run(OUTBOUND_PAYMENT_RESOURCE_NAME, _v2_list_api(pages), api_version=STRIPE_API_VERSION_ENDIVE)
+
+        assert result.raised is None
+        assert {request.headers.get("stripe-context") for request in result.requests} == {"acct_connected"}
+        assert all("stripe-account" not in request.headers for request in result.requests)
+
     @parameterized.expand(
         [
             ("acacia", STRIPE_API_VERSION_ACACIA, False),
