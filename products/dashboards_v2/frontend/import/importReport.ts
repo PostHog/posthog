@@ -113,6 +113,7 @@ export function tileCounts(report: ImportReport): Record<TileStatus, number> {
 
 export function idMaker(prefix: string): (title: string) => string {
     const used = new Set<string>()
+    const next = new Map<string, number>()
     return (title) => {
         const base = `${prefix}-${title
             .toLowerCase()
@@ -120,9 +121,12 @@ export function idMaker(prefix: string): (title: string) => string {
             .replace(/^-+|-+$/g, '')
             .slice(0, 40)}`.replace(/-$/, '')
         let id = base
-        for (let n = 2; used.has(id); n++) {
+        let n = next.get(base) ?? 2
+        while (used.has(id)) {
             id = `${base}-${n}`
+            n++
         }
+        next.set(base, n)
         used.add(id)
         return id
     }
