@@ -966,7 +966,6 @@ class BillingManager:
                         str(organization.id),
                         previous_entitlements,
                         Entitlements.from_features(available_product_features),
-                        available_product_features,
                         enabled_reactors=enabled_reactors,
                         applied_inline=frozenset({LOGS_RETENTION_REACTOR_KEY}) - enabled_reactors,
                         registry=reactor_registry,

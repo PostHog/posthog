@@ -633,7 +633,7 @@ class TestBillingManager(BaseTest):
         changes = list(
             OrganizationEntitlementChange.objects.filter(organization=organization).values_list("version", "features")
         )
-        assert changes == [(1, [{"key": "surveys", "name": "Surveys"}])]
+        assert changes == [(1, [{"key": "surveys", "limit": None, "unit": None}])]
         if reactor_owns_reset:
             assert self.team.logs_settings == {"retention_days": 30, "json_parse_logs": True}
             assert checkpoints == [
@@ -727,17 +727,44 @@ class TestBillingManager(BaseTest):
         [
             (
                 "unchanged",
-                {"available_product_features": [{"key": "logs_retention_30d", "name": "30-day logs retention"}]},
+                {
+                    "available_product_features": [
+                        {"key": "logs_retention_30d", "name": "30-day logs retention"},
+                        {"key": "surveys", "name": "Surveys"},
+                    ]
+                },
+            ),
+            (
+                "renamed",
+                {
+                    "available_product_features": [
+                        {"key": "logs_retention_30d", "name": "Logs kept for 30 days"},
+                        {"key": "surveys", "name": "Surveys"},
+                    ]
+                },
+            ),
+            (
+                "reordered",
+                {
+                    "available_product_features": [
+                        {"key": "surveys", "name": "Surveys"},
+                        {"key": "logs_retention_30d", "name": "30-day logs retention"},
+                    ]
+                },
             ),
             ("empty", {"available_product_features": []}),
             ("missing", {}),
         ]
     )
-    def test_update_org_details_writes_no_change_for_an_unchanged_empty_or_missing_list(
+    def test_update_org_details_writes_no_change_without_a_new_key_limit_or_unit(
         self, _name: str, customer: dict[str, Any]
     ):
         organization = self.organization
-        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        stored_features = [
+            {"key": "logs_retention_30d", "name": "30-day logs retention"},
+            {"key": "surveys", "name": "Surveys"},
+        ]
+        organization.available_product_features = stored_features
         organization.save()
         checkpoint = _create_logs_checkpoint(organization)
 
@@ -750,12 +777,55 @@ class TestBillingManager(BaseTest):
         with patch("posthog.entitlements.flags.feature_enabled_or_false", return_value=False):
             BillingManager(license).update_org_details(organization, cast(BillingStatus, {"customer": customer}))
 
+        organization.refresh_from_db()
+        assert organization.available_product_features == (
+            customer.get("available_product_features") or stored_features
+        )
         assert not OrganizationEntitlementChange.objects.filter(organization=organization).exists()
         assert list(
             OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
                 "snapshot", "applied_version", "applied_at"
             )
         ) == [(checkpoint.snapshot, checkpoint.applied_version, checkpoint.applied_at)]
+
+    def test_update_org_details_logs_only_the_key_with_a_new_limit(self):
+        organization = self.organization
+        organization.available_product_features = [
+            {"key": "logs_retention_30d", "name": "30-day logs retention"},
+            {"key": "surveys", "name": "Surveys", "limit": 250},
+        ]
+        organization.save()
+
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+        billing_status = {
+            "customer": {
+                "available_product_features": [
+                    {"key": "logs_retention_30d", "name": "Logs kept for 30 days"},
+                    {"key": "surveys", "name": "Surveys", "limit": 500},
+                ]
+            }
+        }
+
+        BillingManager(license).update_org_details(organization, cast(BillingStatus, billing_status))
+
+        assert list(
+            OrganizationEntitlementChange.objects.filter(organization=organization).values_list(
+                "version", "features", "changed_keys"
+            )
+        ) == [
+            (
+                1,
+                [
+                    {"key": "logs_retention_30d", "limit": None, "unit": None},
+                    {"key": "surveys", "limit": 500, "unit": None},
+                ],
+                ["surveys"],
+            )
+        ]
 
     def test_update_org_details_keeps_logs_retention_while_entitled(self):
         organization = self.organization
@@ -872,7 +942,7 @@ class TestBillingManager(BaseTest):
         assert self.team.logs_settings == {"retention_days": 30}
         assert list(
             OrganizationEntitlementChange.objects.filter(organization=organization).values_list("version", "features")
-        ) == [(1, downgraded_features)]
+        ) == [(1, [{"key": "surveys", "limit": None, "unit": None}])]
         assert list(
             OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
                 "reactor_key", "snapshot", "applied_version"

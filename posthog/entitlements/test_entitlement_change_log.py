@@ -30,11 +30,12 @@ REGISTRY = EntitlementReactorRegistry(
 )
 
 
-def product_feature(key: str, limit: int | None = None) -> ProductFeature:
+def product_feature(key: str, limit: int | None = None, *, name: str | None = None) -> ProductFeature:
+    label = name or key.title()
     return {
         "key": key,
-        "name": key.title(),
-        "description": "",
+        "name": label,
+        "description": f"{label} description",
         "unit": None,
         "limit": limit,
         "note": None,
@@ -54,12 +55,11 @@ class TestEntitlementChangeLog(TestCase):
         organization: Organization | None = None,
         enabled_reactors: frozenset[str] = frozenset(),
         applied_inline: frozenset[str] = frozenset(),
-    ) -> RecordedEntitlementChange:
+    ) -> RecordedEntitlementChange | None:
         return record_entitlement_change(
             str((organization or self.organization).id),
             Entitlements.from_features(previous),
             Entitlements.from_features(current),
-            current,
             enabled_reactors=enabled_reactors,
             applied_inline=applied_inline,
             registry=REGISTRY,
@@ -90,13 +90,36 @@ class TestEntitlementChangeLog(TestCase):
         assert latest_entitlement_change_version(str(other_organization.id)) is None
         other = self.record([], second_features, organization=other_organization)
 
-        assert (first.version, second.version, other.version) == (1, 2, 1)
+        assert [first, second, other] == [
+            RecordedEntitlementChange(version=version, watched_value_changed=False) for version in (1, 2, 1)
+        ]
         assert latest_entitlement_change_version(str(self.organization.id)) == 2
         rows = OrganizationEntitlementChange.objects.filter(organization=self.organization).order_by("version")
         assert [(row.version, row.features, row.changed_keys) for row in rows] == [
-            (1, first_features, ["alpha", "zeta"]),
-            (2, second_features, ["zeta"]),
+            (
+                1,
+                [{"key": "alpha", "limit": None, "unit": None}, {"key": "zeta", "limit": 1, "unit": None}],
+                ["alpha", "zeta"],
+            ),
+            (2, [{"key": "alpha", "limit": None, "unit": None}], ["zeta"]),
         ]
+
+    def test_writes_nothing_when_no_key_limit_or_unit_changed(self) -> None:
+        features = [product_feature("fixture", limit=1), product_feature("second", limit=1)]
+        relabelled = [product_feature("second", limit=1), product_feature("fixture", limit=1, name="Renamed")]
+        self.record([], features)
+        self.checkpoint("fixture", [product_feature("fixture", limit=1)], applied_version=1)
+
+        assert self.record(features, relabelled, applied_inline=frozenset({"fixture"})) is None
+        assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 1, "unit": None}], 1)}
+
+        next_change = self.record(relabelled, [product_feature("fixture", limit=2), product_feature("second", limit=1)])
+        assert next_change == RecordedEntitlementChange(version=2, watched_value_changed=False)
+        assert list(
+            OrganizationEntitlementChange.objects.filter(organization=self.organization)
+            .order_by("version")
+            .values_list("version", flat=True)
+        ) == [1, 2]
 
     def test_seeds_a_checkpoint_for_an_enabled_reactor_whose_keys_changed(self) -> None:
         result = self.record(
@@ -105,10 +128,8 @@ class TestEntitlementChangeLog(TestCase):
             enabled_reactors=frozenset({"fixture"}),
         )
 
-        assert result.watched_value_changed is True
-        assert self.checkpoints() == {
-            "fixture": ([{"key": "fixture", "limit": 1, "unit": None}], result.version - 1),
-        }
+        assert result == RecordedEntitlementChange(version=1, watched_value_changed=True)
+        assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 1, "unit": None}], 0)}
 
     @parameterized.expand([("not_applied_inline", frozenset()), ("also_applied_inline", frozenset({"fixture"}))])
     def test_keeps_an_existing_checkpoint(self, _name: str, applied_inline: frozenset[str]) -> None:
@@ -121,7 +142,7 @@ class TestEntitlementChangeLog(TestCase):
             applied_inline=applied_inline,
         )
 
-        assert result.watched_value_changed is True
+        assert result == RecordedEntitlementChange(version=1, watched_value_changed=True)
         assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 5, "unit": None}], 3)}
 
     def test_moves_the_checkpoint_of_a_reactor_applied_inline(self) -> None:
@@ -134,8 +155,8 @@ class TestEntitlementChangeLog(TestCase):
             applied_inline=frozenset({"fixture", "second"}),
         )
 
-        assert result.watched_value_changed is False
-        assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 2, "unit": None}], result.version)}
+        assert result == RecordedEntitlementChange(version=1, watched_value_changed=False)
+        assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 2, "unit": None}], 1)}
         assert OrganizationEntitlementAppliedState.objects.get(organization=self.organization).applied_at > moved_from
 
     @parameterized.expand(
@@ -172,12 +193,13 @@ class TestEntitlementChangeLog(TestCase):
             enabled_reactors=frozenset({"fixture"}),
         )
 
-        assert result.watched_value_changed is False
+        assert result == RecordedEntitlementChange(version=1, watched_value_changed=False)
         assert self.checkpoints() == {}
 
-    def test_refuses_to_run_outside_a_transaction(self) -> None:
+    @parameterized.expand([("new_feature", [product_feature("fixture", limit=1)]), ("no_change", [])])
+    def test_refuses_to_run_outside_a_transaction(self, _name: str, current: list[ProductFeature]) -> None:
         with patch.object(connections["default"], "in_atomic_block", False), self.assertRaises(RuntimeError):
-            self.record([], [product_feature("fixture", limit=1)], enabled_reactors=frozenset({"fixture"}))
+            self.record([], current, enabled_reactors=frozenset({"fixture"}))
 
         assert not OrganizationEntitlementChange.objects.filter(organization=self.organization).exists()
 

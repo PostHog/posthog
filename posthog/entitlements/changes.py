@@ -5,7 +5,6 @@ from django.utils import timezone
 from posthog.dataclasses import frozen
 from posthog.entitlements.contracts import Entitlements
 from posthog.entitlements.registry import EntitlementReactorRegistry, get_entitlement_reactor_registry
-from posthog.models.organization import ProductFeature
 from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
 from posthog.models.organization_entitlement_change import OrganizationEntitlementChange
 
@@ -20,23 +19,25 @@ def record_entitlement_change(
     organization_id: str,
     previous: Entitlements,
     current: Entitlements,
-    features: list[ProductFeature],
     *,
     enabled_reactors: frozenset[str],
     applied_inline: frozenset[str],
     registry: EntitlementReactorRegistry | None = None,
-) -> RecordedEntitlementChange:
+) -> RecordedEntitlementChange | None:
     # The caller's save holds the organization row lock until commit, so concurrent writers
     # read the highest version one after another.
     if not connections["default"].in_atomic_block:
         raise RuntimeError("record_entitlement_change must run in the transaction that saves the organization")
+    changed_keys = previous.changed_keys(current)
+    if not changed_keys:
+        return None
     registry = registry if registry is not None else get_entitlement_reactor_registry()
     version = (latest_entitlement_change_version(organization_id) or 0) + 1
     OrganizationEntitlementChange.objects.using("default").create(
         organization_id=organization_id,
         version=version,
-        features=features,
-        changed_keys=sorted(previous.changed_keys(current)),
+        features=current.to_snapshot(),
+        changed_keys=sorted(changed_keys),
     )
 
     applied_at = timezone.now()

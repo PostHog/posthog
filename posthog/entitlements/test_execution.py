@@ -107,15 +107,16 @@ class TestEntitlementExecution(TestCase):
         previous = load_entitlements(organization_id)
         features = fixture_plan(limit)
         Organization.objects.filter(id=self.organization.id).update(available_product_features=features)
-        return record_entitlement_change(
+        recorded = record_entitlement_change(
             organization_id,
             previous,
             Entitlements.from_features(features),
-            features,
             enabled_reactors=frozenset(),
             applied_inline=applied_inline,
             registry=self.registry,
-        ).version
+        )
+        assert recorded is not None
+        return recorded.version
 
     def applied_version(self) -> int | None:
         return OrganizationEntitlementAppliedState.objects.get(organization=self.organization).applied_version
