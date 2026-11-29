@@ -441,9 +441,10 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # fails identically — match Stripe's stable rejection text (the request id varies).
             "This API call cannot be made with a publishable API key": "Your Stripe API key is a publishable key, which cannot be used to sync data. Please use a secret or restricted key instead, then reconnect.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
-            # every request needs a target account via a Stripe-Context header, which we never send.
-            # Every endpoint we sync fails identically, so retrying can't help; Stripe's own text is
-            # stable (no request id or account id embedded).
+            # every request needs a target account via a Stripe-Context header. Only the v2 money-
+            # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
+            # so every v1 endpoint this source syncs still fails identically; retrying can't help, and
+            # Stripe's own text is stable (no request id or account id embedded).
             "Please include the Stripe-Context header with your target account when using an Organization API key": "Your Stripe API key is an Organization API key, which isn't supported. Please use a secret or restricted API key scoped to a single Stripe account instead, then reconnect.",
             # A non-Connect key was sent with a `stripe_account` header (the source's "Account id"),
             # so Stripe rejects the whole request for the account rather than a specific scope.

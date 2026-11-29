@@ -381,6 +381,27 @@ class TestStripeApiVersionDispatch:
         assert {request.headers.get("stripe-context") for request in result.requests} == {"acct_connected"}
         assert all("stripe-account" not in request.headers for request in result.requests)
 
+    def test_v2_generic_401_is_recognised_as_non_retryable(self):
+        # The error-tracking issue this source's "does not have valid authentication credentials"
+        # entry guards against: Stripe's generic 401 body, carrying none of the "Invalid"/"Expired
+        # API Key provided" detail, raised on the v2 money-management list path.
+        unauthorized = ScriptedResponse(
+            status=401,
+            json={
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "The request does not have valid authentication credentials.",
+                }
+            },
+        )
+
+        result = self._driver().run(
+            OUTBOUND_PAYMENT_RESOURCE_NAME, [unauthorized], api_version=STRIPE_API_VERSION_ENDIVE
+        )
+
+        assert isinstance(result.raised, stripe_lib.AuthenticationError)
+        assert error_message_matches(str(result.raised), StripeSource().get_non_retryable_errors())
+
     @parameterized.expand(
         [
             ("acacia", STRIPE_API_VERSION_ACACIA, False),
