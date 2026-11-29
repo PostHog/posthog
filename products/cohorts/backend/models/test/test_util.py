@@ -1031,14 +1031,24 @@ class TestCohortUtils(BaseTest):
             _recalculate_cohortpeople_for_team_hogql(cohort, 1, self.team, history)
         self._assert_flag_call_memory_capped(execute.call_args.kwargs["settings"])
 
-    def test_insert_actors_into_cohort_by_query_caps_memory_when_the_context_marks_a_flag_call_read(self):
+    @parameterized.expand(
+        [
+            ("append", None),
+            ("replace", datetime(2026, 11, 7, 12, 0, tzinfo=UTC)),
+        ]
+    )
+    def test_insert_actors_into_cohort_by_query_caps_memory_when_the_context_marks_a_flag_call_read(
+        self, _name: str, replace_marker: datetime | None
+    ):
         from products.cohorts.backend.models.util import insert_actors_into_cohort_by_query
 
         cohort = Cohort.objects.create(team=self.team, name="Static Query Cohort", is_static=True)
         context = HogQLContext(team_id=self.team.id, enable_select_queries=True, cap_flag_call_memory=True)
 
         with patch("products.cohorts.backend.models.util.sync_execute") as execute:
-            insert_actors_into_cohort_by_query(cohort, "SELECT 1", {}, context, team_id=self.team.id)
+            insert_actors_into_cohort_by_query(
+                cohort, "SELECT 1", {}, context, team_id=self.team.id, replace_marker=replace_marker
+            )
         self._assert_flag_call_memory_capped(execute.call_args.kwargs["settings"])
 
     def test_print_cohort_hogql_query_with_select_star_raises_error(self):
