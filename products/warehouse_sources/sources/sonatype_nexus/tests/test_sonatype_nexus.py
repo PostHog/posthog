@@ -10,6 +10,7 @@ from products.warehouse_sources.sources.sdk.testing import DriveResult, Script, 
 from products.warehouse_sources.sources.sonatype_nexus._config import SonatypeNexusSourceConfig
 from products.warehouse_sources.sources.sonatype_nexus.settings import ENDPOINTS, SONATYPE_NEXUS_ENDPOINTS
 from products.warehouse_sources.sources.sonatype_nexus.sonatype_nexus import (
+    SonatypeNexusLicenseRequiredError,
     SonatypeNexusPaginationError,
     SonatypeNexusResponseTimeoutError,
     SonatypeNexusResponseTooLargeError,
@@ -179,23 +180,23 @@ class TestGetRowsTopLevel:
         assert result.urls[0] == "https://n.example.com/service/rest/v1/repositories"
 
     @pytest.mark.parametrize(
-        "endpoint, status_code, expected_rows, expected_error",
+        "endpoint, status_code, expected_error, non_retryable",
         [
-            # An unlicensed or pre-3.70.0 instance does not serve the licensed-only endpoint.
-            ("cleanup_policies", 404, [], None),
-            ("cleanup_policies", 403, [], requests.HTTPError),
-            # The 404 tolerance is limited to licensed-only endpoints.
-            ("privileges", 404, [], requests.HTTPError),
+            # An unlicensed or pre-3.70.0 instance does not serve the licensed-only endpoint. The sync
+            # must fail, because an empty run would keep the rows of an earlier licensed sync.
+            ("cleanup_policies", 404, SonatypeNexusLicenseRequiredError, True),
+            ("cleanup_policies", 403, requests.HTTPError, True),
+            # Only licensed-only endpoints turn a 404 into the license error.
+            ("privileges", 404, requests.HTTPError, False),
         ],
     )
-    def test_unpaginated_endpoint_status_handling(self, endpoint, status_code, expected_rows, expected_error):
+    def test_unpaginated_endpoint_error_mapping(self, endpoint, status_code, expected_error, non_retryable):
         result = _run(endpoint, [_page({}, status_code=status_code)])
 
-        assert [row["name"] for row in result.rows] == expected_rows
-        if expected_error is None:
-            assert result.raised is None
-        else:
-            assert isinstance(result.raised, expected_error)
+        assert result.rows == []
+        assert type(result.raised) is expected_error
+        non_retryable_keys = SonatypeNexusSource().get_non_retryable_errors()
+        assert any(key in str(result.raised) for key in non_retryable_keys) is non_retryable
 
     def test_tasks_resumes_from_saved_token(self):
         result = _run(

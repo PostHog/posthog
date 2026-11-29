@@ -14005,7 +14005,7 @@ Note: Diffed against a live SonarQube instance's own web-service catalog (41 ser
 
 ## SonatypeNexus — gaps
 
-Today (8): `assets`, `blob_stores`, `components`, `privileges`, `repositories`, `roles`, `tasks`, `users`
+Today (9): `assets`, `blob_stores`, `cleanup_policies`, `components`, `privileges`, `repositories`, `roles`, `tasks`, `users`
 
 Diffed against: <https://help.sonatype.com/en/api-reference.html>
 

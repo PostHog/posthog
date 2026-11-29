@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.sonatype_nexus._config import SonatypeNexusSourceConfig
 from products.warehouse_sources.sources.sonatype_nexus.settings import ENDPOINTS, SONATYPE_NEXUS_ENDPOINTS
 from products.warehouse_sources.sources.sonatype_nexus.sonatype_nexus import (
+    LICENSE_REQUIRED_ERROR,
     SonatypeNexusResumeConfig,
     hostname_of,
     sonatype_nexus_source,
@@ -58,7 +59,7 @@ Enter your instance URL (e.g. `https://nexus.example.com`) and the username and 
 
 Some tables need an extra privilege: `nx-tasks-read` for tasks, `nx-users-read` for users, `nx-roles-read` for roles, `nx-privileges-read` for privileges, `nx-blobstores-read` for blob stores, and `nx-settings-read` for cleanup policies. Deselect a table if your user doesn't have its privilege.
 
-The cleanup policies table needs a licensed Nexus Repository edition on version 3.70.0 or later. On other instances it syncs no rows.""",
+The cleanup policies table needs a licensed Nexus Repository edition on version 3.70.0 or later. Deselect it on other instances.""",
             iconPath="/static/services/sonatype_nexus.png",
             docsUrl="https://posthog.com/docs/cdp/sources/sonatype-nexus",
             releaseStatus=ReleaseStatus.BETA,
@@ -102,6 +103,7 @@ The cleanup policies table needs a licensed Nexus Repository edition on version 
         return {
             "401 Client Error: Unauthorized for url": "Your Nexus credentials are invalid or have been revoked. Check the username and password (or user token) and reconnect.",
             "403 Client Error: Forbidden for url": "Your Nexus user does not have access to this resource. Repository content needs browse or read access, and the tasks, users, roles, privileges, blob stores, and cleanup policies tables each need their read privilege (for example nx-tasks-read). Deselect the affected tables or use a user with the required privileges.",
+            LICENSE_REQUIRED_ERROR: "This table needs a licensed Nexus Repository edition (Pro or Enterprise) on version 3.70.0 or later. Deselect the table, or upgrade the instance and sync again.",
         }
 
     def get_schemas(

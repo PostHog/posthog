@@ -50,6 +50,7 @@ MAX_PAGINATION_SECONDS = 6 * 60 * 60
 
 RESPONSE_TOO_LARGE_ERROR = "Nexus API response exceeded the size limit"
 RESPONSE_TIMEOUT_ERROR = "Nexus API response exceeded the download time limit"
+LICENSE_REQUIRED_ERROR = "Nexus endpoint is not available on this instance edition"
 
 
 class SonatypeNexusRetryableError(Exception):
@@ -65,6 +66,10 @@ class SonatypeNexusResponseTimeoutError(Exception):
 
 
 class SonatypeNexusPaginationError(Exception):
+    pass
+
+
+class SonatypeNexusLicenseRequiredError(Exception):
     pass
 
 
@@ -403,10 +408,7 @@ def get_rows(
             data = _fetch_page(session, endpoint_url, logger, not_found_ok=config.requires_license)
         except requests.HTTPError as exc:
             if config.requires_license and exc.response is not None and exc.response.status_code == 404:
-                logger.warning(
-                    f"Sonatype Nexus: {endpoint} is not available on this instance (needs a licensed edition), skipping"
-                )
-                return
+                raise SonatypeNexusLicenseRequiredError(f"{LICENSE_REQUIRED_ERROR}: {endpoint}") from exc
             raise
         items = data["items"]
         if items:

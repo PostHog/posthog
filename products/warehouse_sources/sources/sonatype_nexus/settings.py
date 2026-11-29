@@ -17,8 +17,8 @@ class SonatypeNexusEndpointConfig:
     # Whether the endpoint returns the {items, continuationToken} envelope.
     # /repositories returns a plain JSON array with no pagination.
     paginated: bool = True
-    # Licensed-only endpoints are not registered on unlicensed or older instances,
-    # so a 404 there means "feature unavailable" and the table syncs empty.
+    # Licensed-only endpoints are not registered on unlicensed or older instances, so a 404 there
+    # fails the sync with a clear message. An empty sync would keep rows from an earlier licensed sync.
     requires_license: bool = False
 
 
