@@ -9,6 +9,7 @@ import { initKeaTests } from '~/test/init'
 import { ReplayScannerSceneComponent } from './ReplayScanner'
 import { replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerObservationsLogic } from './scannerObservationsLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 
 const mockImportedTabs: string[] = []
 
@@ -100,6 +101,7 @@ describe('ReplayScanner', () => {
         fireEvent.click(screen.getByText('Scouts', { exact: true }))
         await screen.findByText('Scouts content scanner-example')
         expect(tableLogicMounted()).toBe(false)
+        expect(scannerObservationStatsLogic.findMounted({ id: 'scanner-example' })).toBeTruthy()
         expect(mockImportedTabs).toEqual(tabs)
 
         fireEvent.click(screen.getByText('Observations', { exact: true }))
