@@ -81,6 +81,7 @@ import type {
     ScoutCheckSummaryApi,
     ScoutEmissionReportLinkApi,
     ScoutMemberApi,
+    ScoutMessageApi,
     ScoutMetadataApi,
     ScoutNoteApi,
     ScoutNoteCreateRequestApi,
@@ -196,6 +197,7 @@ import type {
     SignalsScoutConfigTrialResultParams,
     SignalsScoutConfigTrialSetupParams,
     SignalsScoutMembersListParams,
+    SignalsScoutMessagesListParams,
     SignalsScoutNotesListParams,
     SignalsScoutProjectProfileGetParams,
     SignalsScoutReportCheckListParams,
@@ -2799,6 +2801,37 @@ export const signalsScoutMembersList = async (
     options?: RequestInit
 ): Promise<ScoutMemberApi[]> => {
     return apiMutator<ScoutMemberApi[]>(getSignalsScoutMembersListUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsScoutMessagesListUrl = (projectId: string, params?: SignalsScoutMessagesListParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/signals/scout/messages/?${stringifiedParams}`
+        : `/api/projects/${projectId}/signals/scout/messages/`
+}
+
+/**
+ * Return the messages this project's scouts asked to send through their routes, newest first, including dry runs and dropped messages, each with its Slack deliveries. Filter by `skill_name`, `route`, `status`, `run_id`, `report_id`, a half-open `date_from` / `date_to` window on `created_at`, or `text` in the title or body. Pass `date_to` (the `created_at` of the oldest message seen) to walk past the cap. Results capped at 200.
+ * @summary List scout messages
+ */
+export const signalsScoutMessagesList = async (
+    projectId: string,
+    params?: SignalsScoutMessagesListParams,
+    options?: RequestInit
+): Promise<ScoutMessageApi[]> => {
+    return apiMutator<ScoutMessageApi[]>(getSignalsScoutMessagesListUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

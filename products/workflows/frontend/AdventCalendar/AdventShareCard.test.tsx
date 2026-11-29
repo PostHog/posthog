@@ -1,8 +1,9 @@
-import { render, within } from '@testing-library/react'
+import { isInaccessible, render, within } from '@testing-library/react'
 
-import { ADVENT_QUESTIONS } from './adventContent'
+import { ADVENT_QUESTION_DAYS, ADVENT_QUESTIONS } from './adventContent'
 import { drawAdventRewards } from './adventDraw'
 import { buildAdventGraph, openDoors } from './adventGraph'
+import { AdventPresent } from './AdventPresent'
 import { AdventShareCard } from './AdventShareCard'
 
 const REWARDS = drawAdventRewards('0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01')
@@ -31,6 +32,28 @@ describe('AdventShareCard', () => {
         ).toEqual(DAYS.map((day) => (opened.includes(day) ? hogNames.get(day) : String(day))))
         expect(container.textContent).toContain('4 of 24 doors open')
         expect(container.querySelectorAll(INTERACTIVE)).toHaveLength(0)
+    })
+
+    it.each<[string, number[], boolean]>([
+        ['a wrapped present for a closed day 24', [1, 2, 3], true],
+        ['the hog of an opened day 24', DAYS, false],
+    ])('shows %s', (_, opened, isPresent) => {
+        const answers = Object.fromEntries(
+            ADVENT_QUESTION_DAYS.filter((day) => opened.includes(day)).map((day) => [
+                day,
+                ADVENT_QUESTIONS[day].options[0].id,
+            ])
+        )
+        const graph = buildAdventGraph({ opened, answers }, 25, REWARDS)
+        const { container } = render(<AdventShareCard graph={graph} openCount={opened.length} />)
+        const presentArt = render(<AdventPresent />).container.querySelector('svg')?.innerHTML
+
+        const lastDoor = doorsSeen(container)[23]
+        const hog = openDoors(graph).find((door) => door.day === 24)?.reward?.name
+        const dayNumber = within(lastDoor).queryByText('24')
+        expect(lastDoor.querySelector('svg')?.innerHTML).toBe(isPresent ? presentArt : undefined)
+        expect(dayNumber !== null && !isInaccessible(dayNumber)).toBe(isPresent)
+        expect(lastDoor.querySelector('img')?.getAttribute('alt') ?? lastDoor.textContent).toBe(isPresent ? '24' : hog)
     })
 
     it.each<[string, number[], Record<number, string>, [string, string][]]>([

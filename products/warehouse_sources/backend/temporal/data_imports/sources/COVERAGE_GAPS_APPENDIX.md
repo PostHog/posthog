@@ -1749,10 +1749,10 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Protected resources (ListResourcesForWebACL, POST /)` — connect web ACLs to protected application resources and measure protection coverage (high)
 - [x] `WAF request metrics (CloudWatch GetMetricData, POST /)` — measure allowed, blocked, and counted requests over time, which resource inventories cannot provide (high)
 - [x] `Sampled requests (GetSampledRequests, POST /)` — analyze request actions, matching rules, client countries, and attack patterns from recent traffic samples (high)
-- [ ] `Top paths by bot traffic (GetTopPathStatisticsByTraffic, POST /)` — identify application paths and bot categories that account for the most bot traffic (medium)
-- [ ] `Rate-based rule managed keys (GetRateBasedStatementManagedKeys, POST /)` — track IP addresses currently blocked by rate-based rules and compare rules across web ACLs (medium)
-- [ ] `Settlement records (ListSettlementRecords, POST /)` — analyze individual monetization payments for protected CloudFront resources (medium)
-- [ ] `Revenue time series (GetRevenueStatisticsTimeSeries, POST /)` — measure monetization revenue trends for protected CloudFront resources (medium)
+- [x] `Top paths by bot traffic (GetTopPathStatisticsByTraffic, POST /)` — identify application paths and bot categories that account for the most bot traffic (medium). Added as `bot_traffic_top_paths`.
+- [x] `Rate-based rule managed keys (GetRateBasedStatementManagedKeys, POST /)` — track IP addresses currently blocked by rate-based rules and compare rules across web ACLs (medium). Added as `rate_based_managed_keys`.
+- [x] `Settlement records (ListSettlementRecords, POST /)` — analyze individual monetization payments for protected CloudFront resources (medium). Added as `settlement_records`.
+- [x] `Revenue time series (GetRevenueStatisticsTimeSeries, POST /)` — measure monetization revenue trends for protected CloudFront resources (medium). Added as `revenue_statistics`.
 
 Note: The WAF SDK model was compared with the four existing list and get pairs, including nested traffic operations. The official cloudwatch/2010-08-01/service-2.json model and AWS WAF metric reference also verify GetMetricData for AWS/WAFV2 counters. Request samples cover at most three recent hours; monetization operations require CloudFront scope and support 90-day windows. Resource associations exclude CloudFront distributions; API keys, logging configuration, SDK releases, and write operations are excluded.
 
@@ -8161,7 +8161,7 @@ Note: The connector covers only the platform v3 lookup tables plus /search/jql i
 
 ## JobNimbus — gaps
 
-Today (16): `activities`, `budgets`, `contacts`, `estimates`, `groups`, `invoices`, `jobs`, `lead_sources`, `material_orders`, `payments`, `products`, `tasks`, `units_of_measure`, `users`, `work_orders`, `workflows`
+Today (17): `activities`, `budgets`, `contacts`, `estimates`, `files`, `groups`, `invoices`, `jobs`, `lead_sources`, `material_orders`, `payments`, `products`, `tasks`, `units_of_measure`, `users`, `work_orders`, `workflows`
 
 Diffed against: <https://documenter.gw.postman.com/api/collections/3919598/S11PpG4x?segregateAuth=true&versionTag=latest>
 
@@ -8182,7 +8182,7 @@ Note: The doc URL in the payload (documenter.getpostman.com/view/3919598/S11PpG7
 
 Re-audited 2026-11-19 against: <https://documenter.gw.postman.com/api/collections/3919598/S11PpG4x?segregateAuth=true&versionTag=latest>
 
-- [ ] `File attachments list (GET /api1/files)` — Metadata of files attached to jobs and contacts (name, type, record, date), for documentation completeness checks (low)
+- [x] `File attachments list (GET /api1/files)` — Metadata of files attached to jobs and contacts (name, type, record, date), for documentation completeness checks (low). Added as `files` (metadata only, no file content).
 
 Note (2026-11-19): Walked every request in the live Postman collection. Every GET list route is now a table: contacts, jobs, tasks, activities, products, material and work orders, estimates, invoices, payments, budgets, users, groups, uoms, workflows and lead sources. The rest are create, update or delete calls and file upload routes. The files list returns metadata only and is low value, file content download is excluded. Create routes for custom fields, task types, activity types, file types and locations show those lookups exist, but the collection documents no list call for them, so they are not reported.
 
@@ -8269,16 +8269,16 @@ Re-audited 2026-11-19 against <https://developers.justsift.com>: no new gaps wor
 
 ## K6Cloud — gaps
 
-Today (7): `labels`, `load_tests`, `load_zones`, `projects`, `schedules`, `test_run_distribution`, `test_runs`
+Today (9): `labels`, `load_tests`, `load_zones`, `projects`, `schedules`, `test_run_distribution`, `test_run_labels`, `test_run_metrics`, `test_runs`
 
 Diffed against: <https://api.k6.io/cloud/v6/openapi>
 
-- [ ] `test_runs/{id}/query_aggregate_k6` — aggregated metric values per test run — the headline pass/fail numbers (p95 http_req_duration, error rate) that make test_runs analyzable (high)
-- [ ] `test_runs/{id}/metrics` — metric metadata per run (name, type, origin); the join key for any metric value query (high)
-- [ ] `test_runs/{id}/series` — per-metric time series within a run, for trend and regression charts (medium)
+- [ ] `test_runs/{id}/query_aggregate_k6` — aggregated metric values per test run — the headline pass/fail numbers (p95 http_req_duration, error rate) that make test_runs analyzable (high). Skipped: query endpoint that needs a caller-chosen metric and query expression per request; it has no fixed row set to list.
+- [x] `test_runs/{id}/metrics` — metric metadata per run (name, type, origin); the join key for any metric value query (high). Added as `test_run_metrics` (fan-out over `test_runs` on the v5 metrics API, incremental on `test_run_created` through `created_after` on the `test_runs` listing).
+- [ ] `test_runs/{id}/series` — per-metric time series within a run, for trend and regression charts (medium). Skipped: requires at least one `match[]` series selector; listing every series needs an undocumented catch-all selector or one request per metric per run.
 - [x] `test_runs/{id}/distribution` — node allocation and percentage breakdown by load zone (medium)
 - [x] `labels` — lookup table of the organization's label keys (id, key, description); the values set on projects are not returned by this endpoint (medium)
-- [ ] `test_runs/{id}/labels` — label dimensions present on a run's metrics (url, status, scenario, method), needed to slice metric data (medium)
+- [x] `test_runs/{id}/labels` — label dimensions present on a run's metrics (url, status, scenario, method), needed to slice metric data (medium). Added as `test_run_labels` (fan-out over `test_runs` on the v5 metrics API, one row per label, incremental like `test_run_metrics`).
 
 Note: Two API versions in play: the resource endpoints PostHog syncs are /cloud/v6/\* (spec at https://api.k6.io/cloud/v6/openapi), but all metrics endpoints are /cloud/v5/\* and are documented only in prose at https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/metrics/ — not in the OpenAPI file. The v5 metrics endpoints use an unusual OData-ish call syntax, e.g. /cloud/v5/test_runs/:id/query_aggregate_k6(:parameters), and offer an /ms alias to dodge ad blockers.
 
