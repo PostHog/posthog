@@ -2,7 +2,7 @@ import re
 import json
 import hashlib
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 import requests
@@ -16,23 +16,36 @@ from products.warehouse_sources.sources.aws_waf._config import AwsWafSourceConfi
 from products.warehouse_sources.sources.aws_waf.settings import (
     ACCESS_DENIED_CODES,
     AWS_WAF_ENDPOINTS,
+    BOT_TRAFFIC_TOP_PATHS,
     CLOUDWATCH_SERVICE,
     ERROR_MESSAGES,
     LIST_CALLS,
+    MANAGED_KEY_AGGREGATES,
     MANAGED_RULE_GROUPS,
     METRICS_HISTORY,
     METRICS_NAMESPACE,
     METRICS_PER_REQUEST,
     METRICS_PERIOD_SECONDS,
+    MONETIZATION_CURRENCY,
+    MONETIZATION_HISTORY,
+    MONETIZATION_TABLES,
     PAGE_SIZE,
     PRIMARY_KEYS,
     PROTECTED_RESOURCE_TYPES,
+    RATE_BASED_MANAGED_KEYS,
     REDACTED_HEADERS,
     REQUEST_METRICS,
+    REVENUE_INTERVAL,
+    REVENUE_PAGE_SIZE,
     SAMPLED_REQUESTS,
     SAMPLED_REQUESTS_MAX_ITEMS,
     SAMPLED_REQUESTS_WINDOW,
+    SETTLEMENT_PAGE_SIZE,
+    SETTLEMENT_RECORDS,
     TABLE_PERMISSIONS,
+    TOP_BOTS_PER_PATH,
+    TOP_PATHS_HISTORY_DAYS,
+    TOP_PATHS_LIMIT,
     WAF_API_VERSION,
     WAFV2_SERVICE,
     WEB_ACL_RESOURCES,
@@ -228,6 +241,60 @@ class AwsWafClient:
                 raise
             return {}
 
+    def get_rule_group(self, arn: str) -> dict[str, Any] | None:
+        try:
+            return self.request("GetRuleGroup", {"ARN": arn})["RuleGroup"]
+        except AwsWafError as error:
+            if error.code != "WAFNonexistentItemException":
+                raise
+            return None
+
+    def get_managed_keys(
+        self, web_acl: dict[str, Any], rule_name: str, rule_group_rule_name: str | None
+    ) -> dict[str, Any]:
+        payload = {"Scope": self.scope, "WebACLName": web_acl["Name"], "WebACLId": web_acl["Id"], "RuleName": rule_name}
+        if rule_group_rule_name:
+            payload["RuleGroupRuleName"] = rule_group_rule_name
+        try:
+            return self.request("GetRateBasedStatementManagedKeys", payload)
+        except AwsWafError as error:
+            if error.code != "WAFNonexistentItemException":
+                raise
+            return {}
+
+    def get_top_paths(
+        self, web_acl_arn: str, start: datetime, end: datetime, limit: int, bots_per_path: int, marker: str | None
+    ) -> dict[str, Any] | None:
+        payload: dict[str, Any] = {
+            "WebAclArn": web_acl_arn,
+            "Scope": self.scope,
+            "TimeWindow": {"StartTime": start.timestamp(), "EndTime": end.timestamp()},
+            "Limit": limit,
+            "NumberOfTopTrafficBotsPerPath": bots_per_path,
+        }
+        if marker:
+            payload["NextMarker"] = marker
+        try:
+            return self.request("GetTopPathStatisticsByTraffic", payload)
+        except AwsWafError as error:
+            # The CloudFront pricing plan of a web ACL can exclude bot traffic statistics.
+            if error.code not in {"WAFNonexistentItemException", "WAFFeatureNotIncludedInPricingPlanException"}:
+                raise
+            return None
+
+
+def monetization_payload(start: datetime, end: datetime) -> dict[str, Any]:
+    return {
+        "Scope": "CLOUDFRONT",
+        "TimeWindow": {"StartTime": start.timestamp(), "EndTime": end.timestamp()},
+        "Currency": MONETIZATION_CURRENCY,
+    }
+
+
+def permission_message(table: str) -> str:
+    *others, last = TABLE_PERMISSIONS[table]
+    return f"Grant {', '.join(others)} and {last} for this table." if others else f"Grant {last} for this table."
+
 
 def validate_credentials(
     config: AwsWafSourceConfig,
@@ -252,8 +319,7 @@ def validate_credentials(
         if error.code in ACCESS_DENIED_CODES:
             if schema_name is None:
                 return True, None
-            *others, last = TABLE_PERMISSIONS[table]
-            return False, f"Grant {', '.join(others)} and {last} for this table."
+            return False, permission_message(table)
         if error.code in ERROR_MESSAGES:
             return False, ERROR_MESSAGES[error.code]
         status_message = probe_status_message("AWS WAF", error.status_code)
@@ -289,6 +355,19 @@ def probe_table(
         finally:
             metrics_client.close()
         return
+    if table in MONETIZATION_TABLES:
+        if client.scope != "CLOUDFRONT":
+            return
+        end = utc_now()
+        payload = monetization_payload(end - timedelta(days=1), end)
+        if table == SETTLEMENT_RECORDS:
+            client.request("ListSettlementRecords", {**payload, "Limit": 1})
+        else:
+            client.request(
+                "GetRevenueStatisticsTimeSeries",
+                {**payload, "StatisticType": "DATE_HISTOGRAM", "Interval": "DAILY", "Limit": 1},
+            )
+        return
     list_call = LIST_CALLS.get(table, LIST_CALLS["web_acls"])
     summaries = client.request(list_call.operation, {"Scope": client.scope, "Limit": 1})[list_call.key]
     if not summaries:
@@ -301,6 +380,14 @@ def probe_table(
         if web_acl and (names := sampled_metric_names(web_acl)):
             end = utc_now()
             client.get_sampled_requests(web_acl["ARN"], names[0], end - SAMPLED_REQUESTS_WINDOW, end, 1)
+    elif table == RATE_BASED_MANAGED_KEYS:
+        web_acl = client.get_web_acl(summaries[0])
+        rules = [rule for rule in (web_acl or {}).get("Rules") or [] if is_managed_key_rule(rule)]
+        if web_acl and rules:
+            client.get_managed_keys(web_acl, rules[0]["Name"], None)
+    elif table == BOT_TRAFFIC_TOP_PATHS:
+        end = utc_now()
+        client.get_top_paths(summaries[0]["ARN"], end - timedelta(days=1), end, 1, 1, None)
     else:
         client.get_resource(table, summaries[0])
 
@@ -575,6 +662,223 @@ def get_request_metric_rows(
         client.close()
 
 
+def is_managed_key_rule(rule: dict[str, Any]) -> bool:
+    statement = (rule.get("Statement") or {}).get("RateBasedStatement") or {}
+    return statement.get("AggregateKeyType") in MANAGED_KEY_AGGREGATES
+
+
+def managed_key_rows_for_web_acl(
+    client: AwsWafClient,
+    manager: "ResumableSourceManager[AwsWafResumeConfig]",
+    summary: dict[str, Any],
+    rule_groups: dict[str, dict[str, Any] | None],
+) -> Iterator[list[dict[str, Any]]]:
+    web_acl = client.get_web_acl(summary)
+    manager.safe_point()
+    if web_acl is None:
+        return
+    # A rate-based rule in a rule group is addressed by the name of the web ACL rule that references the group.
+    targets: list[tuple[str, str | None]] = []
+    for rule in web_acl.get("Rules") or []:
+        if is_managed_key_rule(rule):
+            targets.append((rule["Name"], None))
+            continue
+        reference = (rule.get("Statement") or {}).get("RuleGroupReferenceStatement")
+        if not reference:
+            continue
+        arn = reference["ARN"]
+        if arn not in rule_groups:
+            rule_groups[arn] = client.get_rule_group(arn)
+            manager.safe_point()
+        group = rule_groups[arn] or {}
+        targets.extend(
+            (inner["Name"], rule["Name"]) for inner in group.get("Rules") or [] if is_managed_key_rule(inner)
+        )
+
+    for rule_name, rule_group_rule_name in targets:
+        result = client.get_managed_keys(web_acl, rule_name, rule_group_rule_name)
+        rows = [
+            client.with_location(
+                {
+                    "id": "|".join([web_acl["ARN"], rule_group_rule_name or "", rule_name, address]),
+                    "web_acl_arn": web_acl["ARN"],
+                    "web_acl_id": web_acl["Id"],
+                    "web_acl_name": web_acl["Name"],
+                    "rule_group_rule_name": rule_group_rule_name,
+                    "rule_name": rule_name,
+                    "ip_address_version": key_set.get("IPAddressVersion"),
+                    "address": address,
+                }
+            )
+            for key_set in (result.get("ManagedKeysIPV4"), result.get("ManagedKeysIPV6"))
+            if key_set
+            for address in key_set.get("Addresses") or []
+        ]
+        if rows:
+            yield rows
+        else:
+            manager.safe_point()
+
+
+def get_managed_key_rows(
+    config: AwsWafSourceConfig,
+    credentials: Credentials,
+    manager: "ResumableSourceManager[AwsWafResumeConfig]",
+    api_version: str,
+) -> Iterator[list[dict[str, Any]]]:
+    client = AwsWafClient(config, credentials, api_version)
+    rule_groups: dict[str, dict[str, Any] | None] = {}
+    try:
+        yield from iter_web_acls(
+            client, manager, lambda summary: managed_key_rows_for_web_acl(client, manager, summary, rule_groups)
+        )
+    finally:
+        client.close()
+
+
+def top_path_rows_for_web_acl(
+    client: AwsWafClient,
+    manager: "ResumableSourceManager[AwsWafResumeConfig]",
+    web_acl: dict[str, Any],
+    days: list[datetime],
+) -> Iterator[list[dict[str, Any]]]:
+    for day in days:
+        marker: str | None = None
+        while True:
+            result = client.get_top_paths(
+                web_acl["ARN"], day, day + timedelta(days=1), TOP_PATHS_LIMIT, TOP_BOTS_PER_PATH, marker
+            )
+            if result is None:
+                manager.safe_point()
+                return
+            rows = [
+                client.with_location(
+                    {
+                        "web_acl_arn": web_acl["ARN"],
+                        "web_acl_id": web_acl["Id"],
+                        "web_acl_name": web_acl["Name"],
+                        "date": day,
+                        **snake_keys(statistic),
+                        "total_request_count": result.get("TotalRequestCount"),
+                    }
+                )
+                for statistic in result.get("PathStatistics") or []
+            ]
+            if rows:
+                yield rows
+            else:
+                manager.safe_point()
+            next_marker = result.get("NextMarker") or None
+            if next_marker and next_marker == marker:
+                raise ValueError("AWS WAF returned a repeated pagination marker.")
+            if next_marker is None:
+                break
+            marker = next_marker
+
+
+def get_top_path_rows(
+    config: AwsWafSourceConfig,
+    credentials: Credentials,
+    manager: "ResumableSourceManager[AwsWafResumeConfig]",
+    api_version: str,
+    last_value: Any,
+) -> Iterator[list[dict[str, Any]]]:
+    today = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
+    start = today - timedelta(days=TOP_PATHS_HISTORY_DAYS)
+    watermark = parse_datetime_value(last_value)
+    if watermark and watermark > start:
+        start = watermark.replace(hour=0, minute=0, second=0, microsecond=0)
+    # Only complete UTC days are read, so a day's counts do not change after it is stored.
+    days = [start + timedelta(days=offset) for offset in range((today - start).days)]
+    if not days:
+        return
+    client = AwsWafClient(config, credentials, api_version)
+    try:
+        yield from iter_web_acls(
+            client, manager, lambda web_acl: top_path_rows_for_web_acl(client, manager, web_acl, days)
+        )
+    finally:
+        client.close()
+
+
+def monetization_window(last_value: Any) -> tuple[datetime, datetime]:
+    end = utc_now()
+    start = end - MONETIZATION_HISTORY
+    watermark = parse_datetime_value(last_value)
+    return (watermark if watermark and watermark > start else start), end
+
+
+def settlement_row(client: AwsWafClient, record: dict[str, Any]) -> dict[str, Any]:
+    # Status and transaction id change when a pending payment settles, so they stay out of the key.
+    identity = [
+        record.get(key)
+        for key in ("WebAclArn", "RequestId", "RequestTimestamp", "PayerAddress", "ContentPath", "Amount")
+    ]
+    row = {
+        "id": hashlib.sha256(json.dumps(identity, default=str).encode()).hexdigest(),
+        **snake_keys(record),
+    }
+    row["timestamp"] = from_epoch(record.get("Timestamp"))
+    row["request_timestamp"] = from_epoch(record.get("RequestTimestamp"))
+    return client.with_location(row)
+
+
+def revenue_row(client: AwsWafClient, point: dict[str, Any]) -> dict[str, Any]:
+    date = from_epoch(point.get("Date"))
+    row = {
+        "id": "|".join(
+            [
+                date.isoformat() if date else "",
+                *(str(point.get(key) or "") for key in ("Category", "Intent", "GroupByValue")),
+            ]
+        ),
+        **snake_keys(point),
+    }
+    row["date"] = date
+    return client.with_location(row)
+
+
+def get_monetization_rows(
+    config: AwsWafSourceConfig,
+    credentials: Credentials,
+    endpoint: str,
+    manager: "ResumableSourceManager[AwsWafResumeConfig]",
+    api_version: str,
+    last_value: Any,
+) -> Iterator[list[dict[str, Any]]]:
+    client = AwsWafClient(config, credentials, api_version)
+    try:
+        if client.scope != "CLOUDFRONT":
+            return
+        start, end = monetization_window(last_value)
+        if start >= end:
+            return
+        payload = monetization_payload(start, end)
+        build: Callable[[AwsWafClient, dict[str, Any]], dict[str, Any]]
+        if endpoint == SETTLEMENT_RECORDS:
+            operation, key, build = "ListSettlementRecords", "Settlements", settlement_row
+            payload.update(SortBy="TIMESTAMP", SortOrder="ASC", Limit=SETTLEMENT_PAGE_SIZE)
+        else:
+            operation, key, build = "GetRevenueStatisticsTimeSeries", "DataPoints", revenue_row
+            payload.update(StatisticType="DATE_HISTOGRAM", Interval=REVENUE_INTERVAL, Limit=REVENUE_PAGE_SIZE)
+        marker: str | None = None
+        while True:
+            result = client.request(operation, payload)
+            rows = [build(client, item) for item in result.get(key) or []]
+            if rows:
+                yield rows
+            else:
+                manager.safe_point()
+            next_marker = result.get("NextMarker") or None
+            if next_marker and next_marker == marker:
+                raise ValueError("AWS WAF returned a repeated pagination marker.")
+            if next_marker is None:
+                return
+            marker = payload["NextMarker"] = next_marker
+    finally:
+        client.close()
+
+
 def iter_rows(
     config: AwsWafSourceConfig,
     credentials: Credentials,
@@ -589,6 +893,12 @@ def iter_rows(
         return get_sampled_request_rows(config, credentials, manager, api_version, incremental_last_value)
     if endpoint == REQUEST_METRICS:
         return get_request_metric_rows(config, credentials, manager, api_version, incremental_last_value)
+    if endpoint == RATE_BASED_MANAGED_KEYS:
+        return get_managed_key_rows(config, credentials, manager, api_version)
+    if endpoint == BOT_TRAFFIC_TOP_PATHS:
+        return get_top_path_rows(config, credentials, manager, api_version, incremental_last_value)
+    if endpoint in MONETIZATION_TABLES:
+        return get_monetization_rows(config, credentials, endpoint, manager, api_version, incremental_last_value)
     return get_rows(config, credentials, endpoint, manager, api_version)
 
 

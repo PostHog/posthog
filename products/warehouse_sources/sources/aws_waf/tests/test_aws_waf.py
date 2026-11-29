@@ -255,23 +255,26 @@ def test_repeated_marker_fails_without_advancing_checkpoint() -> None:
 
 
 @pytest.mark.parametrize(
-    "schema,expected_reason",
+    "schema,scope,expected_reason",
     [
-        (None, None),
-        ("ip_sets", "Grant wafv2:ListIPSets and wafv2:GetIPSet for this table."),
+        (None, "REGIONAL", None),
+        ("ip_sets", "REGIONAL", "Grant wafv2:ListIPSets and wafv2:GetIPSet for this table."),
         (
             "sampled_requests",
+            "REGIONAL",
             "Grant wafv2:ListWebACLs, wafv2:GetWebACL and wafv2:GetSampledRequests for this table.",
         ),
-        ("request_metrics", "Grant cloudwatch:ListMetrics and cloudwatch:GetMetricData for this table."),
+        ("request_metrics", "REGIONAL", "Grant cloudwatch:ListMetrics and cloudwatch:GetMetricData for this table."),
+        ("settlement_records", "CLOUDFRONT", "Grant wafv2:ListSettlementRecords for this table."),
+        ("revenue_statistics", "CLOUDFRONT", "Grant wafv2:GetRevenueStatisticsTimeSeries for this table."),
     ],
 )
 @pytest.mark.parametrize("code", ["AccessDenied", "AccessDeniedException", "WAFUnauthorizedOperationException"])
 def test_missing_permissions_at_creation_or_schema_probe(
-    schema: str | None, expected_reason: str | None, code: str
+    schema: str | None, scope: str, expected_reason: str | None, code: str
 ) -> None:
     with scripted_network([ScriptedResponse(status=400, json={"__type": f"com.amazonaws.wafv2#{code}"})]) as network:
-        valid, reason = validate_credentials(config(), CREDENTIALS, schema)
+        valid, reason = validate_credentials(config(scope=scope), CREDENTIALS, schema)
     assert valid is (schema is None)
     assert reason == expected_reason
     assert len(network.requests_log) == 1
@@ -642,3 +645,263 @@ def test_request_metrics_fail_on_a_failed_series(session: MagicMock) -> None:
     ]
     with pytest.raises(AwsWafRetryableError, match="InternalError"):
         rows_for("request_metrics")
+
+
+WEB_ACL_ARN = "arn:aws:wafv2:eu-west-1:123456789012:regional/webacl/main/id"
+RULE_GROUP_ARN = "arn:aws:wafv2:eu-west-1:123456789012:regional/rulegroup/limits/group-id"
+
+
+def rate_rule(name: str, aggregate: str) -> dict[str, Any]:
+    return {"Name": name, "Statement": {"RateBasedStatement": {"Limit": 100, "AggregateKeyType": aggregate}}}
+
+
+def group_rule(name: str) -> dict[str, Any]:
+    return {"Name": name, "Statement": {"RuleGroupReferenceStatement": {"ARN": RULE_GROUP_ARN}}}
+
+
+def test_rate_based_managed_keys_cover_direct_and_rule_group_rules(session: MagicMock) -> None:
+    second_acl = {"ARN": WEB_ACL_ARN + "2", "Id": "id2", "Name": "second"}
+    responses = {
+        ("ListWebACLs", None): response({"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}, second_acl]}),
+        ("GetWebACL", "main"): response(
+            {
+                "WebACL": {
+                    "ARN": WEB_ACL_ARN,
+                    "Id": "id",
+                    "Name": "main",
+                    "Rules": [
+                        rate_rule("per-ip", "IP"),
+                        rate_rule("per-key", "CUSTOM_KEYS"),
+                        rate_rule("removed", "FORWARDED_IP"),
+                        group_rule("shared-limits"),
+                        {"Name": "geo", "Statement": {"GeoMatchStatement": {"CountryCodes": ["DE"]}}},
+                    ],
+                }
+            }
+        ),
+        ("GetWebACL", "second"): response({"WebACL": {**second_acl, "Rules": [group_rule("limits-again")]}}),
+        ("GetRuleGroup", None): response(
+            {"RuleGroup": {"Rules": [rate_rule("burst", "FORWARDED_IP"), rate_rule("global", "CONSTANT")]}}
+        ),
+        ("GetRateBasedStatementManagedKeys", "per-ip"): response(
+            {
+                "ManagedKeysIPV4": {"IPAddressVersion": "IPV4", "Addresses": ["192.0.2.1/32", "198.51.100.7/32"]},
+                "ManagedKeysIPV6": {"IPAddressVersion": "IPV6", "Addresses": ["2001:db8::1/128"]},
+            }
+        ),
+        ("GetRateBasedStatementManagedKeys", "removed"): response({"__type": "WAFNonexistentItemException"}, 400),
+        ("GetRateBasedStatementManagedKeys", "burst"): response(
+            {"ManagedKeysIPV4": {"IPAddressVersion": "IPV4", "Addresses": ["203.0.113.9/32"]}}
+        ),
+    }
+
+    def post(*args: Any, **kwargs: Any) -> requests.Response:
+        operation = kwargs["headers"]["X-Amz-Target"].split(".")[-1]
+        payload = json.loads(kwargs["data"])
+        name = payload.get("RuleName") or (payload.get("Name") if operation == "GetWebACL" else None)
+        return responses[(operation, name)]
+
+    session.post.side_effect = post
+    rows = rows_for("rate_based_managed_keys")
+    assert targets(session).count("GetRuleGroup") == 1
+    managed_key_requests = [payload for payload in payloads(session) if "RuleName" in payload]
+    assert managed_key_requests == [
+        {"Scope": "REGIONAL", "WebACLName": "main", "WebACLId": "id", "RuleName": "per-ip"},
+        {"Scope": "REGIONAL", "WebACLName": "main", "WebACLId": "id", "RuleName": "removed"},
+        {
+            "Scope": "REGIONAL",
+            "WebACLName": "main",
+            "WebACLId": "id",
+            "RuleName": "burst",
+            "RuleGroupRuleName": "shared-limits",
+        },
+        {
+            "Scope": "REGIONAL",
+            "WebACLName": "second",
+            "WebACLId": "id2",
+            "RuleName": "burst",
+            "RuleGroupRuleName": "limits-again",
+        },
+    ]
+    assert [
+        (row["web_acl_name"], row["rule_group_rule_name"], row["rule_name"], row["ip_address_version"], row["address"])
+        for row in rows
+    ] == [
+        ("main", None, "per-ip", "IPV4", "192.0.2.1/32"),
+        ("main", None, "per-ip", "IPV4", "198.51.100.7/32"),
+        ("main", None, "per-ip", "IPV6", "2001:db8::1/128"),
+        ("main", "shared-limits", "burst", "IPV4", "203.0.113.9/32"),
+        ("second", "limits-again", "burst", "IPV4", "203.0.113.9/32"),
+    ]
+    assert len({row["id"] for row in rows}) == len(rows)
+    assert rows[3]["id"] == f"{WEB_ACL_ARN}|shared-limits|burst|203.0.113.9/32"
+
+
+@pytest.mark.parametrize(
+    "last_value,expected_days",
+    [
+        (None, [NOW.replace(hour=0, minute=0) - timedelta(days=offset) for offset in range(13, 0, -1)]),
+        (
+            NOW - timedelta(days=60),
+            [NOW.replace(hour=0, minute=0) - timedelta(days=offset) for offset in range(13, 0, -1)],
+        ),
+        (
+            (NOW.replace(hour=0, minute=0) - timedelta(days=2)).isoformat(),
+            [NOW.replace(hour=0, minute=0) - timedelta(days=offset) for offset in (2, 1)],
+        ),
+        (NOW.replace(hour=0, minute=0), []),
+    ],
+)
+def test_bot_traffic_top_paths_read_complete_days_with_pagination(
+    session: MagicMock, last_value: Any, expected_days: list[datetime]
+) -> None:
+    edge_acl = {"ARN": WEB_ACL_ARN + "-edge", "Id": "edge", "Name": "edge"}
+
+    def post(*args: Any, **kwargs: Any) -> requests.Response:
+        payload = json.loads(kwargs["data"])
+        if "WebAclArn" not in payload:
+            return response({"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}, edge_acl]})
+        if payload["WebAclArn"] == edge_acl["ARN"]:
+            return response({"__type": "WAFFeatureNotIncludedInPricingPlanException"}, 400)
+        start = datetime.fromtimestamp(payload["TimeWindow"]["StartTime"], UTC)
+        if start == expected_days[-1] and "NextMarker" not in payload:
+            return response(
+                {
+                    "PathStatistics": [
+                        {
+                            "Path": "/docs",
+                            "RequestCount": 30,
+                            "Percentage": 60.0,
+                            "TopBots": [{"BotName": "examplebot", "RequestCount": 30, "Percentage": 100.0}],
+                        }
+                    ],
+                    "TotalRequestCount": 50,
+                    "NextMarker": "paths-2",
+                }
+            )
+        if start == expected_days[-1]:
+            return response(
+                {"PathStatistics": [{"Path": "/blog", "RequestCount": 20, "Percentage": 40.0}], "TotalRequestCount": 50}
+            )
+        return response({"PathStatistics": [], "TotalRequestCount": 0})
+
+    session.post.side_effect = post
+    rows = rows_for("bot_traffic_top_paths", incremental_last_value=last_value)
+    if not expected_days:
+        assert rows == []
+        session.post.assert_not_called()
+        return
+    path_requests = [payload for payload in payloads(session) if payload.get("WebAclArn") == WEB_ACL_ARN]
+    assert [datetime.fromtimestamp(payload["TimeWindow"]["StartTime"], UTC) for payload in path_requests] == [
+        *expected_days,
+        expected_days[-1],
+    ]
+    assert all(
+        payload["TimeWindow"]["EndTime"] - payload["TimeWindow"]["StartTime"] == 86400
+        and payload["Limit"] == 100
+        and payload["NumberOfTopTrafficBotsPerPath"] == 10
+        for payload in path_requests
+    )
+    assert path_requests[-1]["NextMarker"] == "paths-2"
+    edge_requests = [payload for payload in payloads(session) if payload.get("WebAclArn") == edge_acl["ARN"]]
+    assert len(edge_requests) == 1
+    assert [(row["date"], row["path"], row["request_count"], row["total_request_count"]) for row in rows] == [
+        (expected_days[-1], "/docs", 30, 50),
+        (expected_days[-1], "/blog", 20, 50),
+    ]
+    assert rows[0]["top_bots"] == [{"BotName": "examplebot", "RequestCount": 30, "Percentage": 100.0}]
+
+
+@pytest.mark.parametrize(
+    "table,operation,key,item,extra_payload",
+    [
+        (
+            "settlement_records",
+            "ListSettlementRecords",
+            "Settlements",
+            {
+                "Timestamp": (NOW - timedelta(hours=1)).timestamp(),
+                "RequestTimestamp": (NOW - timedelta(hours=1, seconds=2)).timestamp(),
+                "PayerAddress": "0xpayer-example",
+                "WalletAddress": "0xwallet-example",
+                "Status": "PENDING",
+                "Amount": "0.01",
+                "Currency": "USDC",
+                "RequestId": "request-1",
+                "ContentPath": "/articles/one",
+                "WebAclArn": WEB_ACL_ARN,
+            },
+            {"SortBy": "TIMESTAMP", "SortOrder": "ASC", "Limit": 100},
+        ),
+        (
+            "revenue_statistics",
+            "GetRevenueStatisticsTimeSeries",
+            "DataPoints",
+            {
+                "Date": (NOW - timedelta(hours=1)).timestamp(),
+                "MonetizeServedCount": 12,
+                "SettledCount": 3,
+                "TotalAmount": "0.03",
+            },
+            {"StatisticType": "DATE_HISTOGRAM", "Interval": "HOURLY", "Limit": 10000},
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "last_value,expected_start",
+    [
+        (None, NOW - timedelta(days=90)),
+        (NOW - timedelta(days=120), NOW - timedelta(days=90)),
+        (NOW - timedelta(days=2), NOW - timedelta(days=2)),
+    ],
+)
+def test_monetization_tables_window_and_pagination(
+    session: MagicMock,
+    table: str,
+    operation: str,
+    key: str,
+    item: dict[str, Any],
+    extra_payload: dict[str, Any],
+    last_value: Any,
+    expected_start: datetime,
+) -> None:
+    session.post.side_effect = [
+        response({key: [], "NextMarker": "page-2"}),
+        response({key: [item]}),
+    ]
+    rows = rows_for(table, overrides={"scope": "CLOUDFRONT"}, incremental_last_value=last_value)
+    assert targets(session) == [operation, operation]
+    first, second = payloads(session)
+    assert first == {
+        "Scope": "CLOUDFRONT",
+        "TimeWindow": {"StartTime": expected_start.timestamp(), "EndTime": NOW.timestamp()},
+        "Currency": "USDC",
+        **extra_payload,
+    }
+    assert second == {**first, "NextMarker": "page-2"}
+    assert session.post.call_args.args == ("https://wafv2.us-east-1.amazonaws.com/",)
+    [row] = rows
+    assert row["scope"] == "CLOUDFRONT" and row["region"] == "us-east-1"
+    if table == "settlement_records":
+        assert row["timestamp"] == NOW - timedelta(hours=1)
+        assert row["request_timestamp"] == NOW - timedelta(hours=1, seconds=2)
+        assert (row["status"], row["amount"], row["payer_address"]) == ("PENDING", "0.01", "0xpayer-example")
+        session.post.side_effect = [
+            response({key: [{**item, "Status": "SETTLED", "TransactionId": "0xtransaction-example"}]})
+        ]
+        [settled] = rows_for(table, overrides={"scope": "CLOUDFRONT"})
+        assert settled["id"] == row["id"]
+        assert settled["status"] == "SETTLED"
+    else:
+        assert row["date"] == NOW - timedelta(hours=1)
+        assert (row["monetize_served_count"], row["settled_count"], row["total_amount"]) == (12, 3, "0.03")
+        assert row["id"] == f"{(NOW - timedelta(hours=1)).isoformat()}|||"
+
+
+@pytest.mark.parametrize("table", ["settlement_records", "revenue_statistics"])
+def test_monetization_tables_skip_regional_scope(session: MagicMock, table: str) -> None:
+    assert rows_for(table) == []
+    session.post.assert_not_called()
+    with scripted_network([]) as network:
+        assert validate_credentials(config(), CREDENTIALS, table) == (True, None)
+    assert network.requests_log == []
