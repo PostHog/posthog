@@ -129,14 +129,29 @@ class TestFetchPage:
         with pytest.raises(SonatypeNexusRetryableError):
             _fetch_undecorated(session, "https://x", mock.MagicMock())
 
-    @pytest.mark.parametrize("status_code", [400, 401, 403, 404])
-    def test_client_errors_raise_for_status(self, status_code):
+    @pytest.mark.parametrize(
+        "status_code, not_found_ok, expected_level",
+        [
+            (400, False, "error"),
+            (401, False, "error"),
+            (403, False, "error"),
+            (404, False, "error"),
+            # Only a caller that skips the 404 downgrades it; other statuses stay errors.
+            (404, True, "warning"),
+            (403, True, "error"),
+        ],
+    )
+    def test_client_errors_raise_for_status(self, status_code, not_found_ok, expected_level):
         session = mock.MagicMock()
+        logger = mock.MagicMock()
         resp = _response({}, status_code=status_code)
         resp.raise_for_status.side_effect = requests.HTTPError(f"{status_code} Client Error", response=resp)
         session.get.return_value = resp
         with pytest.raises(requests.HTTPError):
-            _fetch_undecorated(session, "https://x", mock.MagicMock())
+            _fetch_undecorated(session, "https://x", logger, not_found_ok=not_found_ok)
+
+        assert getattr(logger, expected_level).call_count == 1
+        assert getattr(logger, "warning" if expected_level == "error" else "error").call_count == 0
 
 
 class TestReadBounded:

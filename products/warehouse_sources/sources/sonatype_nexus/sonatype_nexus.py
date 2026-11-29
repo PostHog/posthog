@@ -182,7 +182,9 @@ def _build_url(base_url: str, params: dict[str, Any]) -> str:
     wait=wait_exponential_jitter(initial=1, max=30),
     reraise=True,
 )
-def _fetch_page(session: requests.Session, url: str, logger: FilteringBoundLogger) -> dict[str, Any]:
+def _fetch_page(
+    session: requests.Session, url: str, logger: FilteringBoundLogger, not_found_ok: bool = False
+) -> dict[str, Any]:
     # `stream=True` so the body is only pulled into memory through `_read_bounded` /
     # `_error_snippet` under a byte cap — a huge or endless 200 body from a customer-controlled
     # host fails the sync instead of exhausting the worker.
@@ -191,8 +193,9 @@ def _fetch_page(session: requests.Session, url: str, logger: FilteringBoundLogge
             raise SonatypeNexusRetryableError(f"Nexus API error (retryable): status={response.status_code}, url={url}")
 
         if not response.ok:
-            # Callers skip a 404 (a deleted repository or blob store, an unlicensed endpoint), so it is not an error.
-            log = logger.warning if response.status_code == 404 else logger.error
+            # A caller that skips a 404 (a deleted repository or blob store, an unlicensed endpoint) sets
+            # not_found_ok, so the skip writes no error line.
+            log = logger.warning if not_found_ok and response.status_code == 404 else logger.error
             log(f"Nexus API error: status={response.status_code}, body={_error_snippet(response)}, url={url}")
             response.raise_for_status()
 
@@ -266,7 +269,7 @@ def _get_repository_fanout_rows(
                 if token:
                     params["continuationToken"] = token
 
-                data = _fetch_page(session, _build_url(endpoint_url, params), logger)
+                data = _fetch_page(session, _build_url(endpoint_url, params), logger, not_found_ok=True)
                 items = data["items"]
                 next_token = data.get("continuationToken")
                 page_count += 1
@@ -355,7 +358,7 @@ def _get_blob_store_rows(
         if blob_store.get("softQuota") and not blob_store.get("unavailable"):
             status_url = f"{endpoint_url}/{quote(blob_store['name'], safe='')}/quota-status"
             try:
-                quota_status = _fetch_page(session, status_url, logger)
+                quota_status = _fetch_page(session, status_url, logger, not_found_ok=True)
             except requests.HTTPError as exc:
                 if exc.response is not None and exc.response.status_code == 404:
                     logger.warning(f"Sonatype Nexus: blob store {blob_store['name']} not found, skipping")
@@ -397,7 +400,7 @@ def get_rows(
 
     if not config.paginated:
         try:
-            data = _fetch_page(session, endpoint_url, logger)
+            data = _fetch_page(session, endpoint_url, logger, not_found_ok=config.requires_license)
         except requests.HTTPError as exc:
             if config.requires_license and exc.response is not None and exc.response.status_code == 404:
                 logger.warning(
