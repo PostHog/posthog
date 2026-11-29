@@ -619,9 +619,9 @@ tools:
             AUC numbers out of them. If you built a report notebook for this run, pass its short_id as
             report_notebook_short_id. Pass verdict, your advice on what this pipeline's research should do next:
             continue, refresh_only, wait_for_outcomes or needs_attention, with verdict_reason (one or two plain
-            sentences, cut at 300 characters) and optionally verdict_next_run_in_days (a suggestion the backend
-            clamps). The verdict is evidence the backend checks against its own data, and an unknown value is
-            dropped without failing the completion.
+            sentences, cut at 300 characters) and optionally verdict_next_run_in_days (a suggestion the backend clamps).
+            The verdict is evidence the backend checks against its own data, and an unknown value is dropped without
+            failing the completion.
         feature_flag: autoresearch
         response:
             include:
