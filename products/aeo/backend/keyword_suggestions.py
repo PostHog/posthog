@@ -277,6 +277,10 @@ melhor melhores
 )
 _WORD = re.compile(r"[^\W_]+(?:[-'][^\W_]+)*")
 MAX_KEYWORD_CANDIDATES = 96
+# The de-duplication compares each phrase with every one kept, so only the most widely shared phrases enter it.
+MAX_RANKED_PHRASES = 4 * MAX_KEYWORD_CANDIDATES
+# The decision model's share of the suggestion deadline: Claude keeps the rest when the model stalls.
+JEV_KEYWORD_SECONDS = 60
 KEEP_KEYWORD_PROBABILITY = 0.5
 _KEYWORD_QUESTION = DecisionQuestion(
     type=DecisionQuestionType.NOUL,
@@ -325,6 +329,7 @@ def keyword_candidates(
         if "search" in sources or (sum(sources.values()) >= 2 and " " in phrase):
             ranked.append((phrase, sources))
     ranked.sort(key=lambda item: (-len(item[1]), -sum(item[1].values()), -len(item[0].split())))
+    ranked = ranked[:MAX_RANKED_PHRASES]
     # "replay tool" inside "session replay tool" with the same counts is the same term asked twice.
     kept: list[tuple[str, Mapping[str, int]]] = []
     for phrase, found in ranked:
@@ -351,14 +356,15 @@ def select_keyword_suggestions(
         team_id,
         _KEYWORD_QUESTION,
         feature="keyword_selection",
+        # The same treatment as Claude's instructions. The phrases are runs of plain words, so they need none.
         context={
-            "site": request.domain[:200],
-            "brand": request.brand[:200] or "unknown",
-            "description": request.description[:1000] or "unknown",
+            "site": _plain(request.domain, 200),
+            "brand": _plain(request.brand, 200) or "unknown",
+            "description": _plain(request.description, 1000) or "unknown",
         },
         items=[phrase for phrase, _ in candidates],
         item_key="phrases",
-        deadline=deadline,
+        deadline=min(deadline, time.monotonic() + JEV_KEYWORD_SECONDS),
     )
     scored = sorted(
         zip(candidates, map(jev.probability, answers)), key=lambda item: (-item[1], -sum(item[0][1].values()))
