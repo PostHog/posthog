@@ -1026,11 +1026,8 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
     def test_stats_endpoint_respects_per_scanner_access_control(self) -> None:
         self._create_scanner(name="visible")
         hidden = self._create_scanner(name="hidden")
-        with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.filter_queryset_by_access_level",
-            side_effect=lambda qs, **_: qs.exclude(pk=hidden.pk),
-        ):
-            resp = self.client.get(f"{self.scanners_url}stats/")
+        self._restrict_scanner(hidden, "none")
+        resp = self.client.get(f"{self.scanners_url}stats/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["total"], 1)
 
@@ -1042,11 +1039,8 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         hidden = self._create_scanner(name="hidden")
         hidden.created_by = other
         hidden.save(update_fields=["created_by"])
-        with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.filter_queryset_by_access_level",
-            side_effect=lambda qs, **_: qs.exclude(pk=hidden.pk),
-        ):
-            resp = self.client.get(f"{self.scanners_url}creators/")
+        self._restrict_scanner(hidden, "none")
+        resp = self.client.get(f"{self.scanners_url}creators/")
         self.assertEqual(resp.status_code, 200)
         ids = [u["id"] for u in resp.json()["creators"]]
         self.assertEqual(ids, [self.user.id])
@@ -2352,7 +2346,7 @@ class TestScannerDuplicateAction(_VisionAPITestCase):
         # scanner with the targeting already nulled. Copying the stored row instead would hand them
         # a scanner that scans against an experiment the create path refuses to target.
         with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
+            "products.replay_vision.backend.api.scanners.viewset.is_experiment_accessible",
             return_value=False,
         ):
             resp = self._duplicate(source.id)
@@ -2394,7 +2388,7 @@ class TestScannerDuplicateAction(_VisionAPITestCase):
 
     def test_duplicate_reports_a_distinct_event(self) -> None:
         source = self._create_scanner(name="my-scanner")
-        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.viewset.report_user_action") as report:
             resp = self._duplicate(source.id)
         self.assertEqual(resp.status_code, 201, resp.json())
         copy_id = resp.json()["id"]

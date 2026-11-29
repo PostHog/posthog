@@ -2,21 +2,31 @@
 
 from typing import Any, cast
 
-from django.db.models import QuerySet
+from django.db import IntegrityError, transaction
+from django.db.models import Count, Prefetch, QuerySet
 
 import structlog
-from drf_spectacular.utils import OpenApiResponse, extend_schema
-from rest_framework import serializers, status
+from django_filters.rest_framework import DjangoFilterBackend
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_view
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.schema import RecordingsQuery
+from posthog.schema import ProductIntentContext, RecordingsQuery
 
+from posthog.api.routing import TeamAndOrgViewSetMixin
+from posthog.api.tagged_item import set_tags_on_object
 from posthog.event_usage import report_user_action
+from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
-from posthog.permissions import get_authenticator_scopes, request_subject
+from posthog.permissions import (
+    filter_visible_project_objects,
+    get_authenticator_scopes,
+    is_scout_sandbox_request,
+    request_subject,
+)
 from posthog.rate_limit import (
     AIBurstRateThrottle,
     AISustainedRateThrottle,
@@ -24,10 +34,13 @@ from posthog.rate_limit import (
     ReplayVisionEstimateSustainedRateThrottle,
 )
 
+from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.enums import Action, ResourceType
 from products.authorization.backend.presentation.resources import resource_for_object
+from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
+from products.replay_vision.backend.api.filters import ordering_enum
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.impact import compute_scanner_impact, create_affected_cohort
@@ -42,6 +55,7 @@ from products.replay_vision.backend.quota import (
     free_credits_ceiling,
     free_credits_used_up,
     org_credit_cap,
+    quota_state,
     spend_projection,
 )
 from products.replay_vision.backend.scanner_access import (
@@ -57,15 +71,320 @@ from products.replay_vision.backend.scanner_draft import (
     draft_scanner_from_goal,
     scopes_allow_read,
 )
+from products.replay_vision.backend.scope.load import experiment_id_of
+from products.replay_vision.backend.scout_writes import (
+    check_scout_scanner_credit_limit,
+    refuse_scout_scanner_delete,
+    refuse_scout_scanner_scan,
+)
 from products.signals.backend.facade.api import get_outcomes_for_signal_source_slice
 
-from . import action_schemas, scanner_fields, viewset_base
+from . import (
+    action_schemas,
+    highlight_feed,
+    lifecycle,
+    list_filters,
+    scan_actions,
+    scanner_fields,
+    scanner_serializer,
+    viewset_base,
+)
 
 logger = structlog.get_logger(__name__)
 
 
-# Temporary: the next change moves the rest of ReplayScannerViewSet into this module and folds this base into it.
-class _ScannerViewSetSecondHalf(viewset_base.ScannerViewSetBase):
+def _scanner_copy_name(team_id: int, source_name: str) -> str:
+    """First free "<name> (copy)" / "<name> (copy N)" variant, truncated to the name column limit.
+    One query for the team's names, since suffix-dependent truncation defeats a startswith filter;
+    scanner counts per team are small. The unique constraint stays the backstop for a concurrent
+    create racing this check."""
+    taken = set(ReplayScanner.objects.filter(team_id=team_id).values_list("name", flat=True))
+    for n in range(1, len(taken) + 2):
+        suffix = " (copy)" if n == 1 else f" (copy {n})"
+        candidate = f"{source_name[: 255 - len(suffix)]}{suffix}"
+        if candidate not in taken:
+            return candidate
+    # Unreachable given the range spans more than the collisions, but stay well-defined; the DB
+    # uniqueness constraint is the final backstop.
+    return source_name
+
+
+@extend_schema_view(
+    list=extend_schema(
+        parameters=[
+            # OrderingFilter renders as an array by default, which the MCP client serializes as a JSON-bracketed
+            # string the filter rejects. Declare it as a single-value string enum so it serializes as ?order_by=field.
+            OpenApiParameter(
+                "order_by",
+                str,
+                OpenApiParameter.QUERY,
+                required=False,
+                enum=ordering_enum(list_filters.SCANNER_ORDER_FIELDS),
+                description=(
+                    f"Sort scanners by {', '.join(list_filters.SCANNER_ORDER_FIELDS)}. Prefix with `-` for descending."
+                ),
+            )
+        ]
+    )
+)
+class ReplayScannerViewSet(
+    highlight_feed.HighlightFeedMixin,
+    scan_actions.ScanActionsMixin,
+    TeamAndOrgViewSetMixin,
+    AccessControlViewSetMixin,
+    viewsets.ModelViewSet,
+):
+    """CRUD for Replay Vision scanners."""
+
+    scope_object = "replay_scanner"
+    permission_classes = [ReplayVisionCloudOnly]
+    # Custom actions must be listed explicitly or personal-API-key callers 403 silently.
+    scope_object_read_actions = [
+        "list",
+        "retrieve",
+        "creators",
+        "stats",
+        "self_driving_stats",
+        "highlight_feed",
+    ]
+    scope_object_write_actions = [
+        "create",
+        "update",
+        "partial_update",
+        "destroy",
+        "duplicate",
+        "observe",
+        "bulk_observe",
+        "inline_scan",
+    ]
+    serializer_class = scanner_serializer.ReplayScannerSerializer
+    queryset = ReplayScanner.objects.all()
+    filter_backends = [DjangoFilterBackend]
+    filterset_class = list_filters.ReplayScannerFilter
+    http_method_names = ["get", "post", "patch", "delete", "head", "options"]
+
+    # Same authorization as /observe/: configuring a scanner indirectly exposes recording contents.
+    _CONFIG_ACTIONS = {"create", "update", "partial_update", "duplicate"}
+
+    def dangerously_get_required_scopes(self, request: Request, view: Any) -> list[str] | None:
+        if self.action in self._CONFIG_ACTIONS:
+            return ["replay_scanner:write", "session_recording:read"]
+        # Falls through to AccessControlViewSetMixin's scope requirements for its
+        # access_controls/resource_access_controls/users_with_access actions.
+        return super().dangerously_get_required_scopes(request, view)
+
+    def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        super().initial(request, *args, **kwargs)
+        if self.action in {"observe", "bulk_observe", "inline_scan"}:
+            refuse_scout_scanner_scan(is_scout_sandbox_request(request))
+        if self.action in self._CONFIG_ACTIONS and not viewset_base.can_access_resource(
+            self, ResourceType.SESSION_RECORDING, Action.VIEW
+        ):
+            raise PermissionDenied("Configuring a Replay Vision scanner requires session_recording read access.")
+
+    def get_serializer_context(self) -> dict[str, Any]:
+        context = super().get_serializer_context()
+        # The credit limit rule runs in the serializer, because only a serializer error keys its
+        # message to the `credit_limit` field.
+        context["scout_sandbox_caller"] = is_scout_sandbox_request(self.request)
+        return context
+
+    def destroy(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        # The per-scout grant excludes deletion, and one scope object covers the whole scanner
+        # surface, so this is where that exclusion lives.
+        refuse_scout_scanner_delete(is_scout_sandbox_request(request))
+        return super().destroy(request, *args, **kwargs)
+
+    def safely_get_queryset(self, queryset: QuerySet[ReplayScanner]) -> QuerySet[ReplayScanner]:
+        # `queryset` comes off the fail-closed default manager, so every action here — list, retrieve,
+        # update, destroy — is configured-only. An inline scan's id is not a scanner id as far as this
+        # viewset is concerned; its results are read through the observations endpoint instead.
+        return (
+            queryset.filter(team_id=self.team_id)
+            .select_related("created_by", "team__organization")
+            # prefetched_tags feeds the tags in to_representation; without it list serialization is N+1.
+            .prefetch_related(
+                Prefetch(
+                    "tagged_items",
+                    queryset=TaggedItem.objects.select_related("tag"),
+                    to_attr="prefetched_tags",
+                )
+            )
+            .order_by("name", "id")
+        )
+
+    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+        response = super().retrieve(request, *args, **kwargs)
+        # Funnel entry point (created → viewed → rated).
+        report_user_action(
+            cast(User, request.user),
+            "replay_vision_scanner_viewed",
+            {"scanner_id": str(response.data["id"])},
+            team=self.team,
+            request=request,
+        )
+        return response
+
+    def perform_create(self, serializer: Any) -> None:
+        super().perform_create(serializer)
+        # Saving a scanner means writing a prompt and picking a type, which is the least ambiguous
+        # "wants to use this" signal the product has.
+        lifecycle._register_replay_vision_intent(
+            self.request,
+            self.team,
+            ProductIntentContext.REPLAY_VISION_SCANNER_CREATED,
+            {
+                "scanner_id": str(serializer.instance.id),
+                "scanner_type": serializer.instance.scanner_type,
+            },
+        )
+
+    def perform_destroy(self, instance: ReplayScanner) -> None:
+        # Snapshot lifecycle props before the row is deleted.
+        properties = lifecycle.scanner_lifecycle_properties(instance)
+        super().perform_destroy(instance)
+        report_user_action(
+            cast(User, self.request.user),
+            "replay_vision_scanner_deleted",
+            properties,
+            team=self.team,
+            request=self.request,
+        )
+
+    @extend_schema(request=None, responses={201: scanner_serializer.ReplayScannerSerializer})
+    @action(detail=True, methods=["post"])
+    def duplicate(self, request: Request, **kwargs: Any) -> Response:
+        """Copy a scanner into a new disabled scanner named "<name> (copy)".
+
+        Copies the stored model row rather than the serializer's read representation, so a query
+        that no longer validates survives the copy; duplicating through the create endpoint would
+        silently drop it. Experiment targeting is the exception and follows the read path instead.
+        Unlike create, no digest is provisioned: the copy starts disabled and unreviewed."""
+        # An object-level editor grant on one scanner is enough to get past the permission
+        # class, but this action creates a new scanner, so it must clear the same
+        # resource-level bar the create action enforces.
+        if not viewset_base.can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
+            raise PermissionDenied("Duplicating a scanner requires editor access to Replay Vision scanners.")
+        source = self.get_object()
+        scout_caller = is_scout_sandbox_request(request)
+        check_scout_scanner_credit_limit(
+            scout_caller,
+            instance=None,
+            attrs={"credit_limit": source.credit_limit},
+            max_credit_limit=quota_state(self.team.organization_id).credit_limit if scout_caller else None,
+        )
+        if not self.team.organization.is_ai_data_processing_approved:
+            raise serializers.ValidationError(
+                "Your organization needs to allow AI analysis before you can create a Replay Vision scanner."
+            )
+        user = cast(User, request.user)
+        # A scanner is viewable at a coarser grain than its targeted experiment, so the read path
+        # nulls an experiment the caller cannot view. Drop it from the copy for the same reason:
+        # create rejects targeting such an experiment, and duplicate must not be the way around it.
+        experiment_targeting = source.experiment_targeting
+        if experiment_targeting:
+            experiment_id = experiment_targeting.get("experiment_id")
+            if experiment_id is None or not is_experiment_accessible(
+                self.user_access_control, self.team_id, experiment_id
+            ):
+                experiment_targeting = None
+        # Stripped rather than refused, the way targeting is: the copy then watches what its
+        # filters match instead of an experiment the caller cannot view.
+        scope = source.scope if isinstance(source.scope, dict) else None
+        if scope is not None:
+            scope_id = scope.get("experiment_id")
+            if not isinstance(scope_id, int) or not is_experiment_accessible(
+                self.user_access_control, self.team_id, scope_id
+            ):
+                scope = None
+        if source.scanner_type == ScannerType.EXPERIMENT:
+            scope_experiment_id = experiment_id_of(source)
+            if scope_experiment_id is None or not is_experiment_accessible(
+                self.user_access_control, self.team_id, scope_experiment_id
+            ):
+                # The experiment type can't exist without its experiment, so there is no
+                # targeting-stripped copy to fall back to the way the legacy types have.
+                raise serializers.ValidationError("Duplicating this scanner requires access to its experiment.")
+        # One transaction so a failed tag write can't leave an untagged copy behind. Side effects stay outside.
+        with transaction.atomic():
+            try:
+                scanner = ReplayScanner.objects.create(
+                    team=self.team,
+                    created_by=user,
+                    name=_scanner_copy_name(self.team_id, source.name),
+                    description=source.description,
+                    scanner_type=source.scanner_type,
+                    scanner_config=source.scanner_config,
+                    # Same prompt, so the source's question still describes it.
+                    prompt_question=source.prompt_question,
+                    prompt_question_source=source.prompt_question_source,
+                    prompt_valence=source.prompt_valence,
+                    query=source.query,
+                    sampling_rate=source.sampling_rate,
+                    credit_limit=source.credit_limit,
+                    free_only=source.free_only,
+                    provider=source.provider,
+                    model=source.model,
+                    emits_signals=source.emits_signals,
+                    experiment_targeting=experiment_targeting,
+                    scope=scope,
+                    enabled=False,
+                )
+            except IntegrityError as e:
+                scanner_serializer.ReplayScannerSerializer._reraise_unique_name_violation(e)
+            tags = list(source.tagged_items.values_list("tag__name", flat=True))
+            if tags:
+                set_tags_on_object(tags, scanner)
+        lifecycle._refresh_estimate_fail_soft(scanner)
+        # Distinct from replay_vision_scanner_created so duplicates don't inflate wizard-completion counts.
+        report_user_action(
+            user,
+            "replay_vision_scanner_duplicated",
+            {**lifecycle.scanner_lifecycle_properties(scanner), "source_scanner_id": str(source.id)},
+            team=self.team,
+            request=request,
+        )
+        return Response(self.get_serializer(scanner).data, status=status.HTTP_201_CREATED)
+
+    @extend_schema(responses={200: action_schemas.ScannerCreatorsResponseSerializer})
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def creators(self, request: Request, **kwargs: Any) -> Response:
+        """Distinct creators across the team's scanners — feeds the `Created by` filter dropdown."""
+        # Mirror the per-resource RBAC the `list` action applies — the dropdown must not leak creator
+        # identities for scanners the caller can't see.
+        accessible = filter_visible_project_objects(
+            ReplayScanner.objects.filter(team_id=self.team_id, created_by_id__isnull=False),
+            team_id=self.team_id,
+            include_all_if_admin=False,
+        )
+        users = User.objects.filter(
+            id__in=accessible.values_list("created_by_id", flat=True),
+        ).order_by("first_name", "last_name", "email", "id")
+        return Response(action_schemas.ScannerCreatorsResponseSerializer({"creators": users}).data)
+
+    @extend_schema(responses={200: action_schemas.ScannerStatsResponseSerializer})
+    @action(detail=False, methods=["get"], pagination_class=None)
+    def stats(self, request: Request, **kwargs: Any) -> Response:
+        """Team-wide scanner counts — independent of list filters, so the overview stays stable."""
+        accessible = filter_visible_project_objects(
+            ReplayScanner.objects.filter(team_id=self.team_id), team_id=self.team_id, include_all_if_admin=False
+        )
+        # `.order_by()` so the default ordering doesn't leak into GROUP BY.
+        rows = accessible.order_by().values("scanner_type", "enabled").annotate(c=Count("*"))
+        by_type: dict[str, dict[str, int]] = {value: {"enabled": 0, "total": 0} for value, _ in ScannerType.choices}
+        total = 0
+        enabled = 0
+        for row in rows:
+            bucket = by_type.setdefault(row["scanner_type"], {"enabled": 0, "total": 0})
+            bucket["total"] += row["c"]
+            total += row["c"]
+            if row["enabled"]:
+                bucket["enabled"] += row["c"]
+                enabled += row["c"]
+        return Response(
+            action_schemas.ScannerStatsResponseSerializer({"total": total, "enabled": enabled, "by_type": by_type}).data
+        )
+
     def _impact_observations(self, scanner: ReplayScanner) -> QuerySet[ReplayObservation]:
         # Same experiment gates as the observations endpoint: not-found for the scanner's current
         # experiment, row-level for the experiments in each observation's snapshot.
