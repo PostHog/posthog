@@ -146,23 +146,32 @@ class TestVultrSourceWiring:
         ]
         assert not any(key.startswith("_invoices_") for row in result.rows for key in row)
 
-    def test_instance_bandwidth_turns_each_date_into_a_row(self) -> None:
+    @pytest.mark.parametrize(
+        "schema_name,parent_path,parent_key,id_key",
+        [
+            pytest.param("instance_bandwidth", "/v2/instances", "instances", "instance_id", id="instance"),
+            pytest.param("bare_metal_bandwidth", "/v2/bare-metals", "bare_metals", "bare_metal_id", id="bare_metal"),
+        ],
+    )
+    def test_bandwidth_turns_each_date_into_a_row(
+        self, schema_name: str, parent_path: str, parent_key: str, id_key: str
+    ) -> None:
         usage = {"incoming_bytes": 10, "outgoing_bytes": 20}
         script = route(
             {
-                "/v2/instances/i-1/bandwidth": [
+                f"{parent_path}/p-1/bandwidth": [
                     ScriptedResponse(json={"bandwidth": {"2020-07-25": usage, "2020-07-26": usage}})
                 ],
-                # Destroyed after the instance listing: skipped, not a failed sync.
-                "/v2/instances/i-2/bandwidth": [ScriptedResponse(status=404, json={"error": "Invalid instance-id."})],
-                "/v2/instances/i-3/bandwidth": [ScriptedResponse(json={"bandwidth": {}})],
-                "/v2/instances": [
+                # Destroyed after the parent listing: skipped, not a failed sync.
+                f"{parent_path}/p-2/bandwidth": [ScriptedResponse(status=404, json={"error": "Invalid id."})],
+                f"{parent_path}/p-3/bandwidth": [ScriptedResponse(json={"bandwidth": {}})],
+                parent_path: [
                     ScriptedResponse(
                         json={
-                            "instances": [
-                                {"id": "i-1", "default_password": "hunter2"},
-                                {"id": "i-2"},
-                                {"id": "i-3"},
+                            parent_key: [
+                                {"id": "p-1", "default_password": "hunter2"},
+                                {"id": "p-2"},
+                                {"id": "p-3"},
                             ],
                             "meta": {"links": {"next": ""}},
                         }
@@ -171,10 +180,28 @@ class TestVultrSourceWiring:
             }
         )
 
-        result = SourceDriver(VultrSource(), VultrSourceConfig(api_key="k")).run("instance_bandwidth", script)
+        result = SourceDriver(VultrSource(), VultrSourceConfig(api_key="k")).run(schema_name, script)
 
         assert result.raised is None
         assert result.rows == [
-            {"instance_id": "i-1", "date": "2020-07-25", "incoming_bytes": 10, "outgoing_bytes": 20},
-            {"instance_id": "i-1", "date": "2020-07-26", "incoming_bytes": 10, "outgoing_bytes": 20},
+            {id_key: "p-1", "date": "2020-07-25", "incoming_bytes": 10, "outgoing_bytes": 20},
+            {id_key: "p-1", "date": "2020-07-26", "incoming_bytes": 10, "outgoing_bytes": 20},
         ]
+
+    def test_account_object_becomes_one_row(self) -> None:
+        account = {
+            "name": "Example Account",
+            "email": "owner@example.com",
+            "acls": ["billing"],
+            "balance": -12.5,
+            "pending_charges": 3.75,
+            "last_payment_date": "2026-01-02T03:04:05+00:00",
+            "last_payment_amount": -20.0,
+        }
+
+        result = SourceDriver(VultrSource(), VultrSourceConfig(api_key="k")).run(
+            "account", route({"/v2/account": [ScriptedResponse(json={"account": account})]})
+        )
+
+        assert result.raised is None
+        assert result.rows == [account]
