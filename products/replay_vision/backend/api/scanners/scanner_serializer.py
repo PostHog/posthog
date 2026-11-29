@@ -15,7 +15,6 @@ from drf_spectacular.utils import (
     extend_schema_field,
     extend_schema_view,
 )
-from loginas.utils import is_impersonated_session
 from pydantic import ValidationError as PydanticValidationError
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
@@ -23,19 +22,16 @@ from rest_framework.exceptions import NotFound, PermissionDenied, Throttled, Val
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from posthog.schema import ProductIntentContext, ProductKey, RecordingsQuery
+from posthog.schema import ProductIntentContext, RecordingsQuery
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import TaggedItemSerializerMixin, set_tags_on_object
-from posthog.event_usage import EventSource, get_event_source, get_request_analytics_properties, report_user_action
+from posthog.event_usage import EventSource, get_event_source, report_user_action
 from posthog.exceptions import QuotaLimitExceeded
-from posthog.exceptions_capture import capture_exception
 from posthog.models.integer_field_bounds import BIG_INTEGER_FIELD_MAX, INTEGER_FIELD_MAX
-from posthog.models.product_intent.product_intent import ProductIntent
 from posthog.models.tag import tagify
 from posthog.models.tagged_item import TaggedItem
-from posthog.models.team import Team
 from posthog.models.user import User
 from posthog.permissions import get_authenticator_scopes, is_scout_sandbox_request
 from posthog.rate_limit import (
@@ -58,10 +54,9 @@ from products.replay_vision.backend.api.errors import ReplayVisionErrorSerialize
 from products.replay_vision.backend.api.filters import ordering_enum, split_csv, validate_csv_choices
 from products.replay_vision.backend.api.observations import ReplayObservationSerializer
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
-from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
-from products.replay_vision.backend.core.metrics import record_estimate_outcome, record_scanner_limit_reached
+from products.replay_vision.backend.core.metrics import record_scanner_limit_reached
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
 from products.replay_vision.backend.highlight_feed_impressions import feed_impression_counts, record_feed_impressions
 from products.replay_vision.backend.impact import (
@@ -92,13 +87,10 @@ from products.replay_vision.backend.queries import (
     ESTIMATE_STALE_AFTER,
     MIN_SAMPLING_RATE,
     PREVIEW_ESTIMATE_BUDGET,
-    SAVE_ESTIMATE_BUDGET,
     estimate_scanner_session_volume,
-    is_experiment_linkage_unresolved,
     project_monthly_observations,
-    refresh_scanner_estimate,
 )
-from products.replay_vision.backend.queries.filter_errors import REDACTED_FILTER_ERROR, filter_error_message
+from products.replay_vision.backend.queries.filter_errors import REDACTED_FILTER_ERROR
 from products.replay_vision.backend.quota import (
     FREE_CREDITS_USED_CODE,
     ScannerBudget,
@@ -130,7 +122,6 @@ from products.replay_vision.backend.scanner_access import (
     scanners_for_reading_observations,
 )
 from products.replay_vision.backend.scanner_config import (
-    MAX_PROMPT_LENGTH,
     MAX_TAG_LENGTH,
     acting_user,
     analytics_source_kwargs,
@@ -151,12 +142,7 @@ from products.replay_vision.backend.scanner_draft import (
     scopes_allow_read,
 )
 from products.replay_vision.backend.scanner_query import ScannerQueryError, chosen_scope
-from products.replay_vision.backend.scanning import (
-    MAX_SESSIONS_PER_SCAN,
-    run_inline_scan,
-    scan_existing_scanner,
-    scan_outcome_counts,
-)
+from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner, scan_outcome_counts
 from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
@@ -166,7 +152,6 @@ from products.replay_vision.backend.scout_writes import (
     refuse_scout_scanner_scan,
 )
 from products.replay_vision.backend.search import parse_date_bound
-from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
 from products.replay_vision.backend.temporal.read_meter_types import (
     current_sweep_throttle_factor,
     scheduled_sweep_throttle_factor,
@@ -182,7 +167,7 @@ from products.replay_vision.backend.watch_rank import (
 )
 from products.signals.backend.facade.api import get_outcomes_for_signal_source_slice
 
-from . import list_filters, scanner_fields
+from . import action_schemas, lifecycle, list_filters, scanner_fields
 
 logger = structlog.get_logger(__name__)
 
@@ -247,95 +232,6 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
-
-
-def _register_replay_vision_intent(
-    request: Request,
-    team: Team,
-    context: ProductIntentContext,
-    metadata: dict[str, Any],
-) -> None:
-    # Call at most once per request: register() writes a row every time, and a bulk scan can carry
-    # hundreds of session ids.
-    # Staff impersonating a customer is not the team's intent, so skip rather than fail the request.
-    if is_impersonated_session(request):
-        return
-    # Best-effort: the scan or create already happened, so a failure must not 500 and invite a retry.
-    try:
-        ProductIntent.register(
-            team=team,
-            product_type=ProductKey.REPLAY_VISION,
-            context=context,
-            user=cast(User, request.user),
-            metadata={**get_request_analytics_properties(request), **metadata},
-        )
-    except Exception as e:
-        capture_exception(e)
-
-
-def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
-    """Config choices at save time, so launch dashboards can see whether the defaults get changed.
-    Filter *values* stay out: they can carry customer data (URLs, emails)."""
-    query = scanner.query if isinstance(scanner.query, dict) else {}
-    estimate = scanner.estimated_monthly_observations
-    experiment_scope = scanner.experiment_scope()
-    return {
-        "scanner_id": str(scanner.id),
-        "scanner_type": scanner.scanner_type,
-        "model": scanner.model,
-        # The model's price, so experiments on the model picker can compare spend without joining a price table.
-        "credits_per_observation": observation_credits_for_model(scanner.model),
-        "sampling_rate": scanner.sampling_rate,
-        "enabled": scanner.enabled,
-        # An experiment scope narrows the population server-side, so it counts as filtered; the
-        # separate flag keeps experiment-scoped scanners countable apart from hand-filtered ones.
-        "has_filters": any(query.get(key) for key in list_filters.SCANNER_QUERY_FILTER_KEYS) or bool(experiment_scope),
-        "has_experiment_targeting": bool(experiment_scope),
-        # True when the prompt is a stock template's word for word, so a creation-flow experiment can
-        # tell a scanner tailored to the team from a template saved with its defaults.
-        # Spend choices, so analytics can count free-only scanners and capped ones.
-        "free_only": scanner.free_only,
-        "has_credit_limit": scanner.credit_limit is not None,
-        "estimated_monthly_observations": estimate,
-        "estimated_monthly_credits": (
-            estimate * observation_credits_for_model(scanner.model) if estimate is not None else None
-        ),
-        "team_id": scanner.team_id,
-        "organization_id": str(scanner.team.organization_id),
-    }
-
-
-def _refresh_estimate_fail_soft(scanner: ReplayScanner) -> None:
-    # The estimate is advisory — never fail a scanner save over it, and keep the save's latency tail short.
-    try:
-        refresh_scanner_estimate(scanner, budget=SAVE_ESTIMATE_BUDGET)
-    except (ValidationError, PermissionDenied) as error:
-        if is_experiment_linkage_unresolved(scanner, error):
-            # The experiment targeting cannot resolve an exposed population, most often the draft
-            # a wizard creates next to the scanner. The hourly refresher retries, and the outcome
-            # counter keeps the skip visible from the first save. `reason` takes `detail` because
-            # a DRF ValidationError stringifies as an ErrorDetail list.
-            record_estimate_outcome("experiment_linkage_unresolved")
-            logger.info(
-                "replay_vision.estimate_linkage_unresolved",
-                scanner_id=str(scanner.id),
-                reason=error.detail,
-            )
-        else:
-            # The scanner's own query no longer builds, for example a deleted action or a bad
-            # cohort reference. No launch heals that, so keep it in error tracking.
-            logger.exception("replay_vision.estimate_refresh_failed", scanner_id=str(scanner.id))
-    except Exception as error:
-        message = filter_error_message(error)
-        if message is None:
-            logger.exception("replay_vision.estimate_refresh_failed", scanner_id=str(scanner.id))
-        else:
-            # The first sweep records it on the scanner, since the estimate's wider query can fail
-            # where the sweep's does not.
-            record_estimate_outcome("filter_error")
-            logger.warning("replay_vision.estimate_filter_error", scanner_id=str(scanner.id), reason=message)
-    else:
-        record_estimate_outcome("refreshed")
 
 
 def _scanner_copy_name(team_id: int, source_name: str) -> str:
@@ -1370,7 +1266,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             except IntegrityError as e:
                 self._reraise_unique_name_violation(e)
             self._attempt_set_tags(tags, scanner)
-        _refresh_estimate_fail_soft(scanner)
+        lifecycle._refresh_estimate_fail_soft(scanner)
         report_user_action(
             user,
             "replay_vision_scanner_created",
@@ -1378,7 +1274,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             # scanners turn out better. It names the calling surface when the caller is not the app,
             # since only the UI knows how the form was filled.
             {
-                **scanner_lifecycle_properties(scanner),
+                **lifecycle.scanner_lifecycle_properties(scanner),
                 "creation_method": _reported_creation_method(self.context, creation_method),
                 "entry_point": _reported_entry_point(self.context, entry_point),
             },
@@ -1439,7 +1335,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             scanner.enabled and not was_enabled and timezone.now() - scanner.estimated_at >= ESTIMATE_STALE_AFTER
         )
         if needs_refresh:
-            _refresh_estimate_fail_soft(scanner)
+            lifecycle._refresh_estimate_fail_soft(scanner)
         changed_fields = sorted(field for field, value in before.items() if getattr(scanner, field) != value)
         if tags_changed:
             changed_fields = sorted([*changed_fields, "tags"])
@@ -1450,7 +1346,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             report_user_action(
                 user,
                 "replay_vision_scanner_enabled" if scanner.enabled else "replay_vision_scanner_disabled",
-                scanner_lifecycle_properties(scanner),
+                lifecycle.scanner_lifecycle_properties(scanner),
                 team=team,
                 **source_kwargs,
             )
@@ -1460,7 +1356,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 user,
                 "replay_vision_scanner_edited",
                 {
-                    **scanner_lifecycle_properties(scanner),
+                    **lifecycle.scanner_lifecycle_properties(scanner),
                     "edited_fields": changed_fields,
                     # Applying a recommendation edits the scanner too, and reports itself as such.
                     "edit_source": "manual",
@@ -1476,309 +1372,6 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         if "replay_scanner_unique_configured_team_name" in str(error):
             raise serializers.ValidationError({"name": "A scanner with this name already exists in this team."})
         raise error
-
-
-class ObserveRequestSerializer(serializers.Serializer):
-    """Body of POST /vision/scanners/{id}/observe/."""
-
-    session_id = serializers.CharField(
-        max_length=MAX_SESSION_ID_LENGTH,
-        help_text="ID of the session recording to apply the scanner to.",
-    )
-
-
-class ObserveResponseSerializer(serializers.Serializer):
-    """Async-accepted response for POST /vision/scanners/{id}/observe/."""
-
-    workflow_id = serializers.CharField(
-        help_text=(
-            "Temporal workflow id for this scanner application. Look up the resulting "
-            "ReplayObservation via GET /vision/scanners/{id}/observations/?session_id=<session_id>."
-        ),
-    )
-
-
-# One request can start at most this many scans. Bounds the fan-out of a single bulk trigger well
-# under the in-flight caps; the frontend selects from one loaded page, so this is rarely the binding
-# limit — the concurrency headroom usually is.
-
-
-class BulkObserveRequestSerializer(serializers.Serializer):
-    """Body of POST /vision/scanners/{id}/bulk_observe/."""
-
-    session_ids = serializers.ListField(
-        child=serializers.CharField(max_length=MAX_SESSION_ID_LENGTH),
-        allow_empty=False,
-        max_length=MAX_SESSIONS_PER_SCAN,
-        help_text=(
-            f"Session recording IDs to scan on demand, at most {MAX_SESSIONS_PER_SCAN} per request. "
-            "Scans start until the in-flight limit or monthly credit quota is reached; the rest are "
-            "reported as skipped rather than failing the whole batch. Already-running sessions are a no-op."
-        ),
-    )
-
-
-class ScanOutcome(models.TextChoices):
-    STARTED = "started", "Started"
-    ALREADY_RUNNING = "already_running", "Already running"
-    ALREADY_SCANNED = "already_scanned", "Already scanned"
-    SKIPPED_LIMIT = "skipped_limit", "Skipped, in-flight limit reached"
-    SKIPPED_QUOTA = "skipped_quota", "Skipped, the org's credit quota for this period was reached"
-    SKIPPED_SCANNER_LIMIT = "skipped_scanner_limit", "Skipped, scanner's own credit limit reached"
-    FAILED = "failed", "Failed to start"
-
-
-class BulkObserveResultSerializer(serializers.Serializer):
-    """Per-session outcome of a bulk scan trigger."""
-
-    session_id = serializers.CharField(help_text="The session recording this outcome is for.")
-    # Named scan_outcome (not outcome) so its generated enum doesn't collide with other products'
-    # `outcome` enums — a bare `outcome` ChoiceField forces the shared OutcomeEnum to be renamed.
-    scan_outcome = serializers.ChoiceField(
-        choices=ScanOutcome.choices,
-        help_text=(
-            "'started' - a scan workflow was kicked off; 'already_running' - a scan for this session is "
-            "already in flight (no-op, not recharged); 'already_scanned' - this scanner already has a "
-            "finished observation for this session, so nothing was started and nothing was charged (read "
-            "it back, or use the retry action to run it again); 'skipped_limit' - the in-flight cap was "
-            "reached before this session; 'skipped_quota' - the org's credit quota for this period would "
-            "be exceeded; 'skipped_scanner_limit' - this scanner's own credit limit would be exceeded; "
-            "'failed' - the workflow failed to start."
-        ),
-    )
-
-
-class ObserveAlreadyScannedSerializer(serializers.Serializer):
-    """200 from POST /vision/scanners/{id}/observe/ - nothing started, the answer already exists."""
-
-    observation_id = serializers.UUIDField(
-        help_text=(
-            "The settled observation this scanner already has for the session. Nothing was started and "
-            "nothing was charged; read it from /vision/scanners/{id}/observations/, or use the retry "
-            "action on it to scan the session again."
-        ),
-    )
-
-
-class BulkObserveResponseSerializer(serializers.Serializer):
-    """Result of POST /vision/scanners/{id}/bulk_observe/ — partial success by design."""
-
-    started = serializers.IntegerField(help_text="How many new scans were started.")
-    results = BulkObserveResultSerializer(
-        many=True,
-        help_text="Per-session outcomes, in request order (deduplicated).",
-    )
-
-
-class InlineScanConfigSerializer(serializers.Serializer):
-    """A question asked inline, without saving a scanner first."""
-
-    built_in = serializers.ChoiceField(
-        choices=BuiltInScanKey.choices,
-        required=False,
-        help_text=(
-            "Run a scan PostHog defines instead of your own prompt. `summarize_recording` is the AI summary the "
-            "Summarize button in the replay player runs, so its results are shared with that button. Leave out "
-            "`prompt`, `scanner_type` and `scanner_config` when this is set."
-        ),
-    )
-    prompt = serializers.CharField(
-        max_length=MAX_PROMPT_LENGTH,
-        required=False,
-        help_text=(
-            "What to look for in these sessions, in plain language. The same instruction a saved scanner carries. "
-            "Required unless `built_in` is set."
-        ),
-    )
-    scanner_type = serializers.ChoiceField(
-        choices=ScannerType.choices,
-        required=False,
-        help_text=(
-            "What the scan produces. Defaults to monitor, an open-ended observation against the prompt. "
-            "Use `summarizer` for a summary in your own words; use `built_in: summarize_recording` for the "
-            "Summarize button's summary. An inline scan is keyed by its whole config, so asking the same "
-            "question again reuses its answers."
-        ),
-    )
-    scanner_config = serializers.JSONField(
-        required=False,
-        help_text=(
-            "Type-specific configuration beyond the prompt: `tags` for a classifier, `scale` for a scorer, "
-            "optional `length` for a summarizer. Omit it for a monitor. `prompt` belongs in the `prompt` "
-            "field and is rejected here."
-        ),
-    )
-    model = serializers.ChoiceField(
-        choices=ScannerModel.choices,
-        required=False,
-        default=ScannerModel.GEMINI_3_FLASH_PREVIEW,
-        help_text="Model to scan with. Determines what each observation costs in credits.",
-    )
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if (built_in := attrs.pop("built_in", None)) is not None:
-            if given := sorted({"prompt", "scanner_type", "scanner_config"} & attrs.keys()):
-                raise serializers.ValidationError(
-                    {"built_in": f"A built-in scan defines its own {', '.join(given)}, so leave those fields out."}
-                )
-            scan = BUILT_IN_SCANS[built_in]
-            return {
-                **attrs,
-                "prompt": scan.prompt,
-                "scanner_type": scan.scanner_type,
-                "scanner_config": scan.scanner_config(),
-            }
-        if not attrs.get("prompt"):
-            raise serializers.ValidationError({"prompt": "Set a prompt, or a built-in scan."})
-        attrs.setdefault("scanner_type", ScannerType.MONITOR)
-        config = attrs.setdefault("scanner_config", {})
-        if attrs["scanner_type"] == ScannerType.EXPERIMENT:
-            # Inline scans skip the saved-scanner path that access-checks the experiment and, for
-            # now, the workflow step that attributes a session's variant. Until those run for
-            # inline scans, the type would scan without its experiment context.
-            raise serializers.ValidationError(
-                {"scanner_type": "Experiment scanners can't run as inline scans. Create the scanner instead."}
-            )
-        if not isinstance(config, dict):
-            raise serializers.ValidationError({"scanner_config": "Scanner configuration must be a JSON object."})
-        if "prompt" in config:
-            raise serializers.ValidationError({"scanner_config": "Set the prompt in `prompt`, not here."})
-        # One config from here on, validated exactly like a saved scanner's. The key covers it whole.
-        merged = {**config, "prompt": attrs["prompt"]}
-        message = scanner_config_error(ScannerType(attrs["scanner_type"]), merged)
-        if message is not None:
-            raise serializers.ValidationError({"scanner_config": message})
-        attrs["scanner_config"] = merged
-        return attrs
-
-
-class InlineScanRequestSerializer(InlineScanConfigSerializer):
-    """Body of POST /vision/scanners/inline_scan/ - a prompt or built-in scan plus the sessions to point it at."""
-
-    session_ids = serializers.ListField(
-        child=serializers.CharField(max_length=MAX_SESSION_ID_LENGTH),
-        allow_empty=False,
-        max_length=MAX_SESSIONS_PER_SCAN,
-        help_text=(
-            f"Session recording IDs to scan, at most {MAX_SESSIONS_PER_SCAN} per request. Scans start "
-            "until the in-flight limit or monthly credit quota is reached; the rest are reported as "
-            "skipped rather than failing the whole batch."
-        ),
-    )
-
-
-class InlineScanResponseSerializer(BulkObserveResponseSerializer):
-    """`bulk_observe`'s partial-success shape plus the id to read the results back through."""
-
-    scan_id = serializers.UUIDField(
-        allow_null=True,
-        help_text=(
-            "Read results from `/vision/scanners/{scan_id}/observations/`. Stable for a given prompt and "
-            "model, so asking the same question again returns the same id. Null when nothing was started "
-            "and nothing existed to read, which happens when the quota is already used up."
-        ),
-    )
-
-
-class EstimateExperimentScopeSerializer(serializers.Serializer):
-    experiment_id = serializers.IntegerField(min_value=1, help_text="The experiment an experiment scanner watches.")
-    variants = serializers.ListField(
-        child=serializers.CharField(max_length=400),
-        required=False,
-        allow_null=True,
-        default=None,
-        min_length=1,
-        help_text="The variant keys it watches. Null or omitted means every variant.",
-    )
-
-
-class EstimateRequestSerializer(serializers.Serializer):
-    """Body of POST /vision/scanners/estimate/ — a proposed, unsaved scanner config."""
-
-    query = scanner_fields.RecordingsQueryField(
-        required=False,
-        help_text=(
-            "Proposed `RecordingsQuery` for the candidate filter. `date_from`/`date_to` are "
-            "ignored — the estimate scans a recent window (`window_days` in the response) and "
-            "scales it to 30 days. Omit to estimate against all recordings."
-        ),
-    )
-    sampling_rate = serializers.FloatField(
-        required=False,
-        default=1.0,
-        min_value=0.0,
-        max_value=1.0,
-        help_text="0..1 downsample applied to matched sessions. Defaults to 1.0 (no downsampling).",
-    )
-    scanner_id = serializers.UUIDField(
-        required=False,
-        allow_null=True,
-        help_text=(
-            "The scanner being edited, excluded from `other_enabled_scanners_monthly_credits` so its stored estimate "
-            "isn't double-counted in the forecast. Omit (or null) when estimating a brand-new scanner."
-        ),
-    )
-    model = serializers.ChoiceField(
-        choices=ScannerModel.choices,
-        required=False,
-        default=ScannerModel.GEMINI_3_FLASH_PREVIEW,
-        help_text="Proposed model; determines `credits_per_observation` in the response.",
-    )
-
-    experiment_targeting = scanner_fields.ScannerExperimentTargetingField(
-        required=False,
-        allow_null=True,
-        default=None,
-        help_text=(
-            "Proposed experiment targeting, merged into the query as its exposure filter the same "
-            "way a saved scanner derives it. The estimate then runs as the requesting user."
-        ),
-    )
-    experiment = EstimateExperimentScopeSerializer(
-        required=False,
-        allow_null=True,
-        default=None,
-        help_text=(
-            "For an experiment scanner: the `experiment_id` and `variants` it will keep in its config, merged "
-            "into the query as its exposure filter so the estimate counts only exposed sessions. Not "
-            "combined with `experiment_targeting`."
-        ),
-    )
-
-    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
-        if attrs.get("experiment") and attrs.get("experiment_targeting"):
-            raise serializers.ValidationError({"experiment": "Pass `experiment` or `experiment_targeting`, not both."})
-        return attrs
-
-    def validate_query(self, value: dict[str, Any]) -> dict[str, Any]:
-        return scanner_fields._clean_query(value)
-
-
-class ScannerTypeStatsSerializer(serializers.Serializer):
-    """Per-scanner-type count of enabled vs total scanners."""
-
-    enabled = serializers.IntegerField(help_text="Number of enabled scanners of this type.")
-    total = serializers.IntegerField(help_text="Number of scanners of this type (enabled + disabled).")
-
-
-class ScannerStatsByTypeSerializer(serializers.Serializer):
-    """One `ScannerTypeStats` per scanner type — explicit fields give callers a typed shape, not `Record<string, …>`."""
-
-    monitor = ScannerTypeStatsSerializer()
-    classifier = ScannerTypeStatsSerializer()
-    scorer = ScannerTypeStatsSerializer()
-    summarizer = ScannerTypeStatsSerializer()
-    experiment = ScannerTypeStatsSerializer()
-
-
-class ScannerStatsResponseSerializer(serializers.Serializer):
-    """Team-wide scanner counts independent of any list-filter state."""
-
-    total = serializers.IntegerField(help_text="Total scanners on the team.")
-    enabled = serializers.IntegerField(help_text="Number of enabled scanners on the team.")
-    by_type = ScannerStatsByTypeSerializer(
-        help_text="Per-scanner-type breakdown (monitor / classifier / scorer / summarizer / experiment)."
-    )
 
 
 HIGHLIGHT_FEED_DEFAULT_LIMIT = 20
@@ -2444,7 +2037,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         super().perform_create(serializer)
         # Saving a scanner means writing a prompt and picking a type, which is the least ambiguous
         # "wants to use this" signal the product has.
-        _register_replay_vision_intent(
+        lifecycle._register_replay_vision_intent(
             self.request,
             self.team,
             ProductIntentContext.REPLAY_VISION_SCANNER_CREATED,
@@ -2456,7 +2049,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
 
     def perform_destroy(self, instance: ReplayScanner) -> None:
         # Snapshot lifecycle props before the row is deleted.
-        properties = scanner_lifecycle_properties(instance)
+        properties = lifecycle.scanner_lifecycle_properties(instance)
         super().perform_destroy(instance)
         report_user_action(
             cast(User, self.request.user),
@@ -2550,12 +2143,12 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             tags = list(source.tagged_items.values_list("tag__name", flat=True))
             if tags:
                 set_tags_on_object(tags, scanner)
-        _refresh_estimate_fail_soft(scanner)
+        lifecycle._refresh_estimate_fail_soft(scanner)
         # Distinct from replay_vision_scanner_created so duplicates don't inflate wizard-completion counts.
         report_user_action(
             user,
             "replay_vision_scanner_duplicated",
-            {**scanner_lifecycle_properties(scanner), "source_scanner_id": str(source.id)},
+            {**lifecycle.scanner_lifecycle_properties(scanner), "source_scanner_id": str(source.id)},
             team=self.team,
             request=request,
         )
@@ -2575,7 +2168,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         ).order_by("first_name", "last_name", "email", "id")
         return Response({"creators": UserBasicSerializer(users, many=True).data})
 
-    @extend_schema(responses={200: ScannerStatsResponseSerializer})
+    @extend_schema(responses={200: action_schemas.ScannerStatsResponseSerializer})
     @action(detail=False, methods=["get"], pagination_class=None)
     def stats(self, request: Request, **kwargs: Any) -> Response:
         """Team-wide scanner counts — independent of list filters, so the overview stays stable."""
@@ -2780,10 +2373,10 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     @extend_schema(
-        request=ObserveRequestSerializer,
+        request=action_schemas.ObserveRequestSerializer,
         responses={
-            200: ObserveAlreadyScannedSerializer,
-            202: ObserveResponseSerializer,
+            200: action_schemas.ObserveAlreadyScannedSerializer,
+            202: action_schemas.ObserveResponseSerializer,
             503: OpenApiResponse(
                 response=ReplayVisionErrorSerializer, description="The observation workflow couldn't be started."
             ),
@@ -2819,7 +2412,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         check_scanner_quota(scanner, org_state)
         check_team_in_flight_capacity(self.team.id)
 
-        body = ObserveRequestSerializer(data=request.data)
+        body = action_schemas.ObserveRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         session_id: str = body.validated_data["session_id"]
 
@@ -2831,7 +2424,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             if existing is not None:
                 # 200, not 202: nothing was accepted for processing, so hand back what already exists.
                 return Response(
-                    ObserveAlreadyScannedSerializer({"observation_id": existing.id}).data,
+                    action_schemas.ObserveAlreadyScannedSerializer({"observation_id": existing.id}).data,
                     status=status.HTTP_200_OK,
                 )
             # A concurrent retry deleted the row between the check and here, so there is neither a
@@ -2858,7 +2451,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             team=self.team,
             request=request,
         )
-        _register_replay_vision_intent(
+        lifecycle._register_replay_vision_intent(
             request,
             self.team,
             ProductIntentContext.REPLAY_VISION_SCAN_TRIGGERED,
@@ -2869,13 +2462,13 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             },
         )
         return Response(
-            ObserveResponseSerializer({"workflow_id": workflow_id}).data,
+            action_schemas.ObserveResponseSerializer({"workflow_id": workflow_id}).data,
             status=status.HTTP_202_ACCEPTED,
         )
 
     @extend_schema(
-        request=BulkObserveRequestSerializer,
-        responses={202: BulkObserveResponseSerializer},
+        request=action_schemas.BulkObserveRequestSerializer,
+        responses={202: action_schemas.BulkObserveResponseSerializer},
     )
     @action(
         detail=True,
@@ -2898,7 +2491,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 "Your organization needs to allow AI analysis before you can run a Replay Vision scan."
             )
 
-        body = BulkObserveRequestSerializer(data=request.data)
+        body = action_schemas.BulkObserveRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         # Dedup preserving order — the same session twice in one batch would just be a wasted no-op.
         session_ids = list(dict.fromkeys(body.validated_data["session_ids"]))
@@ -2924,7 +2517,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         # Once for the batch, not once per session: `register()` writes the row on every call and
         # `session_ids` can be in the hundreds. Registered even when everything was skipped, because
         # asking for a scan you didn't get the quota for is still intent.
-        _register_replay_vision_intent(
+        lifecycle._register_replay_vision_intent(
             request,
             self.team,
             ProductIntentContext.REPLAY_VISION_SCAN_TRIGGERED,
@@ -2941,13 +2534,13 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         if any(result["scan_outcome"] == "skipped_quota" for result in results):
             self._report_quota_exhausted(scanner, "bulk")
         return Response(
-            BulkObserveResponseSerializer({"started": started, "results": results}).data,
+            action_schemas.BulkObserveResponseSerializer({"started": started, "results": results}).data,
             status=status.HTTP_202_ACCEPTED,
         )
 
     @extend_schema(
-        request=InlineScanRequestSerializer,
-        responses={202: InlineScanResponseSerializer},
+        request=action_schemas.InlineScanRequestSerializer,
+        responses={202: action_schemas.InlineScanResponseSerializer},
     )
     @action(
         detail=False,
@@ -2979,7 +2572,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
                 "Your organization needs to allow AI analysis before you can run a Replay Vision scan."
             )
 
-        body = InlineScanRequestSerializer(data=request.data)
+        body = action_schemas.InlineScanRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         # Dedup preserving order — the same session twice in one batch would just be a wasted no-op.
         session_ids = list(dict.fromkeys(body.validated_data["session_ids"]))
@@ -3018,7 +2611,9 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
             if any(result["scan_outcome"] == "skipped_quota" for result in scan.results):
                 self._report_quota_exhausted(None, "inline")
             return Response(
-                InlineScanResponseSerializer({"scan_id": None, "started": 0, "results": scan.results}).data,
+                action_schemas.InlineScanResponseSerializer(
+                    {"scan_id": None, "started": 0, "results": scan.results}
+                ).data,
                 status=status.HTTP_202_ACCEPTED,
             )
         scanner, started, results = scan.scanner, scan.started, scan.results
@@ -3040,7 +2635,9 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         if any(result["scan_outcome"] == "skipped_quota" for result in results):
             self._report_quota_exhausted(scanner, "inline")
         return Response(
-            InlineScanResponseSerializer({"scan_id": scanner.id, "started": started, "results": results}).data,
+            action_schemas.InlineScanResponseSerializer(
+                {"scan_id": scanner.id, "started": started, "results": results}
+            ).data,
             status=status.HTTP_202_ACCEPTED,
         )
 
@@ -3249,7 +2846,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         )
 
     @extend_schema(
-        request=EstimateRequestSerializer,
+        request=action_schemas.EstimateRequestSerializer,
         responses={200: EstimateResponseSerializer},
     )
     @action(
@@ -3266,7 +2863,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
             raise PermissionDenied("Estimating scanner volume requires session_recording read access.")
 
-        body = EstimateRequestSerializer(data=request.data)
+        body = action_schemas.EstimateRequestSerializer(data=request.data)
         body.is_valid(raise_exception=True)
         sampling_rate: float = body.validated_data["sampling_rate"]
 
