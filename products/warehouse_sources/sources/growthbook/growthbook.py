@@ -6,6 +6,7 @@ from products.warehouse_sources.sources.growthbook.settings import DEFAULT_BASE_
 from products.warehouse_sources.sources.sdk import (
     ClientConfig,
     Endpoint,
+    Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceInputs,
@@ -13,6 +14,7 @@ from products.warehouse_sources.sources.sdk import (
     _is_host_safe,
     frozen,
     rest_api_resource,
+    rest_api_resources,
     schema_for_resource,
 )
 
@@ -70,7 +72,44 @@ def endpoint_config(name: str, api_version: str, *, probe: bool = False) -> Endp
     }
 
 
+def fanout_resource(config: GrowthBookSourceConfig, inputs: SourceInputs, parent: str, api_version: str) -> Resource:
+    endpoint = schema_for_resource(ENDPOINTS, inputs.schema_name)
+    # Each fan-out child holds one row per parent, keyed by the parent id.
+    (parent_id_column,) = endpoint.primary_keys
+    resources = rest_api_resources(
+        {
+            "client": client_config(config, inputs.team_id),
+            "resources": [
+                {"name": parent, "endpoint": endpoint_config(parent, api_version)},
+                {
+                    "name": inputs.schema_name,
+                    "write_disposition": "replace",
+                    "include_from_parent": ["id"],
+                    "endpoint": {
+                        "path": endpoint.path,
+                        "data_selector": endpoint.data_selector,
+                        "params": {"id": {"type": "resolve", "resource": parent, "field": "id"}},
+                        "paginator": "single_page",
+                        # A parent deleted between the list request and its child request has no results.
+                        "response_actions": [{"status_code": 404, "action": "ignore"}],
+                    },
+                },
+            ],
+        },
+        inputs.team_id,
+        inputs.job_id,
+        None,
+    )
+    child = next(resource for resource in resources if resource.name == inputs.schema_name)
+
+    def add_parent_id(row: dict[str, Any]) -> dict[str, Any]:
+        return {parent_id_column: row.pop(f"_{parent}_id"), **row}
+
+    return child.add_map(add_parent_id)
+
+
 def probe_credentials(config: GrowthBookSourceConfig, team_id: int, schema_name: str, api_version: str) -> None:
+    schema_name = schema_for_resource(ENDPOINTS, schema_name).parent or schema_name
     client = client_config(config, team_id)
     client["max_retries"] = 1
     resource = rest_api_resource(
@@ -92,6 +131,16 @@ def growthbook_source(
     api_version: str,
 ) -> SourceResponse:
     endpoint = schema_for_resource(ENDPOINTS, inputs.schema_name)
+    primary_keys = list(endpoint.primary_keys)
+    if endpoint.parent is not None:
+        fanout = fanout_resource(config, inputs, endpoint.parent, api_version)
+        return SourceResponse(
+            name=inputs.schema_name,
+            items=lambda: fanout,
+            primary_keys=primary_keys,
+            sort_mode=None,
+            supports_resume=False,
+        )
     rest_config: RESTAPIConfig = {
         "client": client_config(config, inputs.team_id),
         "resources": [
@@ -123,7 +172,7 @@ def growthbook_source(
     return SourceResponse(
         name=inputs.schema_name,
         items=lambda: resource,
-        primary_keys=list(endpoint.primary_keys),
+        primary_keys=primary_keys,
         partition_keys=[endpoint.partition_key] if endpoint.partition_key else None,
         partition_mode="datetime" if endpoint.partition_key else None,
         partition_format="month" if endpoint.partition_key else None,

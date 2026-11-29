@@ -110,3 +110,11 @@ def test_unknown_table_rejected_without_http(
     with pytest.raises(UnknownResourceError):
         GrowthBookSource().source_for_pipeline(config, manager, inputs)
     assert not http.calls
+
+
+def test_fan_out_table_probes_its_parent_list(config: GrowthBookSourceConfig, http: responses.RequestsMock) -> None:
+    http.add(responses.GET, "https://api.growthbook.io/api/v1/contextual-bandits", status=403, json={"message": "No"})
+    valid, error = GrowthBookSource().validate_credentials(config, 123, "contextual_bandit_results")
+    assert valid is False
+    assert error is not None and "read access" in error
+    assert len(http.calls) == 1

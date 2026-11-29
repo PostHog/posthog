@@ -132,3 +132,30 @@ def test_self_hosted_url_and_redirect_rejection(
     with pytest.raises(ValueError, match="redirect"):
         list(cast(Iterable[Any], GrowthBookSource().source_for_pipeline(config, manager, inputs).items()))
     assert len(http.calls) == 1
+
+
+def test_contextual_bandit_results_fan_out_per_bandit(
+    config: GrowthBookSourceConfig,
+    inputs: SourceInputs,
+    manager: MagicMock,
+    http: responses.RequestsMock,
+) -> None:
+    inputs.schema_name = "contextual_bandit_results"
+    base = "https://api.growthbook.io/api/v1/contextual-bandits"
+    http.add(
+        responses.GET,
+        base,
+        json={"contextualBandits": [{"id": "cb_one", "name": "First"}, {"id": "cb_gone"}, {"id": "cb_two"}]},
+    )
+    first = {"contextualBanditSnapshot": None, "overallWeights": [{"variationId": "v0", "weight": 0.5}]}
+    second = {"contextualBanditSnapshot": None, "overallWeights": None, "results": None, "latest": None}
+    http.add(responses.GET, f"{base}/cb_one/results", json=first)
+    http.add(responses.GET, f"{base}/cb_gone/results", status=404, json={"message": "Not found"})
+    http.add(responses.GET, f"{base}/cb_two/results", json=second)
+    result = GrowthBookSource().source_for_pipeline(config, manager, inputs)
+    rows = [row for batch in cast(Iterable[Any], result.items()) for row in batch]
+    assert rows == [{"contextualBanditId": "cb_one", **first}, {"contextualBanditId": "cb_two", **second}]
+    assert [urlsplit(call.request.url).query for call in http.calls] == ["", "", "", ""]
+    assert result.primary_keys == ["contextualBanditId"]
+    assert result.supports_resume is False
+    manager.save_state.assert_not_called()

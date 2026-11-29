@@ -14,6 +14,8 @@ class GrowthBookEndpoint:
     partition_key: str | None = "dateCreated"
     paginated: bool = True
     params: dict[str, str] = field(default_factory=dict)
+    # Fan-out endpoints request `path` once for each row of this parent endpoint.
+    parent: str | None = None
 
 
 # GrowthBook only exposes v2 for features; the other entities retain their v1 routes.
@@ -40,6 +42,26 @@ ENDPOINTS: dict[str, GrowthBookEndpoint] = {
     # One row per experiment holding its latest non-dimension snapshot; pages can be empty while hasMore is true.
     "experiment_results": GrowthBookEndpoint(
         path="v1/experiments/results", data_selector="experimentResults", partition_key=None
+    ),
+    "feature_revisions": GrowthBookEndpoint(
+        path="{api_version}/feature-revisions",
+        data_selector="revisions",
+        partition_key="date",
+        params={"archived": "true"},
+    ),
+    "saved_group_revisions": GrowthBookEndpoint(path="v1/saved-groups-revisions", data_selector="revisions"),
+    "reports": GrowthBookEndpoint(path="v1/reports", data_selector="reports"),
+    "contextual_bandits": GrowthBookEndpoint(
+        path="v1/contextual-bandits", data_selector="contextualBandits", paginated=False
+    ),
+    # One row per contextual bandit with its latest stats engine output; the response carries no bandit id.
+    "contextual_bandit_results": GrowthBookEndpoint(
+        path="v1/contextual-bandits/{id}/results",
+        data_selector="$",
+        primary_keys=("contextualBanditId",),
+        partition_key=None,
+        paginated=False,
+        parent="contextual_bandits",
     ),
 }
 
