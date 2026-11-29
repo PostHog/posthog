@@ -77,8 +77,11 @@ CERTIFICATE_ERRORS: dict[str, str] = {
     # OpenSSL checks the key against the client certificate as it loads it. A valid key for another
     # certificate fails with this reason, so it has to come before the generic key entry below.
     "key values mismatch": _MISMATCHED_CLIENT_KEY_ERROR,
-    # The same for the "Client key" field, for example a certificate pasted there instead of a key.
+    # libpq words every client key file it cannot load this way, whatever OpenSSL's reason is, for
+    # example a certificate pasted into the "Client key" field.
     "could not load private key file": _INVALID_CLIENT_KEY_ERROR,
+    # A key of another algorithm than the certificate loads, then fails libpq's separate key check.
+    "certificate does not match private key file": _MISMATCHED_CLIENT_KEY_ERROR,
 }
 
 

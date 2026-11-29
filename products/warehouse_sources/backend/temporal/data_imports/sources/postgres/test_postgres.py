@@ -5974,6 +5974,13 @@ class TestValidateCredentialsErrorMapping:
                 "The client key you configured doesn't match the client certificate. Paste the key that "
                 "belongs to this certificate.",
             ),
+            # A key of another algorithm than the certificate fails libpq's separate key check instead.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: certificate does '
+                'not match private key file "/tmp/source-tls-xxxxxxxx/client.key": key type mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
             # Unmapped errors fall back to the generic message.
             (
                 "some brand new failure",
