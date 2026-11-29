@@ -3,14 +3,14 @@ import dataclasses
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any, ClassVar, Optional, cast
+from typing import TYPE_CHECKING, ClassVar, Optional, cast
 from uuid import UUID
 
 from django.conf import settings as django_settings
 
 from posthog.hogql import ast
 from posthog.hogql.ast import AST, Constant, StringType
-from posthog.hogql.constants import HogQLDialect, cap_flag_call_memory_settings
+from posthog.hogql.constants import HogQLDialect, HogQLGlobalSettings, cap_flag_call_memory_settings
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.models import (
@@ -234,8 +234,14 @@ class ClickHousePrinter(BasePrinter):
     _reads_native_events_table: bool = False
     _unmasked_blob_type: ast.FieldType | None = None
 
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
+    def __init__(
+        self,
+        context: HogQLContext,
+        stack: list[AST] | None = None,
+        settings: HogQLGlobalSettings | None = None,
+        pretty: bool = False,
+    ) -> None:
+        super().__init__(context, stack, settings, pretty)
         # One entry per node being printed: the printed length of its children so far.
         self._printed_children_lengths: list[int] = []
 
@@ -538,6 +544,15 @@ class ClickHousePrinter(BasePrinter):
         args_part = f"({', '.join(args)})"
         return f"{relevant_clickhouse_name}{params_part}{args_part}"
 
+    def _check_printed_length(self, printed_length: int) -> None:
+        # The parent holds every child's string until it joins them, so a node's own check alone lets many siblings
+        # just under the budget use gigabytes.
+        if self._printed_children_lengths:
+            self._printed_children_lengths[-1] += printed_length
+            printed_length = max(printed_length, self._printed_children_lengths[-1])
+        if printed_length > MAX_PRINTED_SQL_LENGTH:
+            raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
+
     def visit(self, node: AST | None):
         if node is None:
             return ""
@@ -548,14 +563,7 @@ class ClickHousePrinter(BasePrinter):
             self._printed_children_lengths.pop()
         # A join prints to a JoinExprResponse, and the select query that holds it is checked.
         if isinstance(response, str):
-            # The parent holds every child's string until it joins them, so checking only each node lets many siblings
-            # just under the budget use gigabytes before the parent's own check runs.
-            printed_length = len(response)
-            if self._printed_children_lengths:
-                self._printed_children_lengths[-1] += printed_length
-                printed_length = max(printed_length, self._printed_children_lengths[-1])
-            if printed_length > MAX_PRINTED_SQL_LENGTH:
-                raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
+            self._check_printed_length(len(response))
 
         if len(self.stack) == 0 and self.settings:
             if not isinstance(node, ast.SelectQuery) and not isinstance(node, ast.SelectSetQuery):
