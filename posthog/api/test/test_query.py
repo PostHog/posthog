@@ -55,6 +55,7 @@ from posthog.constants import AvailableFeature
 from posthog.errors import InternalCHQueryError
 from posthog.event_usage import EventSource
 from posthog.exceptions import APIQueriesBudgetExceeded, ClickHouseQueryTimeOut
+from posthog.hogql_queries.access_controlled_resources import PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX
 from posthog.llm.completions import OpenAICompletion
 from posthog.models import OrganizationMembership, PersonalAPIKey
 from posthog.models.sharing_configuration import SharingConfiguration
@@ -2146,8 +2147,10 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
 
-    def _retrieve(self, headers: dict[str, str] | None = None, params: str = ""):
-        query_status = QueryStatus(id="q1", team_id=self.team.id, complete=True, labels=["tracing-spans"])
+    def _retrieve(self, headers: dict[str, str] | None = None, params: str = "", labels: list[str] | None = None):
+        query_status = QueryStatus(
+            id="q1", team_id=self.team.id, complete=True, labels=labels if labels is not None else ["tracing-spans"]
+        )
         with patch("posthog.api.query.get_query_status", return_value=query_status):
             return self.client.get(f"/api/projects/{self.team.id}/query/q1/{params}", headers=headers or {})
 
@@ -2161,6 +2164,21 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
     def test_a_span_result_is_readable_only_with_tracing_access(self, access_level: str, expected: int):
         AccessControl.objects.create(resource="tracing", team=self.team, access_level=access_level)
         assert self._retrieve().status_code == expected
+
+    @parameterized.expand(
+        [
+            ("logs", "none", 403),
+            ("logs", "viewer", 200),
+            ("tracing", "none", 403),
+            ("metrics", "none", 403),
+        ]
+    )
+    def test_a_sql_result_over_product_tables_needs_product_access(
+        self, resource: str, access_level: str, expected: int
+    ):
+        AccessControl.objects.create(resource=resource, team=self.team, access_level=access_level)
+        response = self._retrieve(labels=[f"{PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX}{resource}"])
+        assert response.status_code == expected
 
     @parameterized.expand([(["query:read"], 403), (["query:read", "tracing:read"], 200)])
     def test_a_span_result_needs_the_tracing_scope(self, scopes: list[str], expected: int):

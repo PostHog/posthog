@@ -20,6 +20,7 @@ from posthog.schema import (
 
 from posthog.hogql import ast
 from posthog.hogql.constants import HogQLGlobalSettings, LimitContext
+from posthog.hogql.database.database import PRODUCT_RESOURCE_TABLES
 from posthog.hogql.database.schema.activity_log_visibility import activity_log_visibility_policy_version
 from posthog.hogql.direct_connection import (
     INVALID_CONNECTION_ID_ERROR,
@@ -43,6 +44,11 @@ from posthog import settings as app_settings
 from posthog.caching.utils import ThresholdMode, staleness_threshold_map
 from posthog.clickhouse.query_tagging import get_query_tag_value, is_api_key_access_method, tag_contains_user_hogql
 from posthog.event_usage import AnalyticsProps
+from posthog.hogql_queries.access_controlled_resources import (
+    PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX,
+    queried_access_controlled_resources,
+    queried_product_resources,
+)
 from posthog.hogql_queries.paginators import OFFSET_NEEDS_DEFAULT_ROW_LIMIT_MESSAGE, HogQLHasMorePaginator
 from posthog.hogql_queries.query_runner import CACHE_ENTRY_FRESHNESS_KEY, AnalyticsQueryRunner, ExecutionMode
 from posthog.hogql_queries.sql_freshness.classifier import (
@@ -322,7 +328,21 @@ class HogQLQueryRunner(AnalyticsQueryRunner[HogQLQueryResponse]):
         if self._raw_query_on_organization_grant:
             # A query status read with this label rechecks the browser session and project access.
             labels.append(managed_warehouse_query_labels.MANAGED_TRINO_RAW_QUERY_STATUS_LABEL)
+        # Reading an async result skips the catalog build that drops product tables, so the status
+        # names the products it read and the read rechecks access to each.
+        labels.extend(
+            f"{PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX}{resource}"
+            for resource in sorted(self._queried_product_resources())
+        )
         return labels or None
+
+    def _queried_product_resources(self) -> set[str]:
+        product_resources = set(PRODUCT_RESOURCE_TABLES)
+        # The full walk also follows saved views; it gives up on some queries, so fall back to the names in the SQL.
+        resources = queried_access_controlled_resources(self.query, self.team, modifiers=self.modifiers)
+        if resources is None:
+            return queried_product_resources(self.query.query)
+        return resources & product_resources
 
     def run(
         self,

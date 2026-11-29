@@ -73,6 +73,7 @@ from posthog.event_usage import (
 )
 from posthog.exceptions import InsufficientScope
 from posthog.exceptions_capture import capture_exception
+from posthog.hogql_queries.access_controlled_resources import PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX
 from posthog.hogql_queries.apply_dashboard_filters import apply_dashboard_filters, apply_dashboard_variables
 from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 from posthog.hogql_queries.query_failure_handling import captured_elsewhere
@@ -99,6 +100,9 @@ from posthog.schema_migrations.upgrade import upgrade
 from posthog.scopes.catalog import APIScopeObject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControlError
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import CheckRequest, Resource, Subject
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.customer_analytics.backend.facade.api import (
     get_activity_query_status_scopes,
     validate_account_activity_access,
@@ -582,6 +586,7 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     raise PermissionDenied(str(error)) from error
         self._enforce_derived_metric_source_access(request, query_status.labels or [])
         self._enforce_tracing_access(request, query_status.labels or [])
+        self._enforce_product_table_access(request, query_status.labels or [])
         if managed_warehouse_query_labels.MANAGED_TRINO_RAW_QUERY_STATUS_LABEL in (query_status.labels or []):
             try:
                 validate_managed_trino_raw_access(self.team, request.user if isinstance(request.user, User) else None)
@@ -653,6 +658,30 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     cast(APIScopeObject, resource), "viewer"
                 ):
                     raise PermissionDenied(f"You do not have access to {resource}.")
+
+    def _enforce_product_table_access(self, request: Request, labels: list[str]) -> None:
+        # The SQL run dropped these tables for members without the product, and reading the stored result must too.
+        resources = [
+            label.removeprefix(PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX)
+            for label in labels
+            if label.startswith(PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX)
+        ]
+        # A shared-link viewer has no user, and the share itself authorizes the result.
+        if not resources or not isinstance(request.user, User):
+            return
+        allowed = authorization.check(
+            [
+                CheckRequest(
+                    resource=Resource(type=ResourceType(resource), project_id=self.team.pk),
+                    action=Action.VIEW,
+                    subject=Subject(user_id=request.user.pk),
+                )
+                for resource in resources
+            ]
+        )
+        denied = [resource for resource, is_allowed in zip(resources, allowed) if not is_allowed]
+        if denied:
+            raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
 
     def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
         if TRACING_QUERY_STATUS_LABEL not in labels:

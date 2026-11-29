@@ -316,9 +316,7 @@ def queried_access_controlled_resources(
 
         # Product tables (logs, traces, metrics) are dropped from the catalog for members with no access
         # to that product, so the product's access level must be part of the cache key as well.
-        for resource, product_tables in _product_resource_tables().items():
-            if table_names & set(product_tables):
-                scopes.add(resource)
+        scopes |= _product_resources_in(select)
 
         # The catalog-enriched information_schema tables aren't PostgresTables, so they're absent from
         # `access_controlled_system_tables()`; gate them explicitly on `data_catalog` read access.
@@ -477,6 +475,36 @@ def _product_resource_tables():
     from posthog.hogql.database.database import PRODUCT_RESOURCE_TABLES  # noqa: PLC0415
 
     return PRODUCT_RESOURCE_TABLES
+
+
+def _product_resources_in(select) -> set[str]:
+    from posthog.hogql.metadata import TableCollector  # noqa: PLC0415
+
+    # Match against every name the query reads, before CTE names are subtracted: a CTE body resolves
+    # before its own name is in scope, so `WITH logs AS (SELECT * FROM logs)` still reads the real table.
+    collector = TableCollector()
+    collector.visit(select)
+    return {
+        resource
+        for resource, product_tables in _product_resource_tables().items()
+        if collector.table_names & set(product_tables)
+    }
+
+
+PRODUCT_TABLE_QUERY_STATUS_LABEL_PREFIX = "hogql-product-table:"
+
+
+def queried_product_resources(sql: str) -> set[str]:
+    """The products (logs, tracing, metrics) whose tables a raw HogQL query reads by name. Unparseable
+    SQL reads nothing, since it can't run."""
+    from posthog.hogql.errors import BaseHogQLError  # noqa: PLC0415
+    from posthog.hogql.parser import parse_select  # noqa: PLC0415
+
+    try:
+        select = parse_select(sql)
+    except BaseHogQLError:
+        return set()
+    return _product_resources_in(select)
 
 
 def _with_fallback_parents(scopes: set[str], bypassed_scopes: frozenset[str]) -> set[str]:

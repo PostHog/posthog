@@ -166,6 +166,12 @@ class TestQueriedAccessControlledResources(BaseTest):
             ("trace_spans", "select * from posthog.trace_spans limit 1", {"tracing"}),
             ("metric_samples", "select * from posthog.metric_samples limit 1", {"metrics"}),
             ("events_only", "select event from events limit 1", set()),
+            ("cte_shadowing_logs", "with logs as (select * from logs) select * from logs", {"logs"}),
+            (
+                "cte_shadowing_logs_in_union_branch",
+                "select body from logs union all (with logs as (select 'x' as body) select body from logs)",
+                {"logs"},
+            ),
         ]
     )
     def test_hogql_query_product_table_scopes(self, _name, sql, expected):

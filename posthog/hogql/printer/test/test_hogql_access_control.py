@@ -1640,6 +1640,8 @@ class TestProductTableAccessLevels(BaseTest):
         from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 
         self._set_access(resource, access_level, OrganizationMembership.Level.MEMBER)
-        payload = HogQLQueryRunner(query=HogQLQuery(query=sql), team=self.team, user=self.user).get_cache_payload()
+        runner = HogQLQueryRunner(query=HogQLQuery(query=sql), team=self.team, user=self.user)
+        payload = runner.get_cache_payload()
 
         assert (resource in (payload.get("restricted_resources") or [])) is partitioned
+        assert f"hogql-product-table:{resource}" in (runner.query_status_labels() or [])
