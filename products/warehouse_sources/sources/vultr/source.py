@@ -54,7 +54,9 @@ class VultrSource(SimpleSource[VultrSourceConfig]):
         return ExternalDataSourceType.VULTR
 
     def get_non_retryable_errors(self) -> dict[str, str | None]:
+        # The first matching key gives the message, so the account-specific 403 comes before the generic one.
         return {
+            "403 Client Error: Forbidden for url: https://api.vultr.com/v2/account": "Your Vultr API key cannot read the account details. A sub-user key needs access to the account, and the key's IP access control list must allow PostHog. Use a key with that access, or turn off the account table.",
             "401 Client Error: Unauthorized for url": "Your Vultr API key is invalid or has been revoked. Generate a new key in the Vultr customer portal and reconnect.",
             "403 Client Error: Forbidden for url": "Your Vultr API key is being blocked. Check the API key's IP access control list in the Vultr customer portal and reconnect.",
         }

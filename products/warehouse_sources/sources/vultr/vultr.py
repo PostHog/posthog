@@ -1,5 +1,4 @@
 import dataclasses
-from collections.abc import Callable
 from typing import Any, Optional, cast
 
 from products.warehouse_sources.sources.sdk import (
@@ -91,17 +90,20 @@ class _InvoiceLineNumberer:
         return row
 
 
-def _bandwidth_exploder(id_key: str) -> Callable[[dict[str, Any]], list[dict[str, Any]]]:
-    def explode(row: dict[str, Any]) -> list[dict[str, Any]]:
-        # One response row is {"<YYYY-MM-DD>": {"incoming_bytes": ..., "outgoing_bytes": ...}, ...}.
-        parent_id = row[id_key]
-        return [
-            {id_key: parent_id, "date": date, **usage}
-            for date, usage in row.items()
-            if date != id_key and isinstance(usage, dict)
-        ]
+class _BandwidthExploder:
+    """Turns one bandwidth response, keyed by UTC date, into one row per date."""
 
-    return explode
+    def __init__(self, id_key: str) -> None:
+        self._id_key = id_key
+
+    def __call__(self, row: dict[str, Any]) -> list[dict[str, Any]]:
+        # One response row is {"<YYYY-MM-DD>": {"incoming_bytes": ..., "outgoing_bytes": ...}, ...}.
+        parent_id = row[self._id_key]
+        return [
+            {self._id_key: parent_id, "date": date, **usage}
+            for date, usage in row.items()
+            if date != self._id_key and isinstance(usage, dict)
+        ]
 
 
 BANDWIDTH_ID_KEYS: dict[str, str] = {"instance_bandwidth": "instance_id", "bare_metal_bandwidth": "bare_metal_id"}
@@ -133,7 +135,7 @@ def _fanout_resource(api_key: str, config: VultrEndpointConfig, team_id: int, jo
     if config.name == "invoice_items":
         return resource.add_map(_InvoiceLineNumberer())
     if config.name in BANDWIDTH_ID_KEYS:
-        return resource.add_map(_bandwidth_exploder(BANDWIDTH_ID_KEYS[config.name]))
+        return resource.add_map(_BandwidthExploder(BANDWIDTH_ID_KEYS[config.name]))
     return resource
 
 

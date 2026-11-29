@@ -37,7 +37,9 @@ Source: Vultr API v2 (<https://www.vultr.com/api/>), cross-checked against the o
 All `id` values are unique per account, so `["id"]` is a table-wide unique primary key on every
 top-level endpoint. `id` is an integer on the billing endpoints and a string elsewhere.
 Region and plan ids are global Vultr catalog ids (`ewr`, `vc2-1c-1gb`, `vbm-4c-32gb`), the values the `region` and `plan` columns of the resource tables hold.
-`/v2/account` returns one object with no id, not a list, and no `meta` cursor. The `account` table holds that one row, keyed by `email`.
+`/v2/account` returns one object with no id, not a list, and no `meta` cursor.
+The `account` table holds that one row, keyed by `email`.
+A sub-user key that cannot read `/v2/account` gets a 403 on this table only, and the source shows an account-specific error for it.
 Operating system and application ids are integers from the global Vultr catalog, the values the `os_id` and `app_id` columns of instances hold.
 The OpenAPI schema names the bare metal plan array `plans`, but its own example and the govultr client use `plans_metal`.
 
