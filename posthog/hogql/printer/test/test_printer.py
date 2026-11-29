@@ -57,7 +57,7 @@ from posthog.hogql.errors import ExposedHogQLError, ImpossibleASTError, QueryErr
 from posthog.hogql.modifiers import create_default_modifiers_for_team
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.printer import prepare_and_print_ast, prepare_ast_for_printing, print_prepared_ast, to_printed_hogql
-from posthog.hogql.printer.clickhouse import PRINTED_SQL_TOO_LARGE_ERROR
+from posthog.hogql.printer.clickhouse import PRINTED_SQL_TOO_LARGE_ERROR, ClickHousePrinter
 from posthog.hogql.property import property_to_expr
 from posthog.hogql.property_access_types import RestrictedProperty
 from posthog.hogql.query import execute_hogql_query
@@ -211,6 +211,12 @@ class TestPrinter(BaseTest):
             pretty=True,
         )
         return printed
+
+    def _select_column_names(self, query: str) -> list[str]:
+        context = HogQLContext(team_id=self.team.pk, enable_select_queries=True)
+        prepared = prepare_ast_for_printing(parse_select(query), context=context, dialect="clickhouse")
+        assert isinstance(prepared, ast.SelectQuery)
+        return ClickHousePrinter(context=context, stack=[prepared]).select_column_names(prepared)
 
     def _print(
         self,
@@ -4609,7 +4615,7 @@ class TestPrinter(BaseTest):
 
         assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
 
-    @parameterized.expand([("wide",), ("deep",)])
+    @parameterized.expand([("wide",), ("deep",), ("unaliased_column_names",)])
     def test_large_query_is_rejected_before_its_printed_sql_is_built(self, shape: str):
         child = "event"
         for _ in range(6):
@@ -4619,6 +4625,8 @@ class TestPrinter(BaseTest):
 
         if shape == "wide":
             query = f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events"
+        elif shape == "unaliased_column_names":
+            query = f"select {', '.join(f'{child} + {i}' for i in range(40))} from events"
         else:
             nested = "event"
             for _ in range(40):
@@ -4629,7 +4637,10 @@ class TestPrinter(BaseTest):
         try:
             with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", budget):
                 with self.assertRaises(QueryError) as context:
-                    self._print(query)
+                    if shape == "unaliased_column_names":
+                        self._select_column_names(query)
+                    else:
+                        self._print(query)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()

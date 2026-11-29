@@ -545,6 +545,14 @@ class ClickHousePrinter(BasePrinter):
         args_part = f"({', '.join(args)})"
         return f"{relevant_clickhouse_name}{params_part}{args_part}"
 
+    @contextmanager
+    def _printed_frame(self) -> Iterator[None]:
+        self._printed_children_lengths.append(0)
+        try:
+            yield
+        finally:
+            self._live_printed_length -= self._printed_children_lengths.pop()
+
     def _check_printed_length(self, printed_length: int) -> None:
         # Every open node holds its finished children's strings until it joins them, so the budget covers all of them
         # together. Otherwise a deep chain of siblings, each just under the budget, would use gigabytes.
@@ -557,11 +565,8 @@ class ClickHousePrinter(BasePrinter):
     def visit(self, node: AST | None):
         if node is None:
             return ""
-        self._printed_children_lengths.append(0)
-        try:
+        with self._printed_frame():
             response = super().visit(node)
-        finally:
-            self._live_printed_length -= self._printed_children_lengths.pop()
         # A join prints to a JoinExprResponse, and the select query that holds it is checked.
         if isinstance(response, str):
             self._check_printed_length(len(response))
@@ -1532,6 +1537,11 @@ class ClickHousePrinter(BasePrinter):
         return [self.visit(column) for column, _ in self._prepare_select_columns(columns)]
 
     def select_column_names(self, query: ast.SelectQuery) -> list[str]:
+        # The columns print one by one outside any node, so one frame makes the budget cover all of them together.
+        with self._printed_frame():
+            return self._select_column_names(query)
+
+    def _select_column_names(self, query: ast.SelectQuery) -> list[str]:
         # ClickHouse names an unaliased expression after the SQL it receives, with bound values inlined.
         names: list[str] = []
         for column, _ in self._prepare_select_columns(query.select):
