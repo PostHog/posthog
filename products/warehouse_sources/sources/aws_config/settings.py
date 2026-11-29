@@ -25,7 +25,8 @@ class AwsConfigEndpoint:
     flatten: tuple[str, ...] = ()
     limit_key: str = "Limit"
     token_key: str = "NextToken"
-    # Child endpoints run once per parent row, passing the parent's `parent_params` values through.
+    # Child endpoints run once per parent row, passing the parent's `parent_params` values through,
+    # or once per group of parent rows when `parent_batch_param` is set.
     parent: "AwsConfigEndpoint | None" = None
     parent_params: tuple[str, ...] = ()
     # For child operations that take a list of parent values: one request covers up to `parent_batch_size` parents.
