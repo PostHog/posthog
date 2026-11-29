@@ -1,4 +1,5 @@
 import { Meta } from '@storybook/react'
+import { waitFor } from '@testing-library/dom'
 import { combineUrl, router } from 'kea-router'
 import { useEffect } from 'react'
 
@@ -24,7 +25,7 @@ import {
     setFacetSelection,
 } from 'products/logs/frontend/components/LogsViewer/FacetRail/facetFilters'
 
-import { expect, waitFor } from 'storybook/test'
+import { expect } from 'storybook/test'
 
 function createSeededRandom(seed: number): () => number {
     // LCG constants from Numerical Recipes
