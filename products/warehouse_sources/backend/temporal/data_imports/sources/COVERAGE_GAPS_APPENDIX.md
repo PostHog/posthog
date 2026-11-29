@@ -14815,7 +14815,7 @@ Re-audited 2026-11-19 against <https://docs.telli.com/openapi-v2.json>: no new g
 
 ## Telnyx — **thin**
 
-Today (11): `AmdDetailRecords`, `ConferenceDetailRecords`, `ConferenceParticipantDetailRecords`, `Conferences`, `Connections`, `MediaStorageDetailRecords`, `MessagingDetailRecords`, `MessagingProfiles`, `PhoneNumbers`, `VerifyDetailRecords`, `WirelessUsageDetailRecords`
+Today (13): `AmdDetailRecords`, `ConferenceDetailRecords`, `ConferenceParticipantDetailRecords`, `Conferences`, `Connections`, `MediaStorageDetailRecords`, `MessagingDetailRecords`, `MessagingProfiles`, `PhoneNumbers`, `SimCards`, `VerifyDetailRecords`, `VerifyProfiles`, `WirelessUsageDetailRecords`
 
 Diffed against: <https://raw.githubusercontent.com/team-telnyx/openapi/master/openapi/spec3.json>
 
@@ -14823,10 +14823,10 @@ Diffed against: <https://raw.githubusercontent.com/team-telnyx/openapi/master/op
 - [x] `/messaging_profiles` — lookup resolving the messaging_profile_id carried by MessagingDetailRecords (high)
 - [x] `/connections (also /credential_connections, /ip_connections)` — lookup resolving the connection_id on voice/conference detail records (high)
 - [x] `/conferences` — conference metadata lookup for ConferenceDetailRecords and ConferenceParticipantDetailRecords (high)
-- [ ] `/messaging_profile_metrics` — Telnyx's headline delivery/throughput metric per profile (high)
-- [ ] `/charges_summary and /charges_breakdown` — account spend by product — turns usage records into cost analysis (high)
-- [ ] `/verify_profiles` — lookup resolving the verify profile on VerifyDetailRecords (medium)
-- [ ] `/sim_cards` — lookup resolving the SIM referenced by WirelessUsageDetailRecords (medium)
+- [ ] `/messaging_profile_metrics` — Telnyx's headline delivery/throughput metric per profile (high) Skipped: rolling-window aggregate snapshot with an untyped item schema, no record ID and no timestamp.
+- [ ] `/charges_summary and /charges_breakdown` — account spend by product — turns usage records into cost analysis (high) Skipped: one report object per required window of 31 days or less, not a paginated list, and the available history depth is not documented.
+- [x] `/verify_profiles` — lookup resolving the verify profile on VerifyDetailRecords (medium)
+- [x] `/sim_cards` — lookup resolving the SIM referenced by WirelessUsageDetailRecords (medium)
 - [ ] `/invoices` — billed amounts per period for reconciliation against usage (medium)
 - [ ] `/call_events` — voice call lifecycle events, finer-grained than conference detail records (medium)
 - [ ] `/recordings and /recording_transcriptions` — recording inventory and transcripts tied to calls already in the detail records (medium)
