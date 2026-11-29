@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.cache import caches
-from django.db import connections, transaction
+from django.db import connection, connections, transaction
 from django.db.models.signals import post_save, pre_delete
 from django.test import TransactionTestCase, override_settings
 
@@ -192,15 +192,24 @@ class TestAdventCalendarAPI(APIBaseTest):
         assert list(AdventCalendarDoorOpen.objects.values_list("user_id", "day")) == [(self.user.id, 3)]
 
     def test_an_open_from_an_account_deleted_after_sign_in_returns_not_found(self) -> None:
-        with patch(
-            "products.workflows.backend.presentation.views.workflow_advent_calendar.open_advent_calendar_door",
-            return_value=None,
-        ):
+        deleted: list[int] = []
+
+        def delete_the_account_before_the_open_locks_it(
+            execute: Any, sql: str, params: Any, many: bool, context: Any
+        ) -> Any:
+            if not deleted and "FOR NO KEY UPDATE" in sql and '"posthog_user"' in sql:
+                deleted.append(self.user.id)
+                User.objects.filter(pk=self.user.id).delete()
+            return execute(sql, params, many, context)
+
+        with connection.execute_wrapper(delete_the_account_before_the_open_locks_it):
             response = self.client.post(
                 self._url(self.team, "open"), {"day": 2, "hoggy": "hoggy-santa", "utc_offset_minutes": 0}
             )
 
         assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
+        assert deleted == [self.user.id]
+        assert not AdventCalendarDoorOpen.objects.exists()
 
     @parameterized.expand(
         [
