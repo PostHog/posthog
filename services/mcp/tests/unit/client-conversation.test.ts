@@ -1,20 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
-import { deriveSessionIdFromClientConversation, readClientConversation } from '@/lib/client-conversation'
+import { readClientConversation } from '@/lib/client-conversation'
 
 const CODEX_ID = '0199a5b2-7c3d-7e4f-8a9b-0c1d2e3f4a5b'
 
 describe('client conversation ids', () => {
-    it.each([
-        // Vectors shared with the SDKs' acceptance tests, so every implementation derives the same session.
-        { key: 'openai/session', id: 'v1/conv-example-0001', sessionId: 'ses_2f5d35b7108d17c807766f2f769a1e8c' },
-        { key: 'openai/session', id: 'v1/conv-example-0002', sessionId: 'ses_2f5d376a108d1c81981437baef65d7fd' },
-        { key: 'com.anthropic/session', id: 'conv-example-0003', sessionId: 'ses_c17a08a8c1b6d9f73938338cab87f78f' },
-        { key: 'gen_ai.conversation.id', id: 'conv-example-0004', sessionId: 'ses_881d659a466ca5f7ff38c86ae42f638f' },
-    ])('derives $sessionId from $key', ({ key, id, sessionId }) => {
-        expect(deriveSessionIdFromClientConversation({ key, id })).toBe(sessionId)
-    })
-
     it.each([
         {
             label: 'ChatGPT',

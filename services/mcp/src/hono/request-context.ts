@@ -2,7 +2,6 @@ import { createHash } from 'node:crypto'
 
 import { ApiClient } from '@/api/client'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
-import { deriveSessionIdFromClientConversation } from '@/lib/client-conversation'
 import { MCP_ANALYTICS_SOURCE, MCP_SERVER_NAME, MCP_SERVER_VERSION } from '@/lib/constants'
 import { getPostHogClient } from '@/lib/posthog'
 import {
@@ -204,7 +203,8 @@ export class RequestContext {
      */
     async getEffectiveSessionUuid(requestContext: MCPRequestContext): Promise<string | undefined> {
         if (requestContext.clientConversation) {
-            return deriveSessionIdFromClientConversation(requestContext.clientConversation)
+            const { key, id } = requestContext.clientConversation
+            return this.getSessionUuid(`client-conversation:${key}:${id}`)
         }
         return this.getSessionUuid(resolveSessionKey(requestContext))
     }
@@ -230,12 +230,16 @@ export class RequestContext {
             sessionManager: this.sessionManager,
             getDistinctId: () => this.getDistinctId(),
         }
-        const trackEvent: Context['trackEvent'] = async (event, properties = {}) => {
-            const analyticsContext = await this.safelyGetAnalyticsContext(partialContext)
+        return { ...partialContext, trackEvent: this.trackEventFor(partialContext) }
+    }
+
+    /** Pass a call's own `requestContext` so its events carry that call's session, not the shared one. */
+    trackEventFor(context: Pick<Context, 'stateManager'>, requestContext?: MCPRequestContext): Context['trackEvent'] {
+        return async (event, properties = {}) => {
+            const analyticsContext = await this.safelyGetAnalyticsContext(context)
             const distinctId = await this.getDistinctId()
-            await this.trackEvent(event, properties, analyticsContext, undefined, distinctId)
+            await this.trackEvent(event, properties, analyticsContext, undefined, distinctId, requestContext)
         }
-        return { ...partialContext, trackEvent }
     }
 
     setMcpContexts(requestContext: MCPRequestContext, sessionContext: MCPSessionContext | null): void {
@@ -258,7 +262,8 @@ export class RequestContext {
     async trackContextSwitchEvent(
         toolName: string,
         context: Context,
-        previousContext: MCPAnalyticsContext | undefined
+        previousContext: MCPAnalyticsContext | undefined,
+        requestContext?: MCPRequestContext
     ): Promise<void> {
         const resolvedContext = await this.safelyGetAnalyticsContext(context)
         if (!resolvedContext) {
@@ -276,7 +281,7 @@ export class RequestContext {
         }
 
         const distinctId = await this.getDistinctId()
-        await this.trackEvent(event, {}, resolvedContext, previousContext, distinctId)
+        await this.trackEvent(event, {}, resolvedContext, previousContext, distinctId, requestContext)
     }
 
     buildClientProperties(
@@ -313,13 +318,14 @@ export class RequestContext {
         properties: Record<string, unknown>,
         analyticsContext?: MCPAnalyticsContext,
         previousContext?: MCPAnalyticsContext,
-        distinctId?: string
+        distinctId?: string,
+        requestContext: MCPRequestContext = this.requestContext
     ): Promise<void> {
         try {
             const resolvedDistinctId = distinctId ?? (await this.getDistinctId())
             const clientName = await this.tokenCache.get('clientName')
             const apiKey = await this.tokenCache.get('apiKey').catch(() => undefined)
-            const sessionUuid = await this.getEffectiveSessionUuid(this.requestContext)
+            const sessionUuid = await this.getEffectiveSessionUuid(requestContext)
             const contextProperties = analyticsContext ? buildMCPContextProperties(analyticsContext) : {}
             const previousContextProperties = previousContext
                 ? buildMCPContextProperties(previousContext, { prefix: 'previous_' })
@@ -331,7 +337,7 @@ export class RequestContext {
                 event,
                 ...(Object.keys(groups).length > 0 ? { groups } : {}),
                 properties: {
-                    ...this.buildClientProperties(),
+                    ...this.buildClientProperties(requestContext),
                     ...(sessionUuid ? { $session_id: sessionUuid } : {}),
                     ...(clientName ? { $mcp_oauth_client_name: clientName } : {}),
                     ...contextProperties,

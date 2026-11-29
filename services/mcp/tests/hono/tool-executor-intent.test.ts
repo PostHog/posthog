@@ -863,6 +863,24 @@ describe('ToolExecutor analytics capture', () => {
         toolsListSpy.mockRestore()
     })
 
+    it("binds a tool's custom event capture to that call's client conversation", async () => {
+        const state = makeToolExecutorState([], {
+            useSingleExec: true,
+            requestContext: { authMethod: 'personal_api_key', clientUserAgent: 'Claude-User' },
+        })
+        await executor.handleToolsList(state)
+
+        await executor.handleToolCall(
+            { name: 'exec', arguments: { command: 'tools' }, _meta: { 'com.anthropic/session': 'conv-a' } },
+            state
+        )
+
+        expect(state.reqCtx.trackEventFor).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ clientConversation: { key: 'com.anthropic/session', id: 'conv-a' } })
+        )
+    })
+
     it('keeps the handle a wrapper app sent on the conversation header', async () => {
         const captureSpy = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
         const state = makeToolExecutorState([], {

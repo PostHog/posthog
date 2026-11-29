@@ -1,8 +1,8 @@
 /**
  * Client conversation ids: a value an MCP client puts in a `tools/call` request's `_meta` to name
  * the conversation the call belongs to. Ported from `@posthog/mcp`'s `client-conversation.ts`, row
- * for row, so `$session_id` matches what the SDKs derive. Delete this once the SDK reads all six
- * rows from the `requestMeta` it takes on `captureToolCall`.
+ * for row. Delete this once the SDK reads all six rows from the `requestMeta` it takes on
+ * `captureToolCall`.
  *
  * A row's key is read only from a request its recognition rule matches, so a generic key such as
  * Codex's `sessionId` is never read from a client that means something else by it.
@@ -106,22 +106,4 @@ export function readClientConversation(client: ClientSignals, meta: unknown): Cl
     }
     const id = row.readValue((meta as Record<string, unknown>)[row.key])
     return id === undefined ? undefined : { key: row.key, id }
-}
-
-/** Keyed so two clients' ids never share a hash input. */
-export function deriveSessionIdFromClientConversation({ key, id }: ClientConversation): string {
-    const input = `${key}:${id}`
-    return `ses_${fnv1aHex(input)}${fnv1aHex(`${input}::salt`)}`
-}
-
-function fnv1aHex(input: string): string {
-    // 64-bit FNV-1a implemented with two 32-bit halves to stay within safe-integer range.
-    let h1 = 0x84222325
-    let h2 = 0xcbf29ce4
-    for (let i = 0; i < input.length; i++) {
-        const c = input.charCodeAt(i)
-        h1 = Math.imul(h1 ^ c, 0x000001b3)
-        h2 = Math.imul(h2 ^ c, 0x00000193)
-    }
-    return (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0')
 }
