@@ -1,5 +1,5 @@
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 from asgiref.sync import async_to_sync, sync_to_async
 
-from posthog.models import Team, User
+from posthog.models import Organization, Team, User
 from posthog.models.oauth import OAuthApplication
 from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
@@ -79,7 +79,13 @@ class TestSuggestMetricsForTeam(BaseTest):
         )
 
     @contextmanager
-    def _week(self, drafter: _Drafter, shapes: list[HumanShape], agent_runs: list[AgentRun]) -> Iterator[None]:
+    def _week(
+        self,
+        drafter: _Drafter,
+        shapes: list[HumanShape],
+        agent_runs: list[AgentRun],
+        during_fold: Callable[[], None] = lambda: None,
+    ) -> Iterator[None]:
         @asynccontextmanager
         async def opened(**_: Any) -> AsyncIterator[_Drafter]:
             yield drafter
@@ -87,6 +93,9 @@ class TestSuggestMetricsForTeam(BaseTest):
         def read(name: str, rows: Any) -> Any:
             def fetch(**kwargs: Any) -> Any:
                 self.reads.append((name, kwargs))
+                # The agent read runs on a worker thread inside the fold, so the hook may write to the database there.
+                if name == "agent_runs":
+                    during_fold()
                 return rows
 
             return fetch
@@ -102,9 +111,13 @@ class TestSuggestMetricsForTeam(BaseTest):
             yield
 
     def _run(
-        self, drafter: _Drafter, shapes: list[HumanShape], agent_runs: list[AgentRun] | None = None
+        self,
+        drafter: _Drafter,
+        shapes: list[HumanShape],
+        agent_runs: list[AgentRun] | None = None,
+        during_fold: Callable[[], None] = lambda: None,
     ) -> SuggestionRun:
-        with self._week(drafter, shapes, agent_runs or []):
+        with self._week(drafter, shapes, agent_runs or [], during_fold):
             return async_to_sync(suggest_metrics_for_team)(team_id=self.team.id, window=WINDOW, heartbeat=lambda: None)
 
     def test_a_later_run_drafts_only_new_measures_and_replaces_the_list(self) -> None:
@@ -200,3 +213,14 @@ class TestSuggestMetricsForTeam(BaseTest):
             1,
             ["paid_revenue", "pro_session_length"],
         )
+
+    def test_consent_withdrawn_during_the_fold_gives_no_model_call_and_no_write(self) -> None:
+        def withdraw_consent() -> None:
+            Organization.objects.filter(id=self.organization.id).update(is_ai_data_processing_approved=False)
+
+        drafter = _Drafter()
+        result = self._run(drafter, [self._shape(1, REVENUE), self._shape(2, DURATION)], during_fold=withdraw_consent)
+
+        assert result == SuggestionRun(skipped=True)
+        assert drafter.prompts == []
+        assert not MetricSuggestion.objects.for_team(self.team.id).exists()
