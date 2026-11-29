@@ -618,6 +618,7 @@ export const FEATURE_FLAGS = {
     WAREHOUSE_SUGGESTIONS: 'warehouse-suggestions', // owner: #team-data-modeling
     WEB_ANALYTICS_ACHIEVEMENTS: 'web-analytics-achievements', // owner: @jordanm-posthog #team-analytics
     WEB_ANALYTICS_AGENT_ANALYTICS: 'web-analytics-agent-analytics', // owner: @jordanm-posthog #team-analytics
+    WEB_ANALYTICS_AGENTS_VS_HUMANS: 'web-analytics-agents-vs-humans', // owner: @lricoy #team-analytics, gates the agents vs humans compare on the page report AI tab
     WEB_ANALYTICS_BOT_ANALYSIS: 'web-analytics-bot-analysis', // owner: @lricoy #team-analytics, gates the bot tiles on the Live tab
     WEB_ANALYTICS_CONTENT_AUTOPILOT: 'web-analytics-content-autopilot', // owner: @jordanm-posthog #team-analytics, gates the AI visibility page (prompts and content autopilot)
     WEB_ANALYTICS_CONTENT_AUTOPILOT_DRAFTING: 'web-analytics-content-autopilot-drafting', // owner: @lricoy #team-analytics, gates the Opportunities and Drafts tabs and the draft buttons on AI visibility

@@ -2,7 +2,9 @@ import { useActions, useValues } from 'kea'
 
 import { LemonBanner } from '@posthog/lemon-ui'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { Link } from 'lib/lemon-ui/Link'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { TileId } from 'scenes/web-analytics/common'
 import { PagePerformanceCard } from 'scenes/web-analytics/PagePerformanceCard'
 import { createPagePerformanceInsightProps } from 'scenes/web-analytics/pagePerformanceLogic'
@@ -17,6 +19,7 @@ import { SearchAndAiLoading } from 'products/web_analytics/frontend/searchAndAi/
 import { SearchAndAiQuery } from 'products/web_analytics/frontend/searchAndAi/SearchAndAiQuery'
 import { SearchAndAiSectionHeading } from 'products/web_analytics/frontend/searchAndAi/SearchAndAiSectionHeading'
 
+import { PageAgentsVsHumans } from './PageAgentsVsHumans'
 import { pageReportDetailLogic } from './pageReportDetailLogic'
 
 const SERVER_LOGS_DOCS_URL = 'https://posthog.com/docs/web-analytics/sending-http-logs'
@@ -41,6 +44,7 @@ export function PageReportAiTab(): JSX.Element {
         healthFailed,
     } = useValues(pageReportDetailLogic)
     const { loadAiAssistants } = useActions(pageReportDetailLogic)
+    const { featureFlags } = useValues(featureFlagLogic)
 
     return (
         <div className="flex flex-col gap-6" data-attr="page-report-ai-tab">
@@ -81,6 +85,7 @@ export function PageReportAiTab(): JSX.Element {
                     </div>
                 </div>
             </section>
+            {featureFlags[FEATURE_FLAGS.WEB_ANALYTICS_AGENTS_VS_HUMANS] ? <PageAgentsVsHumans /> : null}
             <section>
                 <SearchAndAiSectionHeading description="Bots that read this page to train a model or to answer someone's question about it.">
                     AI crawlers
