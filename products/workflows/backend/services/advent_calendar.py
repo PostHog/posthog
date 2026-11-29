@@ -45,11 +45,12 @@ def open_advent_calendar_door(
         door_open, created = AdventCalendarDoorOpen.objects.get_or_create(
             user_id=user_id, day=day, defaults={"hoggy": hoggy, "utc_offset_minutes": utc_offset_minutes}
         )
+    ticket_days = advent_calendar_ticket_days(user_id)
     return AdventCalendarDoorOpenResult(
         day=door_open.day,
         opened_at=door_open.opened_at,
-        ticket_days=advent_calendar_ticket_days(user_id),
-        ticket_earned=created and _opened_on_its_day(door_open.day, door_open.opened_at, door_open.utc_offset_minutes),
+        ticket_days=ticket_days,
+        ticket_earned=created and door_open.day in ticket_days,
     )
 
 

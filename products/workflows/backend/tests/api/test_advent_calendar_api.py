@@ -9,7 +9,7 @@ from unittest.mock import patch
 from django.conf import settings
 from django.core.cache import caches
 from django.db import connections, transaction
-from django.db.models.signals import pre_delete
+from django.db.models.signals import post_save, pre_delete
 from django.test import TransactionTestCase, override_settings
 
 from django_redis.cache import RedisCache
@@ -343,3 +343,26 @@ class TestAdventCalendarDoorOpenRace(TransactionTestCase):
 
         assert results == [None]
         assert not AdventCalendarDoorOpen.objects.exists()
+
+    def test_an_open_whose_account_is_deleted_right_after_it_commits_reports_no_ticket(self) -> None:
+        racer = User.objects.create_user(email="racer@example.com", password=None, first_name="Racer")
+
+        def delete_the_account_once_the_open_commits(
+            sender: type, instance: AdventCalendarDoorOpen, **kwargs: Any
+        ) -> None:
+            transaction.on_commit(lambda: User.objects.get(pk=instance.user_id).delete())
+
+        post_save.connect(
+            delete_the_account_once_the_open_commits,
+            sender=AdventCalendarDoorOpen,
+            dispatch_uid="advent_test_delete_after_open",
+        )
+        self.addCleanup(
+            post_save.disconnect, sender=AdventCalendarDoorOpen, dispatch_uid="advent_test_delete_after_open"
+        )
+
+        with time_machine.travel(datetime(2026, 12, 5, 9, 0, tzinfo=UTC), tick=False):
+            result = open_advent_calendar_door(user_id=racer.id, day=5, hoggy="hoggy-santa", utc_offset_minutes=0)
+
+        assert result is not None
+        assert (result.ticket_earned, result.ticket_days) == (False, ())
