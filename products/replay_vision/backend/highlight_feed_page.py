@@ -76,7 +76,7 @@ class HighlightFeedItem:
 
 @frozen
 class HighlightFeedPage:
-    items: list[HighlightFeedItem]
+    items: tuple[HighlightFeedItem, ...]
     has_more: bool
 
 
@@ -201,9 +201,9 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
     }
     # A row deleted between the ranking query and this re-fetch just drops out, so `limit` is a
     # soft ceiling rather than a guarantee, harmless for a feed and not worth a retry loop.
-    items = [
+    items = tuple(
         HighlightFeedItem(observation=rows[entry.observation_id], reason=entry.reason)
         for entry in ranked
         if entry.observation_id in rows
-    ]
+    )
     return HighlightFeedPage(items=items, has_more=has_more)
