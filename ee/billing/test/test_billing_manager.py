@@ -29,6 +29,7 @@ from posthog.models.events_retention_config import TeamEventsRetentionConfig
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
+from posthog.models.organization_entitlement_change import OrganizationEntitlementChange
 from posthog.models.organization_provisioning import (
     OrganizationProvisioning,
     get_billing_lock_partner,
@@ -160,6 +161,16 @@ _STANDARD_THREE_YEAR_RETENTION = [
     {"key": "product_analytics_data_retention", "name": "Data retention", "limit": 3, "unit": "years"},
     {"key": "product_analytics_standard_data_retention", "name": "Standard data retention"},
 ]
+
+
+def _create_logs_checkpoint(organization: Organization) -> OrganizationEntitlementAppliedState:
+    return OrganizationEntitlementAppliedState.objects.create(
+        organization=organization,
+        reactor_key=LOGS_RETENTION_REACTOR_KEY,
+        snapshot=[{"key": "logs_retention_30d", "limit": None, "unit": None}],
+        applied_at=timezone.now() - datetime.timedelta(hours=1),
+        applied_version=0,
+    )
 
 
 class TestBillingManager(BaseTest):
@@ -616,18 +627,91 @@ class TestBillingManager(BaseTest):
         self.team.refresh_from_db()
         checkpoints = list(
             OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
-                "reactor_key", "snapshot"
+                "reactor_key", "snapshot", "applied_version"
             )
         )
+        changes = list(
+            OrganizationEntitlementChange.objects.filter(organization=organization).values_list("version", "features")
+        )
+        assert changes == [(1, [{"key": "surveys", "name": "Surveys"}])]
         if reactor_owns_reset:
             assert self.team.logs_settings == {"retention_days": 30, "json_parse_logs": True}
             assert checkpoints == [
-                (LOGS_RETENTION_REACTOR_KEY, [{"key": "logs_retention_30d", "limit": None, "unit": None}])
+                (LOGS_RETENTION_REACTOR_KEY, [{"key": "logs_retention_30d", "limit": None, "unit": None}], 0)
             ]
         else:
             # Retention drops to the default; unrelated Logs settings survive.
             assert self.team.logs_settings == {"retention_days": 14, "json_parse_logs": True}
             assert checkpoints == []
+
+    @parameterized.expand(
+        [
+            ("reactor_flag_off", {"return_value": False}),
+            ("reactor_flag_check_fails", {"side_effect": RuntimeError("flag")}),
+        ]
+    )
+    def test_update_org_details_moves_the_logs_checkpoint_when_the_reactor_is_off(
+        self, _name: str, flag_patch: dict[str, Any]
+    ):
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+        _create_logs_checkpoint(organization)
+        self.team.logs_settings = {"retention_days": 30}
+        self.team.save()
+
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+
+        billing_status = {"customer": {"available_product_features": [{"key": "surveys", "name": "Surveys"}]}}
+
+        with patch("posthog.entitlements.flags.feature_enabled_or_false", **flag_patch):
+            BillingManager(license).update_org_details(organization, cast(BillingStatus, billing_status))
+
+        self.team.refresh_from_db()
+        assert self.team.logs_settings == {"retention_days": 14}
+        assert list(
+            OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
+                "reactor_key", "snapshot", "applied_version"
+            )
+        ) == [(LOGS_RETENTION_REACTOR_KEY, [], 1)]
+
+    @parameterized.expand(
+        [
+            (
+                "unchanged",
+                {"available_product_features": [{"key": "logs_retention_30d", "name": "30-day logs retention"}]},
+            ),
+            ("empty", {"available_product_features": []}),
+            ("missing", {}),
+        ]
+    )
+    def test_update_org_details_writes_no_change_for_an_unchanged_empty_or_missing_list(
+        self, _name: str, customer: dict[str, Any]
+    ):
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+        checkpoint = _create_logs_checkpoint(organization)
+
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+
+        with patch("posthog.entitlements.flags.feature_enabled_or_false", return_value=False):
+            BillingManager(license).update_org_details(organization, cast(BillingStatus, {"customer": customer}))
+
+        assert not OrganizationEntitlementChange.objects.filter(organization=organization).exists()
+        assert list(
+            OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
+                "snapshot", "applied_version", "applied_at"
+            )
+        ) == [(checkpoint.snapshot, checkpoint.applied_version, checkpoint.applied_at)]
 
     def test_update_org_details_keeps_logs_retention_while_entitled(self):
         organization = self.organization

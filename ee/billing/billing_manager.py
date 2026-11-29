@@ -26,6 +26,7 @@ from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDeni
 
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
+from posthog.entitlements.changes import RecordedEntitlementChange, record_entitlement_change
 from posthog.entitlements.contracts import Entitlements
 from posthog.entitlements.dispatch import dispatch_entitlement_reactions
 from posthog.entitlements.flags import enabled_reactor_keys
@@ -36,7 +37,6 @@ from posthog.models import Organization
 from posthog.models.events_plan_deletion import apply_events_retention_change
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import OrganizationMembership, OrganizationUsageInfo
-from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
 from posthog.models.organization_provisioning import get_billing_lock_partner, record_partner_paid
 from posthog.models.team.event_retention import (
     billed_events_retention_months,
@@ -935,8 +935,7 @@ class BillingManager:
         # reports) and a partial or error-path billing response must not downgrade the org.
         # Genuine cancellations still send the (non-empty) free-tier feature list.
         if available_product_features and available_product_features != organization.available_product_features:
-            if enabled_reactors:
-                previous_entitlements = Entitlements.from_features(organization.available_product_features or [])
+            previous_entitlements = Entitlements.from_features(organization.available_product_features or [])
             previous_feature_keys = {
                 feature.get("key") for feature in (organization.available_product_features or []) if feature
             }
@@ -997,30 +996,19 @@ class BillingManager:
             organization.usage["billing_status_computed_at"] = computed_at.isoformat()
             organization.usage["billing_latest_usage_report_date"] = billing_status.get("latest_usage_report_date")
 
-        checkpoints: list[OrganizationEntitlementAppliedState] = []
-        if previous_entitlements is not None:
-            current_entitlements = Entitlements.from_features(available_product_features or [])
-            applied_at = timezone.now()
-            for reactor in reactor_registry:
-                if reactor.key not in enabled_reactors:
-                    continue
-                previous = previous_entitlements.restricted_to(reactor.feature_keys)
-                if previous != current_entitlements.restricted_to(reactor.feature_keys):
-                    checkpoints.append(
-                        OrganizationEntitlementAppliedState(
-                            organization=organization,
-                            reactor_key=reactor.key,
-                            snapshot=previous.to_snapshot(),
-                            applied_at=applied_at,
-                        )
-                    )
-
+        recorded: RecordedEntitlementChange | None = None
         if org_modified:
             with transaction.atomic(using="default"):
                 organization.save(using="default")
-                if checkpoints:
-                    OrganizationEntitlementAppliedState.objects.using("default").bulk_create(
-                        checkpoints, ignore_conflicts=True
+                if previous_entitlements is not None and available_product_features:
+                    recorded = record_entitlement_change(
+                        str(organization.id),
+                        previous_entitlements,
+                        Entitlements.from_features(available_product_features),
+                        available_product_features,
+                        enabled_reactors=enabled_reactors,
+                        applied_inline=frozenset({LOGS_RETENTION_REACTOR_KEY}) - enabled_reactors,
+                        registry=reactor_registry,
                     )
 
         if events_retention_changed:
@@ -1036,7 +1024,7 @@ class BillingManager:
             dispatch_entitlement_reactions(
                 str(organization.id),
                 Entitlements.from_features(available_product_features),
-                watched_value_changed=bool(checkpoints),
+                watched_value_changed=recorded is not None and recorded.watched_value_changed,
                 enabled_reactors=enabled_reactors,
             )
 
