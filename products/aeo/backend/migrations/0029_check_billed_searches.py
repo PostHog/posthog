@@ -12,7 +12,7 @@ class Migration(migrations.Migration):
         migrations.AddField(
             model_name="aeocitationcheck",
             name="billed_searches",
-            field=models.PositiveIntegerField(
+            field=models.IntegerField(
                 blank=True,
                 help_text="Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for checks recorded before it existed.",
                 null=True,

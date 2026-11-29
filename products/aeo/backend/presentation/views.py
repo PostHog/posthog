@@ -866,6 +866,9 @@ class AEOPromptSetOverviewSerializer(DataclassSerializer):
             "avg_mention_place": {
                 "help_text": "The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text."
             },
+            "tracked_competitors": {
+                "help_text": "Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1."
+            },
         }
 
 

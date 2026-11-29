@@ -35,7 +35,8 @@ from products.aeo.backend.check_brands import (
     resolve_stale_brands,
     write_check_brands,
 )
-from products.aeo.backend.facade.contracts import BrandKind, BrandSource, MentionKind
+from products.aeo.backend.facade import api
+from products.aeo.backend.facade.contracts import BrandKind, BrandSource, BrandStatus, BrandUpdate, MentionKind
 from products.aeo.backend.facts import write_facts
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck, AEOPrompt
 
@@ -95,6 +96,11 @@ class TestBrandMatcher(SimpleTestCase):
             ("one_character_alias_is_never_searched_for", "a b c", []),
             ("citation_link_is_not_a_mention", "Fair pricing ([acmecorp.com](https://acmecorp.com/pricing)).", []),
             ("citation_link_to_a_subdomain", "Fair ([docs.acmecorp.com](https://docs.acmecorp.com/a)).", []),
+            (
+                "citation_link_with_parentheses_in_the_url",
+                "Fair ([acmecorp.com](https://acmecorp.com/wiki/Mercury_(planet)?utm_source=openai)).",
+                [],
+            ),
             (
                 "name_before_a_citation_link",
                 "Acme Corp is fast ([www.acmecorp.com](https://www.acmecorp.com/)).",
@@ -495,6 +501,71 @@ class TestResolveCheckBrands(BaseTest):
         assert not has_stale_brands(self.team.id)
         assert not AEOCheckBrand.objects.for_team(self.team.id).filter(mentioned=True).exists()
 
+    def test_a_new_matcher_version_resolves_every_brand_again(self) -> None:
+        self._brand("acme.com", "Acme")
+        check = self._check(answer_text="Acme ([acme.com](https://acme.com/a))")
+        with patch.object(check_brands, "MATCHER_VERSION", check_brands.MATCHER_VERSION - 1):
+            enrich_check_brands(self.team.id)
+        # A row the earlier matcher wrote: the citation link counted as the first mention.
+        AEOCheckBrand.objects.for_team(self.team.id).update(first_position=6)
+
+        assert has_stale_brands(self.team.id)
+        resolve_stale_brands(self.team.id)
+
+        assert AEOCheckBrand.objects.for_team(self.team.id).get(citation_check=check).first_position == 0
+        assert not has_stale_brands(self.team.id)
+
+    @parameterized.expand(
+        [
+            ("competitors_named_first_count", "Globex and Initech beat Acme.", 3),
+            ("several_own_brands_count_as_one", "Globex, then Acme Cloud, then Acme.", 2),
+            ("own_brand_first", "Acme beats Globex.", 1),
+            ("ignored_and_other_kinds_never_count", "Umbrella and Hooli beat Acme.", 1),
+            ("no_own_brand", "Globex only.", None),
+        ]
+    )
+    def test_a_check_stores_its_mention_place(self, _name: str, text: str, place: int | None) -> None:
+        self._brand("acme.com", "Acme", kind=BrandKind.OWN)
+        self._brand("acmecloud.com", "Acme Cloud", kind=BrandKind.OWN)
+        self._brand("globex.com", "Globex", kind=BrandKind.COMPETITOR)
+        self._brand("initech.com", "Initech", kind=BrandKind.COMPETITOR, status=BrandStatus.CONFIRMED)
+        self._brand("umbrella.com", "Umbrella", kind=BrandKind.COMPETITOR, status=BrandStatus.IGNORED)
+        self._brand("hooli.com", "Hooli", kind=BrandKind.PUBLISHER)
+        check = self._check(answer_text=text)
+
+        self._write(check)
+
+        check.refresh_from_db()
+        assert check.mention_place == place
+
+    @parameterized.expand(
+        [
+            ("competitor_added", None, BrandStatus.SUGGESTED, 3),
+            ("competitor_ignored", BrandStatus.SUGGESTED, BrandStatus.IGNORED, 2),
+            ("competitor_unignored", BrandStatus.IGNORED, BrandStatus.CONFIRMED, 3),
+        ]
+    )
+    def test_a_catalog_change_moves_the_stored_mention_place(
+        self, _name: str, before: str | None, after: str, place: int
+    ) -> None:
+        self._brand("acme.com", "Acme", kind=BrandKind.OWN)
+        self._brand("globex.com", "Globex", kind=BrandKind.COMPETITOR)
+        initech = self._brand("initech.com", "Initech", kind=BrandKind.COMPETITOR, status=before) if before else None
+        check = self._check(answer_text="Globex and Initech beat Acme.")
+        enrich_check_brands(self.team.id)
+        check.refresh_from_db()
+        assert check.mention_place == (3 if before == BrandStatus.SUGGESTED else 2)
+
+        if initech is None:
+            self._brand("initech.com", "Initech", kind=BrandKind.COMPETITOR, status=after)
+        else:
+            api.update_brand(self.team.id, str(initech.id), BrandUpdate(status=BrandStatus(after)))
+        assert has_stale_brands(self.team.id)
+        enrich_check_brands(self.team.id)
+
+        check.refresh_from_db()
+        assert check.mention_place == place
+
     def test_a_failed_check_is_resolved_without_rows(self) -> None:
         self._brand("acme.com", "Acme")
         self._check(check_failed=True, answer_text=None)
@@ -721,6 +792,26 @@ class TestBrandEditPass(BaseTest):
             result = resolve_stale_brands(self.team.id)
         assert result.checks == 1
         assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=acme, mentioned=True).count() == 1
+        assert not has_stale_brands(self.team.id)
+
+    def test_a_name_that_overlaps_another_brand_resolves_that_brand_again(self) -> None:
+        google = self._brand("google.com", "Google")
+        self._check("Google Analytics 4 is free.")
+        self._check("Google Analytics is free.")
+        self._check("Nothing about anyone.")
+        enrich_check_brands(self.team.id)
+
+        analytics = self._brand("analytics.example", "Google Analytics 4")
+        resolve_stale_brands(self.team.id)
+
+        assert self._rows() == self._every_check_matched_again()
+        assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=google).count() == 1
+
+        api.update_brand(self.team.id, str(analytics.id), BrandUpdate(name="GA Four"))
+        resolve_stale_brands(self.team.id)
+
+        assert self._rows() == self._every_check_matched_again()
+        assert AEOCheckBrand.objects.for_team(self.team.id).filter(brand=google).count() == 2
         assert not has_stale_brands(self.team.id)
 
     def test_a_brand_new_to_the_catalog_gets_its_history(self) -> None:
