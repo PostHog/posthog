@@ -1,4 +1,6 @@
-import { withPostgres } from '../environment/stack'
+import type { Client } from 'pg'
+
+import { PROBE_TIMEOUT_MS, withPostgres } from '../environment/stack'
 
 export type VacuumSample = {
     liveTuples: number
@@ -11,7 +13,12 @@ export type VacuumSample = {
     heapBytes: number
     toastBytes: number
     indexBytes: Record<string, number>
+    oldestXminAge: number | null
+    idleInTransactionSeconds: number | null
+    indexReads: Record<string, IndexReads>
 }
+
+export type IndexReads = { blocksRead: number; blocksHit: number; tuplesRead: number }
 
 export type VacuumSettings = {
     settings: Record<string, string>
@@ -24,20 +31,24 @@ export type VacuumRead = { at: number } & (VacuumSample | { error: string })
 export type VacuumSettingsRead = VacuumSettings | { error: string }
 
 export interface VacuumProbe {
-    sample(): Promise<VacuumSample>
+    sample(settled?: () => void): Promise<VacuumSample>
+    read(): Promise<VacuumRead>
     settings(): Promise<VacuumSettings>
 }
 
-type SampleRow = Record<Exclude<keyof VacuumSample, 'indexBytes'>, string | null> & {
+type SampleRow = Record<Exclude<keyof VacuumSample, 'indexBytes' | 'indexReads'>, string | null> & {
     indexBytes: Record<string, number>
+    indexReads: Record<string, IndexReads>
 }
 
-const epochMs = (value: string | null): number | null => (value === null ? null : Number(value))
+const numberOrNull = (value: string | null): number | null => (value === null ? null : Number(value))
 
-export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
-    return {
-        sample: () =>
-            withPostgres(async (client) => {
+export function createVacuumProbe(cyclotronUrl: string, now: () => number = Date.now): VacuumProbe {
+    const connected = <T>(run: (client: Client) => Promise<T>, settled?: () => void): Promise<T> =>
+        withPostgres(run, cyclotronUrl, PROBE_TIMEOUT_MS, settled)
+    const probe: VacuumProbe = {
+        sample: (settled) =>
+            connected(async (client) => {
                 const { rows } = await client.query<SampleRow>(
                     `SELECT
                          s.n_live_tup AS "liveTuples",
@@ -55,7 +66,21 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                          pg_relation_size(s.relid) AS "heapBytes",
                          coalesce(pg_total_relation_size(nullif(c.reltoastrelid, 0)), 0) AS "toastBytes",
                          (SELECT coalesce(json_object_agg(i.indexrelname, pg_relation_size(i.indexrelid)), '{}')
-                          FROM pg_stat_user_indexes i WHERE i.relid = s.relid) AS "indexBytes"
+                          FROM pg_stat_user_indexes i WHERE i.relid = s.relid) AS "indexBytes",
+                         (SELECT max(greatest(age(a.backend_xmin), age(a.backend_xid)))
+                          FROM pg_stat_activity a
+                          WHERE a.datname = current_database() AND a.backend_type = 'client backend'
+                            AND a.pid <> pg_backend_pid()) AS "oldestXminAge",
+                         (SELECT extract(epoch FROM now() - min(a.xact_start))
+                          FROM pg_stat_activity a
+                          WHERE a.datname = current_database() AND a.state LIKE 'idle in transaction%'
+                            AND a.pid <> pg_backend_pid()) AS "idleInTransactionSeconds",
+                         (SELECT coalesce(json_object_agg(i.indexrelname, json_build_object(
+                              'blocksRead', coalesce(io.idx_blks_read, 0),
+                              'blocksHit', coalesce(io.idx_blks_hit, 0),
+                              'tuplesRead', i.idx_tup_read)), '{}')
+                          FROM pg_stat_user_indexes i JOIN pg_statio_user_indexes io ON io.indexrelid = i.indexrelid
+                          WHERE i.relid = s.relid) AS "indexReads"
                      FROM pg_stat_user_tables s JOIN pg_class c ON c.oid = s.relid
                      WHERE s.relid = 'cyclotron_jobs'::regclass`
                 )
@@ -65,14 +90,26 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                     deadTuples: Number(row.deadTuples),
                     autovacuums: Number(row.autovacuums),
                     vacuums: Number(row.vacuums),
-                    lastAutovacuumAt: epochMs(row.lastAutovacuumAt),
-                    vacuumingSince: epochMs(row.vacuumingSince),
+                    lastAutovacuumAt: numberOrNull(row.lastAutovacuumAt),
+                    vacuumingSince: numberOrNull(row.vacuumingSince),
                     untrackedWorkers: Number(row.untrackedWorkers),
                     heapBytes: Number(row.heapBytes),
                     toastBytes: Number(row.toastBytes),
                     indexBytes: row.indexBytes,
+                    oldestXminAge: numberOrNull(row.oldestXminAge),
+                    idleInTransactionSeconds: numberOrNull(row.idleInTransactionSeconds),
+                    indexReads: row.indexReads,
                 }
-            }, cyclotronUrl),
+            }, settled),
+        read: async () => {
+            let settledAt: number | undefined
+            try {
+                const sample = await probe.sample(() => (settledAt = now()))
+                return { ...sample, at: settledAt ?? now() }
+            } catch (error) {
+                return { at: settledAt ?? now(), error: error instanceof Error ? error.message : String(error) }
+            }
+        },
         settings: () =>
             withPostgres(async (client) => {
                 const settings = await client.query<{ name: string; value: string }>(
@@ -98,4 +135,5 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                 }
             }, cyclotronUrl),
     }
+    return probe
 }

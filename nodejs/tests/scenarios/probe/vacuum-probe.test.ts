@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { Client } from 'pg'
 
 import { defaultConfig } from '~/common/config/config'
 
@@ -88,6 +89,68 @@ describe('vacuum probe', () => {
         expect(before.deadTuples).toBeGreaterThan(0)
         expect(after.vacuums).toBe(before.vacuums + 1)
         expect(after.deadTuples).toBe(0)
+    })
+
+    it.each([
+        ['a snapshot', 'BEGIN ISOLATION LEVEL REPEATABLE READ', 'SELECT count(*) FROM pg_class'],
+        ['only a transaction id', 'BEGIN', 'SELECT pg_current_xact_id()'],
+    ])(
+        'reads the oldest hold and idle transaction of another session holding %s, and the reads of each index',
+        async (_, begin, hold) => {
+            await insertJobs(20)
+            const id = randomUUID()
+            await run(
+                `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition)
+                 VALUES ('${id}', 1, 'hogflow', 'available', 0, now(), now(), now())`
+            )
+            const probe = createVacuumProbe(PROBE_URL)
+            const holder = new Client({ connectionString: PROBE_URL })
+            await holder.connect()
+            try {
+                const unheld = await probe.sample()
+                await holder.query(begin)
+                await holder.query(hold)
+                for (let i = 0; i < 5; i++) {
+                    await run('SELECT pg_current_xact_id()')
+                }
+                await run(
+                    `SET enable_seqscan = off;
+                 SELECT id FROM cyclotron_jobs WHERE id = '${id}'`
+                )
+
+                const held = await probe.sample()
+
+                expect(unheld).toMatchObject({ oldestXminAge: null, idleInTransactionSeconds: null })
+                expect(held.oldestXminAge).toBeGreaterThanOrEqual(5)
+                expect(held.idleInTransactionSeconds).toBeGreaterThan(0)
+                const [before, after] = [unheld, held].map(({ indexReads }) => indexReads.cyclotron_jobs_pkey)
+                expect(after.tuplesRead - before.tuplesRead).toBe(1)
+                expect(after.blocksHit).toBeGreaterThan(before.blocksHit)
+                expect(after.blocksRead).toBe(before.blocksRead)
+                expect(Object.keys(held.indexReads)).toEqual(Object.keys(held.indexBytes))
+            } finally {
+                await holder.end()
+            }
+        }
+    )
+
+    it('stamps each read when its query settles, before the connection closes, and a failed one when it failed', async () => {
+        let clock = 1_000
+        const end: (this: Client) => Promise<void> = Client.prototype.end
+        const slowClose = jest.spyOn(Client.prototype, 'end').mockImplementation(function (this: Client) {
+            clock += 5_000
+            return end.call(this)
+        } as Client['end'])
+        try {
+            const read = await createVacuumProbe(PROBE_URL, () => clock).read()
+            const missing = Object.assign(new URL(SERVER_URL), { pathname: `/${DATABASE}_missing` }).toString()
+            const failed = await createVacuumProbe(missing, () => clock).read()
+
+            expect(read).toMatchObject({ at: 1_000, deadTuples: expect.any(Number) })
+            expect(failed).toMatchObject({ at: 6_000, error: expect.stringContaining('does not exist') })
+        } finally {
+            slowClose.mockRestore()
+        }
     })
 
     it.each([
