@@ -7,7 +7,7 @@ How the AI visibility data is written and read, and the rule that decides where 
 
 **Store a value when the answer is written. Count stored values when the page is read.**
 
-An answer holds up to 8,000 characters and a check row is wide, so a read that scans answer text or unpacks JSON for every check in a window gets slower with every run.
+An answer holds up to 60,000 characters and a check row is wide, so a read that scans answer text or unpacks JSON for every check in a window gets slower with every run.
 A page that people open rarely finds few of those rows in the database cache, so a wide read pays for cold disk reads as well.
 
 Two kinds of stored value follow different rules:
@@ -47,6 +47,7 @@ The runner writes the rows with the check, against the catalog of that moment.
 
 - After every run, once the brand sync added the domains the run cited, it resolves the brands the sync added over the history, and the run's checks again.
 - About a minute after a person adds a brand or changes a name or alias, it resolves that brand over the history. A brand whose `mentions_key` is not the hash of its identity waits for that pass. Kind and status only label the rows, so a relabel needs no pass.
+  The pass reads only the checks whose text, cited hosts or retrieved URLs hold one of the brand's names or its domain, or that have a row for the brand already. It reads the history a bounded range at a time and saves its place after each page and each range, so a pass that its task's time limit stops resumes there, even before its first match.
 - When the refresh finds a check without `brands_resolved_at` or a waiting brand, it starts the task instead of storing results. A backfill first gives every cited domain a catalog row, so each cited brand has an entity. `backfill_aeo_check_brands` does the same on demand.
 
 A row is replaced, never added to, so a pass that runs twice writes the same rows.

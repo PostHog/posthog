@@ -510,6 +510,7 @@ class QueryTags(BaseModel):
     web_analytics_precompute_ineligible_reason: Optional[str] = None
     # Why a web analytics read that tried the dimensional tables fell back: a `DimensionalIneligibleReason` value.
     web_analytics_dimensional_ineligible_reason: Optional[str] = None
+    web_analytics_dimensional_top_k: Optional[str] = None
     entity_math: Optional[list[str]] = None
 
     # replays
