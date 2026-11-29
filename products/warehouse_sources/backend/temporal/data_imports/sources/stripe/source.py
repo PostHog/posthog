@@ -12,7 +12,7 @@ if TYPE_CHECKING:
     from products.cdp.backend.templates.hog_function_template import HogFunctionTemplateDC
 
 from posthog.exceptions_capture import capture_exception
-from posthog.models.integration import OauthIntegration
+from posthog.models.integration import OauthIntegration, refresh_backoff_active
 
 from products.warehouse_sources.backend.facade.source_config import (
     DataWarehouseSourceCategory,
@@ -94,7 +94,7 @@ STRIPE_OAUTH_RECONNECT_ERROR = (
 )
 
 STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
-    "Couldn't refresh your Stripe OAuth connection. This is usually temporary, and the sync will try again."
+    "Couldn't refresh your Stripe OAuth connection. This is usually temporary. Try again in a few minutes."
 )
 
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
@@ -532,18 +532,19 @@ If automatic creation failed with a permissions error, the fix depends on how yo
 
         integration = self.get_oauth_integration(config.auth_method.stripe_integration_id, team_id)
 
-        # A terminal integration's refresh token is dead, and a failed refresh does not raise, so
-        # stop before spending a refresh and again if this refresh made the integration terminal.
+        # A terminal integration has a dead refresh token. Do not refresh it.
         if integration.config.get("refresh_terminal"):
             raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
 
         oauth_integration = OauthIntegration(integration)
         if oauth_integration.access_token_expired():
-            integration = oauth_integration.refresh_access_token()
-            if integration.config.get("refresh_terminal"):
-                raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
-            # A failed refresh that is not terminal returns the old token. Once that token is past
-            # its real expiry, raise a retryable error, because Stripe's 401 for it is non-retryable.
+            # During the backoff of a failed refresh, use the old token and do not call Stripe again.
+            if not refresh_backoff_active(integration):
+                integration = oauth_integration.refresh_access_token()
+                # A failed refresh does not raise. It can make the integration terminal.
+                if integration.config.get("refresh_terminal"):
+                    raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+            # Stripe's 401 for a dead token is non-retryable. Raise a retryable error before it.
             if OauthIntegration(integration).access_token_expired(time_threshold=timedelta(minutes=1)):
                 raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR)
 

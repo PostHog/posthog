@@ -623,13 +623,16 @@ class TestStripeSource:
         assert "secret or restricted API key" in messages[0]
 
     @staticmethod
-    def _oauth_integration(*, refreshed_seconds_ago: int, refresh_terminal: bool = False) -> Integration:
+    def _oauth_integration(
+        *, refreshed_seconds_ago: int, refresh_terminal: bool = False, in_refresh_backoff: bool = False
+    ) -> Integration:
         return Integration(
             kind="stripe",
             config={
                 "expires_in": 3600,
                 "refreshed_at": int(time.time()) - refreshed_seconds_ago,
                 "refresh_terminal": refresh_terminal,
+                "refresh_next_attempt_at": 2**40 if in_refresh_backoff else None,
             },
             sensitive_config={"access_token": "old-token", "refresh_token": "refresh-token"},
         )
@@ -643,19 +646,36 @@ class TestStripeSource:
             return self.source._get_api_key(config, team_id=1)
 
     @pytest.mark.parametrize(
-        "refreshed_seconds_ago,refresh_terminal,terminal_after_refresh,expect_refresh,expected_error",
+        "refreshed_seconds_ago,refresh_terminal,in_refresh_backoff,terminal_after_refresh,expect_refresh,expected_error",
         [
-            pytest.param(60, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_fresh_token"),
-            pytest.param(7200, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_expired_token"),
-            pytest.param(7200, False, True, True, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_after_failed_refresh"),
-            pytest.param(7200, False, False, True, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="failed_refresh_not_terminal"),
+            pytest.param(60, True, False, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_fresh_token"),
+            pytest.param(
+                7200, True, False, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_expired_token"
+            ),
+            pytest.param(
+                7200, False, False, True, True, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_after_failed_refresh"
+            ),
+            pytest.param(
+                7200, False, False, False, True, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="failed_refresh_not_terminal"
+            ),
+            pytest.param(
+                7200, False, True, False, False, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="expired_token_in_backoff"
+            ),
         ],
     )
     def test_unusable_oauth_integration_raises(
-        self, refreshed_seconds_ago, refresh_terminal, terminal_after_refresh, expect_refresh, expected_error
+        self,
+        refreshed_seconds_ago,
+        refresh_terminal,
+        in_refresh_backoff,
+        terminal_after_refresh,
+        expect_refresh,
+        expected_error,
     ):
         integration = self._oauth_integration(
-            refreshed_seconds_ago=refreshed_seconds_ago, refresh_terminal=refresh_terminal
+            refreshed_seconds_ago=refreshed_seconds_ago,
+            refresh_terminal=refresh_terminal,
+            in_refresh_backoff=in_refresh_backoff,
         )
         refreshes: list[bool] = []
 
@@ -672,14 +692,19 @@ class TestStripeSource:
         assert bool(refreshes) is expect_refresh
 
     @pytest.mark.parametrize(
-        "refreshed_seconds_ago,expected_token",
+        "refreshed_seconds_ago,in_refresh_backoff,expected_token",
         [
-            pytest.param(60, "old-token", id="fresh_token"),
-            pytest.param(7200, "new-token", id="expired_token_refreshed"),
+            pytest.param(60, False, "old-token", id="fresh_token"),
+            pytest.param(7200, False, "new-token", id="expired_token_refreshed"),
+            pytest.param(2400, True, "old-token", id="usable_token_in_backoff"),
         ],
     )
-    def test_live_oauth_integration_returns_current_token(self, refreshed_seconds_ago, expected_token):
-        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago)
+    def test_live_oauth_integration_returns_current_token(
+        self, refreshed_seconds_ago, in_refresh_backoff, expected_token
+    ):
+        integration = self._oauth_integration(
+            refreshed_seconds_ago=refreshed_seconds_ago, in_refresh_backoff=in_refresh_backoff
+        )
 
         def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
             oauth.integration.sensitive_config["access_token"] = "new-token"
@@ -687,6 +712,25 @@ class TestStripeSource:
             return oauth.integration
 
         assert self._get_oauth_api_key(integration, fake_refresh) == expected_token
+
+    @pytest.mark.parametrize(
+        "webhook_on", [pytest.param(True, id="webhook_run"), pytest.param(False, id="polling_run")]
+    )
+    def test_terminal_oauth_integration_stops_only_runs_that_call_stripe(self, webhook_on):
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        integration = self._oauth_integration(refreshed_seconds_ago=60, refresh_terminal=True)
+        customer = {"id": "cus_1", "object": "customer", "created": 1700000000}
+        webhook_files = [[_event_row("evt_1", "customer.updated", 1700000100, customer)]] if webhook_on else None
+
+        with mock.patch.object(self.source, "get_oauth_integration", return_value=integration):
+            result = SourceDriver(self.source, config, webhook_files=webhook_files).run(CUSTOMER_RESOURCE_NAME, [])
+
+        assert result.requests == []
+        if webhook_on:
+            assert result.raised is None
+            assert [row["id"] for row in pa.concat_tables(result.items).to_pylist()] == ["cus_1"]
+        else:
+            assert str(result.raised) == STRIPE_OAUTH_RECONNECT_ERROR
 
     @pytest.mark.parametrize(
         "other_error",
@@ -2009,40 +2053,6 @@ class TestWebhookOnlyResponseWiring:
             manager.record_webhook_fallback.assert_not_awaited()
         else:
             manager.record_webhook_fallback.assert_awaited_once_with(expected)
-
-    @parameterized.expand(
-        [
-            ("webhook_run_reads_stored_events", True, False),
-            ("polling_run_needs_the_api", False, True),
-        ]
-    )
-    def test_unusable_api_key_stops_only_runs_that_call_stripe(
-        self, _name: str, webhook_enabled: bool, expect_raise: bool
-    ) -> None:
-        def reconnect_required() -> str:
-            raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
-
-        manager = self._make_manager(enabled=webhook_enabled)
-        manager.webhook_missing = False
-
-        def build() -> Any:
-            return stripe_module.stripe_source(
-                api_key=reconnect_required,
-                account_id=None,
-                endpoint=CUSTOMER_RESOURCE_NAME,
-                db_incremental_field_last_value=None,
-                db_incremental_field_earliest_value=None,
-                logger=MagicMock(adebug=mock.AsyncMock()),
-                resumable_source_manager=MagicMock(can_resume=MagicMock(return_value=False)),
-                webhook_source_manager=manager,
-                api_version=STRIPE_API_VERSION_ACACIA,
-            )
-
-        if expect_raise:
-            with pytest.raises(ValueError, match="reconnect your Stripe account"):
-                build()
-        else:
-            assert build().name == CUSTOMER_RESOURCE_NAME
 
     def test_discount_partitions_on_start_not_created(self) -> None:
         # Discount objects carry `start`/`end`, not `created`. If the incremental-field entry is
