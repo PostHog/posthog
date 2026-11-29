@@ -7,7 +7,7 @@
         "kea": "catalog:",
         "kea-loaders": "catalog:",
         "kea-router": "catalog:",
-        "papaparse": "^5.5.4",
+        "papaparse": "^5.7.1",
         "posthog-js": "catalog:",
         "react-grid-layout": "^2.3.0"
     },
