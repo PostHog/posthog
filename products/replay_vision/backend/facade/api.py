@@ -220,7 +220,6 @@ def start_workflow_observation_request(
     count the workflow's own requests and all workflow requests in the project. Raises
     `ObservationRequestRejected` when the scan can't be requested.
     """
-
     team = TeamModel.objects.select_related("organization").get(id=team_id)
     if team.parent_team_id is not None:
         raise ObservationRequestRejected(

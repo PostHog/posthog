@@ -1,4 +1,4 @@
-"""Concrete scanner implementations + factory keyed off `ReplayScanner.scanner_type`."""
+"""Scanner factory keyed off `ReplayScanner.scanner_type`, raising temporalio `ApplicationError` on an invalid config."""
 
 from typing import Any
 
