@@ -1145,10 +1145,16 @@ class TestPortalBillingAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("https://billing.stripe.com/p/session/test_1234", cast(Any, response).url)
 
+    @parameterized.expand([(None,), ("Open invoices in Vercel.",)])
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_portal_sends_a_vercel_billed_organization_to_its_vercel_invoices(self, mock_request):
+    def test_portal_sends_a_vercel_billed_organization_to_its_vercel_invoices(
+        self, public_message: str | None, mock_request: MagicMock
+    ) -> None:
         mock_request.return_value.status_code = 400
-        mock_request.return_value.json.return_value = VERCEL_BILLING_REFUSAL
+        body: dict[str, Any] = dict(VERCEL_BILLING_REFUSAL)
+        if public_message:
+            body["extra"] = {"public_message": public_message}
+        mock_request.return_value.json.return_value = body
 
         without_invoices_page = self.client.get("/api/billing/portal")
         OrganizationIntegration.objects.create(
@@ -1160,7 +1166,10 @@ class TestPortalBillingAPI(APILicensedTest):
         with_invoices_page = self.client.get("/api/billing/portal")
 
         assert without_invoices_page.status_code == status.HTTP_400_BAD_REQUEST
-        assert without_invoices_page.json() == VERCEL_BILLING_REFUSAL_RESPONSE
+        assert without_invoices_page.json() == {
+            **VERCEL_BILLING_REFUSAL_RESPONSE,
+            "detail": public_message or VERCEL_BILLING_REFUSAL_RESPONSE["detail"],
+        }
         assert with_invoices_page.status_code == status.HTTP_302_FOUND
         assert (
             cast(Any, with_invoices_page).url
@@ -3017,6 +3026,20 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
             self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, path)
         mock_get_usage_csv.assert_not_called()
 
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_team_options_keep_published_errors_and_fall_back_on_unmarked_errors(self, mock_get):
+        upstream = MagicMock(status_code=403)
+        mock_get.return_value = upstream
+        upstream.json.return_value = {"extra": {"public_message": "Request billing access."}}
+        response = self.client.get("/api/billing/usage/team_options/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["detail"], "Request billing access.")
+
+        upstream.json.return_value = {"detail": "Internal diagnostic"}
+        response = self.client.get("/api/billing/usage/team_options/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"team_id_options": []})
+
     @patch("ee.billing.billing_manager.BillingManager.get_usage_team_options")
     @patch("ee.billing.grants.posthog_feature_flag_enabled")
     def test_member_team_options_are_scoped(self, mock_flag_eval: MagicMock, mock_get_team_options: MagicMock):
@@ -3138,6 +3161,20 @@ class TestBillingRateLimitedAPI(APILicensedTest):
 
     def test_billing_invoices_returns_429(self, _mock_get):
         self._assert_rate_limited(self.client.get("/api/billing/get_invoices"))
+
+    def test_published_429_keeps_its_retry_after(self, mock_get):
+        upstream = _billing_rate_limited_response()
+        upstream._content = json.dumps(
+            {"detail": "internal", "extra": {"public_message": "Pause invoice polling."}}
+        ).encode()
+        mock_get.side_effect = None
+        mock_get.return_value = upstream
+
+        response = self.client.get("/api/billing/get_invoices")
+
+        self._assert_rate_limited(response)
+        self.assertEqual(response.json()["detail"], "Pause invoice polling.")
+        self.assertNotIn("internal", response.content.decode())
 
     def test_billing_429_is_not_captured(self, _mock_get):
         with patch("posthog.exceptions.capture_exception", return_value=None) as mock_capture_exception:
@@ -3285,6 +3322,31 @@ class TestBillingGetInvoicesAccess(APILicensedTest):
     def _set_level(self, level: OrganizationMembership.Level) -> None:
         self.organization_membership.level = level
         self.organization_membership.save()
+
+    def test_invoices_preserve_a_published_conflict(self, mock_get):
+        message = "Wait for the current invoice to finish processing."
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        mock_get.return_value = MagicMock(
+            status_code=409,
+            json=MagicMock(return_value={"detail": "Internal diagnostic", "extra": {"public_message": message}}),
+        )
+
+        response = self.client.get("/api/billing/get_invoices")
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.json()["detail"], message)
+        self.assertNotIn("Internal diagnostic", response.content.decode())
+
+    def test_invoices_preserve_an_explicitly_published_401(self, mock_get):
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        mock_get.return_value = MagicMock(
+            status_code=401,
+            json=MagicMock(return_value={"extra": {"public_message": "Reconnect your billing account."}}),
+        )
+        response = self.client.get("/api/billing/get_invoices")
+        self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
+        self.assertEqual(response.json()["detail"], "Reconnect your billing account.")
+        self.assertIn("WWW-Authenticate", response.headers)
 
     def _get_invoices(self, mock_get: MagicMock, owner_only_billing: bool) -> Any:
         mock_get.return_value.status_code = 200
