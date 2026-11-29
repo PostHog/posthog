@@ -152,6 +152,7 @@ async def create_data_catalog_proposed_metrics_schedule(client: Client) -> None:
     )
 
     if await a_schedule_exists(client, PROPOSED_METRICS_SCHEDULE_ID):
-        await a_update_schedule(client, PROPOSED_METRICS_SCHEDULE_ID, schedule)
+        # An operator pauses this schedule to stop the model calls of every team, so a deploy must keep the pause.
+        await a_update_schedule(client, PROPOSED_METRICS_SCHEDULE_ID, schedule, keep_paused=True)
     else:
         await a_create_schedule(client, PROPOSED_METRICS_SCHEDULE_ID, schedule, trigger_immediately=False)
