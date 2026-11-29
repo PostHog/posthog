@@ -9,6 +9,7 @@ from products.warehouse_sources.sources.anthropic.anthropic import (
     anthropic_source,
     check_analytics_access,
     check_analytics_usage_cost_access,
+    check_plugin_access,
     check_rbac_group_access,
     check_rbac_role_access,
     check_spend_limit_access,
@@ -22,8 +23,10 @@ from products.warehouse_sources.sources.anthropic.settings import (
     ENDPOINT_RETIRED_ERROR,
     ENDPOINTS,
     INCREMENTAL_FIELDS,
+    PLUGINS_PATH_PREFIX,
     RBAC_GROUPS_PATH,
     RBAC_ROLES_PATH,
+    SPEND_LIMIT_INCREASE_REQUESTS_PATH,
     SPEND_LIMITS_PATH,
     AccessFamily,
 )
@@ -137,7 +140,9 @@ The per-seat activity, cost and token usage tables, and the connector, plugin, s
 
 The group, group membership and custom role tables come from the Claude Enterprise user management API. They need an Admin API key carrying the `read:rbac_groups` scope for the group tables, or `read:members` for the custom role tables.
 
-The spend limit tables come from the Claude Enterprise spend limits API. They need an Admin API key carrying the `read:spend_limits` scope.
+The spend limit and spend limit increase request tables come from the Claude Enterprise spend limits API. They need an Admin API key carrying the `read:spend_limits` scope.
+
+The plugin and plugin marketplace tables come from the Claude Enterprise Plugins API. They need an Admin API key carrying the `read:plugins` scope.
 
 The cost and token usage by dimension tables need an Admin API key, or a key carrying the `read:analytics` scope.""",
             iconPath="/static/services/anthropic.svg",
@@ -178,6 +183,7 @@ The cost and token usage by dimension tables need an Admin API key, or a key car
         rbac_group_denied = "This table comes from the Claude Enterprise user management API, which your key can't reach. Reconnect the source with an Admin API key created in claude.ai for all your linked organizations, carrying the read:rbac_groups scope, or turn this table's sync off."
         rbac_role_denied = "This table comes from the Claude Enterprise user management API, which your key can't reach. Reconnect the source with an Admin API key created in claude.ai carrying the read:members scope, or turn this table's sync off."
         spend_limit_denied = "This table comes from the Claude Enterprise spend limits API, which your key can't reach. Reconnect the source with an Admin API key created in claude.ai carrying the read:spend_limits scope, or turn this table's sync off."
+        plugin_denied = "This table comes from the Claude Enterprise Plugins API, which your key can't reach. Reconnect the source with an Admin API key created in claude.ai carrying the read:plugins scope, or turn this table's sync off."
         usage_cost_denied = "This table comes from the Claude cost and usage analytics API, which your key can't reach. Reconnect the source with an Admin API key or a key carrying the read:analytics scope, or turn this table's sync off."
         return {
             # Matched before the analytics prefix below, which would name the per-seat key instead.
@@ -187,6 +193,12 @@ The cost and token usage by dimension tables need an Admin API key, or a key car
             f"400 Client Error: Bad Request for url: https://api.anthropic.com{SPEND_LIMITS_PATH}": spend_limit_denied,
             f"403 Client Error: Forbidden for url: https://api.anthropic.com{SPEND_LIMITS_PATH}": spend_limit_denied,
             f"404 Client Error: Not Found for url: https://api.anthropic.com{SPEND_LIMITS_PATH}": spend_limit_denied,
+            f"400 Client Error: Bad Request for url: https://api.anthropic.com{SPEND_LIMIT_INCREASE_REQUESTS_PATH}": spend_limit_denied,
+            f"403 Client Error: Forbidden for url: https://api.anthropic.com{SPEND_LIMIT_INCREASE_REQUESTS_PATH}": spend_limit_denied,
+            f"404 Client Error: Not Found for url: https://api.anthropic.com{SPEND_LIMIT_INCREASE_REQUESTS_PATH}": spend_limit_denied,
+            # Off Claude Enterprise these routes are absent, so a 404 means the same as a 403.
+            f"403 Client Error: Forbidden for url: https://api.anthropic.com{PLUGINS_PATH_PREFIX}": plugin_denied,
+            f"404 Client Error: Not Found for url: https://api.anthropic.com{PLUGINS_PATH_PREFIX}": plugin_denied,
             # Matched before the generic 403 below, because the first matching pattern supplies the
             # message and a denial from this path is about a missing scope, not admin access.
             f"403 Client Error: Forbidden for url: https://api.anthropic.com{ANALYTICS_PATH_PREFIX}": "This table comes from the Claude Enterprise Analytics API, which your key can't reach. Reconnect the source with a Claude Enterprise key carrying the read:analytics scope, or turn this table's sync off.",
@@ -240,6 +252,7 @@ The cost and token usage by dimension tables need an Admin API key, or a key car
             AccessFamily.RBAC_ROLES: check_rbac_role_access,
             AccessFamily.SPEND_LIMITS: check_spend_limit_access,
             AccessFamily.ANALYTICS_USAGE_COST: check_analytics_usage_cost_access,
+            AccessFamily.PLUGINS: check_plugin_access,
         }
         resolved_version = self.resolve_api_version(api_version)
         permissions: dict[str, str | None] = dict.fromkeys(endpoints)
