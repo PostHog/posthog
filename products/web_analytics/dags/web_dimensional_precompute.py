@@ -89,8 +89,8 @@ TODAY_MAX_LAG_SECONDS = DIMENSIONAL_TTL_SECONDS["0d"] + COVERAGE_GRACE_SECONDS
 STATS_TABLE = "web_stats_dimensional_preaggregated"
 BOUNCES_TABLE = "web_bounces_dimensional_preaggregated"
 
-# Comma-separated team IDs whose jobs also fill the day-partitioned copy of the tables, so reads can compare the two
-# layouts. Unset, it follows the writer's own team list. Set to empty to stop filling the copy.
+# Comma-separated team IDs for which web_dimensional_by_day_precompute_job fills the day-partitioned copy of the tables,
+# so reads can compare the two layouts. Unset, it follows the writer's own team list. Set to empty to stop filling the copy.
 BY_DAY_TEAM_IDS_ENV_VAR = "WEB_DIMENSIONAL_BY_DAY_TEAM_IDS"
 
 # Run pods exit after the run, so nothing scrapes their in-process registry. The gauges go through
@@ -332,8 +332,7 @@ def _ensure_for_team(
     Chunks run newest first, and each chunk builds both tables before the next one starts. A read
     needs both tables for every day it covers, so after a full rebuild (a new job identity) the
     recent ranges become servable after a few chunks instead of after a whole pass over one table.
-    With `layout=BY_DAY`, the chunks build the day-partitioned copy of both tables instead. The coverage
-    check covers only the current tables, so the copy cannot fail the run.
+    With `layout=BY_DAY`, the chunks build the day-partitioned copy of both tables instead.
     """
     suffix = "_by_day" if layout == DimensionalLayout.BY_DAY else ""
     builds = [
@@ -388,7 +387,6 @@ def ensure_web_dimensional_precompute(context: dagster.OpExecutionContext) -> Di
         )
 
     teams_by_id = {t.pk: t for t in Team.objects.filter(pk__in=team_ids)}
-    fill_by_day_ids = by_day_team_ids(team_ids)
 
     failures = 0
     processed: list[int] = []
@@ -400,21 +398,6 @@ def ensure_web_dimensional_precompute(context: dagster.OpExecutionContext) -> Di
             continue
         failures += _ensure_for_team(context, team, team_window(team, window), PRECOMPUTE_CHUNK_DAYS, sample_job_ids)
         processed.append(team_id)
-
-    # The day-partitioned copy runs as a second pass once every team's current tables are fresh. Its cold backfill
-    # is many raw-data INSERTs, and the current tables are what reads need: run before them, one slow team's copy
-    # would hold the later teams' refreshes past their read grace.
-    for team_id in processed:
-        if team_id not in fill_by_day_ids:
-            continue
-        failures += _ensure_for_team(
-            context,
-            teams_by_id[team_id],
-            team_window(teams_by_id[team_id], window),
-            PRECOMPUTE_CHUNK_DAYS,
-            sample_job_ids,
-            layout=DimensionalLayout.BY_DAY,
-        )
 
     context.log.info(f"web_dimensional_precompute_complete teams={len(processed)} failures={failures}")
     return DimensionalPrecomputeRun(
@@ -524,6 +507,67 @@ def web_dimensional_precompute_job():
 )
 @skip_on_kill_switch
 def web_dimensional_precompute_schedule(
+    context: dagster.ScheduleEvaluationContext,
+) -> "dagster.RunRequest | dagster.SkipReason":
+    skip_reason = check_for_concurrent_runs(context)
+    if skip_reason:
+        return skip_reason
+    return dagster.RunRequest()
+
+
+@dagster.op
+def ensure_web_dimensional_by_day_precompute_op(context: dagster.OpExecutionContext) -> None:
+    window = precompute_window(datetime.now(UTC))
+    selected = dimensional_team_ids()
+    by_day_ids = by_day_team_ids(selected)
+    team_ids = [team_id for team_id in selected if team_id in by_day_ids]
+    teams_by_id = {t.pk: t for t in Team.objects.filter(pk__in=team_ids)}
+
+    failures = 0
+    sample_job_ids: dict[tuple[int, str], str] = {}
+    for team_id in team_ids:
+        team = teams_by_id.get(team_id)
+        if team is None:
+            context.log.warning(f"web_dimensional_by_day_precompute_team_missing team_id={team_id}")
+            continue
+        failures += _ensure_for_team(
+            context,
+            team,
+            team_window(team, window),
+            PRECOMPUTE_CHUNK_DAYS,
+            sample_job_ids,
+            layout=DimensionalLayout.BY_DAY,
+        )
+
+    context.log.info(f"web_dimensional_by_day_precompute_complete teams={len(teams_by_id)} failures={failures}")
+    context.add_output_metadata({"teams": len(teams_by_id), "failures": failures})
+
+
+@dagster.job(
+    description=(
+        f"Fills the day-partitioned copy of the fixed-dimension web precompute tables "
+        f"(web_stats_dimensional_preaggregated_by_day / web_bounces_dimensional_preaggregated_by_day) over the "
+        f"trailing {PRECOMPUTE_WINDOW_DAYS} days for the teams in {BY_DAY_TEAM_IDS_ENV_VAR}, so reads can compare "
+        f"the two layouts. Runs apart from web_dimensional_precompute_job, so a cold backfill here never delays "
+        f"the current tables."
+    ),
+    tags={
+        "owner": JobOwners.TEAM_ANALYTICS.value,
+        "dagster/max_runtime": str(2 * 60 * 60),
+    },
+)
+def web_dimensional_by_day_precompute_job():
+    ensure_web_dimensional_by_day_precompute_op()
+
+
+@dagster.schedule(
+    cron_schedule="17,37,57 * * * *",
+    job=web_dimensional_by_day_precompute_job,
+    execution_timezone="UTC",
+    tags={"owner": JobOwners.TEAM_ANALYTICS.value},
+)
+@skip_on_kill_switch
+def web_dimensional_by_day_precompute_schedule(
     context: dagster.ScheduleEvaluationContext,
 ) -> "dagster.RunRequest | dagster.SkipReason":
     skip_reason = check_for_concurrent_runs(context)

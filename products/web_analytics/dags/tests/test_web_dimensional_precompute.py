@@ -38,10 +38,12 @@ from products.web_analytics.dags.web_dimensional_precompute import (
     TimeSpan,
     check_web_dimensional_precompute_coverage,
     chunk_ranges,
+    ensure_web_dimensional_by_day_precompute_op,
     ensure_web_dimensional_precompute,
     precompute_window,
     summarize_coverage,
     team_window,
+    web_dimensional_by_day_precompute_job,
     web_dimensional_precompute_job,
 )
 
@@ -301,25 +303,26 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         "products.web_analytics.dags.web_dimensional_precompute.ensure_web_stats_dimensional_precomputed",
         return_value=_READY,
     )
-    def test_fills_the_day_partitioned_copy_only_for_its_teams(self, stats_mock, bounces_mock):
+    def test_day_partitioned_copy_is_filled_only_by_its_own_job(self, stats_mock, bounces_mock):
         t1 = self._make_team("A")
         t2 = self._make_team("B")
         with patch.dict(
             os.environ, {SELECTED_TEAM_IDS_ENV_VAR: f"{t1.pk},{t2.pk}", BY_DAY_TEAM_IDS_ENV_VAR: str(t1.pk)}
         ):
-            result = ensure_web_dimensional_precompute_op(dagster.build_op_context())
+            result = ensure_web_dimensional_precompute(dagster.build_op_context())
+            current_calls = {
+                (c.args[0].pk, c.kwargs["layout"]) for m in (stats_mock, bounces_mock) for c in m.call_args_list
+            }
+            stats_mock.reset_mock()
+            bounces_mock.reset_mock()
+            ensure_web_dimensional_by_day_precompute_op(dagster.build_op_context())
+            copy_calls = {
+                (c.args[0].pk, c.kwargs["layout"]) for m in (stats_mock, bounces_mock) for c in m.call_args_list
+            }
 
         assert result.failures == 0
-        for mock in (stats_mock, bounces_mock):
-            # Chunks repeat a (team, layout) pair; the first occurrence of each gives the order of the passes. The copy
-            # of the first team comes after the current tables of every team, so its backfill never delays a later
-            # team's refresh.
-            layouts = list(dict.fromkeys((call.args[0].pk, call.kwargs["layout"]) for call in mock.call_args_list))
-            assert layouts == [
-                (t1.pk, DimensionalLayout.BY_JOB),
-                (t2.pk, DimensionalLayout.BY_JOB),
-                (t1.pk, DimensionalLayout.BY_DAY),
-            ]
+        assert current_calls == {(t1.pk, DimensionalLayout.BY_JOB), (t2.pk, DimensionalLayout.BY_JOB)}
+        assert copy_calls == {(t1.pk, DimensionalLayout.BY_DAY)}
 
     @patch(
         "products.web_analytics.dags.web_dimensional_precompute.ensure_web_bounces_dimensional_precomputed",
@@ -402,10 +405,12 @@ class TestEnsureWebDimensionalPrecomputeOp(APIBaseTest):
         stats_mock.assert_not_called()
         bounces_mock.assert_not_called()
 
-    def test_job_has_owner_and_runtime_tags(self):
-        tags = web_dimensional_precompute_job.tags
-        assert tags["owner"] == "team-analytics"
-        assert "dagster/max_runtime" in tags
+    @parameterized.expand(
+        [("current", web_dimensional_precompute_job), ("copy", web_dimensional_by_day_precompute_job)]
+    )
+    def test_job_has_owner_and_runtime_tags(self, _name, job):
+        assert job.tags["owner"] == "team-analytics"
+        assert "dagster/max_runtime" in job.tags
 
     def test_current_day_job_expires_before_the_next_run(self):
         assert DIMENSIONAL_TTL_SECONDS["0d"] < SCHEDULE_INTERVAL_MINUTES * 60
