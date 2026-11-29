@@ -47,7 +47,7 @@ from products.aeo.backend.facade.contracts import (
     SuggestionJobStatus,
 )
 from products.aeo.backend.keywords import normalize_keyword
-from products.aeo.backend.llm import UnreadableAnswerError, answer_items, ask_with_web_search, visible
+from products.aeo.backend.llm import DEADLINE_SECONDS, UnreadableAnswerError, answer_items, ask_with_web_search, visible
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOKeyword, AEOPrompt
 from products.aeo.backend.suggestions import (
     REASON_MAX_LENGTH,
@@ -341,7 +341,7 @@ def _candidate_reason(sources: Mapping[str, int]) -> str:
 
 
 def select_keyword_suggestions(
-    team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int
+    team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int, deadline: float
 ) -> list[KeywordSuggestion]:
     """The candidates Jev rates most worth tracking, most likely first. Raises when the model gives no answer."""
     candidates = keyword_candidates(request, context)
@@ -358,6 +358,7 @@ def select_keyword_suggestions(
         },
         items=[phrase for phrase, _ in candidates],
         item_key="phrases",
+        deadline=deadline,
     )
     scored = sorted(
         zip(candidates, map(jev.probability, answers)), key=lambda item: (-item[1], -sum(item[0][1].values()))
@@ -376,18 +377,23 @@ def select_keyword_suggestions(
 def generate_keyword_suggestions(
     team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int
 ) -> list[KeywordSuggestion]:
+    # One deadline for both paths, so the fallback after a slow model still finishes inside the task's time limit.
+    deadline = time.monotonic() + DEADLINE_SECONDS
     if jev.mode(team_id) == "live":
-        return jev.with_fallback(
-            lambda: select_keyword_suggestions(team_id, request, context, count=count),
-            lambda: write_keyword_suggestions(team_id, request, context, count=count),
+        picked = jev.with_fallback(
+            lambda: select_keyword_suggestions(team_id, request, context, count=count, deadline=deadline),
+            lambda: [],
             team_id=team_id,
             feature="keyword_selection",
         )
-    return write_keyword_suggestions(team_id, request, context, count=count)
+        # A project with no phrases yet, such as a fresh setup, gets nothing from Jev, so Claude writes them.
+        if picked:
+            return picked
+    return write_keyword_suggestions(team_id, request, context, count=count, deadline=deadline)
 
 
 def write_keyword_suggestions(
-    team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int
+    team_id: int, request: KeywordSuggestionRequest, context: KeywordContext, *, count: int, deadline: float
 ) -> list[KeywordSuggestion]:
     """Keywords Claude writes after researching the site."""
     gateway = resolve_ai_gateway_config()
@@ -403,6 +409,7 @@ def write_keyword_suggestions(
             aeo_feature="keyword_suggestions",
             max_tokens=BASE_KEYWORD_TOKENS + TOKENS_PER_KEYWORD * count,
             max_searches=MAX_KEYWORD_SEARCHES,
+            deadline=deadline,
         )
     except AICreditsExhausted as error:
         logger.info("aeo_keyword_suggestions_out_of_credits", team_id=team_id, trace_id=trace_id)

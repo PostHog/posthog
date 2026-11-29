@@ -12,7 +12,7 @@ from products.aeo.backend.keyword_suggestions import (
     parse_keyword_suggestions,
     suggestion_count,
 )
-from products.aeo.backend.llm import ClaudeAnswer
+from products.aeo.backend.llm import DEADLINE_SECONDS, ClaudeAnswer
 from products.aeo.backend.test.test_shadow import fake_jev
 from products.ml_inference.backend.facade.contracts import DecisionGatewayError
 
@@ -100,21 +100,28 @@ def test_instructions_rank_the_engine_searches_and_list_tracked_keywords() -> No
     assert "which you must not repeat:\n- x\n- file sync" in instructions
 
 
+CLAUDE_KEYWORDS = [("session replay", 1, "Written by Claude.")]
+
+
 @pytest.mark.parametrize(
-    "failure, expected",
+    "failure, scores, expected",
     [
         (
             None,
+            {"mobile apps": 0.95, "session replay tool": 0.8},
             [
                 ("mobile apps", 0, "Appears in 1 tracked question, the project's topics."),
                 ("session replay tool", 0, "Appears in 2 tracked questions."),
             ],
         ),
-        (DecisionGatewayError(429, "busy"), [("session replay", 1, "Written by Claude.")]),
+        (DecisionGatewayError(429, "busy"), {}, CLAUDE_KEYWORDS),
+        (None, {}, CLAUDE_KEYWORDS),
     ],
-    ids=["jev_picks_from_the_projects_phrases", "falls_back_to_claude_without_an_answer"],
+    ids=["jev_picks_from_the_projects_phrases", "falls_back_without_an_answer", "falls_back_when_jev_keeps_none"],
 )
-def test_live_flag_picks_keywords_with_jev(failure: Exception | None, expected: list[tuple[str, int, str]]) -> None:
+def test_live_flag_picks_keywords_with_jev(
+    failure: Exception | None, scores: dict[str, float], expected: list[tuple[str, int, str]]
+) -> None:
     context = KeywordContext(
         brand_names=("hedgebox",),
         competitors=(),
@@ -128,17 +135,20 @@ def test_live_flag_picks_keywords_with_jev(failure: Exception | None, expected: 
         existing_keywords=frozenset({"product analytics"}),
     )
     request = KeywordSuggestionRequest(domain="example.com", description="Hedgebox records sessions for mobile apps.")
-    scores = {"mobile apps": 0.95, "session replay tool": 0.8}
     claude = ClaudeAnswer(text='[{"keyword": "session replay", "reason": "Written by Claude."}]', stop_reason=None)
     with (
-        patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="live"),
+        patch("products.aeo.backend.keyword_suggestions.jev.mode", return_value="live"),
         patch(
             "products.ml_inference.backend.facade.api.decide_when_available",
             side_effect=failure or fake_jev(lambda text: scores.get(text, 0.2)),
         ),
+        patch("products.aeo.backend.keyword_suggestions.time.monotonic", return_value=1000.0),
         patch("products.aeo.backend.keyword_suggestions.resolve_ai_gateway_config", return_value=SimpleNamespace()),
-        patch("products.aeo.backend.keyword_suggestions.ask_with_web_search", return_value=claude),
+        patch("products.aeo.backend.keyword_suggestions.ask_with_web_search", return_value=claude) as ask_claude,
     ):
         suggestions = generate_keyword_suggestions(1, request, context, count=5)
 
     assert [(s.keyword, s.searched_checks, s.reason) for s in suggestions] == expected
+    if ask_claude.called:
+        # The fallback runs inside the deadline the model already used, not a fresh one.
+        assert ask_claude.call_args.kwargs["deadline"] == 1000.0 + DEADLINE_SECONDS
