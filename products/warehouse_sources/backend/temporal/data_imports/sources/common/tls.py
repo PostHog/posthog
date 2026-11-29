@@ -34,6 +34,11 @@ _INVALID_CA_CERTIFICATE_ERROR = (
     "verification instead."
 )
 
+_INVALID_CLIENT_KEY_ERROR = (
+    "The client key you configured isn't a valid PEM private key. Paste the complete key, including "
+    "the BEGIN/END lines, or clear the client certificate."
+)
+
 _CLIENT_CERTIFICATE_REJECTED_ERROR = (
     "Your database rejected the client certificate, or requires one. Add a client certificate and key that "
     "your database trusts."
@@ -64,6 +69,8 @@ CERTIFICATE_ERRORS: dict[str, str] = {
     # libpq words every unreadable CA file this way, whatever OpenSSL's reason is (a truncated
     # certificate reports "bad end line", not the reason above).
     "could not read root certificate file": _INVALID_CA_CERTIFICATE_ERROR,
+    # The same for the "Client key" field, for example a certificate pasted there instead of a key.
+    "could not load private key file": _INVALID_CLIENT_KEY_ERROR,
 }
 
 
