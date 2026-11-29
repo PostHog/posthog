@@ -165,12 +165,104 @@ class TestFanOut:
         assert result.raised is None
         assert [(row["group_id"], row["person_id"]) for row in result.rows] == [("g1", "p1"), ("g2", "p1")]
 
+    @parameterized.expand(
+        [
+            (
+                "group_courses",
+                "group_courses",
+                {
+                    "/v2/groups": [_page([{"id": "g1"}])],
+                    "/v2/groups/g1/courses": [
+                        _page(
+                            [
+                                {
+                                    "id": "gc1",
+                                    "type": "group_courses",
+                                    "attributes": {"created_at": "2024-10-08T08:37:24Z"},
+                                    "relationships": {"course": {"data": {"type": "courses", "id": "c1"}}},
+                                }
+                            ]
+                        )
+                    ],
+                },
+                "https://api.northpass.com/v2/groups/g1/courses?limit=100",
+                {"group_id": "g1", "course_id": "c1"},
+            ),
+            (
+                # The transcript endpoint documents no page-size param, and the injected parent id
+                # wins over the item's own person_id attribute.
+                "transcripts_send_no_page_size",
+                "transcripts",
+                {
+                    "/v2/people": [_page([{"id": "p1"}])],
+                    "/v2/transcripts/p1": [
+                        _page(
+                            [
+                                {
+                                    "id": "t1",
+                                    "type": "transcript_items",
+                                    "attributes": {
+                                        "person_id": "stale",
+                                        "resource_type": "course",
+                                        "progress_status": "completed",
+                                    },
+                                }
+                            ]
+                        )
+                    ],
+                },
+                "https://api.northpass.com/v2/transcripts/p1",
+                {"person_id": "p1", "resource_type": "course", "progress_status": "completed"},
+            ),
+        ]
+    )
+    def test_child_request_and_row_shape(
+        self,
+        _name: str,
+        endpoint: str,
+        routes: dict[str, list[ScriptedResponse]],
+        child_url: str,
+        expected: dict[str, Any],
+    ) -> None:
+        result = _driver().run(endpoint, route(routes))
+
+        assert result.raised is None
+        assert child_url in result.urls
+        assert len(result.rows) == 1
+        assert {key: result.rows[0][key] for key in expected} == expected
+
     def test_reraises_non_404_child_error(self) -> None:
         pages = self._parent_and_children()
         pages["/v2/courses/c1/enrollments"] = [_resp({}, status=400)]
         result = _driver().run("course_enrollments", route(pages))
 
         assert isinstance(result.raised, requests.HTTPError)
+
+
+class TestCommunicationDeliveries:
+    @parameterized.expand(
+        [
+            ("person_linked", {"person": {"data": {"type": "people", "id": "p1"}}}, "p1"),
+            ("person_missing", None, None),
+        ]
+    )
+    def test_promotes_person_id(
+        self, _name: str, relationships: dict[str, Any] | None, expected_person_id: str | None
+    ) -> None:
+        item: dict[str, Any] = {
+            "id": "d1",
+            "type": "communication_activities",
+            "attributes": {"communication_id": "academy_invitation", "created_at": "2024-10-08T08:37:15Z"},
+        }
+        if relationships is not None:
+            item["relationships"] = relationships
+
+        result = _driver().run("communication_deliveries", [_page([item])])
+
+        assert result.raised is None
+        assert result.urls == ["https://api.northpass.com/v2/communications/deliveries?limit=100"]
+        assert result.rows[0]["person_id"] == expected_person_id
+        assert result.rows[0]["communication_id"] == "academy_invitation"
 
 
 def _quiz_message(
