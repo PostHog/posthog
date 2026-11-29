@@ -1525,6 +1525,7 @@ class AdventCalendarDoorOpenResult:
     day: int
     opened_at: datetime
     ticket_days: tuple[int, ...]
+    ticket_earned: bool
 
 
 @frozen
