@@ -1,20 +1,23 @@
-from typing import Any
+from collections.abc import Mapping
+from typing import Any, cast
 from urllib.parse import urlsplit
 
 from products.warehouse_sources.sources.growthbook._config import GrowthBookSourceConfig
 from products.warehouse_sources.sources.growthbook.settings import DEFAULT_BASE_URL, ENDPOINTS, PAGE_SIZE
 from products.warehouse_sources.sources.sdk import (
     ClientConfig,
+    DependentEndpointConfig,
     Endpoint,
+    FanoutEndpointLike,
     Resource,
     RESTAPIConfig,
     ResumableSourceManager,
     SourceInputs,
     SourceResponse,
     _is_host_safe,
+    build_dependent_resource,
     frozen,
     rest_api_resource,
-    rest_api_resources,
     schema_for_resource,
 )
 
@@ -72,44 +75,36 @@ def endpoint_config(name: str, api_version: str, *, probe: bool = False) -> Endp
     }
 
 
-def fanout_resource(config: GrowthBookSourceConfig, inputs: SourceInputs, parent: str, api_version: str) -> Resource:
+def fanout_resource(
+    config: GrowthBookSourceConfig, inputs: SourceInputs, fanout: DependentEndpointConfig, api_version: str
+) -> Resource:
     endpoint = schema_for_resource(ENDPOINTS, inputs.schema_name)
-    # Each fan-out child holds one row per parent, keyed by the parent id.
-    (parent_id_column,) = endpoint.primary_keys
-    resources = rest_api_resources(
-        {
-            "client": client_config(config, inputs.team_id),
-            "resources": [
-                {"name": parent, "endpoint": endpoint_config(parent, api_version)},
-                {
-                    "name": inputs.schema_name,
-                    "write_disposition": "replace",
-                    "include_from_parent": ["id"],
-                    "endpoint": {
-                        "path": endpoint.path,
-                        "data_selector": endpoint.data_selector,
-                        "params": {"id": {"type": "resolve", "resource": parent, "field": "id"}},
-                        "paginator": "single_page",
-                        # A parent deleted between the list request and its child request has no results.
-                        "response_actions": [{"status_code": 404, "action": "ignore"}],
-                    },
-                },
-            ],
-        },
-        inputs.team_id,
-        inputs.job_id,
-        None,
+    parent = schema_for_resource(ENDPOINTS, fanout.parent_name)
+    return cast(
+        Resource,
+        build_dependent_resource(
+            endpoint_configs=cast(Mapping[str, FanoutEndpointLike], ENDPOINTS),
+            child_endpoint=inputs.schema_name,
+            fanout=fanout,
+            client_config=client_config(config, inputs.team_id),
+            path_format_values={"api_version": api_version},
+            team_id=inputs.team_id,
+            job_id=inputs.job_id,
+            db_incremental_field_last_value=None,
+            parent_endpoint_extra={
+                "data_selector": parent.data_selector,
+                "data_selector_required": True,
+                "paginator": "single_page",
+            },
+            child_endpoint_extra={"data_selector": endpoint.data_selector, "paginator": "single_page"},
+            page_size_param=None,
+        ),
     )
-    child = next(resource for resource in resources if resource.name == inputs.schema_name)
-
-    def add_parent_id(row: dict[str, Any]) -> dict[str, Any]:
-        return {parent_id_column: row.pop(f"_{parent}_id"), **row}
-
-    return child.add_map(add_parent_id)
 
 
 def probe_credentials(config: GrowthBookSourceConfig, team_id: int, schema_name: str, api_version: str) -> None:
-    schema_name = schema_for_resource(ENDPOINTS, schema_name).parent or schema_name
+    fanout = schema_for_resource(ENDPOINTS, schema_name).fanout
+    schema_name = fanout.parent_name if fanout else schema_name
     client = client_config(config, team_id)
     client["max_retries"] = 1
     resource = rest_api_resource(
@@ -132,11 +127,11 @@ def growthbook_source(
 ) -> SourceResponse:
     endpoint = schema_for_resource(ENDPOINTS, inputs.schema_name)
     primary_keys = list(endpoint.primary_keys)
-    if endpoint.parent is not None:
-        fanout = fanout_resource(config, inputs, endpoint.parent, api_version)
+    if endpoint.fanout is not None:
+        child = fanout_resource(config, inputs, endpoint.fanout, api_version)
         return SourceResponse(
             name=inputs.schema_name,
-            items=lambda: fanout,
+            items=lambda: child,
             primary_keys=primary_keys,
             sort_mode=None,
             supports_resume=False,

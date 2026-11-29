@@ -1,6 +1,6 @@
 from dataclasses import field
 
-from products.warehouse_sources.sources.sdk import IncrementalField, frozen
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, frozen
 
 DEFAULT_BASE_URL = "https://api.growthbook.io/api"
 PAGE_SIZE = 100
@@ -14,8 +14,7 @@ class GrowthBookEndpoint:
     partition_key: str | None = "dateCreated"
     paginated: bool = True
     params: dict[str, str] = field(default_factory=dict)
-    # Fan-out endpoints request `path` once for each row of this parent endpoint.
-    parent: str | None = None
+    fanout: DependentEndpointConfig | None = None
 
 
 # GrowthBook only exposes v2 for features; the other entities retain their v1 routes.
@@ -61,7 +60,15 @@ ENDPOINTS: dict[str, GrowthBookEndpoint] = {
         primary_keys=("contextualBanditId",),
         partition_key=None,
         paginated=False,
-        parent="contextual_bandits",
+        fanout=DependentEndpointConfig(
+            parent_name="contextual_bandits",
+            resolve_param="id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "contextualBanditId"},
+            # A bandit deleted between the list request and its results request has no results.
+            child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        ),
     ),
 }
 
