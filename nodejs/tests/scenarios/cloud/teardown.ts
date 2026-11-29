@@ -27,6 +27,8 @@ const CLUSTER = 'AWS::RDS::DBCluster'
 const RDS_CLUSTER_TAG = 'aws:rds:primaryDBClusterArn'
 const STACK = 'AWS::CloudFormation::Stack'
 const EC2_SNAPSHOT = 'AWS::EC2::Snapshot'
+const INSTANCE = 'AWS::EC2::Instance'
+const VOLUME = 'AWS::EC2::Volume'
 const UNKNOWN = 'unknown'
 const AWS_RESERVED_MAKER_PREFIXES: [string, string][] = [
     ['aws:backup:', 'AWS Backup'],
@@ -38,8 +40,8 @@ const ARN_TYPES: [RegExp, string][] = [
     [/^arn:aws:rds:[^:]*:[^:]*:cluster:(.+)$/, CLUSTER],
     [/^arn:aws:rds:[^:]*:[^:]*:db:(.+)$/, 'AWS::RDS::DBInstance'],
     [/^arn:aws:rds:[^:]*:[^:]*:cluster-snapshot:(.+)$/, 'AWS::RDS::DBClusterSnapshot'],
-    [/^arn:aws:ec2:[^:]*:[^:]*:instance\/(.+)$/, 'AWS::EC2::Instance'],
-    [/^arn:aws:ec2:[^:]*:[^:]*:volume\/(.+)$/, 'AWS::EC2::Volume'],
+    [/^arn:aws:ec2:[^:]*:[^:]*:instance\/(.+)$/, INSTANCE],
+    [/^arn:aws:ec2:[^:]*:[^:]*:volume\/(.+)$/, VOLUME],
     [/^arn:aws:ec2:[^:]*:[^:]*:snapshot\/(.+)$/, EC2_SNAPSHOT],
     [/^(arn:aws:secretsmanager:.+)$/, 'AWS::SecretsManager::Secret'],
 ]
@@ -114,7 +116,7 @@ async function stateOf(controller: Controller, { type, id }: Resource): Promise<
                 ({ DBClusterAutomatedBackups }) => DBClusterAutomatedBackups[0]?.Status ?? GONE,
                 'DBClusterAutomatedBackupNotFoundFault'
             )
-        case 'AWS::EC2::Instance':
+        case INSTANCE:
             return orGone(
                 aws.call(['ec2', 'describe-instances', '--instance-ids', id]),
                 ({ Reservations }) => {
@@ -123,7 +125,7 @@ async function stateOf(controller: Controller, { type, id }: Resource): Promise<
                 },
                 'InvalidInstanceID.NotFound'
             )
-        case 'AWS::EC2::Volume':
+        case VOLUME:
             return orGone(
                 aws.call(['ec2', 'describe-volumes', '--volume-ids', id]),
                 ({ Volumes }) => Volumes[0]?.State ?? GONE,
@@ -181,6 +183,9 @@ async function discover(
                   .filter(({ PhysicalResourceId }) => PhysicalResourceId)
                   .map(({ ResourceType, PhysicalResourceId }) => ({ type: ResourceType, id: PhysicalResourceId! }))
     })
+    for (const { id } of [...inventory.values()].filter(({ type }) => type === INSTANCE)) {
+        await list(`the volumes of host ${id}`, () => hostVolumesOf(aws, id))
+    }
     const tagged = await list(`the resources tagged ${RUN_TAG}=${manifest.runId}`, async () => {
         const { ResourceTagMappingList } = (await aws.call([
             'resourcegroupstaggingapi',
@@ -212,8 +217,30 @@ export async function receiptsOf(evidence: ReturnType<typeof evidenceOf>, manife
     return receipts
 }
 
+async function leftByEarlierTeardowns(
+    evidence: ReturnType<typeof evidenceOf>,
+    manifest: Manifest
+): Promise<Resource[]> {
+    const receipts = await receiptsOf(evidence, manifest)
+    return receipts.flatMap(({ resources }) =>
+        resources.filter(leftBehind).map(({ state: _, ...resource }) => resource)
+    )
+}
+
 const SECRET = 'AWS::SecretsManager::Secret'
 const BACKUP = 'AWS::RDS::DBClusterAutomatedBackup'
+
+async function hostVolumesOf(aws: Aws, instanceId: string): Promise<Resource[]> {
+    const mappings = await orGone(
+        aws.call(['ec2', 'describe-instances', '--instance-ids', instanceId]),
+        ({ Reservations }) =>
+            (Reservations[0]?.Instances[0]?.BlockDeviceMappings ?? []) as { Ebs?: { VolumeId?: string } }[],
+        'InvalidInstanceID.NotFound'
+    )
+    return mappings === GONE
+        ? []
+        : mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [{ type: VOLUME, id: Ebs.VolumeId }] : []))
+}
 
 async function liveClusterCopiesOf(aws: Aws, clusterId: string): Promise<Resource[] | typeof GONE> {
     const cluster = await orGone(
@@ -354,6 +381,9 @@ export async function teardown(controller: Controller, profile: CloudProfile, ma
             ].map((resource) => [keyOfResource(resource), resource])
         )
         const lost: string[] = []
+        await listInto(inventory, lost, 'what earlier teardowns of this run left behind', () =>
+            leftByEarlierTeardowns(evidence, manifest)
+        )
         await stopCard(controller, profile, manifest).catch((error: Error) =>
             controller.warn(
                 `The card of run ${manifest.runId} did not finish cleanly before its stack was deleted: ${error.message}`
