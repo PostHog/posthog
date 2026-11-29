@@ -331,12 +331,21 @@ def _search_calls(*statuses: str) -> list[dict[str, Any]]:
         ),
         ("tool_usage_wins_over_items", _search_calls(*["completed"] * 5), 1, 1, False),
         ("tool_usage_over_the_cap", _search_calls("completed"), 4, 4, True),
+        # A response that ran out of budget mid-search fails, and its searches were still billed.
+        ("failed_response_keeps_its_searches", _search_calls(*["completed"] * 5), None, 5, True, False),
     ]
 )
 def test_openai_engine_warns_when_a_response_searches_past_the_cap(
-    _name: str, calls: list[dict[str, Any]], num_requests: int | None, billed: int, warns: bool
+    _name: str,
+    calls: list[dict[str, Any]],
+    num_requests: int | None,
+    billed: int,
+    warns: bool,
+    answered: bool = True,
 ) -> None:
-    body: dict[str, Any] = {"output": calls + OPENAI_RESPONSES_BODY["output"][1:]}
+    body: dict[str, Any] = {"output": calls + (OPENAI_RESPONSES_BODY["output"][1:] if answered else [])}
+    if not answered:
+        body |= {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
     if num_requests is not None:
         body["tool_usage"] = {"web_search": {"num_requests": num_requests}}
     with (
@@ -346,7 +355,7 @@ def test_openai_engine_warns_when_a_response_searches_past_the_cap(
     ):
         check = OpenAIWebSearchEngine(model="gpt-6-luna").run("best flags tool", trace_id="t1", custom_properties={})
 
-    assert check.error is None
+    assert (check.error is None) == answered
     assert check.billed_searches == billed
     warnings = [log for log in logs if log["event"] == "aeo_openai_search_cap_exceeded"]
     expected = [{"engine": "openai-web-search", "model": "gpt-6-luna", "count": billed, "cap": 3}] if warns else []
