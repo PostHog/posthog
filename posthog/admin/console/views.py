@@ -23,7 +23,7 @@ import structlog
 from posthog.admin.console.bridge import QueuedMessages
 from posthog.admin.console.confirm import ConfirmationToken
 from posthog.admin.console.panels import Fact, Gate, Operation, Owner, Panel, Tone
-from posthog.admin.console.records import RECORD_TYPES, SUPPORT_TICKET_PARAM, RecordLink, RecordType
+from posthog.admin.console.records import RECORD_TYPES, RELATED_SEGMENT, SUPPORT_TICKET_PARAM, RecordLink, RecordType
 from posthog.admin.console.registry import console
 from posthog.admin.console.related import RelatedRecords
 from posthog.admin.console.results import OperationResult, OperationResults, ResultState
@@ -329,35 +329,38 @@ def record_detail(request: HttpRequest, record: str, pk: object) -> HttpResponse
     record_type = _record_type(record)
     obj = get_object_or_404(record_type.queryset(), pk=pk)
     RecentRecords.remember(request, record_type, obj)
-    panels = [
-        RenderedPanel(
-            panel=panel,
-            facts=panel.facts(obj),
-            operations=[
-                _rendered_operation(
-                    request,
-                    operation,
-                    panel.owner,
-                    _with_kept_query(
-                        reverse(
-                            record_type.operation_url_name,
-                            kwargs={"pk": obj.pk, "panel_key": panel.key, "operation_key": operation.key},
-                        ),
-                        request,
-                        (SUPPORT_TICKET_PARAM,),
-                    ),
-                )
-                for operation in _offered_operations(panel, obj)
-            ],
-        )
-        for panel in console.panels_for(record_type.key)
-    ]
+    panels: list[RenderedPanel] = []
+    header_links: list[RecordLink] = []
+    header_panel_keys: list[str] = []
+    for panel in console.panels_for(record_type.key):
+        facts = panel.facts(obj)
+        operations = []
+        in_header = False
+        for operation in _offered_operations(panel, obj):
+            url = _with_kept_query(
+                reverse(
+                    record_type.operation_url_name,
+                    kwargs={"pk": obj.pk, "panel_key": panel.key, "operation_key": operation.key},
+                ),
+                request,
+                (SUPPORT_TICKET_PARAM,),
+            )
+            if operation.header:
+                header_links.append(RecordLink(label=operation.label, href=url))
+                in_header = True
+            else:
+                operations.append(_rendered_operation(request, operation, panel.owner, url))
+        if facts or operations or not in_header:
+            panels.append(RenderedPanel(panel=panel, facts=facts, operations=operations))
+        else:
+            header_panel_keys.append(panel.key)
     response = render(
         request,
         "admin_console/record.html",
         {
             **_record_context(record_type, obj),
-            "record_links": [_with_kept_ticket(link, request) for link in record_type.links(obj)],
+            "header_panel_keys": header_panel_keys,
+            "record_links": [*header_links, *(_with_kept_ticket(link, request) for link in record_type.links(obj))],
             "related": RelatedRecords(record_type, obj).previews(),
             "attention": [
                 AttentionItem(panel=rendered.panel, fact=fact)
@@ -378,6 +381,35 @@ def record_detail(request: HttpRequest, record: str, pk: object) -> HttpResponse
         # tool's ready message could never reach it. The looser policy applies only where a handoff is offered.
         response["Cross-Origin-Opener-Policy"] = HANDOFF_OPENER_POLICY
     return response
+
+
+@require_safe
+def record_list(request: HttpRequest, record: str) -> HttpResponse:
+    """A record type's plural URL opens the tool that lists its records, or the lookup."""
+    record_type = _record_type(record)
+    if record_type.list_tool is None:
+        return redirect(_with_query(reverse("admin_console_home"), request))
+    return redirect(_with_query(reverse("admin_console_tool", kwargs={"tool_key": record_type.list_tool}), request))
+
+
+@require_safe
+def record_section(request: HttpRequest, record: str, pk: object, section: str) -> HttpResponse:
+    """A record URL cut after its related lists or a panel leads back to the record, at that panel."""
+    record_type = _record_type(record)
+    obj = get_object_or_404(record_type.queryset(), pk=pk)
+    # The query rides along, so a support ticket still fills in the reason on the record page.
+    record_url = _with_query(record_type.url(obj), request)
+    if section == RELATED_SEGMENT:
+        return redirect(record_url)
+    if console.get_panel(record_type.key, section) is None:
+        raise Http404("Unknown console panel")
+    return redirect(f"{record_url}#panel-{section}")
+
+
+@require_safe
+def results_index(request: HttpRequest) -> HttpResponse:
+    """Each result shows once at its own URL, so the bare results URL leads to the lookup."""
+    return redirect("admin_console_home")
 
 
 @require_safe
@@ -683,13 +715,24 @@ def _with_query(url: str, request: HttpRequest) -> str:
     return url + _query_suffix(request)
 
 
-def _subject_crumbs(tool: ConsoleTool, request: HttpRequest) -> tuple[RecordLink, ...]:
-    """The breadcrumb through the record a tool page is about. Empty for a tool that is not about one record."""
-    obj = tool.subject_of(request)
-    if obj is None or tool.subject is None:
-        return ()
-    record_type = RECORD_TYPES[tool.subject]
-    return (*record_type.parents(obj), RecordLink(label=record_type.title(obj), href=record_type.url(obj)))
+def _place_crumbs(
+    tool: ConsoleTool, request: HttpRequest, tool_crumb: RecordLink | None = None
+) -> tuple[RecordLink, ...]:
+    """The breadcrumb through the record a tool page sits under. Empty for a page that sits under no record.
+
+    `tool_crumb` closes a breadcrumb that has no steps. With steps, the last step already names the page.
+    """
+    place = tool.place(request)
+    if place is None:
+        return (tool_crumb,) if tool_crumb is not None else ()
+    record_type = RECORD_TYPES[place.record_type]
+    record = place.record
+    steps = place.steps or ((tool_crumb,) if tool_crumb is not None else ())
+    return (
+        *record_type.parents(record),
+        RecordLink(label=record_type.title(record), href=record_type.url(record)),
+        *steps,
+    )
 
 
 @require_safe
@@ -719,7 +762,7 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
         {
             **ConsoleEnvironment.context(),
             "tool": tool,
-            "subject_crumbs": _subject_crumbs(tool, request),
+            "place_crumbs": _place_crumbs(tool, request),
             "page": tool.page(request).refuse_secrets("tool page").check_operations(offered),
             "operations": operations,
             "query_suffix": _query_suffix(request),
@@ -781,7 +824,7 @@ def run_tool_operation(request: HttpRequest, tool_key: str, operation_key: str) 
         badge=tool.group,
         subtitle=tool.description,
         back_url=tool_url,
-        breadcrumbs=(*_subject_crumbs(tool, request), RecordLink(label=tool.title, href=tool_url)),
+        breadcrumbs=_place_crumbs(tool, request, RecordLink(label=tool.title, href=tool_url)),
         is_record=False,
     )
     step = ConfirmStep(request, ConfirmationToken(request, f"tool:{tool.key}", operation.key))

@@ -14525,6 +14525,8 @@ export namespace Schemas {
          * @items.maximum 24
          */
       ticket_days: number[];
+      /** True only when this request stored the person's first open of this door and that open counts as a raffle ticket, because it came on the door's day in their time zone. False when the door was already open, and false for a first open on any other day. */
+      ticket_earned: boolean;
     }
 
     export interface AdventCalendarDoorOpenRequest {

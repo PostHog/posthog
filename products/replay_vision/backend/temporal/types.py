@@ -298,7 +298,7 @@ class CleanupGeminiFileInputs(BaseModel, frozen=True):
 
 
 class EmbedObservationInputs(BaseModel, frozen=True):
-    """Input to the side-effect activity that emits embedding requests for an observation's reasoning/summary."""
+    """Input to the finalize delivery step that emits embedding requests for an observation's reasoning/summary."""
 
     team_id: int
     session_id: str
@@ -308,7 +308,7 @@ class EmbedObservationInputs(BaseModel, frozen=True):
 
 
 class EmitClassifierTagsInputs(BaseModel, frozen=True):
-    """Input to the classifier-side-effect activity that writes ai_tags_fixed/freeform via Kafka."""
+    """Input to the finalize delivery step that writes ai_tags_fixed/freeform via Kafka."""
 
     team_id: int
     session_id: str
@@ -317,7 +317,7 @@ class EmitClassifierTagsInputs(BaseModel, frozen=True):
 
 
 class EmitObservationSignalInputs(BaseModel, frozen=True):
-    """Input to the side-effect activity that emits the side-mission findings as PostHog Signals."""
+    """Input to the finalize signal step that emits the side-mission findings as PostHog Signals."""
 
     team_id: int
     observation_id: UUID

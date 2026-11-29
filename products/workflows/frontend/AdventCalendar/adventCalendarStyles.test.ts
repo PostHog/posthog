@@ -1,8 +1,15 @@
 import fs from 'fs'
 import path from 'path'
 import postcss, { AtRule, Root } from 'postcss'
+import { fileURLToPath, pathToFileURL } from 'url'
 
-const { compileString }: { compileString: (source: string) => { css: string } } = require('sass')
+const { compileString }: { compileString: (source: string, options: object) => { css: string } } = require('sass')
+
+const fileImporter = {
+    canonicalize: (url: string) =>
+        url.startsWith('file:') ? new URL(url.endsWith('.scss') ? url : `${url}.scss`) : null,
+    load: (url: URL) => ({ contents: fs.readFileSync(fileURLToPath(url), 'utf8'), syntax: 'scss' }),
+}
 
 const CONTAINER_UNIT = /\d(cq[whib]|cqmin|cqmax)\b/
 const COMPOSITED_PROPERTIES = new Set(['transform', 'opacity'])
@@ -54,7 +61,9 @@ function loopingAnimationNames(roots: Root[]): Set<string> {
 
 const sheets = stylesheets(__dirname).map((file) => ({
     name: path.relative(__dirname, file),
-    root: postcss.parse(compileString(fs.readFileSync(file, 'utf8')).css),
+    root: postcss.parse(
+        compileString(fs.readFileSync(file, 'utf8'), { url: pathToFileURL(file), importer: fileImporter }).css
+    ),
 }))
 const looping = loopingAnimationNames(sheets.map(({ root }) => root))
 
