@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react'
 
+import { ADVENT_QUESTIONS } from './adventContent'
 import { drawAdventRewards } from './adventDraw'
 import { buildAdventGraph } from './adventGraph'
 import { AdventPictureCast } from './AdventPictureCast'
@@ -27,7 +28,7 @@ describe('AdventPictureCast', () => {
         expect(screen.getAllByRole('img')).toHaveLength(3)
         expect(shown).toEqual([
             { hog: rewardOf(1), pick: null },
-            { hog: rewardOf(2), pick: 'Favorite founderTim' },
+            { hog: rewardOf(2), pick: `${ADVENT_QUESTIONS[2].topic}Tim` },
             { hog: rewardOf(3), pick: null },
         ])
         expect(

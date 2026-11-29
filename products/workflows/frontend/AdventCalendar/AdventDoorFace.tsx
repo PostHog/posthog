@@ -29,7 +29,7 @@ export function AdventDoorFace({ door, size, zoom, style, tint, tabIndex, onClic
             onClick={onClick}
         >
             {door.status === 'open' && door.reward ? (
-                <AdventRewardArt reward={door.reward} className="size-full" />
+                <AdventRewardArt reward={door.reward} className="size-full rounded-[10px]" fillsDoor />
             ) : door.day === ADVENT_LAST_DAY ? (
                 <AdventPresent className="size-full" />
             ) : (
