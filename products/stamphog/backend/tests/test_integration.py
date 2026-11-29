@@ -4564,7 +4564,6 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             "*Stamphog flagged:*\\n• drops a column",
             id="escalate",
         ),
-        # A gate refusal says why from the gate result, never the note stamphog wrote for the author.
         pytest.param(
             [_big_api_file("lib/big.py", 1300)],
             None,

@@ -118,7 +118,6 @@ class CardRefusal:
     """Why stamphog's gates keep a pull request for a person, in words for the reviewer."""
 
     reason: str
-    # File names without their folders, so the line fits the card.
     files: tuple[str, ...] = ()
 
 
