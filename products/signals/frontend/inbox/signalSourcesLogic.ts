@@ -24,6 +24,10 @@ import {
     TeamType,
 } from '~/types'
 
+import {
+    defaultPollingSyncSettings,
+    type PollingSyncSettings,
+} from 'products/data_warehouse/frontend/scenes/NewSourceScene/sourceWizardLogic'
 import { sourcesDataLogic } from 'products/data_warehouse/frontend/shared/logics/sourcesDataLogic'
 import {
     engineeringAnalyticsCiSignalsConfigRetrieve,
@@ -36,12 +40,12 @@ import { visionScannersList, visionScannersPartialUpdate } from 'products/replay
 import type { ReplayScannerApi } from 'products/replay_vision/frontend/generated/api.schemas'
 import { SignalSourceProduct, SignalSourceType } from 'products/signals/frontend/inbox/types'
 import { externalDataSchemasPartialUpdate } from 'products/warehouse_sources/frontend/generated/api'
+import type { IncrementalFieldTypeEnumApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { signalsOnboardingList, signalsSourceConfigsCreate, signalsSourceConfigsPartialUpdate } from '../generated/api'
 import type {
     InboxOnboardingStateApi,
     PatchedSignalSourceConfigApi,
-    SignalSourceTypeApi,
     SignalSourceConfigSourceTypeEnumApi,
 } from '../generated/api.schemas'
 import {
@@ -580,7 +584,7 @@ export interface signalSourcesLogicActions {
         value: true
     }
     toggleErrorTrackingType: (sourceType: SignalSourceType) => {
-        sourceType: SignalSourceTypeApi
+        sourceType: SignalSourceType
     }
     toggleEvalReports: () => {
         value: true
@@ -645,8 +649,10 @@ export interface signalSourcesLogicMeta {
             sourceCategory: string,
             externalSourceStates: Record<
                 | 'aha'
+                | 'ahrefs'
                 | 'airbrake'
                 | 'amazon_cloudwatch'
+                | 'app_store_connect'
                 | 'appfigures'
                 | 'appfollow'
                 | 'appsignal'
@@ -663,6 +669,7 @@ export interface signalSourcesLogicMeta {
                 | 'bettermode'
                 | 'betterstack'
                 | 'bigeye'
+                | 'bing_webmaster_tools'
                 | 'bugherd'
                 | 'bugsnag'
                 | 'canny'
@@ -683,6 +690,7 @@ export interface signalSourcesLogicMeta {
                 | 'featurebase'
                 | 'featurebase_surveys'
                 | 'firehydrant'
+                | 'firehydrant_alerts'
                 | 'formbricks'
                 | 'freshdesk'
                 | 'freshservice'
@@ -701,11 +709,13 @@ export interface signalSourcesLogicMeta {
                 | 'google_search_console'
                 | 'gorgias'
                 | 'grafana_irm'
+                | 'grafana_irm_alert_groups'
                 | 'gumroad'
                 | 'helpscout'
                 | 'honeybadger'
                 | 'hubspot'
                 | 'incident_io'
+                | 'incident_io_alerts'
                 | 'infisical'
                 | 'instatus'
                 | 'intercom'
@@ -739,10 +749,14 @@ export interface signalSourcesLogicMeta {
                 | 'retently'
                 | 'roark'
                 | 'rollbar'
+                | 'rootly'
+                | 'rootly_alerts'
                 | 'semgrep'
                 | 'semgrep_sca'
+                | 'semrush'
                 | 'sentinelone'
                 | 'sentry'
+                | 'sentry_feedback'
                 | 'servicenow'
                 | 'shortcut'
                 | 'sleekplan'
@@ -750,6 +764,7 @@ export interface signalSourcesLogicMeta {
                 | 'solarwinds_service_desk'
                 | 'sonarcloud'
                 | 'sonarqube'
+                | 'splunk_observability_cloud'
                 | 'sprig'
                 | 'squadcast'
                 | 'statuspage'
@@ -762,6 +777,7 @@ export interface signalSourcesLogicMeta {
                 | 'trustpilot'
                 | 'trustpilot_product_reviews'
                 | 'typeform'
+                | 'uptimerobot'
                 | 'usersnap'
                 | 'uservoice'
                 | 'uservoice_nps'
@@ -774,6 +790,7 @@ export interface signalSourcesLogicMeta {
                 | 'xmatters'
                 | 'yotpo'
                 | 'zendesk'
+                | 'zenduty'
                 | 'zoho_crm',
                 ExternalSignalSourceState
             >,
@@ -793,8 +810,10 @@ export interface signalSourcesLogicMeta {
             externalAgents: AgentRosterDefinition[],
             externalSourceStates: Record<
                 | 'aha'
+                | 'ahrefs'
                 | 'airbrake'
                 | 'amazon_cloudwatch'
+                | 'app_store_connect'
                 | 'appfigures'
                 | 'appfollow'
                 | 'appsignal'
@@ -811,6 +830,7 @@ export interface signalSourcesLogicMeta {
                 | 'bettermode'
                 | 'betterstack'
                 | 'bigeye'
+                | 'bing_webmaster_tools'
                 | 'bugherd'
                 | 'bugsnag'
                 | 'canny'
@@ -831,6 +851,7 @@ export interface signalSourcesLogicMeta {
                 | 'featurebase'
                 | 'featurebase_surveys'
                 | 'firehydrant'
+                | 'firehydrant_alerts'
                 | 'formbricks'
                 | 'freshdesk'
                 | 'freshservice'
@@ -849,11 +870,13 @@ export interface signalSourcesLogicMeta {
                 | 'google_search_console'
                 | 'gorgias'
                 | 'grafana_irm'
+                | 'grafana_irm_alert_groups'
                 | 'gumroad'
                 | 'helpscout'
                 | 'honeybadger'
                 | 'hubspot'
                 | 'incident_io'
+                | 'incident_io_alerts'
                 | 'infisical'
                 | 'instatus'
                 | 'intercom'
@@ -887,10 +910,14 @@ export interface signalSourcesLogicMeta {
                 | 'retently'
                 | 'roark'
                 | 'rollbar'
+                | 'rootly'
+                | 'rootly_alerts'
                 | 'semgrep'
                 | 'semgrep_sca'
+                | 'semrush'
                 | 'sentinelone'
                 | 'sentry'
+                | 'sentry_feedback'
                 | 'servicenow'
                 | 'shortcut'
                 | 'sleekplan'
@@ -898,6 +925,7 @@ export interface signalSourcesLogicMeta {
                 | 'solarwinds_service_desk'
                 | 'sonarcloud'
                 | 'sonarqube'
+                | 'splunk_observability_cloud'
                 | 'sprig'
                 | 'squadcast'
                 | 'statuspage'
@@ -910,6 +938,7 @@ export interface signalSourcesLogicMeta {
                 | 'trustpilot'
                 | 'trustpilot_product_reviews'
                 | 'typeform'
+                | 'uptimerobot'
                 | 'usersnap'
                 | 'uservoice'
                 | 'uservoice_nps'
@@ -922,6 +951,7 @@ export interface signalSourcesLogicMeta {
                 | 'xmatters'
                 | 'yotpo'
                 | 'zendesk'
+                | 'zenduty'
                 | 'zoho_crm',
                 ExternalSignalSourceState
             >,
@@ -931,8 +961,10 @@ export interface signalSourcesLogicMeta {
             externalAgents: AgentRosterDefinition[],
             externalSourceStates: Record<
                 | 'aha'
+                | 'ahrefs'
                 | 'airbrake'
                 | 'amazon_cloudwatch'
+                | 'app_store_connect'
                 | 'appfigures'
                 | 'appfollow'
                 | 'appsignal'
@@ -949,6 +981,7 @@ export interface signalSourcesLogicMeta {
                 | 'bettermode'
                 | 'betterstack'
                 | 'bigeye'
+                | 'bing_webmaster_tools'
                 | 'bugherd'
                 | 'bugsnag'
                 | 'canny'
@@ -969,6 +1002,7 @@ export interface signalSourcesLogicMeta {
                 | 'featurebase'
                 | 'featurebase_surveys'
                 | 'firehydrant'
+                | 'firehydrant_alerts'
                 | 'formbricks'
                 | 'freshdesk'
                 | 'freshservice'
@@ -987,11 +1021,13 @@ export interface signalSourcesLogicMeta {
                 | 'google_search_console'
                 | 'gorgias'
                 | 'grafana_irm'
+                | 'grafana_irm_alert_groups'
                 | 'gumroad'
                 | 'helpscout'
                 | 'honeybadger'
                 | 'hubspot'
                 | 'incident_io'
+                | 'incident_io_alerts'
                 | 'infisical'
                 | 'instatus'
                 | 'intercom'
@@ -1025,10 +1061,14 @@ export interface signalSourcesLogicMeta {
                 | 'retently'
                 | 'roark'
                 | 'rollbar'
+                | 'rootly'
+                | 'rootly_alerts'
                 | 'semgrep'
                 | 'semgrep_sca'
+                | 'semrush'
                 | 'sentinelone'
                 | 'sentry'
+                | 'sentry_feedback'
                 | 'servicenow'
                 | 'shortcut'
                 | 'sleekplan'
@@ -1036,6 +1076,7 @@ export interface signalSourcesLogicMeta {
                 | 'solarwinds_service_desk'
                 | 'sonarcloud'
                 | 'sonarqube'
+                | 'splunk_observability_cloud'
                 | 'sprig'
                 | 'squadcast'
                 | 'statuspage'
@@ -1048,6 +1089,7 @@ export interface signalSourcesLogicMeta {
                 | 'trustpilot'
                 | 'trustpilot_product_reviews'
                 | 'typeform'
+                | 'uptimerobot'
                 | 'usersnap'
                 | 'uservoice'
                 | 'uservoice_nps'
@@ -1060,6 +1102,7 @@ export interface signalSourcesLogicMeta {
                 | 'xmatters'
                 | 'yotpo'
                 | 'zendesk'
+                | 'zenduty'
                 | 'zoho_crm',
                 ExternalSignalSourceState
             >,
@@ -2033,13 +2076,53 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                 (schema) => !schema.should_sync || (fullRefresh && schema.sync_type !== 'full_refresh')
             )
             await Promise.all(
-                schemas.map((schema: ExternalDataSourceSchema) =>
-                    externalDataSchemasPartialUpdate(String(ApiConfig.getCurrentProjectId()), schema.id, {
+                schemas.map(async (schema: ExternalDataSourceSchema) => {
+                    const syncSettings: PollingSyncSettings | null = fullRefresh
+                        ? { sync_type: 'full_refresh' }
+                        : schema.sync_type
+                          ? null
+                          : await defaultSyncSettings(schema, dwSourceType)
+                    await externalDataSchemasPartialUpdate(String(ApiConfig.getCurrentProjectId()), schema.id, {
                         should_sync: true,
-                        ...(fullRefresh ? { sync_type: 'full_refresh' } : {}),
+                        ...(syncSettings
+                            ? {
+                                  ...syncSettings,
+                                  incremental_field_type: syncSettings.incremental_field_type as
+                                      | IncrementalFieldTypeEnumApi
+                                      | undefined,
+                              }
+                            : {}),
                     })
-                )
+                })
             )
+        }
+
+        // A table left out when the source was connected has no sync type, and the API refuses to
+        // turn on a table without one. Pick the same default the new-source wizard picks. When the
+        // table's fields can't be read, full refresh needs no cursor, so it is always accepted.
+        async function defaultSyncSettings(
+            schema: ExternalDataSourceSchema,
+            dwSourceType: string
+        ): Promise<PollingSyncSettings> {
+            try {
+                const fields = await api.externalDataSchemas.incremental_fields(schema.id)
+                return defaultPollingSyncSettings(
+                    {
+                        ...fields,
+                        table: schema.name,
+                        should_sync: true,
+                        should_sync_default: true,
+                        sync_time_of_day: null,
+                        sync_type: null,
+                        incremental_field: null,
+                        incremental_field_type: null,
+                        primary_key_columns: schema.primary_key_columns,
+                    },
+                    dwSourceType
+                )
+            } catch {
+                return { sync_type: 'full_refresh' }
+            }
         }
 
         function failSignalSourceToggle(
@@ -2143,7 +2226,13 @@ export const signalSourcesLogic = kea<signalSourcesLogicType>([
                     actions.setDataWarehouseSourceEnabled(source, desiredEnabled)
                     downstreamToggleStarted = true
                 } catch (error: any) {
-                    lemonToast.error(error?.detail || error?.message || completion.enableErrorMessage)
+                    failSignalSourceToggle(
+                        completion.sourceProduct,
+                        completion.sourceType as SignalSourceType,
+                        desiredEnabled,
+                        error?.detail || error?.message || completion.enableErrorMessage,
+                        'request_failed'
+                    )
                 } finally {
                     if (!downstreamToggleStarted) {
                         actions.completeDataWarehouseSourceToggle(source)

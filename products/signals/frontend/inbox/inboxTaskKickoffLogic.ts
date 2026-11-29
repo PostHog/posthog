@@ -4,11 +4,13 @@ import posthog from 'posthog-js'
 import { lemonToast } from '@posthog/lemon-ui'
 
 import api from 'lib/api'
+import { shouldReportApiFailure } from 'lib/api-error'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
 import { uuid } from 'lib/utils/dom'
 import { addProjectIdIfMissing } from 'lib/utils/kea-router'
+import { isAbortedRequest } from 'lib/utils/requests'
 import { retryImport } from 'lib/utils/retryImport'
 import { projectLogic } from 'scenes/projectLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -17,7 +19,6 @@ import { userLogic } from 'scenes/userLogic'
 
 import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 import { REPORT_AI_PANEL } from '~/layout/ai/aiPanelIds'
-import { aiShellLogic } from '~/layout/ai/aiShellLogic'
 import type { AttachedContextItem } from '~/layout/ai/attachedContext'
 import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
@@ -369,6 +370,8 @@ function handleKickoffError(
 // comes back as a 400 on a field the reader never sees named.
 export const REPORT_DISCUSSION_QUESTION_MAX_LENGTH = 4000
 
+const REPOSITORY_MISSING_REASON = 'Select a repository to implement this report.'
+
 async function cancelWarmRun(projectId: string, lease: ReportWarmLease): Promise<void> {
     try {
         await tasksRunsCancelCreate(projectId, lease.taskId, lease.runId, { only_if_awaiting_first_message: true })
@@ -463,7 +466,6 @@ function panelStillOnReport(context: ReportChatContext | null, reportId: string)
 export interface inboxTaskKickoffLogicValues {
     dataProcessingAccepted: boolean // aiConsentLogic
     dataProcessingApprovalDisabledReason: string | null // aiConsentLogic
-    isPhaiSandboxFlagOn: boolean // aiShellLogic
     pageItems: AttachedContextItem[] // chatContextLogic
     picks: AttachedContextItem[] // chatContextLogic
     featureFlags: FeatureFlagsSet // featureFlagLogic
@@ -496,11 +498,13 @@ export interface inboxTaskKickoffLogicActions {
     contextDelivered: (
         taskId: string,
         items: AttachedContextItem[],
-        fromNewChat?: boolean | undefined
+        fromNewChat?: boolean | undefined,
+        wireItems?: AttachedContextItem[] | undefined
     ) => {
         fromNewChat: boolean
         items: AttachedContextItem[]
         taskId: string
+        wireItems: AttachedContextItem[]
     } // attachedContextLogic
     clearActiveCreation: () => {
         value: true
@@ -675,8 +679,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
             ['openSidePanel', 'closeSidePanel', 'setSidePanelOptions'],
         ],
         values: [
-            aiShellLogic,
-            ['isPhaiSandboxFlagOn'],
             projectLogic,
             ['currentProjectId'],
             teamLogic,
@@ -858,9 +860,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
 
     listeners(({ actions, cache, values, selectors }) => ({
         openReportCheckMetricSuggestion: ({ report, check }) => {
-            if (!values.isPhaiSandboxFlagOn) {
-                return
-            }
             if (values.metricCheckReplacementDisabledReason) {
                 return
             }
@@ -883,9 +882,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
             }
         },
         openReportDiscussion: ({ report, reportUrl }) => {
-            if (!values.isPhaiSandboxFlagOn) {
-                return
-            }
             actions.alignReportDiscussion(report, reportUrl)
             actions.openSidePanel(SidePanelTab.Max, REPORT_AI_PANEL)
             if (!values.isCreatingPr) {
@@ -893,9 +889,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
             }
         },
         warmReportDiscussion: async ({ report }) => {
-            if (!values.isPhaiSandboxFlagOn) {
-                return
-            }
             if (values.aiConsentDisabledReason || values.currentProjectId == null) {
                 return
             }
@@ -940,7 +933,9 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
                     }
                 }
             } catch (error) {
-                posthog.captureException(error)
+                if (shouldReportApiFailure(error)) {
+                    posthog.captureException(error)
+                }
             } finally {
                 cache.warmingReportId = null
                 cache.warmReleaseRequested = false
@@ -1004,10 +999,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
             actions.openSidePanel(SidePanelTab.Max, REPORT_AI_PANEL)
         },
         discussReport: async ({ report, reportUrl, question, agentQuestion, intent, pullRequestUrl, background }) => {
-            if (!values.isPhaiSandboxFlagOn) {
-                actions.discussReportFailure()
-                return
-            }
             // The CTAs carry this as a `disabledReason`, but Discuss also submits on Enter, and the
             // run endpoint enforces no consent of its own.
             const disabledReason =
@@ -1142,6 +1133,10 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
                 captureInboxReportActionCompleted({ report, actionType: 'discuss', outcome: 'success' })
                 actions.discussReportSuccess()
             } catch (error: any) {
+                if (cache.disposables.isDisposed || isAbortedRequest(error)) {
+                    actions.discussReportFailure()
+                    return
+                }
                 handleKickoffError(error, report, 'discuss', "Couldn't ask AI about this report. Try again.")
                 actions.discussReportFailure()
                 if (background) {
@@ -1150,9 +1145,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
             }
         },
         implementReport: async ({ report, feedback, surface, openedFromLink, repository }) => {
-            if (!values.isPhaiSandboxFlagOn) {
-                return
-            }
             // A repeated press while the lazy chunks load would start the run twice.
             if (cache.implementationPending || values.isCreatingPr) {
                 return
@@ -1233,10 +1225,6 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
             }
         },
         createPrFromReport: async ({ report, feedback, repository }) => {
-            if (!values.isPhaiSandboxFlagOn) {
-                actions.createPrFailure()
-                return
-            }
             // Lazy: a static import puts the inbox setup stack in the shell bundle of every logged-in page.
             const modules = await Promise.all([import('./logics/reportGithubAccessLogic'), loadRunStreamLogic()]).catch(
                 (error) => {
@@ -1249,17 +1237,21 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
                 return
             }
             const [{ reportGithubAccessLogic }, { runStreamLogic }] = modules
-            const githubAccessLogic =
+            const findGithubAccessLogic = (): ReturnType<typeof reportGithubAccessLogic.findMounted> =>
                 reportGithubAccessLogic.findMounted({ report, surface: 'triage_mode' }) ??
                 reportGithubAccessLogic.findMounted({ report })
+            const githubAccessLogic = findGithubAccessLogic()
+            const repositoryMissing = !!githubAccessLogic?.values.repositoryRequired && !repository
             const disabledReason =
                 values.createPrDisabledReason ??
-                (githubAccessLogic?.values.repositoryRequired && !repository
-                    ? 'Select a repository to implement this report.'
-                    : null) ??
+                (repositoryMissing ? REPOSITORY_MISSING_REASON : null) ??
                 githubAccessLogic?.values.disabledReason
             if (disabledReason) {
-                lemonToast.error(disabledReason)
+                if (disabledReason === REPOSITORY_MISSING_REASON) {
+                    githubAccessLogic?.actions.requireRepositorySelection()
+                } else {
+                    lemonToast.error(disabledReason)
+                }
                 captureInboxReportActionCompleted({
                     report,
                     actionType: 'create_pr',
@@ -1315,7 +1307,7 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
                 captureInboxReportActionCompleted({ report, actionType: 'create_pr', outcome: 'success' })
                 actions.createPrSuccess()
             } catch (error: any) {
-                if (disposables.isDisposed) {
+                if (disposables.isDisposed || isAbortedRequest(error)) {
                     return
                 }
                 if (values.activeCreation?.streamKey === streamKey) {
@@ -1323,8 +1315,14 @@ export const inboxTaskKickoffLogic = kea<inboxTaskKickoffLogicType>([
                     actions.clearActiveCreation()
                 }
                 if (error?.code === 'report_implementation_repository_unresolved') {
-                    githubAccessLogic?.actions.requireRepositorySelection()
-                    lemonToast.error(error?.detail || "Couldn't start the PR task. Try again.")
+                    // The reader can leave the report while the request runs, which unmounts the picker.
+                    // Without a mounted picker on screen, only the toast can report the refusal.
+                    const accessLogic = findGithubAccessLogic()
+                    if (accessLogic) {
+                        accessLogic.actions.requireRepositorySelection()
+                    } else {
+                        lemonToast.error(error?.detail || "Couldn't start the PR task. Try again.")
+                    }
                     captureInboxReportActionCompleted({
                         report,
                         actionType: 'create_pr',

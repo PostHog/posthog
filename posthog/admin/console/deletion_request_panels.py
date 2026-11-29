@@ -34,10 +34,11 @@ from posthog.models.data_deletion_request import (
     count_adhoc_event_deletion_backlog,
     count_remaining_for_request,
     fetch_deletion_stats,
-    refresh_deletion_stats,
+    unfinished_property_removals,
 )
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.tasks.data_deletion_stats import DeletionStatsRefresh
 
 CLICKHOUSE = Owner(name="ClickHouse", crest="clickhouse", staff_group="ClickHouse Team")
 
@@ -109,6 +110,16 @@ def _person_selector_count(obj: DataDeletionRequest) -> int:
     return len(obj.person_uuids) + len(obj.person_distinct_ids)
 
 
+def _created_fact(obj: DataDeletionRequest) -> Fact:
+    created = _when(obj.created_at)
+    if obj.created_by is None:
+        # A system job, such as the support ticket purge, creates requests without a user, and a deleted user
+        # leaves none.
+        return Fact(label="Created", value=f"No user recorded, {created}")
+    creator = f"{obj.created_by.email} (staff)" if obj.created_by_staff else obj.created_by.email
+    return Fact(label="Created", value=f"By {creator}, {created}", href=RECORD_TYPES["user"].url(obj.created_by))
+
+
 @console.register_panel
 class DeletionRequestOverviewPanel(Panel):
     record = "deletion-request"
@@ -129,13 +140,15 @@ class DeletionRequestOverviewPanel(Panel):
         elif obj.approved:
             approver = obj.approved_by.email if obj.approved_by else "a deleted user"
             approved = f"By {approver}, {_when(obj.approved_at)}"
-        else:
+        elif obj.requires_approval:
             approved = "Not yet"
+        else:
+            approved = "Not yet, approves automatically"
         facts = [
             Fact(label="Status", value=obj.get_status_display(), tone=STATUS_TONES.get(RequestStatus(obj.status))),
             Fact(label="Type", value=request_type_label(obj)),
             team_fact,
-            Fact(label="Requires approval", value="Yes" if obj.requires_approval else "No"),
+            _created_fact(obj),
             Fact(label="Approved", value=approved),
             Fact(
                 label="Execution mode",
@@ -144,7 +157,7 @@ class DeletionRequestOverviewPanel(Panel):
             Fact(label="Attempts", value=str(obj.attempt_count)),
         ]
         if obj.last_dagster_run_id:
-            # Facts link within PostHog only. The Django admin page links to the run in Dagster.
+            # Facts link within PostHog only, so the link to the run in Dagster is in the page header.
             facts.append(Fact(label="Last Dagster run", value=obj.last_dagster_run_id, mono=True))
         return facts
 
@@ -159,12 +172,15 @@ def fetch_stats(request: HttpRequest, obj: Model, form: forms.Form | None) -> Ht
         messages.success(request, f"Selector count: {obj.count} person targets.")
         return None
     try:
-        stats = refresh_deletion_stats(obj, user_id=request.user.pk)
+        started = DeletionStatsRefresh(obj.pk).start(user_id=request.user.pk)
     except Exception as error:
-        messages.error(request, f"Could not fetch stats: {error}")
+        messages.error(request, f"Could not start the stats fetch: {error}")
         return HttpResponse(status=502)
-    _log_change(request, obj, "Fetched ClickHouse stats.")
-    messages.success(request, f"Stats fetched: {stats['count']:,} matching events.")
+    if not started:
+        messages.info(request, "A stats fetch is already running for this request.")
+        return None
+    _log_change(request, obj, "Started a ClickHouse stats fetch.")
+    messages.success(request, "Counting the matching events in ClickHouse. Reload this page in a few minutes.")
     return None
 
 
@@ -195,14 +211,27 @@ class DeletionRequestStatsPanel(Panel):
     owner = CLICKHOUSE
     order = 20
 
+    def _fetch_fact(self, obj: DataDeletionRequest) -> Fact | None:
+        refresh = DeletionStatsRefresh(obj.pk)
+        running_since = refresh.running_since()
+        if running_since is not None:
+            return Fact(label="Fetch", value=f"Counting since {_when(running_since)}", tone=Tone.INFO)
+        failure = refresh.last_failure()
+        if failure is not None:
+            return Fact(label="Fetch", value=f"Last fetch failed: {failure}", tone=Tone.WARNING)
+        return None
+
     def facts(self, obj: Model) -> list[Fact]:
         assert isinstance(obj, DataDeletionRequest)
+        fetch_fact = self._fetch_fact(obj)
+        facts = [fetch_fact] if fetch_fact is not None else []
         if obj.stats_calculated_at is None:
-            return [Fact(label="Stats", value="Not fetched yet")]
+            return [*facts, Fact(label="Stats", value="Not fetched yet")]
         return [
+            *facts,
             Fact(label="Matching events", value=_number(obj.count)),
             Fact(label="Parts", value=_number(obj.part_count)),
-            Fact(label="Parts size", value=filesizeformat(obj.parts_size or 0)),
+            Fact(label="Parts size", value="-" if obj.parts_size is None else filesizeformat(obj.parts_size)),
             Fact(label="Rows in those parts", value=_number(obj.parts_row_count)),
             Fact(label="Earliest event", value=_when(obj.min_timestamp)),
             Fact(label="Latest event", value=_when(obj.max_timestamp)),
@@ -210,21 +239,32 @@ class DeletionRequestStatsPanel(Panel):
         ]
 
     def operations(self, obj: Model) -> list[Operation]:
-        return [
-            Operation(
-                key="fetch",
-                label="Fetch stats",
-                handler=fetch_stats,
-                description="Counts the matching events in ClickHouse and saves the numbers on the request.",
-            ),
-            Operation(
-                key="preview",
-                label="Preview stats",
-                handler=preview_stats,
-                description="Counts the matching events without saving, for example while you change the criteria.",
-                gate=Gate.owner(),
-            ),
-        ]
+        assert isinstance(obj, DataDeletionRequest)
+        operations = []
+        if DeletionStatsRefresh(obj.pk).running_since() is None:
+            operations.append(
+                Operation(
+                    key="fetch",
+                    label="Fetch stats",
+                    handler=fetch_stats,
+                    description=(
+                        "Counts the matching events in ClickHouse in the background and saves the numbers on the "
+                        "request."
+                    ),
+                )
+            )
+        # A stored query can run for minutes, longer than a web request may take, so it only counts in the background.
+        if obj.request_type != RequestType.HOGQL_EVENT_REMOVAL:
+            operations.append(
+                Operation(
+                    key="preview",
+                    label="Preview stats",
+                    handler=preview_stats,
+                    description="Counts the matching events without saving, for example while you change the criteria.",
+                    gate=Gate.owner(),
+                )
+            )
+        return operations
 
 
 class AutoApprovableSubmitForm(ReasonForm):
@@ -259,7 +299,14 @@ def submit(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRes
     return None
 
 
-class ApproveForm(ReasonForm):
+class ApprovalReasonForm(ReasonForm):
+    # The request's notes already say why the data goes, so an approval does not need a reason of its own.
+    reason = forms.CharField(
+        required=False, widget=forms.Textarea(attrs={"rows": 3}), help_text="Optional. Goes into the audit log."
+    )
+
+
+class ApproveForm(ApprovalReasonForm):
     execution_mode = forms.ChoiceField(label="Execution mode", choices=ExecutionMode.choices)
     # Which edit of the criteria staff reviewed. The approval only lands on that edit.
     criteria_revision = forms.CharField(required=False, widget=forms.HiddenInput)
@@ -308,7 +355,7 @@ class Criterion:
     value: str
 
 
-def _criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
+def criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
     criteria = [
         ("Type", request_type_label(obj)),
         ("Team", str(obj.team_id)),
@@ -339,7 +386,7 @@ def _criteria_values(obj: DataDeletionRequest) -> list[Criterion]:
 def _criteria_rows(obj: DataDeletionRequest) -> list[Row]:
     return [
         Row(cells=(Cell(text=criterion.label), Cell(text=criterion.value, mono=True)))
-        for criterion in _criteria_values(obj)
+        for criterion in criteria_values(obj)
     ]
 
 
@@ -383,12 +430,13 @@ def preview_approval(request: HttpRequest, obj: Model, form: forms.Form) -> Page
     )
 
 
-def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
-    assert isinstance(obj, DataDeletionRequest) and form is not None
-    execution_mode = form.cleaned_data["execution_mode"]
+def approve_reviewed(
+    request: HttpRequest, obj: DataDeletionRequest, execution_mode: str, criteria_revision: datetime | None
+) -> bool:
+    """Approves a pending request whose criteria are still the ones staff reviewed. False when it changed since."""
     now = timezone.now()
     updated = DataDeletionRequest.objects.filter(
-        pk=obj.pk, status=RequestStatus.PENDING, **_criteria_lookup(form.cleaned_data["criteria_revision"])
+        pk=obj.pk, status=RequestStatus.PENDING, **_criteria_lookup(criteria_revision)
     ).update(
         status=RequestStatus.APPROVED,
         approved=True,
@@ -398,10 +446,17 @@ def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRe
         updated_at=now,
     )
     if not updated:
-        messages.error(request, "The request changed since you reviewed it, so it was not approved. Review it again.")
-        return HttpResponse(status=409)
+        return False
     obj.refresh_from_db()
     _log_change(request, obj, f"Approved deletion request (execution_mode={execution_mode}).")
+    return True
+
+
+def approve(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
+    assert isinstance(obj, DataDeletionRequest) and form is not None
+    if not approve_reviewed(request, obj, form.cleaned_data["execution_mode"], form.cleaned_data["criteria_revision"]):
+        messages.error(request, "The request changed since you reviewed it, so it was not approved. Review it again.")
+        return HttpResponse(status=409)
     messages.success(request, f"Deletion request approved ({obj.get_execution_mode_display()}).")
     return None
 
@@ -443,11 +498,43 @@ def retry(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResp
     return None
 
 
+def _property_removal_run_unfinished(obj: DataDeletionRequest) -> bool:
+    return unfinished_property_removals().filter(pk=obj.pk).exists()
+
+
+def _refuse_while_a_property_removal_is_unfinished(
+    request: HttpRequest, obj: DataDeletionRequest
+) -> HttpResponse | None:
+    # The count reads only the table. An unfinished run may hold the team's rows only in its staged files.
+    unfinished = [
+        str(pk)
+        for pk in unfinished_property_removals()
+        .filter(team_id=obj.team_id)
+        .order_by("created_at")
+        .values_list("pk", flat=True)
+    ]
+    if not unfinished:
+        return None
+    if str(obj.pk) in unfinished:
+        messages.error(
+            request, "This property removal's run started and did not complete. Retry it until it completes."
+        )
+    else:
+        messages.error(
+            request,
+            f"Property removal {', '.join(unfinished)} on this team started and did not complete. Its run may hold "
+            "this request's rows in its staged files. Verify again after it completes.",
+        )
+    return HttpResponse(status=409)
+
+
 def verify(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
     assert isinstance(obj, DataDeletionRequest)
     # Read before counting, so a criteria edit during the count cannot mark the new criteria completed.
     revision = obj.criteria_updated_at
     prior_status = obj.status
+    if refused := _refuse_while_a_property_removal_is_unfinished(request, obj):
+        return refused
     try:
         remaining = count_remaining_for_request(obj)
     except Exception as error:
@@ -460,9 +547,15 @@ def verify(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRes
             f"{obj.get_status_display().lower()}. Verify again after the next scheduled deletion.",
         )
         return None
+    # A run that started during the count may have moved rows into its staged files before the count read them.
+    if refused := _refuse_while_a_property_removal_is_unfinished(request, obj):
+        return refused
+    # A property removal's run can start during the count. The update checks for one again on the row itself,
+    # because Postgres rechecks only the updated row's own columns after it waits for the run's row lock.
     promoted = (
         DataDeletionRequest.objects.filter(pk=obj.pk, **_criteria_lookup(revision))
         .exclude(status=RequestStatus.COMPLETED)
+        .exclude(request_type=RequestType.PROPERTY_REMOVAL, property_removal_marker__isnull=False)
         .update(status=RequestStatus.COMPLETED, updated_at=timezone.now())
     )
     if promoted:
@@ -474,6 +567,9 @@ def verify(request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpRes
     if obj.status == RequestStatus.COMPLETED:
         messages.info(request, "Verified: no matching rows remain. It was already completed.")
         return None
+    if _property_removal_run_unfinished(obj):
+        messages.error(request, "This property removal's run started while it was verified, so it was not completed.")
+        return HttpResponse(status=409)
     messages.error(request, "The criteria changed while verifying, so the request was not completed. Verify again.")
     return HttpResponse(status=409)
 
@@ -663,7 +759,11 @@ def edit_criteria(request: HttpRequest, obj: Model, form: forms.Form | None) -> 
         if current[0] not in EDITABLE_STATUSES:
             messages.error(request, "The request was approved or started since you opened this form. Reload it.")
             return HttpResponse(status=409)
-        notices = obj.apply_staff_edit(cast(User, request.user), form.changed_data, is_new=False)
+        try:
+            notices = obj.apply_staff_edit(cast(User, request.user), form.changed_data, is_new=False)
+        except forms.ValidationError as error:
+            messages.error(request, " ".join(error.messages))
+            return HttpResponse(status=409)
         obj.save()
     _log_change(request, obj, change_message)
     _show_notices(request, notices)
@@ -694,7 +794,7 @@ class DeletionRequestCriteriaPanel(Panel):
         assert isinstance(obj, DataDeletionRequest)
         facts = [
             Fact(label=criterion.label, value=criterion.value, mono=True)
-            for criterion in _criteria_values(obj)
+            for criterion in criteria_values(obj)
             if criterion.label not in ("Type", "Team")
         ]
         if obj.criteria_updated_at is not None:
@@ -737,7 +837,7 @@ class NewDeletionRequestTool(ConsoleTool):
     key = "new-deletion-request"
     title = "New deletion request"
     owner = CLICKHOUSE
-    group = "Data"
+    group = "Data deletion"
     description = "Creates a draft request to delete events, or properties from events, of one team."
 
     def page(self, request: HttpRequest) -> Page:
@@ -745,8 +845,8 @@ class NewDeletionRequestTool(ConsoleTool):
             blocks=(
                 Notice(
                     text="A new request starts as a draft. Nothing is deleted until it is submitted and approved.",
-                    link_text="All requests in Django admin",
-                    href="/admin/posthog/datadeletionrequest/",
+                    link_text="All requests",
+                    href="/admin/console/tools/deletion-requests/",
                 ),
             )
         )

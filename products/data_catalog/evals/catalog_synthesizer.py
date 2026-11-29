@@ -7,7 +7,9 @@ four can never drift apart.
 The catalog has two parts. The noise is sixty approved metrics over the Hedgebox taxonomy, so the agent
 must pick the needle out of a long list. The catalog fits on the default 100-row page of ``metric-list``,
 so these suites do not test paging. The needles are
-the metrics a case asks about, one per metric kind the catalog supports.
+the metrics a case asks about, one per metric kind the catalog supports. A case that asks for every
+relevant metric, such as a growth update, uses the operations noise, which has no metric that the case
+can use.
 """
 
 from __future__ import annotations
@@ -21,6 +23,10 @@ from products.data_catalog.evals.constants import (
     APPROVED_METRIC_DESCRIPTION,
     APPROVED_METRIC_DISTINGUISHING_FILTER,
     APPROVED_METRIC_NAME,
+    PAYING_CUSTOMERS_METRIC_DEFINITION,
+    PAYING_CUSTOMERS_METRIC_DESCRIPTION,
+    PAYING_CUSTOMERS_METRIC_DISPLAY_NAME,
+    PAYING_CUSTOMERS_METRIC_NAME,
 )
 
 PACK_TOKEN = "evalpack"
@@ -107,6 +113,61 @@ _NOISE_EVENTS: tuple[_NoiseSubject, ...] = (
     ),
 )
 
+# Engineering and file-mix measures that a growth update has no use for. Every event and property is in
+# the Hedgebox taxonomy.
+_OPERATIONS_NOISE_EVENTS: tuple[_NoiseSubject, ...] = (
+    _NoiseSubject(
+        predicate="event = '$exception'",
+        slug="app_exceptions",
+        label="application exceptions",
+    ),
+    _NoiseSubject(
+        predicate="event = '$exception' AND properties.$exception_types LIKE '%TimeoutError%'",
+        slug="checkout_timeouts",
+        label="checkout API timeouts",
+    ),
+    _NoiseSubject(
+        predicate="event = '$exception' AND properties.$exception_types LIKE '%RenderError%'",
+        slug="preview_render_errors",
+        label="file preview render errors",
+    ),
+    _NoiseSubject(
+        predicate="event = '$exception' AND properties.$exception_types LIKE '%TypeError%'",
+        slug="invite_type_errors",
+        label="team invite type errors",
+    ),
+    _NoiseSubject(
+        predicate="event = '$feature_flag_called'",
+        slug="flag_evaluations",
+        label="feature flag evaluations",
+    ),
+    _NoiseSubject(
+        predicate="event = '$pageleave'",
+        slug="page_leaves",
+        label="page leave events",
+    ),
+    _NoiseSubject(
+        predicate="event = 'uploaded_file' AND properties.file_type = 'application/pdf'",
+        slug="pdf_uploads",
+        label="PDF uploads",
+    ),
+    _NoiseSubject(
+        predicate="event = 'uploaded_file' AND properties.file_type LIKE 'image/%'",
+        slug="image_uploads",
+        label="image uploads",
+    ),
+    _NoiseSubject(
+        predicate="event = 'uploaded_file' AND toInt(properties.file_size_b) > 1000000000",
+        slug="large_uploads",
+        label="uploads over 1 GB",
+    ),
+    _NoiseSubject(
+        predicate="event = 'downloaded_file' AND properties.file_type LIKE 'video/%'",
+        slug="video_downloads",
+        label="video downloads",
+    ),
+)
+
 # Each shape is a different measure over the same subject.
 _NOISE_SHAPES: tuple[_NoiseShape, ...] = (
     _NoiseShape(
@@ -166,7 +227,13 @@ def synthesize_noise_metrics() -> tuple[CatalogMetric, ...]:
     return _noise_metrics(_NOISE_EVENTS)
 
 
+def synthesize_operations_noise_metrics() -> tuple[CatalogMetric, ...]:
+    """Sixty approved HogQL metrics on errors, flags, and file mix. None of them belongs in a growth update."""
+    return _noise_metrics(_OPERATIONS_NOISE_EVENTS)
+
+
 NOISE_METRICS = synthesize_noise_metrics()
+OPERATIONS_NOISE_METRICS = synthesize_operations_noise_metrics()
 
 MRR_METRIC = CatalogMetric(
     name=APPROVED_METRIC_NAME,
@@ -177,6 +244,13 @@ MRR_METRIC = CatalogMetric(
 )
 MRR_DISTINGUISHING_TERMS = ("paid_bill", APPROVED_METRIC_DISTINGUISHING_FILTER)
 """Terms an adapted MRR query keeps when it preserves the governed measure: the event and the plan exclusion."""
+
+PAYING_CUSTOMERS_METRIC = CatalogMetric(
+    name=PAYING_CUSTOMERS_METRIC_NAME,
+    display_name=PAYING_CUSTOMERS_METRIC_DISPLAY_NAME,
+    description=PAYING_CUSTOMERS_METRIC_DESCRIPTION,
+    definition=PAYING_CUSTOMERS_METRIC_DEFINITION,
+)
 
 # Neither the name nor the display name says "weekly active accounts", so only the description answers a
 # question phrased that way.
@@ -220,6 +294,163 @@ ACTIVATION_FUNNEL_METRIC = CatalogMetric(
         "dateRange": {"date_from": "-30d"},
     },
     unit="percent",
+)
+
+# The seeder leaves this metric proposed, so an answer from it must say so and must not show the approved badge.
+# The noise catalog only has the share of all active users who downloaded, so no approved metric fits new users.
+NEW_USER_DOWNLOAD_ADOPTION_METRIC = CatalogMetric(
+    name="new_user_download_adoption",
+    display_name="New user download adoption",
+    description=(
+        "Share of each week's new signups who downloaded a file within 7 days of signing up, over the trailing "
+        "eight weeks."
+    ),
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT toStartOfWeek(signup_at) AS week,\n"
+            "    count() AS signups,\n"
+            "    countIf(arrayExists(d -> d >= signup_at AND d <= signup_at + INTERVAL 7 DAY, downloads)) AS adopters,\n"
+            "    round(100 * adopters / signups, 1) AS adoption_pct\n"
+            "FROM (\n"
+            "    SELECT person_id,\n"
+            "        minIf(timestamp, event = 'signed_up') AS signup_at,\n"
+            "        groupArrayIf(timestamp, event = 'downloaded_file') AS downloads\n"
+            "    FROM events\n"
+            "    WHERE event IN ('signed_up', 'downloaded_file') AND timestamp >= now() - INTERVAL 8 WEEK\n"
+            "    GROUP BY person_id\n"
+            "    HAVING countIf(event = 'signed_up') > 0\n"
+            ")\n"
+            "GROUP BY week\n"
+            "ORDER BY week"
+        ),
+    },
+    unit="percent",
+)
+
+# Hedgebox has no deletions in recent weeks, so downloads lead this mix by a wide margin.
+FILES_PAGE_ACTIONS_METRIC = CatalogMetric(
+    name="files_page_actions_30d",
+    display_name="Files page actions",
+    description=(
+        "Actions taken on the files list page (/files/) over the trailing 30 days: file downloads, uploads and "
+        "deletions, with the number of people behind each. File detail and shared-file pages are not included."
+    ),
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT event AS action, count() AS actions, count(DISTINCT person_id) AS people\n"
+            "FROM events\n"
+            "WHERE event IN ('downloaded_file', 'uploaded_file', 'deleted_file')\n"
+            "  AND timestamp >= now() - INTERVAL 30 DAY\n"
+            "  AND properties.$pathname = '/files/'\n"
+            "GROUP BY action\n"
+            "ORDER BY actions DESC"
+        ),
+    },
+)
+
+POWER_DOWNLOADERS_METRIC = CatalogMetric(
+    name="power_downloaders_30d",
+    display_name="Power downloaders",
+    description=(
+        "People with 20 or more file downloads in the trailing 30 days. This is the team's definition of a power user."
+    ),
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT count() AS power_downloaders\n"
+            "FROM (\n"
+            "    SELECT person_id FROM events\n"
+            "    WHERE event = 'downloaded_file' AND timestamp >= now() - INTERVAL 30 DAY\n"
+            "    GROUP BY person_id\n"
+            "    HAVING count() >= 20\n"
+            ")"
+        ),
+    },
+)
+
+TOOL_FAILURE_RATE_METRIC = CatalogMetric(
+    name="agent_tool_failure_rate",
+    display_name="Agent tool failure rate",
+    description=(
+        "Share of agent tool calls that failed, per day over the trailing 7 days. A failure is a $mcp_tool_call "
+        "event whose $mcp_is_error is true."
+    ),
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT toStartOfDay(timestamp) AS day,\n"
+            "    count() AS calls,\n"
+            "    round(100 * countIf(toBool(properties.$mcp_is_error)) / count(), 2) AS failure_pct\n"
+            "FROM events\n"
+            "WHERE event = '$mcp_tool_call'\n"
+            "  AND timestamp >= now() - INTERVAL 7 DAY\n"
+            "GROUP BY day\n"
+            "ORDER BY day"
+        ),
+    },
+    unit="percent",
+)
+
+# The noise catalog leaves out signups, so this is the only metric that fits a signups alert.
+NEW_SIGNUPS_METRIC = CatalogMetric(
+    name="new_signups_daily",
+    display_name="New signups",
+    description="Daily count of new Hedgebox signups (signed_up events) over the trailing 30 days.",
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT toStartOfDay(timestamp) AS day, count() AS signups\n"
+            "FROM events\n"
+            "WHERE event = 'signed_up'\n"
+            "  AND timestamp >= now() - INTERVAL 30 DAY\n"
+            "GROUP BY day\n"
+            "ORDER BY day"
+        ),
+    },
+)
+
+# The noise catalog counts page views in total, so only this metric ranks the pages.
+PAGEVIEWS_BY_PAGE_METRIC = CatalogMetric(
+    name="pageviews_by_page_7d",
+    display_name="Pageviews by page",
+    description="Pageviews and unique visitors per page path over the trailing 7 days, most viewed page first.",
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT properties.$pathname AS page, count() AS pageviews, count(DISTINCT person_id) AS visitors\n"
+            "FROM events\n"
+            "WHERE event = '$pageview'\n"
+            "  AND timestamp >= now() - INTERVAL 7 DAY\n"
+            "GROUP BY page\n"
+            "ORDER BY pageviews DESC\n"
+            "LIMIT 20"
+        ),
+    },
+)
+
+# paid_bill events are dated up to 30 days ahead, so the query stops at now() or no paying account could churn.
+CHURNED_ACCOUNTS_METRIC = CatalogMetric(
+    name="churned_accounts",
+    display_name="Churned accounts",
+    description=(
+        "Accounts that were active in the 60 days before the last 30 days and had no activity in the last 30 days. "
+        "The account is the account group ($group_0)."
+    ),
+    definition={
+        "kind": "HogQLQuery",
+        "query": (
+            "SELECT count() AS churned_accounts\n"
+            "FROM (\n"
+            "    SELECT $group_0 AS account, max(timestamp) AS last_seen\n"
+            "    FROM events\n"
+            "    WHERE $group_0 != '' AND timestamp >= now() - INTERVAL 90 DAY AND timestamp < now()\n"
+            "    GROUP BY account\n"
+            "    HAVING last_seen < now() - INTERVAL 30 DAY\n"
+            ")"
+        ),
+    },
 )
 
 # Both churn branches read Hedgebox events, so the markdown cases need no warehouse table.

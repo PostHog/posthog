@@ -18,11 +18,13 @@ import {
     siteSnapshotUrlCondition,
     surveySiteSnapshotLogic,
 } from 'products/surveys/frontend/draftReview/surveySiteSnapshotLogic'
+import type { SiteSnapshotApi } from 'products/surveys/frontend/generated/api.schemas'
 import {
     SiteThemeCardState,
     SiteThemeOutcome,
     reportSiteThemeCardViewed,
     reportSiteThemeLoaded,
+    reportSiteThemeReplayLinkClicked,
     reportSiteThemeRequested,
 } from 'products/surveys/frontend/surveyUsage'
 
@@ -30,10 +32,32 @@ import { siteTheme } from './siteTheme'
 
 const SURVEY_TYPES_ON_SITE = [SurveyType.Popover, SurveyType.Widget]
 
+const SLOW_RENDER_SECONDS = 30
+
 const UNSUGGESTED_COPY: Record<Exclude<SiteThemeOutcome, 'suggested'>, string> = {
     no_recording: 'Needs a recent recording of this page',
     unreadable: "Couldn't read your site's colors. Try a preset.",
     gave_up: "Couldn't read your site's colors. Try a preset.",
+}
+
+function readingCopy(siteSnapshot: SiteSnapshotApi | null, elapsedSeconds: number): string {
+    if (elapsedSeconds >= SLOW_RENDER_SECONDS) {
+        return 'Taking longer than usual'
+    }
+    return siteSnapshot ? "Reading your site's colors" : 'Finding a recent visit'
+}
+
+function useElapsedSeconds(running: boolean): number {
+    const [startedAt] = useState(Date.now)
+    const [now, setNow] = useState(startedAt)
+    useEffect(() => {
+        if (!running) {
+            return
+        }
+        const id = setInterval(() => setNow(Date.now()), 1000)
+        return () => clearInterval(id)
+    }, [running])
+    return Math.floor((now - startedAt) / 1000)
 }
 
 function isSaved(survey: Survey | NewSurvey): survey is Survey {
@@ -49,6 +73,7 @@ interface SiteThemeCardProps {
 
 function SiteCard({
     description,
+    elapsedSeconds,
     onClick,
     loading,
     disabled,
@@ -56,6 +81,7 @@ function SiteCard({
     children,
 }: {
     description: string
+    elapsedSeconds?: number
     onClick?: () => void
     loading?: boolean
     disabled?: boolean
@@ -79,6 +105,11 @@ function SiteCard({
         <>
             <div className="mb-1.5 flex h-14 w-full items-center justify-center rounded border text-2xl text-secondary">
                 {loading ? <Spinner /> : <IconBrowser />}
+                {elapsedSeconds !== undefined && (
+                    <span aria-hidden translate="no" className="ml-2 text-xs tabular-nums">
+                        {`${elapsedSeconds}s`}
+                    </span>
+                )}
             </div>
             <span className="text-sm font-medium">Match my site</span>
             <span className="text-xs text-muted" role={onClick ? undefined : 'status'}>
@@ -128,6 +159,7 @@ function LoadedSiteThemeCard({
                 : siteSnapshot?.status === 'ready'
                   ? 'unreadable'
                   : null
+    const elapsedSeconds = useElapsedSeconds(outcome === null)
     useEffect(() => {
         if (outcome) {
             reportSiteThemeLoaded(survey.id, outcome)
@@ -138,7 +170,12 @@ function LoadedSiteThemeCard({
         return outcome && outcome !== 'suggested' ? (
             <SiteCard description={UNSUGGESTED_COPY[outcome]} focusOnMount={ownsFocus} />
         ) : (
-            <SiteCard description="Reading your site. This can take a minute." loading focusOnMount={ownsFocus} />
+            <SiteCard
+                description={readingCopy(siteSnapshot, elapsedSeconds)}
+                elapsedSeconds={elapsedSeconds}
+                loading
+                focusOnMount={ownsFocus}
+            />
         )
     }
     const theme = siteTheme(siteSnapshot.site_style)
@@ -175,7 +212,13 @@ function SiteThemeCard(props: SiteThemeCardProps): JSX.Element {
     if (state === 'replay_off') {
         return (
             <SiteCard description="Uses session replay to read your site.">
-                <Link to={urls.settings('environment-replay', 'replay')} target="_blank" className="text-xs">
+                <Link
+                    to={urls.settings('environment-replay', 'replay')}
+                    target="_blank"
+                    className="text-xs"
+                    onClickCapture={() => reportSiteThemeReplayLinkClicked(props.survey.id)}
+                    onAuxClick={(event) => event.button === 1 && reportSiteThemeReplayLinkClicked(props.survey.id)}
+                >
                     Turn on session replay
                 </Link>
             </SiteCard>
@@ -190,7 +233,11 @@ function SiteThemeCard(props: SiteThemeCardProps): JSX.Element {
             onBlur={(event) => (focusInside.current = event.currentTarget.contains(event.relatedTarget))}
         >
             {requested ? (
-                <LoadedSiteThemeCard {...props} focusInside={focusInside} />
+                <LoadedSiteThemeCard
+                    key={siteSnapshotUrlCondition(props.survey.conditions)}
+                    {...props}
+                    focusInside={focusInside}
+                />
             ) : (
                 <SiteCard
                     description="Use your site's colors"
