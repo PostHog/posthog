@@ -1,5 +1,3 @@
-import { getAppContext } from 'lib/utils/getAppContext'
-
 import { TODAY_DRAWER_MAX_WIDTH, TODAY_PHONE_MAX_WIDTH } from './todayShellSizes'
 
 export interface TodayBootLayout {
@@ -44,9 +42,12 @@ export function todayBootSkeletonLayout(): TodayBootLayout | null {
     return window.innerWidth < TODAY_DRAWER_MAX_WIDTH ? { ...layout, sidebarWidth: 0 } : layout
 }
 
-/** A deferred page is only ever served to a logged-in person, and its user data has not arrived yet. */
+/**
+ * A deferred page is only ever served to a logged-in person, and its user data has not arrived yet.
+ * Reads the window directly, because getAppContext's OAuth check pulls ~/types into the entry chunk.
+ */
 function isLoggedInPage(): boolean {
-    const context = getAppContext()
+    const context = window.POSTHOG_APP_CONTEXT
     return !!context?.deferred || !!context?.current_user
 }
 
