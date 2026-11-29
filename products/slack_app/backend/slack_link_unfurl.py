@@ -11,7 +11,7 @@ import asyncio
 import dataclasses
 from collections.abc import Callable
 from datetime import datetime
-from typing import Literal, Protocol, cast
+from typing import Literal, cast
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlparse, urlsplit, urlunsplit
 from uuid import UUID
 
@@ -32,6 +32,7 @@ from posthog.models.user_integration import UserIntegration
 from posthog.object_tags.kinds import OBJECT_URL_TEMPLATES, ObjectRef, object_ref_for_url
 from posthog.redis import get_client
 from posthog.slack.formatting import escape_slack_mrkdwn
+from posthog.slack.page_cards import page_cards
 from posthog.temporal.common.client import sync_connect
 from posthog.utils import get_instance_region
 
@@ -213,36 +214,6 @@ def link_url_region(url: str) -> str | None:
     return _APP_HOST_REGIONS.get(urlparse(url).hostname or "")
 
 
-class _PagePreview(Protocol):
-    @property
-    def title(self) -> str: ...
-
-    @property
-    def description(self) -> str: ...
-
-    @property
-    def url(self) -> str: ...
-
-    @property
-    def image_url(self) -> str: ...
-
-    @property
-    def image_alt(self) -> str: ...
-
-
-class _PageGate(Protocol):
-    def __call__(self, *, team_id: int, organization_id: UUID, distinct_id: str) -> bool: ...
-
-
-@frozen
-class _PageCard:
-    label: str
-    enabled: _PageGate
-    preview: Callable[[], _PagePreview]
-
-
-_PAGE_CARDS: dict[str, _PageCard] = {}
-
 _PROJECT_PREFIX = re.compile(r"^/project/\d+(?=/)")
 
 
@@ -257,11 +228,11 @@ def _page_ref(url: str) -> ObjectRef | None:
     if _opted_out(url):
         return None
     path = _PROJECT_PREFIX.sub("", parts.path).removesuffix("/")
-    return ObjectRef(kind=PAGE_KIND, id=path) if path in _PAGE_CARDS else None
+    return ObjectRef(kind=PAGE_KIND, id=path) if path in page_cards() else None
 
 
 def _page_card(ctx: _UnfurlContext, path: str, _url: str) -> _UnfurlCard | _SkipReason:
-    page = _PAGE_CARDS[path]
+    page = page_cards()[path]
     if not page.enabled(
         team_id=ctx.team.pk, organization_id=ctx.team.organization_id, distinct_id=str(ctx.user.distinct_id)
     ):

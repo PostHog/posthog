@@ -32,6 +32,8 @@ from posthog.models.team.team import Team
 from posthog.models.user_integration import UserIntegration
 from posthog.object_tags.kinds import ObjectRef
 from posthog.paging import PageRequest
+from posthog.slack import page_cards
+from posthog.slack.page_cards import PageCard
 from posthog.storage import object_storage
 
 from products.access_control.backend.models.access_control import AccessControl
@@ -56,13 +58,11 @@ from products.slack_app.backend.models import SlackChannel, SlackSettings, Slack
 from products.slack_app.backend.services.slack_auth import write_auth_state_ok
 from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOPES
 from products.slack_app.backend.slack_link_unfurl import (
-    _PAGE_CARDS,
     _card_blocks,
     _date_range,
     _experiment_chart,
     _flag_chart,
     _insight_resource_label,
-    _PageCard,
     _question_list,
     _tile_grid,
     _UnfurlCard,
@@ -72,6 +72,7 @@ from products.slack_app.backend.slack_link_unfurl import (
 from products.slack_app.backend.tasks import add_slack_unfurl_artifact_image, start_slack_unfurl_charts
 from products.surveys.backend.models import Survey
 from products.tasks.backend.models import Channel, Task, TaskRun
+from products.workflows.backend.facade import advent_calendar as workflows_advent_calendar
 
 _TASK_ID = "c76f58f4-4c64-4cd7-825d-4ef89f6dd4ac"
 _CHANNEL_ID = "0192f0a0-0000-4000-8000-000000000001"
@@ -788,8 +789,8 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
                 str(self.user.distinct_id),
             )
 
-        page = _PageCard(label="Workflows", enabled=enabled, preview=lambda: _FAKE_PREVIEW)
-        return patch.dict(_PAGE_CARDS, {"/workflows/advent": page}, clear=True)
+        page = PageCard(label="Workflows", enabled=enabled, preview=lambda: _FAKE_PREVIEW)
+        return patch.dict(page_cards._page_cards, {"/workflows/advent": page}, clear=True)
 
     @parameterized.expand(
         [
@@ -878,6 +879,45 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         unfurls = mock_client.chat_unfurl.call_args.kwargs["unfurls"]
         assert _FAKE_PREVIEW.title in self._unfurl_text(unfurls[page_url])
         assert "Weekly active users" in self._unfurl_text(unfurls[insight_url])
+
+    @parameterized.expand([("flag_on_for_this_project", True), ("flag_on_for_another_project", False)])
+    @patch("products.slack_app.backend.api.resolve_slack_user")
+    @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
+    def test_advent_calendar_link_posts_the_workflows_card_when_its_flag_is_on_locally(
+        self,
+        _name: str,
+        on_for_this_project: bool,
+        mock_slack_integration_class: MagicMock,
+        mock_resolve: MagicMock,
+    ) -> None:
+        mock_resolve.return_value = MagicMock(user=self.user)
+        mock_client = MagicMock()
+        mock_slack_integration_class.return_value.client = mock_client
+        flag_project = str(self.team.pk if on_for_this_project else self.team.pk + 1)
+
+        def feature_enabled(
+            flag: str, _distinct_id: str, *, groups: dict, only_evaluate_locally: bool, **_: Any
+        ) -> bool:
+            return (
+                only_evaluate_locally and flag == "workflows-advent-calendar" and groups.get("project") == flag_project
+            )
+
+        with patch("posthoganalytics.feature_enabled", side_effect=feature_enabled):
+            self._unfurl_links(["https://us.posthog.com/workflows/advent"])
+
+        if not on_for_this_project:
+            mock_client.chat_unfurl.assert_not_called()
+            return
+        preview = workflows_advent_calendar.advent_link_preview()
+        blocks = mock_client.chat_unfurl.call_args.kwargs["unfurls"]["https://us.posthog.com/workflows/advent"][
+            "blocks"
+        ]
+        text = self._unfurl_text({"blocks": blocks})
+        assert preview.title in text
+        assert preview.description in text
+        assert [block["alt_text"] for block in blocks if block["type"] == "image"] == [preview.image_alt]
+        buttons = next(block for block in blocks if block["type"] == "actions")["elements"]
+        assert buttons[0]["url"] == f"{preview.url}?utm_source=slack&utm_medium=unfurl&utm_content=page"
 
     def _make_bot_ready(self) -> None:
         self.integration.config = {"scope": ",".join(sorted(REQUIRED_SLACK_SCOPES))}
