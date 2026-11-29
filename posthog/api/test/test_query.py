@@ -40,6 +40,7 @@ from posthog.schema import (
 
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.database.database import (
+    NO_PRODUCT_ACCESS_LABEL_VALUE,
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
 )
@@ -2198,7 +2199,9 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("product_result_of_the_shared_insight", "product", True, 200),
+            # A member's run of the shared insight isn't the share's own result.
+            ("product_result_of_the_shared_insight", "product", True, 403),
+            ("own_share_result_of_the_shared_insight", "own_share", True, 200),
             ("product_result_of_another_insight", "product", False, 403),
             ("unlabelled_result_of_another_share", "none", False, 403),
             ("result_this_share_computed", "own_share", False, 200),
@@ -2221,6 +2224,12 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
             insight_id=insight.pk if same_insight else None,
         )
         assert response.status_code == expected
+
+    def test_a_member_with_no_product_access_reads_their_own_result(self):
+        for resource in ("logs", "tracing", "metrics"):
+            AccessControl.objects.create(resource=resource, team=self.team, access_level="none")
+        labels = [f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{NO_PRODUCT_ACCESS_LABEL_VALUE}"]
+        assert self._retrieve(labels=labels).status_code == 200
 
     @parameterized.expand([("none", 403), ("viewer", 200)])
     def test_a_result_without_product_labels_needs_every_product(self, access_level: str, expected: int):

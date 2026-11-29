@@ -741,6 +741,8 @@ PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxy
 # A stored async result carries one of these per product its submitter could read, since the result can hold
 # rows from any of them. Reading it back needs access to every product it names.
 PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
+# Stands in for an empty set, so a submitter who could read no product still marks the result as labelled.
+NO_PRODUCT_ACCESS_LABEL_VALUE = "none"
 # A result a shared link computed names that share, so only the same share can read it back.
 SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
 

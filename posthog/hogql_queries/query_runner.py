@@ -138,6 +138,7 @@ from posthog.hogql import ast
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
+    NO_PRODUCT_ACCESS_LABEL_VALUE,
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
@@ -2330,7 +2331,10 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 )
             else:
                 readable = frozenset(PRODUCT_RESOURCE_TABLES)
-            labels.extend(f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}" for resource in sorted(readable))
+            labels.extend(
+                f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
+                for resource in (sorted(readable) or [NO_PRODUCT_ACCESS_LABEL_VALUE])
+            )
         return labels or None
 
     def _reads_events_route(self) -> bool:

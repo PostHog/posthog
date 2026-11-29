@@ -1674,3 +1674,16 @@ class TestProductTableAccessLevels(BaseTest):
         assert (resource in (payload.get("restricted_product_resources") or [])) is denied
         # A stored async result names the products its submitter could read, which its reader then needs.
         assert (f"product-access:{resource}" in (runner.async_query_status_labels(self.user) or [])) is not denied
+
+    def test_a_submitter_with_no_product_access_still_labels_the_result(self) -> None:
+        from posthog.hogql_queries.query_runner import get_query_runner
+
+        for resource in ("logs", "tracing", "metrics"):
+            self._set_access(resource, "none", OrganizationMembership.Level.MEMBER)
+        runner = get_query_runner(_hogql("select event from events limit 1"), self.team, user=self.user)
+        labels = runner.async_query_status_labels(self.user) or []
+
+        assert "product-access:none" in labels
+        assert not any(
+            label in labels for label in ("product-access:logs", "product-access:tracing", "product-access:metrics")
+        )

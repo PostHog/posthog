@@ -42,6 +42,7 @@ from posthog.schema import (
 from posthog.hogql.ai import PromptUnclear, write_sql_from_prompt
 from posthog.hogql.constants import LimitContext
 from posthog.hogql.database.database import (
+    NO_PRODUCT_ACCESS_LABEL_VALUE,
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
     SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
@@ -318,15 +319,9 @@ def get_query_request_analytics_properties(request: HttpRequest | Request) -> An
 
 
 def _result_belongs_to_share(query_status: QueryStatus, sharing_configuration: SharingConfiguration) -> bool:
-    labels = query_status.labels or []
-    if f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration.pk}" in labels:
-        return True
-    if sharing_configuration.insight_id is not None and sharing_configuration.insight_id == query_status.insight_id:
-        return True
-    return (
-        sharing_configuration.dashboard_id is not None
-        and sharing_configuration.dashboard_id == query_status.dashboard_id
-    )
+    # Only a result this share computed. Matching the shared insight or dashboard isn't enough: a member's
+    # run of the same insight can hold rows the share was never allowed to compute.
+    return f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration.pk}" in (query_status.labels or [])
 
 
 class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
@@ -683,17 +678,19 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             if not _result_belongs_to_share(query_status, sharing_configuration):
                 raise PermissionDenied("This query result can't be read through this share link.")
             return
-        if not isinstance(request.user, User):
-            if request.user.is_anonymous:
+        user: Any = request.user
+        if not isinstance(user, User):
+            if user.is_anonymous:
                 raise PermissionDenied("This query result can't be read without signing in.")
             return
         # The result can hold rows from every product its submitter could read, so its reader needs the same.
-        # A result without product labels, such as one a shared link computed, may hold any of them.
-        resources = {
-            label.removeprefix(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
-            for label in labels
-            if label.startswith(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
-        } or set(PRODUCT_RESOURCE_TABLES)
+        # A result without any product label predates them and may hold any product, so it needs all of them.
+        product_labels = [label for label in labels if label.startswith(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)]
+        if product_labels:
+            resources = {label.removeprefix(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX) for label in product_labels}
+            resources.discard(NO_PRODUCT_ACCESS_LABEL_VALUE)
+        else:
+            resources = set(PRODUCT_RESOURCE_TABLES)
         denied = sorted(
             resources
             - readable_product_resources(
