@@ -124,6 +124,345 @@ export interface BillingAuthorizationStatusResponseApi {
     success?: boolean
 }
 
+export interface AICreditCardApi {
+    /** The card brand, such as "visa". */
+    brand: string
+    /** The last four digits of the card number. */
+    last4: string
+    /** The month the card expires. */
+    exp_month: number
+    /** The year the card expires. */
+    exp_year: number
+}
+
+export interface AICreditCardResponseApi {
+    /** The card that pays for AI credits. Null when none. */
+    card: AICreditCardApi | null
+}
+
+export interface AICreditCheckoutRequestApi {
+    /** Organization selected when this payment flow started. */
+    organization_id: string
+    /**
+     * The AI credit to buy, in USD, such as "50.00". At least $20.00 and at most $25,000.00.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    amount_usd: string
+}
+
+/**
+ * * `open` - Open
+ * * `processing` - Processing
+ * * `requires_action` - Requires action
+ * * `paid` - Paid
+ * * `canceled` - Canceled
+ */
+export type AICreditCheckoutStatusEnumApi =
+    (typeof AICreditCheckoutStatusEnumApi)[keyof typeof AICreditCheckoutStatusEnumApi]
+
+export const AICreditCheckoutStatusEnumApi = {
+    Open: 'open',
+    Processing: 'processing',
+    RequiresAction: 'requires_action',
+    Paid: 'paid',
+    Canceled: 'canceled',
+} as const
+
+/**
+ * * `added` - Added
+ * * `pending` - Pending
+ */
+export type AICreditHistoryStatusEnumApi =
+    (typeof AICreditHistoryStatusEnumApi)[keyof typeof AICreditHistoryStatusEnumApi]
+
+export const AICreditHistoryStatusEnumApi = {
+    Added: 'added',
+    Pending: 'pending',
+} as const
+
+export interface AICreditCheckoutApi {
+    /** Stripe's ID for the PaymentIntent of this checkout. Each later call on the checkout names it. */
+    payment_intent_id: string
+    /** Open until the person confirms the payment, also after a declined attempt, which can try again on the same checkout. Processing or requires_action while Stripe finishes a confirmed payment. Paid when the payment succeeded. Canceled when the checkout ended without a charge.
+     *
+     * * `open` - Open
+     * * `processing` - Processing
+     * * `requires_action` - Requires action
+     * * `paid` - Paid
+     * * `canceled` - Canceled */
+    status: AICreditCheckoutStatusEnumApi
+    /**
+     * The AI credit to buy, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    amount_usd: string
+    /**
+     * The tax on it, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    tax_usd: string
+    /**
+     * What the card is charged, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    total_usd: string
+    /**
+     * Confirm the PaymentIntent with Stripe.js with this secret. Present only while the checkout is open or requires action.
+     * @nullable
+     */
+    client_secret?: string | null
+    /**
+     * Stripe's message for the last failed attempt, while the checkout is open after it. Null otherwise.
+     * @nullable
+     */
+    decline_message?: string | null
+    /** For a paid checkout, pending until billing adds the credit to the AI balance. Null otherwise.
+     *
+     * * `added` - Added
+     * * `pending` - Pending */
+    credit_status?: AICreditHistoryStatusEnumApi | null
+}
+
+export interface AIAutomaticReloadChangesApi {
+    /** Turn automatic reload on or off. */
+    enabled?: boolean
+    /**
+     * Reload when the AI balance drops below this many USD, such as "20.00". Pass null for no threshold.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    low_balance_threshold_usd?: string | null
+    /**
+     * The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    target_usd?: string | null
+    /**
+     * The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    monthly_reload_limit_usd?: string | null
+    /**
+     * The exact words the person agreed to. Turning automatic reload on needs them.
+     * @maxLength 2000
+     */
+    consent_text?: string
+}
+
+export interface PatchedAICreditCheckoutUpdateRequestApi {
+    /** Organization selected when this payment flow started. */
+    organization_id?: string
+    /**
+     * The AI credit to buy, in USD, such as "50.00". At least $20.00 and at most $25,000.00.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    amount_usd?: string
+    /**
+     * The total, tax included, that the page shows. Send it right before you confirm the payment. When billing works out another total, it changes the checkout and answers 409 with the new total. Leave it out while the person changes the amount.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    total_usd?: string | null
+    /** The automatic reload that billing turns on when this payment succeeds, with the words the person agreed to. Send the person's current choice with each change. Null means no automatic reload with this payment. */
+    automatic_reload?: AIAutomaticReloadChangesApi | null
+}
+
+export interface AICreditCheckoutConflictApi {
+    /** ai_credits_total_changed when billing worked out another total, or ai_credits_checkout_closed when the checkout is no longer open. */
+    code: string
+    /** What happened, in words for the person. */
+    detail: string
+    /** The checkout as billing has it now. */
+    checkout: AICreditCheckoutApi
+}
+
+/**
+ * * `processing` - Processing
+ * * `requires_action` - Requires action
+ */
+export type AICreditInProgressStatusEnumApi =
+    (typeof AICreditInProgressStatusEnumApi)[keyof typeof AICreditInProgressStatusEnumApi]
+
+export const AICreditInProgressStatusEnumApi = {
+    Processing: 'processing',
+    RequiresAction: 'requires_action',
+} as const
+
+export interface AICreditInProgressEntryApi {
+    /** When the person paid for the purchase. */
+    created_at: string
+    /**
+     * The AI credit to buy, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    amount_usd: string
+    /**
+     * The tax on it, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    tax_usd: string
+    /**
+     * The amount to charge to the card, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    total_usd: string
+    /** Processing or requires_action until Stripe has a final answer for the confirmed payment.
+     *
+     * * `processing` - Processing
+     * * `requires_action` - Requires action */
+    status: AICreditInProgressStatusEnumApi
+    /** Stripe's ID for the PaymentIntent of the purchase. */
+    payment_intent_id: string
+}
+
+/**
+ * * `purchase` - Purchase
+ * * `automatic_reload` - Automatic reload
+ */
+export type AICreditHistoryKindEnumApi = (typeof AICreditHistoryKindEnumApi)[keyof typeof AICreditHistoryKindEnumApi]
+
+export const AICreditHistoryKindEnumApi = {
+    Purchase: 'purchase',
+    AutomaticReload: 'automatic_reload',
+} as const
+
+export interface AICreditHistoryEntryApi {
+    /** When the purchase or reload was made. */
+    created_at: string
+    /** A purchase by a person, or an automatic reload.
+     *
+     * * `purchase` - Purchase
+     * * `automatic_reload` - Automatic reload */
+    kind: AICreditHistoryKindEnumApi
+    /**
+     * The AI credit bought, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    amount_usd: string
+    /**
+     * The tax charged on it, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    tax_usd: string
+    /**
+     * The amount charged to the card, in USD.
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    total_usd: string
+    /** Pending until billing sends the credit to the AI gateway.
+     *
+     * * `added` - Added
+     * * `pending` - Pending */
+    status: AICreditHistoryStatusEnumApi
+    /**
+     * Stripe's receipt for the payment.
+     * @nullable
+     */
+    receipt_url: string | null
+    /**
+     * Stripe's ID for the payment, as the purchase answer names it.
+     * @nullable
+     */
+    payment_id?: string | null
+}
+
+export interface AICreditHistoryResponseApi {
+    /** Confirmed purchases that are not paid and not finished yet, newest first. */
+    in_progress: AICreditInProgressEntryApi[]
+    /** Purchases and automatic reloads, newest first. */
+    results: AICreditHistoryEntryApi[]
+    /** Whether older entries follow. */
+    has_more: boolean
+}
+
+/**
+ * * `card_declined` - Card declined
+ * * `authentication_required` - Card needs authentication
+ * * `no_card` - No card on file
+ * * `no_address` - No billing address on the card
+ */
+export type AIReloadDisabledReasonEnumApi =
+    (typeof AIReloadDisabledReasonEnumApi)[keyof typeof AIReloadDisabledReasonEnumApi]
+
+export const AIReloadDisabledReasonEnumApi = {
+    CardDeclined: 'card_declined',
+    AuthenticationRequired: 'authentication_required',
+    NoCard: 'no_card',
+    NoAddress: 'no_address',
+} as const
+
+export interface AIAutomaticReloadSettingsApi {
+    /** Whether automatic reload is on. */
+    enabled: boolean
+    /**
+     * The AI balance in USD that a reload brings the organization up to.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    target_usd: string | null
+    /**
+     * The most credit that automatic reloads buy in a billing period, in USD, before tax. Null means no limit.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    monthly_reload_limit_usd: string | null
+    /** Why billing turned automatic reload off after a failed reload. Null otherwise.
+     *
+     * * `card_declined` - Card declined
+     * * `authentication_required` - Card needs authentication
+     * * `no_card` - No card on file
+     * * `no_address` - No billing address on the card */
+    disabled_reason: AIReloadDisabledReasonEnumApi | null
+    /**
+     * When billing turned automatic reload off after a failed reload.
+     * @nullable
+     */
+    disabled_at: string | null
+}
+
+export interface AICreditSettingsResponseApi {
+    /**
+     * Automatic reload charges the card when the AI balance drops below this many USD.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    low_balance_threshold_usd: string | null
+    /** The automatic reload settings. */
+    automatic_reload: AIAutomaticReloadSettingsApi
+}
+
+export interface PatchedAIAutomaticReloadRequestApi {
+    /** Organization selected when this payment flow started. */
+    organization_id?: string
+    /** Turn automatic reload on or off. */
+    enabled?: boolean
+    /**
+     * Reload when the AI balance drops below this many USD, such as "20.00". Pass null for no threshold.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    low_balance_threshold_usd?: string | null
+    /**
+     * The AI balance in USD that a reload brings the organization up to. At least $20.00 more than the low-balance amount, and at most $25,000.00.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    target_usd?: string | null
+    /**
+     * The most credit that automatic reloads buy in a billing period, in USD, before tax. At least $20.00. Pass null for no limit.
+     * @nullable
+     * @pattern ^-?\d{0,10}(?:\.\d{0,2})?$
+     */
+    monthly_reload_limit_usd?: string | null
+    /**
+     * The exact words the person agreed to. Turning automatic reload on needs them.
+     * @maxLength 2000
+     */
+    consent_text?: string
+}
+
 export interface ClaimCouponApi {
     /** Coupon code to redeem. Give this or `campaign_slug`, never both. Needs billing access. */
     code?: string
@@ -1328,6 +1667,27 @@ export type BillingListParams = {
      * Explicit organization to refresh after payment.
      */
     organization_id?: string
+}
+
+export type BillingAiCreditsCheckoutRetrieveParams = {
+    /**
+     * Organization selected when this payment flow started.
+     */
+    organization_id: string
+}
+
+export type BillingAiCreditsHistoryRetrieveParams = {
+    /**
+     * How many entries to return, from 1 to 100.
+     * @minimum 1
+     * @maximum 100
+     */
+    limit?: number
+    /**
+     * How many of the newest entries to skip.
+     * @minimum 0
+     */
+    offset?: number
 }
 
 export type BillingSpendRetrieveParams = {

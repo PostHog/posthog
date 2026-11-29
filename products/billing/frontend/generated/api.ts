@@ -9,8 +9,15 @@ import { apiMutator } from '../../../../frontend/src/lib/api-orval-mutator'
  * OpenAPI spec version: 1.0.0
  */
 import type {
+    AICreditCardResponseApi,
+    AICreditCheckoutApi,
+    AICreditCheckoutRequestApi,
+    AICreditHistoryResponseApi,
+    AICreditSettingsResponseApi,
     BillingActivationRequestApi,
     BillingActivationResponseApi,
+    BillingAiCreditsCheckoutRetrieveParams,
+    BillingAiCreditsHistoryRetrieveParams,
     BillingAlertCheckNowResponseApi,
     BillingAlertConfigurationApi,
     BillingAlertDeleteDestinationApi,
@@ -61,6 +68,8 @@ import type {
     PaginatedBillingAlertEventListApi,
     PaginatedBillingSpendTimeSeriesListApi,
     PaginatedBillingTimeSeriesPointListApi,
+    PatchedAIAutomaticReloadRequestApi,
+    PatchedAICreditCheckoutUpdateRequestApi,
     PatchedBillingAlertConfigurationApi,
     PatchedBillingApi,
     ProjectUsageSummaryApi,
@@ -152,6 +161,142 @@ export const billingActivateAuthorizeStatusCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(billingAuthorizationStatusRequestApi),
+    })
+}
+
+export const getBillingAiCreditsCardRetrieveUrl = () => {
+    return `/api/billing/ai_credits/card/`
+}
+
+export const billingAiCreditsCardRetrieve = async (options?: RequestInit): Promise<AICreditCardResponseApi> => {
+    return apiMutator<AICreditCardResponseApi>(getBillingAiCreditsCardRetrieveUrl(), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingAiCreditsCheckoutCreateUrl = () => {
+    return `/api/billing/ai_credits/checkout/`
+}
+
+/**
+ * Open a checkout for AI credit. Billing creates one PaymentIntent on the card on file for the amount plus tax, and leaves it unconfirmed. Stripe charges the card only when the page confirms it with Stripe.js.
+ */
+export const billingAiCreditsCheckoutCreate = async (
+    aICreditCheckoutRequestApi: AICreditCheckoutRequestApi,
+    options?: RequestInit
+): Promise<AICreditCheckoutApi> => {
+    return apiMutator<AICreditCheckoutApi>(getBillingAiCreditsCheckoutCreateUrl(), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(aICreditCheckoutRequestApi),
+    })
+}
+
+export const getBillingAiCreditsCheckoutRetrieveUrl = (
+    paymentIntentId: string,
+    params: BillingAiCreditsCheckoutRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/billing/ai_credits/checkout/${paymentIntentId}/?${stringifiedParams}`
+        : `/api/billing/ai_credits/checkout/${paymentIntentId}/`
+}
+
+/**
+ * Read a checkout as it stands now. Reading it changes nothing and charges nothing.
+ */
+export const billingAiCreditsCheckoutRetrieve = async (
+    paymentIntentId: string,
+    params: BillingAiCreditsCheckoutRetrieveParams,
+    options?: RequestInit
+): Promise<AICreditCheckoutApi> => {
+    return apiMutator<AICreditCheckoutApi>(getBillingAiCreditsCheckoutRetrieveUrl(paymentIntentId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingAiCreditsCheckoutPartialUpdateUrl = (paymentIntentId: string) => {
+    return `/api/billing/ai_credits/checkout/${paymentIntentId}/`
+}
+
+/**
+ * Change the amount of an open checkout, and save the automatic reload choice that billing turns on when the payment succeeds. The page calls this when the amount changes, and again with `total_usd` right before it confirms the payment.
+ */
+export const billingAiCreditsCheckoutPartialUpdate = async (
+    paymentIntentId: string,
+    patchedAICreditCheckoutUpdateRequestApi?: PatchedAICreditCheckoutUpdateRequestApi,
+    options?: RequestInit
+): Promise<AICreditCheckoutApi> => {
+    return apiMutator<AICreditCheckoutApi>(getBillingAiCreditsCheckoutPartialUpdateUrl(paymentIntentId), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedAICreditCheckoutUpdateRequestApi),
+    })
+}
+
+export const getBillingAiCreditsHistoryRetrieveUrl = (params?: BillingAiCreditsHistoryRetrieveParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/billing/ai_credits/history/?${stringifiedParams}`
+        : `/api/billing/ai_credits/history/`
+}
+
+export const billingAiCreditsHistoryRetrieve = async (
+    params?: BillingAiCreditsHistoryRetrieveParams,
+    options?: RequestInit
+): Promise<AICreditHistoryResponseApi> => {
+    return apiMutator<AICreditHistoryResponseApi>(getBillingAiCreditsHistoryRetrieveUrl(params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingAiCreditsSettingsRetrieveUrl = () => {
+    return `/api/billing/ai_credits/settings/`
+}
+
+export const billingAiCreditsSettingsRetrieve = async (options?: RequestInit): Promise<AICreditSettingsResponseApi> => {
+    return apiMutator<AICreditSettingsResponseApi>(getBillingAiCreditsSettingsRetrieveUrl(), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getBillingAiCreditsSettingsAutomaticReloadPartialUpdateUrl = () => {
+    return `/api/billing/ai_credits/settings/automatic_reload/`
+}
+
+export const billingAiCreditsSettingsAutomaticReloadPartialUpdate = async (
+    patchedAIAutomaticReloadRequestApi?: PatchedAIAutomaticReloadRequestApi,
+    options?: RequestInit
+): Promise<AICreditSettingsResponseApi> => {
+    return apiMutator<AICreditSettingsResponseApi>(getBillingAiCreditsSettingsAutomaticReloadPartialUpdateUrl(), {
+        ...options,
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(patchedAIAutomaticReloadRequestApi),
     })
 }
 
