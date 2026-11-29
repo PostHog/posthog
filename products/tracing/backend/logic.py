@@ -229,13 +229,18 @@ def _is_numeric(value: object) -> bool:
         return False
 
 
-def _to_attribute_text(value: object) -> object:
-    # The str map stores numbers as their OTel text, so an integral float must read '400', not '400.0'.
+# Equality operators read a list value as IN / NOT IN, so they can match every stored text form of a number.
+_EQUALITY_SPAN_ATTRIBUTE_OPERATORS = frozenset({PropertyOperator.EXACT, PropertyOperator.IS_NOT})
+
+
+def _to_attribute_texts(value: object) -> list[object]:
+    # capture-logs writes an OTel int as '400' and a double as '400.0', and pydantic hands us every JSON
+    # number as a float, so an integral number can be stored in either form.
     if isinstance(value, bool) or not isinstance(value, int | float):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return str(int(value))
-    return str(value)
+        return [value]
+    if isinstance(value, float) and not value.is_integer():
+        return [str(value)]
+    return [str(int(value)), f"{int(value)}.0"]
 
 
 def with_span_attribute_type_suffix(prop: SpanPropertyFilter) -> SpanPropertyFilter:
@@ -261,10 +266,14 @@ def with_span_attribute_type_suffix(prop: SpanPropertyFilter) -> SpanPropertyFil
     prop.key = f"{prop.key}__{suffix}"
     if suffix == "str":
         # A numeric constant against the String map value fails in ClickHouse with NO_COMMON_TYPE.
-        if isinstance(prop.value, list):
-            prop.value = cast("list[str | float | bool]", [_to_attribute_text(v) for v in prop.value])
+        if prop.operator in _EQUALITY_SPAN_ATTRIBUTE_OPERATORS:
+            values = prop.value if isinstance(prop.value, list) else [prop.value]
+            if any(isinstance(v, int | float) and not isinstance(v, bool) for v in values):
+                prop.value = cast("list[str | float | bool]", [t for v in values for t in _to_attribute_texts(v)])
+        elif isinstance(prop.value, list):
+            prop.value = cast("list[str | float | bool]", [_to_attribute_texts(v)[0] for v in prop.value])
         else:
-            prop.value = cast("str | float | bool | None", _to_attribute_text(prop.value))
+            prop.value = cast("str | float | bool | None", _to_attribute_texts(prop.value)[0])
     return prop
 
 

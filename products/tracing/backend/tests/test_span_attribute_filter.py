@@ -51,7 +51,7 @@ class TestSpanAttributeFilter(ClickhouseTestMixin, APIBaseTest):
             f"'{_b64((1).to_bytes(8, 'big'))}', '', 'root.with_code', 2, '{ts_str}', '{end_str}', '{ts_str}', 0, "
             f"'{WITH_CODE}', "
             "map('code.filepath__str', '" + FILEPATH + "', 'code.namespace__str', 'flags', "
-            "'code.lineno__str', '42', 'cache.hit__str', 'true'), "
+            "'code.lineno__str', '42', 'cache.hit__str', 'true', 'sampling.ratio__str', '1.0'), "
             "map('service.version', '1.2.3')),"
             "("
             f"'019e8754-0000-0000-0000-000000000002', {cls.team.id}, '{_b64((2).to_bytes(16, 'big'))}', "
@@ -148,7 +148,7 @@ class TestSpanAttributeFilter(ClickhouseTestMixin, APIBaseTest):
                 [WITH_CODE],
             ),
             # Regression: a JSON number on the str map used to print a Float64 constant and 500 with
-            # NO_COMMON_TYPE. An integral float must match the stored integer text ('42', not '42.0').
+            # NO_COMMON_TYPE. An integral float must match the stored integer text '42'.
             (
                 "numeric_json_value_exact",
                 {"key": "code.lineno", "type": "span_attribute", "operator": "exact", "value": 42},
@@ -157,6 +157,12 @@ class TestSpanAttributeFilter(ClickhouseTestMixin, APIBaseTest):
             (
                 "numeric_json_list_value_exact",
                 {"key": "code.lineno", "type": "span_attribute", "operator": "exact", "value": [42.0, 7]},
+                [WITH_CODE],
+            ),
+            # An OTel double is stored as '1.0'; a JSON number must still match it.
+            (
+                "numeric_json_value_matches_double_text",
+                {"key": "sampling.ratio", "type": "span_attribute", "operator": "exact", "value": 1},
                 [WITH_CODE],
             ),
             # Regression: a numeric-looking value with a string operator must NOT route to the float map,
