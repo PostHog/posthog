@@ -23,6 +23,7 @@ from products.warehouse_sources.sources.sdk import (
     frozen,
     make_tracked_session,
     retry_with_deadline,
+    suspend_adapter_retries,
 )
 
 GITEA_API_PATH = "/api/v1"
@@ -261,11 +262,30 @@ def _add_comment_issue_number(item: dict[str, Any]) -> dict[str, Any]:
     return item
 
 
+def _replace_issue_with_number(item: dict[str, Any]) -> dict[str, Any]:
+    """Keep only the number of the nested issue. The issues table already holds the full
+    issue, and repeating its body on every time entry bloats the rows."""
+    issue = item.pop("issue", None)
+    item["issue_number"] = issue.get("number") if isinstance(issue, dict) else None
+    return item
+
+
+def _add_reaction_user(item: dict[str, Any]) -> dict[str, Any]:
+    user = item.get("user")
+    item["user_id"] = user.get("id") if isinstance(user, dict) else None
+    item["user_login"] = user.get("login") if isinstance(user, dict) else None
+    return item
+
+
 def _get_item_mapper(endpoint: str) -> Callable[[dict[str, Any]], dict[str, Any]] | None:
     if endpoint == "commits":
         return _flatten_commit
     if endpoint == "issue_comments":
         return _add_comment_issue_number
+    if endpoint == "tracked_times":
+        return _replace_issue_with_number
+    if endpoint == "issue_reactions":
+        return _add_reaction_user
     return None
 
 
@@ -282,10 +302,18 @@ def _get_item_mapper(endpoint: str) -> Callable[[dict[str, Any]], dict[str, Any]
     wait=wait_exponential_jitter(initial=2, max=60),
     reraise=True,
 )
-def _fetch_page(session: requests.Session, url: str, logger: FilteringBoundLogger) -> requests.Response:
-    response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+def _fetch_page(
+    session: requests.Session, url: str, logger: FilteringBoundLogger, no_retry_statuses: tuple[int, ...] = ()
+) -> requests.Response:
+    if no_retry_statuses:
+        # The adapter would also retry these statuses. This function keeps the retries of the
+        # other statuses, so the adapter retries are not needed.
+        with suspend_adapter_retries():
+            response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
+    else:
+        response = session.get(url, timeout=REQUEST_TIMEOUT_SECONDS)
 
-    if response.status_code == 429 or response.status_code >= 500:
+    if (response.status_code == 429 or response.status_code >= 500) and response.status_code not in no_retry_statuses:
         raise GiteaRetryableError(f"Gitea API error (retryable): status={response.status_code}, url={url}")
 
     # The session never follows redirects (SSRF boundary); a 3xx means the instance is
@@ -310,7 +338,7 @@ def _iter_pages(
     """Yield each page and its successor URL, starting from ``url``."""
     largest_page_length = 0
     while True:
-        response = _fetch_page(session, url, logger)
+        response = _fetch_page(session, url, logger, config.skipped_statuses)
         data = response.json()
         items = data.get(config.data_selector) if config.data_selector and isinstance(data, dict) else data
         if not isinstance(items, list):
@@ -340,6 +368,7 @@ def _get_fan_out_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     assert config.parent is not None and config.parent_number_column is not None
     parent_config = GITEA_ENDPOINTS[config.parent]
+    item_mapper = _get_item_mapper(config.name)
 
     # Resume state holds the next parent page: every child of the pages before it is written.
     resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
@@ -361,19 +390,29 @@ def _get_fan_out_rows(
             )
             try:
                 for child_page in _iter_pages(session, child_url, config, base_url, logger):
-                    for row in child_page.rows:
+                    rows = [item_mapper(row) for row in child_page.rows] if item_mapper else child_page.rows
+                    for row in rows:
                         row[config.parent_number_column] = number
-                    if child_page.rows:
-                        yield child_page.rows
+                    if rows:
+                        yield rows
+                    else:
+                        # Rows are yielded at once, and the staged cursor is the start of this
+                        # parent page, so a resume here repeats children but loses none.
+                        resumable_source_manager.safe_point()
             except requests.HTTPError as e:
+                status_code = e.response.status_code if e.response is not None else None
                 # The parent was deleted after the parent page was listed.
-                if e.response is not None and e.response.status_code == 404:
+                if status_code == 404:
                     logger.debug(f"Gitea: {config.parent} #{number} not found, skipping {config.name}")
-                    continue
-                raise
+                elif status_code in config.skipped_statuses:
+                    logger.warning(f"Gitea: {config.parent} #{number} returned {status_code}, skipping {config.name}")
+                else:
+                    raise
+                resumable_source_manager.safe_point()
 
         if parent_page.next_url:
             resumable_source_manager.save_state(GiteaResumeConfig(next_url=parent_page.next_url))
+        resumable_source_manager.safe_point()
 
 
 def get_rows(
@@ -424,7 +463,7 @@ def get_rows(
                 # (merge dedupes on primary key).
                 resumable_source_manager.save_state(GiteaResumeConfig(next_url=page.next_url))
     except requests.HTTPError as e:
-        if config.not_found_error and e.response is not None and e.response.status_code == 404:
+        if config.not_found_error and e.response is not None and e.response.status_code in config.not_found_statuses:
             raise ValueError(config.not_found_error) from e
         raise
 
@@ -495,7 +534,7 @@ def gitea_source(
             # matches the polled REST shape (Gitea serializes one struct per resource for
             # both). Collapse each drain batch to the latest event per id.
             transformer = (
-                _make_webhook_dedupe_transformer(endpoint_config.primary_key, endpoint_config.version_keys)
+                _make_webhook_dedupe_transformer(endpoint_config.primary_keys[0], endpoint_config.version_keys)
                 if endpoint_config.version_keys
                 else None
             )
@@ -515,7 +554,7 @@ def gitea_source(
     return SourceResponse(
         name=endpoint,
         items=items,
-        primary_keys=[endpoint_config.primary_key],
+        primary_keys=list(endpoint_config.primary_keys),
         # Incremental endpoints (issues, commits) arrive newest-first while filtering
         # server-side on `since`, so the watermark persists at end of run (desc). See
         # settings.py for the per-endpoint verification notes.
