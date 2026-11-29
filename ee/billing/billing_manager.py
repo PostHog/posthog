@@ -439,13 +439,6 @@ def _parse_funding_status(data: object) -> OrganizationFundingStatus:
     )
 
 
-_ORGANIZATION_FIELDS_BESIDES_FEATURES = [
-    field.attname
-    for field in Organization._meta.concrete_fields
-    if not field.primary_key and field.name != "available_product_features"
-]
-
-
 class BillingManager:
     license: License | None
     user: User | None
@@ -582,50 +575,18 @@ class BillingManager:
         handle_billing_service_error(res)
         return res
 
-    def update_available_product_features(
-        self, organization: Organization, *, timeout: tuple[float, float] | None = None
-    ) -> list[dict[str, Any]]:
-        res = http_session.get(
-            f"{BILLING_SERVICE_URL}/api/billing/available_product_features",
-            headers=self.get_auth_headers(organization),
-            timeout=timeout,
-        )
-
-        # Every plan, free included, carries features. Saving an empty list from an error or a
-        # partial answer would remove every entitlement the organization has, including access control.
-        handle_billing_service_error(res, valid_codes=(200,))
-
-        available_product_features = res.json().get("available_product_features")
-        if not available_product_features:
+    def sync_billing_status(self, organization: Organization, *, timeout: tuple[float, float] | None = None) -> None:
+        billing_status = self._fetch_billing_status_with_customer(organization, None, timeout=timeout)
+        if billing_status is None or not billing_status["customer"].get("available_product_features"):
             raise ValueError("Billing returned no available product features")
-        previous_feature_keys = {
-            feature.get("key") for feature in (organization.available_product_features or []) if feature
-        }
-        previous_retention_months = billed_events_retention_months(organization)
-        previous_standard_retention = has_standard_retention(organization)
-        # The caller's instance can be older than the billing request. The save hooks publish the
-        # organization's other fields, such as the session lifetime, so they must read current values.
-        organization.refresh_from_db(fields=_ORGANIZATION_FIELDS_BESIDES_FEATURES)
-        organization.available_product_features = available_product_features
-        # A full save could still overwrite a field another request changes after the reload.
-        organization.save(update_fields=["available_product_features", "updated_at"])
 
-        if (
-            available_product_features
-            and organization_events_retention_months(organization) != previous_retention_months
-        ):
-            apply_events_retention_change(organization, previous_retention_months, previous_standard_retention)
+        if billing_status.get("license"):
+            self.update_license_details(billing_status)
 
-        # Only reset on a non-empty list: the retention reset is not self-healing, so an
-        # empty error-path response must not permanently downgrade team settings.
-        if available_product_features:
-            revoked_feature_keys = previous_feature_keys - {
-                feature.get("key") for feature in available_product_features if feature
-            }
-            if revoked_feature_keys:
-                reset_revoked_logs_retention(organization, revoked_feature_keys)
-
-        return available_product_features
+        # update_org_details saves every field. Reload first, so it does not write back an older value
+        # over a change that another request made during the billing call.
+        organization.refresh_from_db()
+        self.update_org_details(organization, billing_status, timeout=timeout)
 
     def update_billing_organization_users(self, organization: Organization) -> None:
         """

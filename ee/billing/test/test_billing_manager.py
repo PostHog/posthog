@@ -810,7 +810,13 @@ class TestBillingManager(BaseTest):
         assert self.team.logs_settings == {"retention_days": 30}
 
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_update_available_product_features_resets_revoked_logs_retention(self, mock_get: MagicMock):
+    def test_sync_billing_status_resets_revoked_logs_retention(self, mock_get: MagicMock):
+        # Saving a license rewrites the stored features on a self-hosted instance, so the license comes first.
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
         organization = self.organization
         organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
         organization.save()
@@ -823,19 +829,13 @@ class TestBillingManager(BaseTest):
             config={"retention_days": 90, "filter_group": {"type": "AND", "values": []}},
         )
 
-        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
-            key="key123::key123",
-            plan="enterprise",
-            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
-        )
-
         # A cancellation lands the customer on free plans, which still carry (other) features.
         mock_get.return_value.status_code = 200
         mock_get.return_value.json.return_value = {
-            "available_product_features": [{"key": "surveys", "name": "Surveys"}]
+            "customer": {"available_product_features": [{"key": "surveys", "name": "Surveys"}]}
         }
 
-        BillingManager(license).update_available_product_features(organization)
+        BillingManager(license).sync_billing_status(organization)
 
         organization.refresh_from_db()
         self.team.refresh_from_db()
@@ -846,10 +846,44 @@ class TestBillingManager(BaseTest):
         assert rule.enabled is True
         assert rule.version == 2
 
+    def test_sync_billing_status_hands_the_logs_reset_to_the_reactor(self):
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
+        organization = self.organization
+        organization.available_product_features = [{"key": "logs_retention_30d", "name": "30-day logs retention"}]
+        organization.save()
+        self.team.logs_settings = {"retention_days": 30}
+        self.team.save()
+        downgraded_features = [{"key": "surveys", "name": "Surveys"}]
+
+        with (
+            patch("ee.billing.billing_manager.http_session.get") as mock_get,
+            patch("posthog.entitlements.flags.feature_enabled_or_false", return_value=True),
+            patch("ee.billing.billing_manager.dispatch_entitlement_reactions") as mock_dispatch,
+        ):
+            mock_get.return_value.status_code = 200
+            mock_get.return_value.json.return_value = {"customer": {"available_product_features": downgraded_features}}
+            BillingManager(license).sync_billing_status(organization)
+
+        self.team.refresh_from_db()
+        assert self.team.logs_settings == {"retention_days": 30}
+        assert list(
+            OrganizationEntitlementChange.objects.filter(organization=organization).values_list("version", "features")
+        ) == [(1, downgraded_features)]
+        assert list(
+            OrganizationEntitlementAppliedState.objects.filter(organization=organization).values_list(
+                "reactor_key", "snapshot", "applied_version"
+            )
+        ) == [(LOGS_RETENTION_REACTOR_KEY, [{"key": "logs_retention_30d", "limit": None, "unit": None}], 0)]
+        mock_dispatch.assert_called_once()
+        assert mock_dispatch.call_args.args[0] == str(organization.id)
+        assert mock_dispatch.call_args.kwargs["watched_value_changed"] is True
+
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_update_available_product_features_keeps_organization_changes_made_during_the_request(
-        self, mock_get: MagicMock
-    ):
+    def test_sync_billing_status_keeps_organization_changes_made_during_the_request(self, mock_get: MagicMock):
         organization = Organization.objects.get(pk=self.organization.pk)
         license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
             key="key123::key123",
@@ -860,12 +894,14 @@ class TestBillingManager(BaseTest):
         def deactivate_while_pending(*args: Any, **kwargs: Any) -> MagicMock:
             Organization.objects.filter(pk=organization.pk).update(is_active=False, members_can_create_projects=False)
             response = MagicMock(status_code=200)
-            response.json.return_value = {"available_product_features": [{"key": "surveys", "name": "Surveys"}]}
+            response.json.return_value = {
+                "customer": {"available_product_features": [{"key": "surveys", "name": "Surveys"}]}
+            }
             return response
 
         mock_get.side_effect = deactivate_while_pending
 
-        BillingManager(license).update_available_product_features(organization)
+        BillingManager(license).sync_billing_status(organization)
 
         # The save hooks read this instance, so it must carry the change made during the request.
         assert organization.is_active is False
@@ -876,20 +912,16 @@ class TestBillingManager(BaseTest):
 
     @parameterized.expand(
         [
-            ("unauthorized", 401, {"detail": "Unauthorized"}, BillingServiceResponseError),
-            ("not_found", 404, {"detail": "Not found"}, BillingServiceResponseError),
-            ("empty_list", 200, {"available_product_features": []}, ValueError),
-            ("missing_list", 200, {}, ValueError),
+            ("unauthorized", 401, {"detail": "Unauthorized"}),
+            ("not_found", 404, {"detail": "Not found"}),
+            ("no_customer", 200, {}),
+            ("empty_list", 200, {"customer": {"available_product_features": []}}),
+            ("missing_list", 200, {"customer": {"customer_id": "cus_example"}}),
         ]
     )
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_update_available_product_features_keeps_stored_features_on_an_error_response(
-        self,
-        _name: str,
-        status_code: int,
-        body: dict[str, Any],
-        expected_error: type[Exception],
-        mock_get: MagicMock,
+    def test_sync_billing_status_keeps_stored_features_on_an_error_response(
+        self, _name: str, status_code: int, body: dict[str, Any], mock_get: MagicMock
     ):
         license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
             key="key123::key123",
@@ -902,15 +934,15 @@ class TestBillingManager(BaseTest):
         mock_get.return_value.status_code = status_code
         mock_get.return_value.json.return_value = body
 
-        with self.assertRaises(expected_error):
-            BillingManager(license).update_available_product_features(organization)
+        with self.assertRaises(ValueError):
+            BillingManager(license).sync_billing_status(organization)
 
         organization.refresh_from_db()
         assert organization.available_product_features == stored_features
 
     @parameterized.expand(
         [
-            ("downgrade_from_the_features_sync", True, _SURVEYS, _FREE_RETENTION, 84, 12, None, True),
+            ("downgrade_from_sync_billing_status", True, _SURVEYS, _FREE_RETENTION, 84, 12, None, True),
             ("downgrade_from_the_org_details_sync", False, _SURVEYS, _FREE_RETENTION, 84, 12, None, True),
             ("first_billing_sync", False, None, _FREE_RETENTION, 84, 12, None, False),
             ("upgrade", False, _FREE_RETENTION, _SURVEYS, 12, 84, None, False),
@@ -935,7 +967,7 @@ class TestBillingManager(BaseTest):
     def test_billing_sync_reconciles_events_retention_and_reports_a_downgrade(
         self,
         _name: str,
-        features_sync: bool,
+        through_sync_billing_status: bool,
         previous_features: list[dict] | None,
         features: list[dict],
         team_months: int,
@@ -945,6 +977,11 @@ class TestBillingManager(BaseTest):
         mock_scoped_capture: MagicMock,
         _mock_is_cloud: MagicMock,
     ):
+        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
+            key="key123::key123",
+            plan="enterprise",
+            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
+        )
         organization = self.organization
         Organization.objects.filter(pk=organization.pk).update(available_product_features=previous_features)
         organization.refresh_from_db()
@@ -953,19 +990,14 @@ class TestBillingManager(BaseTest):
         self.organization_membership.level = OrganizationMembership.Level.ADMIN
         self.organization_membership.save()
         User.objects.create_and_join(organization, "member@posthog.com", None)
-        license = super(LicenseManager, cast(LicenseManager, License.objects)).create(
-            key="key123::key123",
-            plan="enterprise",
-            valid_until=datetime.datetime(2038, 1, 19, 3, 14, 7),
-        )
 
-        if features_sync:
+        billing_status = {"customer": {"available_product_features": features}}
+        if through_sync_billing_status:
             with patch("ee.billing.billing_manager.http_session.get") as mock_get:
                 mock_get.return_value.status_code = 200
-                mock_get.return_value.json.return_value = {"available_product_features": features}
-                BillingManager(license).update_available_product_features(organization)
+                mock_get.return_value.json.return_value = billing_status
+                BillingManager(license).sync_billing_status(organization)
         else:
-            billing_status = {"customer": {"available_product_features": features}}
             BillingManager(license).update_org_details(organization, cast(BillingStatus, billing_status))
 
         self.team.refresh_from_db()

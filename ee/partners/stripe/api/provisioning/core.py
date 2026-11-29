@@ -611,9 +611,7 @@ def _activate_billing_for_new_project(base_team: Team, user: User, payment_crede
     if not license:
         return
     try:
-        BillingManager(license).update_available_product_features(
-            organization, timeout=BILLING_FEATURES_REFRESH_TIMEOUT
-        )
+        BillingManager(license).sync_billing_status(organization, timeout=BILLING_FEATURES_REFRESH_TIMEOUT)
     except Exception:
         capture_exception(additional_properties={"organization_id": str(organization.id)})
 

@@ -575,9 +575,7 @@ class VercelIntegration:
             # Deferred for the same reason as in upsert_installation: keep the billing stack off the import path.
             from ee.billing.billing_manager import BillingManager  # noqa: PLC0415
 
-            BillingManager(license).update_available_product_features(
-                organization, timeout=BILLING_FEATURES_REFRESH_TIMEOUT
-            )
+            BillingManager(license).sync_billing_status(organization, timeout=BILLING_FEATURES_REFRESH_TIMEOUT)
         except Exception as e:
             logger.exception(
                 "Failed to refresh available product features for Vercel resource creation",

@@ -28,8 +28,10 @@ from products.access_control.backend.models.access_control import AccessControl
 from ee.models.license import License
 from ee.partners.stripe.api.provisioning.authentication import StripeBearerAuthentication
 from ee.partners.stripe.api.provisioning.test.base import BASE_PATH, StripeProvisioningTestBase
+from ee.settings import BILLING_SERVICE_URL
 
 RESOURCES_URL = f"{BASE_PATH}/provisioning/resources"
+BILLING_STATUS_URL = f"{BILLING_SERVICE_URL}/api/billing"
 UNLIMITED_PROJECTS_FEATURE = {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": None}
 ONE_PROJECT_FEATURE = {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": 1}
 SIX_PROJECTS_FEATURE = {"key": AvailableFeature.ORGANIZATIONS_PROJECTS, "name": "Projects", "limit": 6}
@@ -189,12 +191,12 @@ class TestResources(StripeProvisioningTestBase):
 
     @parameterized.expand(
         [
-            ("activation_grants_more_projects", 201, 200),
-            ("activation_fails", 500, 403),
+            ("activation_grants_more_projects", 201, 200, [BILLING_STATUS_URL]),
+            ("activation_fails", 500, 403, []),
         ]
     )
     def test_create_with_new_project_id_activates_billing_from_payment_token_before_the_plan_limit(
-        self, _name: str, activation_status: int, expected_status: int
+        self, _name: str, activation_status: int, expected_status: int, expected_billing_reads: list[str]
     ) -> None:
         self.organization.available_product_features = []
         self.organization.save()
@@ -212,7 +214,9 @@ class TestResources(StripeProvisioningTestBase):
             patch("ee.billing.billing_manager.http_session.get") as billing_get,
         ):
             billing_get.return_value.status_code = 200
-            billing_get.return_value.json.return_value = {"available_product_features": [SIX_PROJECTS_FEATURE]}
+            billing_get.return_value.json.return_value = {
+                "customer": {"available_product_features": [SIX_PROJECTS_FEATURE]}
+            }
             res = self._post_signed_with_bearer(
                 RESOURCES_URL,
                 data={
@@ -224,6 +228,7 @@ class TestResources(StripeProvisioningTestBase):
 
         assert res.status_code == expected_status, res.json()
         assert billing_post.call_args_list[0].kwargs["json"] == {"shared_payment_token": "spt_1"}
+        assert [call.args[0] for call in billing_get.call_args_list] == expected_billing_reads
         expected_team_count = team_count + 1 if expected_status == 200 else team_count
         assert Team.objects.filter(organization=self.organization).count() == expected_team_count
 
