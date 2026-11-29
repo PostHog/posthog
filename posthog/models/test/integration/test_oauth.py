@@ -78,6 +78,8 @@ class TestOauthIntegrationModel(BaseTest):
         "GOOGLE_ADS_APP_CLIENT_SECRET": "google-client-secret",
         "GOOGLE_CALENDAR_APP_CLIENT_ID": "google-calendar-client-id",
         "GOOGLE_CALENDAR_APP_CLIENT_SECRET": "google-calendar-client-secret",
+        "GOOGLE_ANALYTICS_APP_CLIENT_ID": "google-analytics-client-id",
+        "GOOGLE_ANALYTICS_APP_CLIENT_SECRET": "google-analytics-client-secret",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_ID": "google-search-console-client-id",
         "GOOGLE_SEARCH_CONSOLE_APP_CLIENT_SECRET": "google-search-console-client-secret",
         "LINKEDIN_APP_CLIENT_ID": "linkedin-client-id",
@@ -128,6 +130,7 @@ class TestOauthIntegrationModel(BaseTest):
 
     @parameterized.expand(
         [
+            ("google-analytics", {"consent", "select_account"}, "offline"),
             ("google-search-console", {"consent", "select_account"}, "offline"),
             ("bing-ads", {"select_account"}, None),
         ]
