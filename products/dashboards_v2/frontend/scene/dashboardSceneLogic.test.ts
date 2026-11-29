@@ -1,10 +1,18 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
+
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
+import { waitForExpect } from '~/test/waitForExpect'
 import { AccessControlLevel, AccessControlResourceType } from '~/types'
 
+import { savedDashboardLogic } from '../dashboard/saved/savedDashboardLogic'
 import { dashboardSceneLogic } from './dashboardSceneLogic'
 
 describe('dashboardSceneLogic', () => {
@@ -21,6 +29,12 @@ describe('dashboardSceneLogic', () => {
         }
         logic = dashboardSceneLogic({})
         logic.mount()
+        featureFlagLogic.actions.setFeatureFlags([], {
+            [FEATURE_FLAGS.DASHBOARDS_V2]: true,
+            [FEATURE_FLAGS.DASHBOARD_V2]: true,
+            [FEATURE_FLAGS.DASHBOARD_V2_USERS]: true,
+        })
+        router.actions.push(urls.dashboardV2())
     })
 
     afterEach(() => logic.unmount())
@@ -56,5 +70,160 @@ describe('dashboardSceneLogic', () => {
         await expectLogic(logic).toFinishAllListeners()
 
         expect(router.values.searchParams.tab).toBe('main')
+    })
+    it('creates one board from the edited document and opens it through the saved board loader', async () => {
+        const stored: Record<string, unknown>[] = []
+        let finish!: () => void
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve
+        })
+        useMocks({
+            post: {
+                '/api/projects/:team_id/dashboard_v2/boards/': async ({ request }) => {
+                    const { spec } = (await request.json()) as { spec: Record<string, unknown> }
+                    stored.push(spec)
+                    await pending
+                    return [201, { uid: 'created', version: 1, managed_by: 'native', spec }]
+                },
+            },
+            get: {
+                '/api/projects/:team_id/dashboard_v2/boards/created/': () => ({
+                    uid: 'created',
+                    version: 1,
+                    managed_by: 'native',
+                    spec: stored[0],
+                }),
+            },
+        })
+        const saved = savedDashboardLogic({})
+        const editedDocument = {
+            ...logic.values.dashboard!,
+            title: 'My edited board',
+            future: { preserved: true },
+            user_access_level: AccessControlLevel.Editor,
+        }
+        saved.actions.commitDashboard(editedDocument)
+        logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'My tab' })
+        const document = logic.values.dashboard
+        const tabId = logic.values.activeTabId
+        logic.actions.saveAsBoard()
+        logic.actions.saveAsBoard()
+        logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'During creation' })
+        logic.actions.undo()
+        logic.actions.redo()
+        await waitForExpect(() => expect(stored).toHaveLength(1))
+        expect(logic.values.isCreatingBoard).toBe(true)
+        expect(logic.values.disabledReasonFor('addTab')).toBeTruthy()
+        expect(logic.values.dashboard).toBe(document)
+        expect(stored[0]).toMatchObject({ title: 'My edited board', future: { preserved: true } })
+        expect(stored[0]).not.toHaveProperty('user_access_level')
+        finish()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(router.values.location.pathname).toMatch(/\/dashboard-v2\/created$/)
+        expect(router.values.searchParams.tab).toBe(tabId)
+        logic.unmount()
+        logic = dashboardSceneLogic({ uid: 'created' })
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.dashboard).toMatchObject({ title: 'My edited board', future: { preserved: true } })
+        expect(logic.values.activeTab?.title).toBe('My tab')
+    })
+
+    it('keeps edits and re-enables creation after an API failure', async () => {
+        let attempts = 0
+        useMocks({
+            post: {
+                '/api/projects/:team_id/dashboard_v2/boards/': () => {
+                    attempts++
+                    return attempts === 1 ? [500, { detail: 'Unavailable' }] : [201, { uid: 'retried' }]
+                },
+            },
+        })
+        logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'Keep me' })
+        const edited = logic.values.dashboard
+        await expectLogic(logic, () => logic.actions.saveAsBoard()).toFinishAllListeners()
+        expect(logic.values.boardCreationStatus).toBe('failed')
+        expect(logic.values.dashboard).toBe(edited)
+        expect(logic.values.disabledReasonFor('addTab')).toBeNull()
+        expect(router.values.location.pathname).toMatch(/\/dashboard-v2$/)
+        await expectLogic(logic, () => logic.actions.saveAsBoard()).toFinishAllListeners()
+        expect(attempts).toBe(2)
+        expect(router.values.location.pathname).toMatch(/\/dashboard-v2\/retried$/)
+    })
+
+    it.each([
+        'viewer',
+        FEATURE_FLAGS.DASHBOARDS_V2,
+        FEATURE_FLAGS.DASHBOARD_V2,
+        FEATURE_FLAGS.DASHBOARD_V2_USERS,
+        'already saved',
+    ])('refuses creation for %s', async (reason) => {
+        let creates = 0
+        const spec = { version: 2, title: 'Saved board', tabs: [{ id: 'main', title: 'Main', tiles: [] }] }
+        useMocks({
+            get: {
+                '/api/projects/:team_id/dashboard_v2/boards/existing/': () => ({
+                    uid: 'existing',
+                    version: 1,
+                    managed_by: 'native',
+                    spec,
+                }),
+            },
+            post: {
+                '/api/projects/:team_id/dashboard_v2/boards/': () => {
+                    creates++
+                    return [201, { uid: 'unexpected' }]
+                },
+            },
+        })
+        if (reason === 'viewer') {
+            window.POSTHOG_APP_CONTEXT!.resource_access_control![AccessControlResourceType.Dashboard] =
+                AccessControlLevel.Viewer
+        } else if (reason !== 'already saved') {
+            featureFlagLogic.actions.setFeatureFlags([], { ...featureFlagLogic.values.featureFlags, [reason]: false })
+        } else {
+            logic.unmount()
+            logic = dashboardSceneLogic({ uid: 'existing' })
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+        }
+        await expectLogic(logic, () => logic.actions.saveAsBoard()).toFinishAllListeners()
+        expect(creates).toBe(0)
+        expect(router.values.location.pathname).toMatch(/\/dashboard-v2$/)
+    })
+
+    it.each(['navigate away', 'return to the fixture'])('does not redirect after %s during creation', async (leave) => {
+        const unmountTeam = teamLogic.mount()
+        const capture = jest.spyOn(posthog, 'capture').mockClear()
+        let finish!: () => void
+        let received = false
+        const pending = new Promise<void>((resolve) => {
+            finish = resolve
+        })
+        useMocks({
+            post: {
+                '/api/projects/:team_id/dashboard_v2/boards/': async () => {
+                    received = true
+                    await pending
+                    return [201, { uid: 'late' }]
+                },
+            },
+        })
+        logic.actions.saveAsBoard()
+        await waitForExpect(() => expect(received).toBe(true))
+        if (leave === 'return to the fixture') {
+            logic.unmount()
+            logic.mount()
+        } else {
+            router.actions.push('/insights')
+        }
+        const pathname = router.values.location.pathname
+        finish()
+        await waitForExpect(() =>
+            expect(capture).toHaveBeenCalledWith('dashboard v2 board creation', { status: 'succeeded' })
+        )
+        capture.mockRestore()
+        unmountTeam()
+        expect(router.values.location.pathname).toBe(pathname)
     })
 })
