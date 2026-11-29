@@ -982,15 +982,15 @@ class TestBillingAPI(APILicensedTest):
         [
             (
                 {"logs_retention_custom": 0},
-                "custom_limits_usd",
-                "invalid_input",
-                "Billing limits are not available for logs_retention_custom",
+                "custom_limits_usd__logs_retention_custom",
+                "billing_limit_not_supported",
+                "Remove logs_retention_custom from custom_limits_usd and retry.",
             ),
             (
                 {"logs": 50001},
                 "custom_limits_usd__logs",
                 "max_value",
-                "Ensure this value is less than or equal to 50000.",
+                "Enter a spending limit of $50,000 or less.",
             ),
         ]
     )
@@ -1000,7 +1000,13 @@ class TestBillingAPI(APILicensedTest):
     ) -> None:
         self.organization_membership.level = OrganizationMembership.Level.OWNER
         self.organization_membership.save()
-        refusal = {"type": "validation_error", "code": code, "detail": detail, "attr": field}
+        refusal = {
+            "type": "validation_error",
+            "code": code,
+            "attr": field,
+            "detail": "Internal diagnostic",
+            "extra": {"public_message": detail},
+        }
         mock_patch.return_value = MagicMock(status_code=400, json=MagicMock(return_value=refusal))
 
         response = self.client.patch(
@@ -1010,7 +1016,60 @@ class TestBillingAPI(APILicensedTest):
         )
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
-        assert response.json() == refusal
+        assert response.json() == {"type": "validation_error", "code": code, "detail": detail, "attr": field}
+
+    @parameterized.expand(
+        [
+            ("legacy_response", "custom_limits_usd", {}),
+            ("legacy_reset", "reset_limit_next_period", {}),
+            ("blank_message", "custom_limits_usd__logs", {"extra": {"public_message": " "}}),
+            ("invalid_metadata", "custom_limits_usd__logs", {"extra": "diagnostic"}),
+            ("unsubmitted_field", "custom_limits_usd__private", {"extra": {"public_message": "Private guidance"}}),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_masks_unpublished_limit_errors(
+        self, _name: str, field: str, metadata: dict[str, Any], mock_patch: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {"type": "validation_error", "attr": field, "code": "internal_code", "detail": "Internal diagnostic"}
+        mock_patch.return_value = MagicMock(status_code=400, json=MagicMock(return_value={**refusal, **metadata}))
+
+        root = field.partition("__")[0]
+        value = "logs" if root == "reset_limit_next_period" else {"logs": 1}
+        response = self.client.patch("/api/billing/", {root: value}, content_type="application/json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "invalid_billing_limit",
+            "detail": "Check the product key and any spending limit amount, then retry.",
+            "attr": root,
+        }
+
+    @parameterized.expand([(503, "custom_limits_usd"), (400, "todays_usage_by_usage_key")])
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_preserves_unexpected_billing_errors(
+        self, upstream_status: int, field: str, mock_patch: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {
+            "type": "validation_error",
+            "attr": field,
+            "code": "internal",
+            "extra": {"public_message": "Private"},
+        }
+        mock_patch.return_value = MagicMock(status_code=upstream_status, json=MagicMock(return_value=refusal))
+
+        response = self.client.patch(
+            "/api/billing/", {"custom_limits_usd": {"logs": 1}}, content_type="application/json"
+        )
+
+        assert response.status_code == upstream_status
+        assert response.json()["type"] == "server_error"
+        assert "Private" not in response.content.decode()
 
     @patch("ee.billing.billing_manager.BillingManager.get_billing")
     @patch("ee.billing.billing_manager.BillingManager.update_billing")

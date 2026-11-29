@@ -156,6 +156,28 @@ def translate_managed_by_provider_refusal() -> Iterator[None]:
         raise BillingManagedByProviderError(message if isinstance(message, str) and message else None) from error
 
 
+def _raise_spending_limit_error(error: BillingServiceResponseError, update: dict[str, Any]) -> NoReturn:
+    match error.status_code, error.body:
+        case 400, {"type": "validation_error", "attr": str(field)}:
+            root, separator, key = field.partition("__")
+        case _:
+            raise error
+
+    if root not in ("custom_limits_usd", "reset_limit_next_period") or root not in update:
+        raise error
+
+    limits = update.get("custom_limits_usd")
+    submitted_field = not separator or (root == "custom_limits_usd" and isinstance(limits, dict) and key in limits)
+    match error.body:
+        case {"code": str(code), "extra": {"public_message": str(message)}} if (
+            submitted_field and code.strip() and message.strip()
+        ):
+            raise ValidationError({field: message}, code=code) from error
+    raise ValidationError(
+        {root: "Check the product key and any spending limit amount, then retry."}, code="invalid_billing_limit"
+    ) from error
+
+
 class BillingExportThrottle(PersonalApiKeyOrUserRateThrottle):
     """How often one person may start an export. Each one has billing build a whole file."""
 
@@ -826,15 +848,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 try:
                     billing_manager.update_billing(org, body)
                 except BillingServiceResponseError as error:
-                    match error.status_code, error.body:
-                        case 400, {
-                            "type": "validation_error",
-                            "attr": str(field),
-                            "code": str(code),
-                            "detail": str(detail),
-                        } if field.partition("__")[0] in ("custom_limits_usd", "reset_limit_next_period"):
-                            raise ValidationError({field: detail}, code=code) from error
-                    raise
+                    _raise_spending_limit_error(error, body)
 
                 if custom_limits_usd and distinct_id:
                     posthoganalytics.capture(
