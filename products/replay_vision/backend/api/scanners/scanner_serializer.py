@@ -23,6 +23,10 @@ from posthog.permissions import get_authenticator_scopes
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.access_control.backend.presentation.access_control import UserAccessControlSerializerMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Subject
+from products.authorization.backend.facade.enums import Action
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE
 from products.replay_vision.backend.models.replay_scanner import (
@@ -675,7 +679,15 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
                 {"enabled": "You need access to session recordings to take over this scanner."}
             )
         access = cast(UserAccessControl, self.user_access_control)
-        if not access.check_can_modify_access_levels_for_object(scanner):
+        with authorization.authorization_session():
+            # Max calls this serializer outside a request, so the check reuses the rules `access` already loaded.
+            authorization.reuse_current_rules(access)
+            can_manage_access = authorization.check(
+                resource=resource_for_object(scanner),
+                action=Action.MANAGE_ACCESS,
+                subject=Subject(user_id=acting_user(self.context).pk),
+            )
+        if not can_manage_access:
             raise serializers.ValidationError(
                 {"enabled": "You need permission to manage this scanner's access to take it over."}
             )
