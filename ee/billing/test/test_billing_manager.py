@@ -2533,6 +2533,7 @@ class TestDisputeSignalsPr(BaseTest):
 class TestGetLimiting(SimpleTestCase):
     license = License(key="key123::secret123")
 
+    @patch("ee.billing.billing_manager.BILLING_SERVICE_URL", "https://billing.posthog.com")
     @patch("ee.billing.billing_manager.http_session.post")
     def test_posts_the_orgs_as_a_system_call(self, post: MagicMock) -> None:
         answer: BillingLimits = {"usage_through": "2026-11-24T09:55:00Z", "limits": []}
