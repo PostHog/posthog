@@ -156,6 +156,11 @@ export const contentAutopilotRankingsLogic = kea<contentAutopilotRankingsLogicTy
             null as string | null,
             {
                 toggleCompetitor: (current, { domain }) => (current === domain ? null : domain),
+                // New filters can leave the open competitor with no head-to-head, and its row with no toggle.
+                loadRankingsSuccess: (current, { rankings }) =>
+                    rankings?.brands.some((brand) => brand.domain === current && brand.head_to_head !== null)
+                        ? current
+                        : null,
             },
         ],
         rankingsError: [
