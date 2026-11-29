@@ -28,7 +28,7 @@ STATE_ACTIVITY_RETRY = RetryPolicy(
 )
 
 # Bounds each state write's whole retry chain, backoff included, so the failure path provably fits inside
-# APPLY_SCANNER_EXECUTION_TIMEOUT (see the arithmetic on that constant).
+# APPLY_SCANNER_EXECUTION_TIMEOUT (see the arithmetic on that constant in `core/constants.py`).
 STATE_ACTIVITY_SCHEDULE_TO_CLOSE = dt.timedelta(minutes=3)
 
 
