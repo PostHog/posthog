@@ -7,6 +7,9 @@ to `posthog_aeo_check_brand`. Reads count those rows and never match names again
 
 A name matches as a whole phrase, case ignored: the characters on either side are not word characters,
 or the text ends there. So `Yahoo!` matches in "Yahoo! Mail" and `posthog` matches in "PostHog's".
+
+A citation link that an engine writes into the text, `[example.com](https://example.com/page)`, is not a
+mention: the URL it links to already counts as cited. A domain or a link written in the prose still is.
 """
 
 from __future__ import annotations
@@ -48,6 +51,8 @@ RESOLVE_BATCH_SIZE = 500
 _DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=())
 _WORD = re.compile(r"\w+")
 _URL = re.compile(r"https?://[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
+# A markdown link. The Responses API writes each citation into the text as ([host](url)).
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]{1,300})\]\((https?://[^\s()<>]+)\)")
 # A bare domain such as example.com or docs.example.co.uk, not inside an email address or a longer word.
 _BARE_DOMAIN = re.compile(r"(?<![\w.@-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w-])")
 # Which kind wins when two mentions of a brand start at the same place: "example.com" is a domain
@@ -214,7 +219,7 @@ class BrandMatcher:
 
     def text_mentions(self, text: str) -> dict[uuid.UUID, list[Mention]]:
         """The first `MAX_STORED_MENTIONS` places where the text names each brand, in text order."""
-        folded = fold(text)
+        folded = _without_citation_links(fold(text))
         urls = _urls(folded)
         links: list[tuple[uuid.UUID, Mention]] = []
         # A name inside a link or a domain of the same brand ("acme" in acme.com) is part of that mention.
@@ -301,6 +306,21 @@ def _whole(folded: str, term: str, start: int) -> bool:
         and (start == 0 or not _is_word(folded[start - 1]))
         and (end == len(folded) or not _is_word(folded[end]))
     )
+
+
+def _without_citation_links(folded: str) -> str:
+    """The text with each citation link blanked out, keeping its length so offsets still point into the text.
+
+    A link counts as a citation when its label is the host it links to, or a parent of that host."""
+
+    def blank(link: re.Match[str]) -> str:
+        label = link.group(1).strip().split("/")[0].removeprefix("www.")
+        host = _host(link.group(2)).removeprefix("www.")
+        if host and (label == host or host.endswith(f".{label}")):
+            return " " * len(link.group())
+        return link.group()
+
+    return _MARKDOWN_LINK.sub(blank, folded)
 
 
 def _host(url: str) -> str:
