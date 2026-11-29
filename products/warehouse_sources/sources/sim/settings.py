@@ -1,5 +1,4 @@
 from dataclasses import field
-from typing import Any
 
 from products.warehouse_sources.sources.sdk import (
     DependentEndpointConfig,
@@ -23,7 +22,7 @@ class SimEndpoint:
     workspace_scoped: bool = True
     page_size: int = PAGE_SIZE
     fanout: DependentEndpointConfig | None = None
-    extra_params: dict[str, Any] = field(default_factory=dict)
+    extra_params: dict[str, str] = field(default_factory=dict)
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
 

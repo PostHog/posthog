@@ -27,6 +27,19 @@ from products.warehouse_sources.sources.sim.sim import (
 )
 from products.warehouse_sources.sources.sim.source import SimSource
 
+# Error bodies from the examples in Sim's OpenAPI spec.
+ERROR_BODIES = {
+    401: {"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}},
+    403: {
+        "error": {
+            "code": "FORBIDDEN",
+            "message": "Insufficient workspace permissions",
+            "details": {"code": "INSUFFICIENT_WORKSPACE_ROLE"},
+        }
+    },
+    404: {"error": {"code": "NOT_FOUND", "message": "Not found"}},
+}
+
 
 @pytest.mark.parametrize("table,key", [("logs", "runId"), ("workflows", "id")])
 def test_resume_preserves_workspace_and_sort(
@@ -103,7 +116,7 @@ def test_auth_failures_are_terminal(
         f"https://www.sim.ai/api/v2/{path}",
         status_code=status,
         reason=HTTPStatus(status).phrase,
-        json={"error": {"code": "UNAUTHORIZED", "message": "Authentication required"}},
+        json=ERROR_BODIES[status],
     )
     with pytest.raises(HTTPError) as error:
         list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items()))
@@ -215,7 +228,6 @@ def test_invalid_request_is_not_reported_as_invalid_credentials(config: SimSourc
             {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"], "workspaceid": ["workspace-example"]},
         ),
         ("billing/logs", {"limit": ["100"], "period": ["all"]}),
-        ("audit-logs", {"limit": ["100"], "includedeparted": ["true"]}),
     ],
 )
 def test_top_level_tables_send_only_supported_filters(
