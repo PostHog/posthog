@@ -76,7 +76,7 @@ def sweep_scanner_tick_activity(inputs: SweepScannerInputs) -> SweepScannerTickO
     if found.candidates or found.deep_candidates or found.priming_candidates:
         admitted = _claim_dispatch_slots(inputs, found)
         if admitted is None:
-            # Every slot went to a racing dispatcher, so the watermark holds and the next tick finds the batch again.
+            # Nothing was admitted, so the watermark holds and the next tick finds the batch again.
             record_sweep_outcome("sweep_claims_refused")
             return SweepScannerTickOutput()
         return SweepScannerTickOutput(dispatch=admitted)
@@ -93,16 +93,25 @@ def _claim_dispatch_slots(
     """Claim slots so racing dispatchers see children not yet persisted, keeping the admitted prefix and stopping each watermark at it."""
     ordered = [*found.candidates, *found.deep_candidates, *found.priming_candidates]
     # Counted again because the candidate query can outlast the claim release grace, which makes the earlier count under-count.
-    with bounded_queries(COUNT_IN_FLIGHT_APPLIES_TIMEOUT, from_attempt_start=False):
-        rows = count_in_flight_rows(inputs.team_id, inputs.scanner_id)
-    admitted = claim_enqueue_slot_prefix(
-        team_id=inputs.team_id,
-        scanner_id=inputs.scanner_id,
-        workflow_ids=[build_apply_scanner_workflow_id(inputs.scanner_id, c.session_id) for c in ordered],
-        team_in_flight_rows=rows["team"],
-        scanner_in_flight_rows=rows["scanner"],
-        scheduled=True,
-    )
+    try:
+        with bounded_queries(COUNT_IN_FLIGHT_APPLIES_TIMEOUT, from_attempt_start=False):
+            rows = count_in_flight_rows(inputs.team_id, inputs.scanner_id)
+    except Exception:
+        # Admits nothing rather than failing the tick, because a retry would find priming already marked done.
+        record_sweep_outcome("in_flight_count_failed")
+        activity.logger.warning(
+            "replay_vision.in_flight_count_failed", extra={"scanner_id": str(inputs.scanner_id)}, exc_info=True
+        )
+        admitted = 0
+    else:
+        admitted = claim_enqueue_slot_prefix(
+            team_id=inputs.team_id,
+            scanner_id=inputs.scanner_id,
+            workflow_ids=[build_apply_scanner_workflow_id(inputs.scanner_id, c.session_id) for c in ordered],
+            team_in_flight_rows=rows["team"],
+            scanner_in_flight_rows=rows["scanner"],
+            scheduled=True,
+        )
     fast = found.candidates[:admitted]
     deep = found.deep_candidates[: admitted - len(fast)]
     priming = found.priming_candidates[: admitted - len(fast) - len(deep)]
