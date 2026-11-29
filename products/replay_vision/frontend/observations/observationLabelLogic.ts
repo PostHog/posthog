@@ -190,6 +190,8 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             if (!teamId) {
                 return
             }
+            // A remount shares this instance's action types, so a late settlement would decrement the new count.
+            const disposables = cache.disposables
             actions.saveStarted()
             try {
                 const label = await visionObservationsLabelCreate(String(teamId), props.observationId, {
@@ -206,7 +208,9 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 actions.setSaveFailed(true)
                 lemonToast.error(`Failed to save rating${error.detail ? `: ${error.detail}` : ''}`)
             } finally {
-                actions.saveSettled()
+                if (!disposables.isDisposed) {
+                    actions.saveSettled()
+                }
             }
         },
 
@@ -218,6 +222,7 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             if (!teamId) {
                 return
             }
+            const disposables = cache.disposables
             actions.saveStarted()
             try {
                 await visionObservationsLabelDestroy(String(teamId), props.observationId)
@@ -230,7 +235,9 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 actions.setSaveFailed(true)
                 lemonToast.error(`Failed to remove rating${error.detail ? `: ${error.detail}` : ''}`)
             } finally {
-                actions.saveSettled()
+                if (!disposables.isDisposed) {
+                    actions.saveSettled()
+                }
             }
         },
     })),
