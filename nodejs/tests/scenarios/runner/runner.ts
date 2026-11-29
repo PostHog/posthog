@@ -57,7 +57,7 @@ import { edgeTruth } from '../judge/truth'
 import { CounterProbe, clickhouseOf, createCounterProbe } from '../probe/counter-probe'
 import { CyclotronProbe, Queue, createCyclotronProbe } from '../probe/cyclotron-probe'
 import { Sampling, sampleEvery } from '../probe/every'
-import { VacuumRead, createVacuumProbe } from '../probe/vacuum-probe'
+import { VacuumRead, createVacuumProbe, readVacuumOf } from '../probe/vacuum-probe'
 import { WriterProbe, WriterSample, createWriterProbe } from '../probe/writer-probe'
 import { WEBHOOK_HOST } from '../provider-edge'
 import { Provenance, provenanceOf } from '../scorecard/provenance'
@@ -208,13 +208,7 @@ async function startProbes(
     })
     const vacuumProbe = createVacuumProbe(cyclotronUrl)
     const vacuumSettings = await vacuumProbe.settings().catch((error: unknown) => ({ error: messageOf(error) }))
-    const readVacuum = async (): Promise<VacuumRead> => {
-        const at = Date.now()
-        return vacuumProbe.sample().then(
-            (sample) => ({ at, ...sample }),
-            (error: unknown) => ({ at, error: messageOf(error) })
-        )
-    }
+    const readVacuum = readVacuumOf(vacuumProbe)
     const vacuum: Sampling<VacuumRead> = sampleEvery(VACUUM_PROBE_EVERY_MS, readVacuum)
     const activity: Sampling<ActivitySample> = sampleEvery(QUEUE_PROBE_EVERY_MS, () =>
         readActivity(() => probe.activity())
