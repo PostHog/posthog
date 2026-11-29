@@ -500,14 +500,21 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
 
 def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
     should_be_active = survey_flags_should_be_active(survey)
-    for flag in (survey.targeting_flag, survey.internal_targeting_flag):
-        # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
-        if flag is not None and not flag.archived and flag.active != should_be_active:
+    with transaction.atomic():
+        for flag_field in ("targeting_flag", "internal_targeting_flag"):
+            cached_flag = getattr(survey, flag_field)
+            if cached_flag is None:
+                continue
+            # The cached flag may predate a concurrent targeting edit. The activity log diffs the saved
+            # instance against the stored row, so a stale instance would log a rollback of that edit.
+            flag = FeatureFlag._base_manager.select_for_update().get(id=cached_flag.id)
+            setattr(survey, flag_field, flag)
+            # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
+            if flag.archived or flag.active == should_be_active:
+                continue
             flag.active = should_be_active
             # The flag's activity log names last_modified_by as the person who changed it.
             flag.last_modified_by = user
-            # The flags may have loaded before a concurrent targeting edit committed, so writing
-            # every field would put their stale filters back.
             flag.save(update_fields=["active", "last_modified_by", "updated_at"])
 
 
