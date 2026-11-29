@@ -96,6 +96,10 @@ class TestDescopeSourceResponse:
             "Analytics": "analytics",
             "Groups": "tenants",
             "UserHistory": "users",
+            "Projects": "projects",
+            "SSOApplications": "apps",
+            "ThirdPartyApplications": "apps",
+            "ThirdPartyConsents": "consents",
         }[endpoint]
         result = _driver().run(endpoint, [_response({selector: []})])
 
@@ -179,3 +183,89 @@ class TestAnalyticsFetch:
         assert result.raised is None
         assert len(result.requests) == 1
         assert result.rows[0]["id"] != result.rows[1]["id"]
+
+
+class TestSinglePageLookups:
+    @pytest.mark.parametrize(
+        "endpoint, method, path, payload",
+        [
+            ("Projects", "POST", "/v1/mgmt/projects/list", {"projects": [{"id": "P2abc", "name": "Production"}]}),
+            ("SSOApplications", "GET", "/v1/mgmt/sso/idp/apps/load", {"apps": [{"id": "app1", "appType": "saml"}]}),
+        ],
+    )
+    def test_reads_the_lookup_in_one_request(
+        self, endpoint: str, method: str, path: str, payload: dict[str, Any]
+    ) -> None:
+        result = _driver().run(endpoint, [_response(payload)])
+
+        assert result.raised is None
+        assert [(request.method, request.path) for request in result.requests] == [(method, path)]
+        assert result.rows == next(iter(payload.values()))
+
+
+class TestSSOApplicationsClientSecret:
+    @pytest.mark.parametrize(
+        "app, expected",
+        [
+            (
+                {"id": "app1", "appType": "oidc", "oidcSettings": {"clientId": "c1", "clientSecret": "fake-secret"}},
+                {"id": "app1", "appType": "oidc", "oidcSettings": {"clientId": "c1"}},
+            ),
+            (
+                {"id": "app2", "appType": "oidc", "oidcSettings": {"clientId": "c2"}},
+                {"id": "app2", "appType": "oidc", "oidcSettings": {"clientId": "c2"}},
+            ),
+            (
+                {"id": "app3", "appType": "saml", "samlSettings": {"entityId": "urn:example"}},
+                {"id": "app3", "appType": "saml", "samlSettings": {"entityId": "urn:example"}},
+            ),
+            (
+                {"id": "app4", "appType": "saml", "oidcSettings": None},
+                {"id": "app4", "appType": "saml", "oidcSettings": None},
+            ),
+        ],
+    )
+    def test_drops_only_the_oidc_client_secret(self, app: dict[str, Any], expected: dict[str, Any]) -> None:
+        result = _driver().run("SSOApplications", [_response({"apps": [app]})])
+
+        assert result.raised is None
+        assert result.rows == [expected]
+
+
+class TestThirdPartyPagination:
+    @pytest.mark.parametrize(
+        "endpoint, path, selector",
+        [
+            ("ThirdPartyApplications", "/v2/mgmt/thirdparty/apps/load", "apps"),
+            ("ThirdPartyConsents", "/v1/mgmt/thirdparty/consents/search", "consents"),
+        ],
+    )
+    def test_walks_pages_in_the_json_body_and_checkpoints(self, endpoint: str, path: str, selector: str) -> None:
+        result = _driver().run(
+            endpoint,
+            [
+                _response({selector: [{"id": f"r{i}"} for i in range(100)], "total": 101}),
+                _response({selector: [{"id": "last"}], "total": 101}),
+                _response({selector: [], "total": 101}),
+            ],
+        )
+
+        assert result.raised is None
+        assert len(result.rows) == 101
+        assert {(request.method, request.path) for request in result.requests} == {("POST", path)}
+        assert [request.json() for request in result.requests] == [
+            {"limit": 100, "page": 0},
+            {"limit": 100, "page": 1},
+            {"limit": 100, "page": 2},
+        ]
+        assert result.saved_states == [DescopeResumeConfig(page=1), DescopeResumeConfig(page=2)]
+
+    @pytest.mark.parametrize(
+        "endpoint, selector",
+        [("ThirdPartyApplications", "apps"), ("ThirdPartyConsents", "consents")],
+    )
+    def test_resumes_from_saved_page(self, endpoint: str, selector: str) -> None:
+        result = _driver().run(endpoint, [_response({selector: []})], resume_state=DescopeResumeConfig(page=5))
+
+        assert result.raised is None
+        assert result.requests[0].json()["page"] == 5

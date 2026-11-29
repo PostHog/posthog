@@ -10,6 +10,10 @@ ENDPOINTS = (
     "Groups",
     "UserHistory",
     "Analytics",
+    "Projects",
+    "SSOApplications",
+    "ThirdPartyApplications",
+    "ThirdPartyConsents",
 )
 
 # Users and Audit support real server-side timestamp filters (verified against the official
@@ -62,11 +66,16 @@ PRIMARY_KEYS: dict[str, list[str]] = {
     # a synthetic one derived from the fields that make the row unique — see descope.py.
     "UserHistory": ["id"],
     "Analytics": ["id"],
+    "Projects": ["id"],
+    "SSOApplications": ["id"],
+    "ThirdPartyApplications": ["id"],
+    "ThirdPartyConsents": ["id"],
 }
 
 # A stable field to partition on — never the incremental cursor a user could pick (e.g. modifiedTime),
 # since that changes over time and would rewrite partitions on every sync. Endpoints absent here
-# carry no timestamp at all: permissions, groups and the analytics aggregate sync unpartitioned.
+# carry no timestamp at all: permissions, groups, the analytics aggregate, projects and SSO
+# applications sync unpartitioned.
 PARTITION_KEYS: dict[str, str] = {
     "Users": "createdTime",
     "Audit": "occurred",
@@ -74,7 +83,12 @@ PARTITION_KEYS: dict[str, str] = {
     "Roles": "createdTime",
     "AccessKeys": "createdTime",
     "UserHistory": "loginTime",
+    "ThirdPartyApplications": "createdTime",
+    "ThirdPartyConsents": "createdTime",
 }
+
+# Endpoints that walk `page` from 0 in the JSON body until an empty page, and so can resume.
+PAGINATED_ENDPOINTS = frozenset({"Users", "ThirdPartyApplications", "ThirdPartyConsents"})
 
 # `POST /v1/mgmt/analytics/search` rejects a `from` further back than 12 months. Ask for a day
 # less: the window is computed when the resource is built and the request goes out later, so
