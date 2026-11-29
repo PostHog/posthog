@@ -1,4 +1,5 @@
 import {
+    LogicWrapper,
     MakeLogicType,
     actions,
     afterMount,
@@ -19,12 +20,10 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { visionScannersEstimateCreate } from '../generated/api'
-import type { EstimateResponseApi } from '../generated/api.schemas'
-import type { DraftScannerResponseApi } from '../generated/api.schemas'
-import { scannerExperimentScope } from './experimentTargeting'
-import type { ExperimentScannerContext } from './experimentTargeting'
+import type { DraftScannerResponseApi, EstimateResponseApi } from '../generated/api.schemas'
+import { type ExperimentScannerContext, scannerExperimentScope } from './experimentTargeting'
 import { ReplayScannerLogicProps, replayScannerLogic } from './replayScannerLogic'
-import type { GoalDraftRequest } from './replayScannerLogic'
+import { type GoalDraftRequest, scannerWizardLogic } from './scannerWizardLogic'
 import { MAX_CREDIT_LIMIT, OBSERVATION_CREDITS_BY_MODEL, ScannerFormValues } from './types'
 
 // Multiplier applied to the forecast when seeding a fresh limit, so a limit set from the suggestion
@@ -75,19 +74,6 @@ export interface scannerEstimateLogicActions {
     discardScannerDraft: () => {
         value: true
     } // replayScannerLogic
-    draftScannerFromGoalSuccess: (
-        goalDraft: DraftScannerResponseApi | null,
-        payload?:
-            | {
-                  request: GoalDraftRequest
-              }
-            | undefined
-    ) => {
-        goalDraft: DraftScannerResponseApi | null
-        payload?: {
-            request: GoalDraftRequest
-        }
-    } // replayScannerLogic
     scannerSaved: (scanner: ScannerFormValues) => {
         scanner: ScannerFormValues
     } // replayScannerLogic
@@ -101,9 +87,22 @@ export interface scannerEstimateLogicActions {
     setScannerValues: (values: DeepPartial<ScannerFormValues>) => {
         values: DeepPartial<ScannerFormValues>
     } // replayScannerLogic
+    draftScannerFromGoalSuccess: (
+        goalDraft: DraftScannerResponseApi | null,
+        payload?:
+            | {
+                  request: GoalDraftRequest
+              }
+            | undefined
+    ) => {
+        goalDraft: DraftScannerResponseApi | null
+        payload?: {
+            request: GoalDraftRequest
+        }
+    } // scannerWizardLogic
     startFromScratch: () => {
         value: true
-    } // replayScannerLogic
+    } // scannerWizardLogic
     loadScannerEstimate: () => {
         value: true
     }
@@ -142,7 +141,7 @@ export type scannerEstimateLogicType = MakeLogicType<
 >
 
 /** The cost estimate of the scanner form, mounted only by the components that show it. */
-export const scannerEstimateLogic = kea<scannerEstimateLogicType>([
+export const scannerEstimateLogic: LogicWrapper<scannerEstimateLogicType> = kea<scannerEstimateLogicType>([
     path(['products', 'replay_vision', 'frontend', 'replay_scanners', 'scannerEstimateLogic']),
     props({} as ReplayScannerLogicProps),
     key((props) => props.id),
@@ -150,14 +149,9 @@ export const scannerEstimateLogic = kea<scannerEstimateLogicType>([
         values: [replayScannerLogic(props), ['scanner', 'scannerLoading', 'experimentContext']],
         actions: [
             replayScannerLogic(props),
-            [
-                'setScannerValue',
-                'setScannerValues',
-                'scannerSaved',
-                'startFromScratch',
-                'discardScannerDraft',
-                'draftScannerFromGoalSuccess',
-            ],
+            ['setScannerValue', 'setScannerValues', 'scannerSaved', 'discardScannerDraft'],
+            scannerWizardLogic(props),
+            ['startFromScratch', 'draftScannerFromGoalSuccess'],
         ],
     })),
 

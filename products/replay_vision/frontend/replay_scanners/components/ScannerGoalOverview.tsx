@@ -26,6 +26,7 @@ import { scannerExperimentScope, scopeVariantsLabel } from '../experimentTargeti
 import { replayScannerLogic } from '../replayScannerLogic'
 import { ScannerEditorStep, scannerEditorSceneLogic, scannerStepUrlWithParams } from '../scannerEditorSceneLogic'
 import { scannerEstimateLogic } from '../scannerEstimateLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 import {
     OBSERVATION_CREDITS_BY_MODEL,
     SCANNER_TYPE_TAG_TYPE,
@@ -309,8 +310,8 @@ export function eligibleFilterGroups(
  * with each section deep-linking into the wizard step that edits it. */
 export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.Element {
     const logic = replayScannerLogic({ id: scannerId })
-    const { scanner, goalDraft, goalDraftLoading, goalBudgetInput, isScannerSubmitting, experimentContext } =
-        useValues(logic)
+    const { scanner, isScannerSubmitting, experimentContext } = useValues(logic)
+    const { goalDraft, goalDraftLoading, goalBudgetInput } = useValues(scannerWizardLogic({ id: scannerId }))
     const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { freeCreditsAllowance } = useValues(visionQuotaLogic)
     const { recordingsFirst, stepLabels } = useValues(scannerEditorSceneLogic)
