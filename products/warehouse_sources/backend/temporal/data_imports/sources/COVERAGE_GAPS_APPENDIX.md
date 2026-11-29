@@ -8161,7 +8161,7 @@ Note: The connector covers only the platform v3 lookup tables plus /search/jql i
 
 ## JobNimbus — gaps
 
-Today (16): `activities`, `budgets`, `contacts`, `estimates`, `groups`, `invoices`, `jobs`, `lead_sources`, `material_orders`, `payments`, `products`, `tasks`, `units_of_measure`, `users`, `work_orders`, `workflows`
+Today (17): `activities`, `budgets`, `contacts`, `estimates`, `files`, `groups`, `invoices`, `jobs`, `lead_sources`, `material_orders`, `payments`, `products`, `tasks`, `units_of_measure`, `users`, `work_orders`, `workflows`
 
 Diffed against: <https://documenter.gw.postman.com/api/collections/3919598/S11PpG4x?segregateAuth=true&versionTag=latest>
 
@@ -8182,7 +8182,7 @@ Note: The doc URL in the payload (documenter.getpostman.com/view/3919598/S11PpG7
 
 Re-audited 2026-11-19 against: <https://documenter.gw.postman.com/api/collections/3919598/S11PpG4x?segregateAuth=true&versionTag=latest>
 
-- [ ] `File attachments list (GET /api1/files)` — Metadata of files attached to jobs and contacts (name, type, record, date), for documentation completeness checks (low)
+- [x] `File attachments list (GET /api1/files)` — Metadata of files attached to jobs and contacts (name, type, record, date), for documentation completeness checks (low). Added as `files` (metadata only, no file content).
 
 Note (2026-11-19): Walked every request in the live Postman collection. Every GET list route is now a table: contacts, jobs, tasks, activities, products, material and work orders, estimates, invoices, payments, budgets, users, groups, uoms, workflows and lead sources. The rest are create, update or delete calls and file upload routes. The files list returns metadata only and is low value, file content download is excluded. Create routes for custom fields, task types, activity types, file types and locations show those lookups exist, but the collection documents no list call for them, so they are not reported.
 
