@@ -533,6 +533,37 @@ class TestCustomerEmailIngestion(MailgunWebhookTestMixin, BaseTest):
         [
             ("different_envelope", {"sender": "attacker@example.com"}),
             (
+                "decoded_comma_display_name_with_different_envelope",
+                {
+                    "from": "Customer, Success <other@example.com>",
+                    "sender": "csm@example.com",
+                },
+            ),
+            (
+                "multi_address_from",
+                {"from": "Other <other@example.com>, Victim <victim@example.net>"},
+            ),
+            (
+                "trailing_text_from",
+                {"from": "Other <other@example.com> trailing"},
+            ),
+            (
+                "leading_comma_from",
+                {"from": ", Customer success <csm@example.com>"},
+            ),
+            (
+                "trailing_comma_from",
+                {"from": "Customer success <csm@example.com>,"},
+            ),
+            (
+                "group_from",
+                {"from": "Team: Customer success <csm@example.com>;"},
+            ),
+            (
+                "duplicated_angle_addresses_from",
+                {"from": "Customer success <csm@example.com><other@example.com>"},
+            ),
+            (
                 "unaligned_dkim",
                 {
                     "message-headers": json.dumps(
@@ -573,6 +604,51 @@ class TestCustomerEmailIngestion(MailgunWebhookTestMixin, BaseTest):
         assert response.status_code == 202
         # The From header is the only thing naming a channel, so an unauthenticated one must not
         # make this region replay the delivery to the other one.
+        mock_forward.assert_not_called()
+        assert not EmailThread.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            ("unknown_charset", "=?unknown?Q?Customer?= <csm@example.com>"),
+            ("invalid_base64", "=?utf-8?B?!!!!?= <csm@example.com>"),
+            ("encoded_nul", "=?utf-8?Q?Customer=00?= <csm@example.com>"),
+            ("encoded_soh", "=?utf-8?Q?Customer=01?= <csm@example.com>"),
+            ("encoded_cr", "=?utf-8?Q?Customer=0D?= <csm@example.com>"),
+            ("encoded_lf", "=?utf-8?Q?Customer=0A?= <csm@example.com>"),
+            ("comma_then_encoded_nul", "Customer, =?utf-8?Q?=00?= <csm@example.com>"),
+        ]
+    )
+    def test_strict_invalid_encoded_outbound_from_is_dropped(self, name: str, from_header: str) -> None:
+        with (
+            patch("posthog.regions.PRIMARY_REGION_DOMAIN", "testserver"),
+            patch("posthog.ingress.dispatch.forward.requests.request") as mock_forward,
+        ):
+            response = self._post_outbound_email(
+                message_id=f"<strict-invalid-outbound-{name}@customer-success.example>",
+                **{"from": from_header},
+            )
+
+        assert response.status_code == 202
+        mock_forward.assert_not_called()
+        assert not EmailThread.objects.for_team(self.team.id).exists()
+
+    @parameterized.expand(
+        [
+            ("nested_comment", "(" * 500 + "x" + ")" * 500 + " <csm@example.com>"),
+            ("overlong_display_name", "Customer, " + "x" * 600 + " <csm@example.com>"),
+        ]
+    )
+    def test_excessive_outbound_from_is_dropped_without_a_retry(self, name: str, from_header: str) -> None:
+        with (
+            patch("posthog.regions.PRIMARY_REGION_DOMAIN", "testserver"),
+            patch("posthog.ingress.dispatch.forward.requests.request") as mock_forward,
+        ):
+            response = self._post_outbound_email(
+                message_id=f"<excessive-outbound-{name}@customer-success.example>",
+                **{"from": from_header},
+            )
+
+        assert response.status_code == 202
         mock_forward.assert_not_called()
         assert not EmailThread.objects.for_team(self.team.id).exists()
 

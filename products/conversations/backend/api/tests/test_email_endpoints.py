@@ -1915,6 +1915,21 @@ class TestEmailInboundContent(MailgunWebhookTestMixin, BaseTest):
             domain_verified=True,
         )
 
+    def _post_from_header(self, from_header: str, message_id: str):
+        return post_mailgun(
+            self.client,
+            "/api/conversations/v1/email/inbound",
+            {
+                "recipient": "team-cc00dd11ee2233ff@mg.posthog.com",
+                "from": from_header,
+                "sender": "support+srs=lkgvd=h6=customer.com=jerome@ourdomain.com",
+                "X-Mailgun-Spf": "Pass",
+                "Message-Id": message_id,
+                "subject": "Help",
+                "stripped-text": "Hello",
+            },
+        )
+
     @parameterized.expand(
         [
             # Mailgun sometimes mis-classifies trailing content (e.g. a list of bare emails)
@@ -1967,6 +1982,159 @@ class TestEmailInboundContent(MailgunWebhookTestMixin, BaseTest):
         assert comment.content == expected_content
         assert item_context["has_full_email_content"] is False
         assert mapping.full_body_plain is None
+
+    def test_decoded_unquoted_comma_display_name_remains_the_sender(self) -> None:
+        response = post_mailgun(
+            self.client,
+            "/api/conversations/v1/email/inbound",
+            {
+                "recipient": "team-cc00dd11ee2233ff@mg.posthog.com",
+                "from": "Doe, J\u00e9r\u00f4me <jerome@customer.com>",
+                "sender": "support+srs=lkgvd=h6=customer.com=jerome@ourdomain.com",
+                "X-Mailgun-Spf": "Pass",
+                "Message-Id": "<decoded-comma@test.com>",
+                "subject": "Help",
+                "stripped-text": "Hello",
+            },
+        )
+        assert response.status_code == 202
+
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == "jerome@customer.com"
+        assert ticket.distinct_id == "jerome@customer.com"
+        assert ticket.anonymous_traits == {"name": "Doe, J\u00e9r\u00f4me", "email": "jerome@customer.com"}
+        assert ticket.identity_verified is False
+
+        comment = Comment.objects.get(team=self.team, scope="conversations_ticket")
+        assert comment.item_context is not None
+        assert comment.item_context["email_sender_authenticated"] is False
+
+    @parameterized.expand(
+        [
+            ("two_angle_addresses", "Alice <alice@customer.com>, Eve <eve@customer.com>"),
+            ("two_bare_addresses", "alice@customer.com, eve@customer.com"),
+            ("trailing_text", "Doe, J\u00e9r\u00f4me <jerome@customer.com> trailing"),
+            (
+                "duplicated_angle_addresses",
+                "Doe, J\u00e9r\u00f4me <jerome@customer.com><eve@customer.com>",
+            ),
+            ("leading_bare_address", "eve@customer.com, Doe <jerome@customer.com>"),
+        ]
+    )
+    def test_ambiguous_from_falls_back_to_the_envelope_sender(self, _name: str, from_header: str) -> None:
+        envelope_sender = "support+srs=lkgvd=h6=customer.com=jerome@ourdomain.com"
+        response = post_mailgun(
+            self.client,
+            "/api/conversations/v1/email/inbound",
+            {
+                "recipient": "team-cc00dd11ee2233ff@mg.posthog.com",
+                "from": from_header,
+                "sender": envelope_sender,
+                "X-Mailgun-Spf": "Pass",
+                "Message-Id": f"<ambiguous-{_name}@test.com>",
+                "subject": "Help",
+                "stripped-text": "Hello",
+            },
+        )
+        assert response.status_code == 202
+
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == envelope_sender
+        assert ticket.distinct_id == envelope_sender
+
+    @parameterized.expand(
+        [
+            ("unquoted_comma_in_local_part", "Doe, X <jerome,extra@customer.com>"),
+            ("nul_in_parseaddr_address", "Doe <jerome\x00@customer.com>"),
+            ("control_in_recovered_address", "Doe, X <jerome\x01@customer.com>"),
+            ("unterminated_quoted_local_part", 'Doe, X <"jerome@customer.com>'),
+        ]
+    )
+    def test_invalid_from_address_falls_back_to_the_envelope_sender(self, _name: str, from_header: str) -> None:
+        envelope_sender = "support+srs=lkgvd=h6=customer.com=jerome@ourdomain.com"
+        response = post_mailgun(
+            self.client,
+            "/api/conversations/v1/email/inbound",
+            {
+                "recipient": "team-cc00dd11ee2233ff@mg.posthog.com",
+                "from": from_header,
+                "sender": envelope_sender,
+                "X-Mailgun-Spf": "Pass",
+                "Message-Id": f"<invalid-from-{_name}@test.com>",
+                "subject": "Help",
+                "stripped-text": "Hello",
+            },
+        )
+        assert response.status_code == 202
+
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == envelope_sender
+        assert ticket.distinct_id == envelope_sender
+
+    @parameterized.expand(
+        [
+            ("unknown_charset", "=?unknown?Q?Doe?= <jerome@customer.com>"),
+            ("invalid_base64", "=?utf-8?B?!!!!?= <jerome@customer.com>"),
+            ("encoded_nul", "=?utf-8?Q?Doe=00?= <jerome@customer.com>"),
+            ("encoded_soh", "=?utf-8?Q?Doe=01?= <jerome@customer.com>"),
+            ("encoded_cr", "=?utf-8?Q?Doe=0D?= <jerome@customer.com>"),
+            ("encoded_lf", "=?utf-8?Q?Doe=0A?= <jerome@customer.com>"),
+            ("comma_then_encoded_nul", "Doe, =?utf-8?Q?=00?= <jerome@customer.com>"),
+        ]
+    )
+    def test_strict_invalid_encoded_from_falls_back_to_the_envelope_sender(self, name: str, from_header: str) -> None:
+        envelope_sender = "support+srs=lkgvd=h6=customer.com=jerome@ourdomain.com"
+        response = self._post_from_header(from_header, f"<strict-invalid-encoded-{name}@test.com>")
+
+        assert response.status_code == 202
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == envelope_sender
+        assert ticket.distinct_id == envelope_sender
+
+    @parameterized.expand(
+        [
+            ("tab_after_comma", "Doe,\tJ\u00e9r\u00f4me <jerome@customer.com>"),
+            ("tab_before_angle", "Doe, J\u00e9r\u00f4me\t<jerome@customer.com>"),
+            ("tab_without_comma", "Doe\t<jerome@customer.com>"),
+            ("tab_before_angle_without_comma", "Doe \t<jerome@customer.com>"),
+        ]
+    )
+    def test_legal_tab_whitespace_in_from_keeps_the_sender(self, name: str, from_header: str) -> None:
+        response = self._post_from_header(from_header, f"<legal-tab-{name}@test.com>")
+
+        assert response.status_code == 202
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == "jerome@customer.com"
+        assert ticket.distinct_id == "jerome@customer.com"
+
+    @parameterized.expand(
+        [
+            ("folded_before_angle", "Doe, J\u00e9r\u00f4me\r\n <jerome@customer.com>"),
+            ("folded_after_comma", "Doe,\r\n\tJ\u00e9r\u00f4me <jerome@customer.com>"),
+        ]
+    )
+    def test_folded_comma_display_name_is_unfolded_and_keeps_the_sender(self, name: str, from_header: str) -> None:
+        response = self._post_from_header(from_header, f"<folded-from-{name}@test.com>")
+
+        assert response.status_code == 202
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == "jerome@customer.com"
+        assert ticket.distinct_id == "jerome@customer.com"
+
+    @parameterized.expand(
+        [
+            ("nested_comment", "(" * 500 + "x" + ")" * 500 + " <jerome@customer.com>"),
+            ("overlong_display_name", "Doe, " + "x" * 600 + " <jerome@customer.com>"),
+        ]
+    )
+    def test_excessive_from_falls_back_without_a_retry(self, name: str, from_header: str) -> None:
+        envelope_sender = "support+srs=lkgvd=h6=customer.com=jerome@ourdomain.com"
+        response = self._post_from_header(from_header, f"<excessive-from-{name}@test.com>")
+
+        assert response.status_code == 202
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == envelope_sender
+        assert ticket.distinct_id == envelope_sender
 
     def test_reply_strips_quoted_thread(self):
         base = {
@@ -2677,6 +2845,31 @@ class TestEmailInboundTrustedRelay(MailgunWebhookTestMixin, BaseTest):
                 "other@relay.example.com",
             ),
             (
+                "multi_address_from_including_relay",
+                {"from": "Relay <relay@relay.example.com>, Victim <victim@example.net>"},
+                "relay@relay.example.com",
+            ),
+            (
+                "trailing_content_after_relay_address",
+                {"from": "Relay <relay@relay.example.com> trailing"},
+                "relay@relay.example.com",
+            ),
+            (
+                "trailing_comma_after_relay_address",
+                {"from": "Relay <relay@relay.example.com>,"},
+                "relay@relay.example.com",
+            ),
+            (
+                "group_with_empty_second_member",
+                {"from": "Team: Relay <relay@relay.example.com>,;"},
+                "relay@relay.example.com",
+            ),
+            (
+                "group_with_one_member",
+                {"from": "Team: Relay <relay@relay.example.com>;"},
+                "relay@relay.example.com",
+            ),
+            (
                 "different_envelope_sender",
                 {"sender": "other@relay.example.com"},
                 "relay@relay.example.com",
@@ -2724,6 +2917,30 @@ class TestEmailInboundTrustedRelay(MailgunWebhookTestMixin, BaseTest):
         ticket = Ticket.objects.get(team=self.team)
         assert ticket.email_from == expected_email
         assert ticket.distinct_id == expected_email
+
+    @parameterized.expand(
+        [
+            ("unknown_charset", "=?unknown?Q?Relay?= <relay@relay.example.com>"),
+            ("invalid_base64", "=?utf-8?B?!!!!?= <relay@relay.example.com>"),
+            ("encoded_nul", "=?utf-8?Q?Relay=00?= <relay@relay.example.com>"),
+            ("encoded_soh", "=?utf-8?Q?Relay=01?= <relay@relay.example.com>"),
+            ("encoded_cr", "=?utf-8?Q?Relay=0D?= <relay@relay.example.com>"),
+            ("encoded_lf", "=?utf-8?Q?Relay=0A?= <relay@relay.example.com>"),
+            ("comma_then_encoded_nul", "Relay, =?utf-8?Q?=00?= <relay@relay.example.com>"),
+        ]
+    )
+    def test_strict_invalid_encoded_relay_from_cannot_substitute_requester(self, name: str, from_header: str) -> None:
+        self._post(
+            f"<strict-invalid-relay-{name}@example.com>",
+            {
+                "from": from_header,
+                "X-PostHog-Requester": "Victim <victim@example.net>",
+            },
+        )
+
+        ticket = Ticket.objects.get(team=self.team)
+        assert ticket.email_from == "relay@relay.example.com"
+        assert ticket.distinct_id == "relay@relay.example.com"
 
     def test_same_domain_relay_does_not_authenticate_the_requester(self):
         self.config.trusted_relay_sender = "relay@posthog.com"

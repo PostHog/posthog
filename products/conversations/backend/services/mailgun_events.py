@@ -12,14 +12,19 @@ stream or by a temporary file, so it does not survive the response and cannot be
 
 import re
 import json
+import unicodedata
 from collections.abc import Iterable, Iterator, Mapping
 from datetime import UTC, datetime, timedelta
+from email import policy
+from email.message import EmailMessage
 from email.utils import getaddresses, parseaddr, parsedate_to_datetime
 from typing import Any, cast
 from urllib.parse import urlparse
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
+from django.core.validators import validate_email
 from django.db import IntegrityError, transaction
 from django.db.models import F
 from django.db.models.functions import Lower
@@ -76,6 +81,9 @@ INBOUND_TOKEN_PATTERN = re.compile(r"^team-([a-f0-9]+)@")
 OUTBOUND_CAPTURE_LOCAL_PART = "sent"
 _VIA_SUFFIX_RE = re.compile(r"\s+via\s+.+$", re.IGNORECASE)
 _BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_SINGLE_ANGLE_ADDRESS_RE = re.compile(r"(?P<name>[^<>@\r\n]*)<(?P<email>[^<>@\s]+@[^<>@\s]+)>")
+_FOLDED_FROM_BREAK_RE = re.compile(r"\r\n(?=[ \t])")
+_DECODED_DISPLAY_FORBIDDEN_CHARS = frozenset('@;:\\"()<>')
 _MESSAGE_ID_RE = re.compile(r"<[^<>\s]+>")
 _FORWARDING_CHALLENGE_RE = re.compile(rf"{re.escape(FORWARDING_CHALLENGE_MARKER)}(?P<token>[A-Za-z0-9_.:-]{{1,1000}})")
 _DKIM_DOMAIN_RE = re.compile(r"(?:^|;)\s*d\s*=\s*([^;\s]+)", re.IGNORECASE)
@@ -101,6 +109,8 @@ _MAILBOX_PROVIDER_DOMAINS = frozenset(free_email_domains_list) | {
 _FORWARD_SUBJECT_PREFIX_RE = re.compile(r"^\s*(?:fwd?\s*:\s*)+", re.IGNORECASE)
 # parseaddr recurses on nested parentheses, so the cap also keeps a hostile From below the recursion limit.
 MAX_FORWARDED_FROM_LENGTH = 512
+# The webhook From is sender-controlled too, so bound it before either email parser runs.
+MAX_WEBHOOK_FROM_LENGTH = 512
 MAX_FORWARDED_HEADER_LINES = 30
 MAX_FORWARDED_EMAIL_CONTEXT_LENGTH = 4_000
 FORWARD_ATTRIBUTION_FLAG = "product-support-forwarded-email-requester"
@@ -393,9 +403,108 @@ def _outbound_sender_authenticated(request: MailgunRequest, sender_email: str) -
     return envelope_sender.strip().lower() == sender_email.lower() and _sender_authenticated(request, sender_email)
 
 
+def _is_valid_from_email(email: str) -> bool:
+    if len(email) > MAX_EMAIL_ADDRESS_LENGTH:
+        return False
+    try:
+        validate_email(email)
+    except ValidationError:
+        return False
+    return True
+
+
+def _unfold_from_header(value: str) -> str | None:
+    unfolded = _FOLDED_FROM_BREAK_RE.sub("", value)
+    if "\r" in unfolded or "\n" in unfolded:
+        return None
+    return unfolded
+
+
+def _has_rejected_control_characters(value: str) -> bool:
+    return any(char != "\t" and unicodedata.category(char) == "Cc" for char in value)
+
+
+def _parse_rfc_from_header(value: str) -> tuple[str, str] | None:
+    # The header parser accepts a trailing empty list member without recording a defect.
+    if value.strip().endswith(","):
+        return None
+    try:
+        message = EmailMessage(policy=policy.default)
+        message["From"] = value
+        header = message["From"]
+
+        if header.defects or len(header.addresses) != 1:
+            return None
+        if any(group.display_name is not None for group in header.groups):
+            return None
+
+        address = header.addresses[0]
+        email = address.addr_spec
+        if not _is_valid_from_email(email):
+            return None
+
+        name, parsed_email = parseaddr(value)
+    except (TypeError, ValueError, RecursionError):
+        return None
+
+    if parsed_email == email:
+        return name, email
+    return address.display_name, email
+
+
+def _valid_decoded_comma_display_name(display_name: str) -> bool:
+    if not display_name.strip() or "," not in display_name:
+        return False
+    if any(char in _DECODED_DISPLAY_FORBIDDEN_CHARS for char in display_name):
+        return False
+    return all(part.strip() for part in display_name.split(","))
+
+
+def _parse_decoded_comma_display_name_from_header(value: str) -> tuple[str, str] | None:
+    if "=?" in value or "?=" in value:
+        return None
+    match = _SINGLE_ANGLE_ADDRESS_RE.fullmatch(value.strip())
+    if match is None or not _valid_decoded_comma_display_name(match.group("name")):
+        return None
+    recovered_email = match.group("email")
+    if not _is_valid_from_email(recovered_email):
+        return None
+    return match.group("name").strip(), recovered_email
+
+
+def _parse_from_header(value: str) -> tuple[str, str]:
+    """Parse exactly one validated sender from a webhook From field.
+
+    parseaddr accepts trailing empty list members as if the header named one sender, so it cannot
+    be trusted until the header has been validated as one complete mailbox. The strict parser handles
+    valid RFC forms. The compatibility pass is only for the decoded unquoted Last-comma-First shape
+    Mailgun produces after RFC 2047 decoding: it must contain a literal comma and no encoded-word
+    markers. Strict-parser defects in every other shape are final.
+
+    CRLF followed by space or tab is a header fold and is unfolded before parsing. Any other CR or LF
+    cannot be a continuation inside this convenience field and names no sender. After valid folds are
+    removed, HTAB is the only control character allowed. NUL and the remaining control characters name
+    no sender because persisting them can make the database write fail.
+    """
+    if len(value) > MAX_WEBHOOK_FROM_LENGTH:
+        return "", ""
+    unfolded_value = _unfold_from_header(value)
+    if unfolded_value is None or _has_rejected_control_characters(unfolded_value):
+        return "", ""
+    try:
+        return (
+            _parse_rfc_from_header(unfolded_value)
+            or _parse_decoded_comma_display_name_from_header(unfolded_value)
+            or ("", "")
+        )
+    except RecursionError:
+        return "", ""
+
+
 def _outbound_sender_email(request: MailgunRequest) -> str:
-    _, sender_email = parseaddr(request.POST.get("from", ""))
-    if not sender_email:
+    from_header = request.POST.get("from", "")
+    _, sender_email = _parse_from_header(from_header)
+    if not sender_email and not from_header.strip():
         sender_email = request.POST.get("sender", "")
     return sender_email.strip().lower()[:400]
 
@@ -611,8 +720,8 @@ def _parse_inbound_email(request: MailgunRequest, config: EmailChannel) -> Parse
     if not message_ids:
         return None
 
-    from_header = request.POST.get("from", "")
-    sender_name, sender_email = parseaddr(from_header)
+    sender_name, parsed_sender_email = _parse_from_header(request.POST.get("from", ""))
+    sender_email = parsed_sender_email
     if not sender_email:
         sender_email = request.POST.get("sender", "")
     sender_email = sender_email.strip().lower()[:400]
@@ -620,7 +729,7 @@ def _parse_inbound_email(request: MailgunRequest, config: EmailChannel) -> Parse
         sender_name = sender_email.split("@")[0] if sender_email else "Unknown"
     relay_sender: EmailAddress | None = None
     sender_authenticated = _sender_authenticated(request, sender_email)
-    relay_requester = _trusted_relay_requester(request, config, sender_email)
+    relay_requester = _trusted_relay_requester(request, config, sender_email) if parsed_sender_email else None
     if relay_requester is not None:
         relay_sender = EmailAddress(name=sender_name[:400], email=sender_email)
         sender_email = relay_requester.email
