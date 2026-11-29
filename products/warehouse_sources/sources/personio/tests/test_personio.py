@@ -258,6 +258,33 @@ class TestGetRows:
         assert result.response is not None
         assert result.response.sort_mode is None
 
+    def test_project_members_fan_out_lifts_keys_and_skips_memberless_projects(self) -> None:
+        result = _driver().run(
+            "project_members",
+            [
+                _token_response(),
+                _page([{"id": "pr1"}, {"id": "pr2"}, {"id": "all", "assigned_to_all": True}, {"id": "pr3"}]),
+                _page([{"person": {"id": "11"}}, {"person": {"id": "12"}}]),
+                ScriptedResponse(status=404, json={"errors": [{"title": "Not found"}]}),
+                _page([{"person": {"id": "11"}}]),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/v2/auth/token",
+            "/v2/projects",
+            "/v2/projects/pr1/members",
+            "/v2/projects/pr2/members",
+            "/v2/projects/pr3/members",
+        ]
+        # The primary key columns must be top-level: the API nests the person id.
+        assert [(row["project_id"], row["person_id"]) for row in result.rows] == [
+            ("pr1", "11"),
+            ("pr1", "12"),
+            ("pr3", "11"),
+        ]
+
     def test_org_units_lists_each_type_and_stages_cursor_before_each_page(self) -> None:
         next_url = "https://api.personio.de/v2/org-units?type=department&cursor=p2"
         result = _driver().run(
