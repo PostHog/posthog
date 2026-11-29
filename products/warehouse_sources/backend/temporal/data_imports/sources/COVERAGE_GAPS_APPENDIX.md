@@ -14018,7 +14018,7 @@ Note: Source targets Nexus Repository Manager 3 only (/service/rest/v1), not IQ 
 
 Re-audited 2026-11-19 against: <https://help.sonatype.com/en/api-reference.html>
 
-- [ ] `Cleanup policies (GET /service/rest/v1/cleanup-policies)` — retention rules that explain why components and assets disappear; licensed editions only, 3.70.0 or later (low)
+- [x] `Cleanup policies (GET /service/rest/v1/cleanup-policies)` — retention rules that explain why components and assets disappear; licensed editions only, 3.70.0 or later (low)
 
 Note (2026-11-19): Checked the API index and the security, cleanup policy and repositories pages. Excluded SAML users (POST-centric, small), capabilities, email, licensing, nodes, scripts, support and status, which are configuration or health. Core component, asset, repository and task data is already synced.
 

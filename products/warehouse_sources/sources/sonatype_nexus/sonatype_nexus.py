@@ -394,7 +394,15 @@ def get_rows(
         return
 
     if not config.paginated:
-        data = _fetch_page(session, endpoint_url, logger)
+        try:
+            data = _fetch_page(session, endpoint_url, logger)
+        except requests.HTTPError as exc:
+            if config.requires_license and exc.response is not None and exc.response.status_code == 404:
+                logger.warning(
+                    f"Sonatype Nexus: {endpoint} is not available on this instance (needs a licensed edition), skipping"
+                )
+                return
+            raise
         items = data["items"]
         if items:
             yield items
