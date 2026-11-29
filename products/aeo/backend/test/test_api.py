@@ -1337,6 +1337,7 @@ class TestAEOPromptAPI(APIBaseTest):
         overview = self.client.get(f"{self.url}overview/").json()
 
         assert overview["avg_mention_place"] == pytest.approx(5 / 3)
+        assert overview["tracked_competitors"] == 2
 
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
     def test_rankings_use_the_competitors_confirmed_in_the_catalog(self) -> None:

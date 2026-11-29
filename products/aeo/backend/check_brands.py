@@ -10,6 +10,9 @@ or the text ends there. So `Yahoo!` matches in "Yahoo! Mail" and `posthog` match
 
 A citation link that an engine writes into the text, `[example.com](https://example.com/page)`, is not a
 mention: the URL it links to already counts as cited. A domain or a link written in the prose still is.
+
+Each check also stores its mention place: 1 plus the tracked competitors the answer names before its first own
+brand. It depends on the kind and status of every brand the answer names, so those are part of a brand's key.
 """
 
 from __future__ import annotations
@@ -21,7 +24,9 @@ import hashlib
 import datetime as dt
 import operator
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from enum import StrEnum
 from functools import partial, reduce
+from itertools import chain
 from urllib.parse import urlparse
 
 from django.db import transaction
@@ -37,7 +42,13 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.redis import get_client
 
 from products.aeo.backend.catalog import sync_brands_from_citations
-from products.aeo.backend.facade.contracts import BRAND_DOMAIN_MAX_LENGTH, MentionKind, is_findable_brand_name
+from products.aeo.backend.facade.contracts import (
+    BRAND_DOMAIN_MAX_LENGTH,
+    BrandKind,
+    BrandStatus,
+    MentionKind,
+    is_findable_brand_name,
+)
 from products.aeo.backend.facts import backfill_facts, citation_rows, has_checks_without_facts
 from products.aeo.backend.models import AEOBrand, AEOCheckBrand, AEOCitationCheck
 from products.aeo.backend.stored_results import bump_data_version_on_commit
@@ -49,12 +60,16 @@ WRITE_CHUNK_CHECKS = 50
 RESOLVE_BATCH_SIZE = 500
 # How many checks of the history a filtered pass reads past before it saves its place.
 SCAN_BATCH_SIZE = 5000
+# Part of every brand's key, so a release that changes what the matcher finds resolves every brand's
+# history again. Raise it with any change to what `BrandMatcher` matches or to how a mention place counts.
+MATCHER_VERSION = 2
 
 _DOMAIN_PARTS = tldextract.TLDExtract(suffix_list_urls=())
 _WORD = re.compile(r"\w+")
 _URL = re.compile(r"https?://[^\s<>()\[\]{}\"'`]+", re.IGNORECASE)
 # A markdown link. The Responses API writes each citation into the text as ([host](url)).
-_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]{1,300})\]\((https?://[^\s()<>]+)\)")
+# The URL may hold one level of balanced parentheses, as in https://en.wikipedia.org/wiki/Mercury_(planet).
+_MARKDOWN_LINK = re.compile(r"\[([^\[\]\n]{1,300})\]\((https?://(?:[^\s()<>]|\([^\s()<>]*\))+)\)")
 # A bare domain such as example.com or docs.example.co.uk, not inside an email address or a longer word.
 _BARE_DOMAIN = re.compile(r"(?<![\w.@-])(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}(?![\w-])")
 # Which kind wins when two mentions of a brand start at the same place: "example.com" is a domain
@@ -80,6 +95,22 @@ def normalize_name(name: str) -> str:
     return name.strip().lower()
 
 
+class PlaceRole(StrEnum):
+    """How a brand counts for a check's mention place. An ignored brand never counts."""
+
+    OWN = "own"
+    COMPETITOR = "competitor"
+    NONE = "none"
+
+
+def place_role(kind: str, status: str) -> PlaceRole:
+    if status == BrandStatus.IGNORED:
+        return PlaceRole.NONE
+    if kind == BrandKind.OWN:
+        return PlaceRole.OWN
+    return PlaceRole.COMPETITOR if kind == BrandKind.COMPETITOR else PlaceRole.NONE
+
+
 @frozen
 class BrandIdentity:
     """The identifiers one brand is found by. `terms` holds each lowercased name with the kind it came
@@ -88,10 +119,13 @@ class BrandIdentity:
     brand_id: uuid.UUID
     domain: str
     terms: tuple[tuple[str, MentionKind], ...]
+    role: PlaceRole
     key: str
 
 
-def brand_identity(brand_id: uuid.UUID, *, name: str, aliases: object, domain: str) -> BrandIdentity:
+def brand_identity(
+    brand_id: uuid.UUID, *, name: str, aliases: object, domain: str, role: PlaceRole = PlaceRole.NONE
+) -> BrandIdentity:
     named = [(normalize_name(name), MentionKind.NAME)]
     if isinstance(aliases, list):
         named += [(normalize_name(alias), MentionKind.ALIAS) for alias in aliases if isinstance(alias, str)]
@@ -105,16 +139,18 @@ def brand_identity(brand_id: uuid.UUID, *, name: str, aliases: object, domain: s
         brand_id=brand_id,
         domain=domain.lower(),
         terms=tuple(terms.items()),
-        key=identity_key(name=name, aliases=aliases, domain=domain),
+        role=role,
+        key=identity_key(name=name, aliases=aliases, domain=domain, role=role),
     )
 
 
-def identity_key(*, name: str, aliases: object, domain: str) -> str:
-    """A short fingerprint of what a brand is found by. A rename, a new alias or another domain changes it."""
+def identity_key(*, name: str, aliases: object, domain: str, role: PlaceRole = PlaceRole.NONE) -> str:
+    """A short fingerprint of what a brand is found by and how it counts for the mention place. A rename,
+    a new alias, another domain, ignoring the brand or changing its kind changes it."""
     alias_terms = sorted(
         {normalize_name(a) for a in aliases if isinstance(a, str)} if isinstance(aliases, list) else []
     )
-    payload: list[object] = [normalize_name(name), alias_terms, domain.lower()]
+    payload: list[object] = [normalize_name(name), alias_terms, domain.lower(), role.value, MATCHER_VERSION]
     terms = (normalize_name(name), *alias_terms, domain_label(domain) or "")
     unfindable = sorted({term for term in terms if term and not is_findable_brand_name(term)})
     # Only a brand with a name that is never searched for gets a different key, so a pass resolves its rows
@@ -124,13 +160,22 @@ def identity_key(*, name: str, aliases: object, domain: str) -> str:
     return hashlib.sha256(json.dumps(payload).encode()).hexdigest()[:16]
 
 
+_IDENTITY_FIELDS = ("id", "name", "aliases", "domain", "kind", "status")
+
+
 def identity_of(brand: AEOBrand) -> BrandIdentity:
-    return brand_identity(brand.id, name=brand.name, aliases=brand.aliases, domain=brand.domain)
+    return brand_identity(
+        brand.id,
+        name=brand.name,
+        aliases=brand.aliases,
+        domain=brand.domain,
+        role=place_role(brand.kind, brand.status),
+    )
 
 
 def catalog_identities(team_id: int) -> list[BrandIdentity]:
     """Every brand of the team's catalog, ignored ones included: whether a brand counts is a read's choice."""
-    rows = AEOBrand.objects.for_team(team_id, canonical=True).only("id", "name", "aliases", "domain")
+    rows = AEOBrand.objects.for_team(team_id, canonical=True).only(*_IDENTITY_FIELDS)
     return [identity_of(brand) for brand in rows]
 
 
@@ -197,8 +242,10 @@ class BrandMatcher:
         self._by_word: dict[str, list[_Term]] = {}
         self._wordless: list[_Term] = []
         self._by_domain: dict[str, uuid.UUID] = {}
+        self._roles: dict[uuid.UUID, PlaceRole] = {}
         for identity in identities:
             self._by_domain.setdefault(identity.domain, identity.brand_id)
+            self._roles[identity.brand_id] = identity.role
             for text, kind in identity.terms:
                 first = _WORD.search(text)
                 if first is None:
@@ -238,7 +285,9 @@ class BrandMatcher:
                 return
             _keep_mention(found.setdefault(brand_id, {}), mention)
 
-        for start, term in (*self._word_terms(folded), *self._wordless_terms(folded)):
+        # Lazily, because a name that many brands share can match thousands of times and `add` keeps
+        # only the first `MAX_STORED_MENTIONS` of each brand.
+        for start, term in chain(self._word_terms(folded), self._wordless_terms(folded)):
             add(term.brand_id, Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start))
         for brand_id, mention in links:
             add(brand_id, mention)
@@ -271,6 +320,20 @@ class BrandMatcher:
                 if _whole(folded, term.text, start):
                     yield start, term
                 start = folded.find(term.text, start + 1)
+
+    def mention_place(self, matches: Iterable[BrandMatch]) -> int | None:
+        """1 plus the competitors the answer names before its first own brand, so several own brands count
+        as one. None when the answer names no own brand."""
+        positions = [
+            (self._roles.get(match.brand_id, PlaceRole.NONE), match.first_position)
+            for match in matches
+            if match.first_position is not None
+        ]
+        own = [position for role, position in positions if role == PlaceRole.OWN]
+        if not own:
+            return None
+        first_own = min(own)
+        return 1 + sum(1 for role, position in positions if role == PlaceRole.COMPETITOR and position < first_own)
 
     def match(self, check: AEOCitationCheck) -> list[BrandMatch]:
         """The brands one check names, cites or retrieved. A failed check has none."""
@@ -374,7 +437,9 @@ def _bare_domains(folded: str, urls: list[_HostSpan]) -> list[_HostSpan]:
     ]
 
 
-def check_brand_rows(check: AEOCitationCheck, matcher: BrandMatcher) -> list[AEOCheckBrand]:
+def check_brand_rows(
+    check: AEOCitationCheck, matcher: BrandMatcher, matches: list[BrandMatch] | None = None
+) -> list[AEOCheckBrand]:
     answer_length = len(check.answer_text or "")
     return [
         AEOCheckBrand(
@@ -394,7 +459,7 @@ def check_brand_rows(check: AEOCitationCheck, matcher: BrandMatcher) -> list[AEO
                 for mention in match.mentions
             ],
         )
-        for match in matcher.match(check)
+        for match in (matcher.match(check) if matches is None else matches)
     ]
 
 
@@ -405,7 +470,8 @@ def write_check_brands(
 
     The rows of these checks are replaced, so a repeated call writes the same rows. With `brand_ids`, only
     those brands' rows are replaced and the checks keep their other rows; without, every row is replaced
-    and the checks are marked resolved."""
+    and the checks are marked resolved. Either way each check's mention place is set from every brand the
+    matcher finds, so it is current whichever brands the call rewrites."""
     if not checks:
         return 0
     # Every check of one call belongs to one team: a run and a backfill page are both per team.
@@ -420,13 +486,21 @@ def write_check_brands(
         existing.delete()
         # In chunks, because a brand named by a common word gives every check of a page a row.
         for chunk_start in range(0, len(checks), WRITE_CHUNK_CHECKS):
-            rows = [
-                row
-                for check in checks[chunk_start : chunk_start + WRITE_CHUNK_CHECKS]
-                for row in check_brand_rows(check, matcher)
-                if brand_ids is None or row.brand_id in brand_ids
-            ]
+            rows: list[AEOCheckBrand] = []
+            moved: list[AEOCitationCheck] = []
+            for check in checks[chunk_start : chunk_start + WRITE_CHUNK_CHECKS]:
+                matches = matcher.match(check)
+                rows += [
+                    row
+                    for row in check_brand_rows(check, matcher, matches)
+                    if brand_ids is None or row.brand_id in brand_ids
+                ]
+                if (place := matcher.mention_place(matches)) != check.mention_place:
+                    check.mention_place = place
+                    moved.append(check)
             AEOCheckBrand.objects.for_team(team_id, canonical=True).bulk_create(rows, ignore_conflicts=True)
+            if moved:
+                AEOCitationCheck.objects.for_team(team_id, canonical=True).bulk_update(moved, ["mention_place"])
             written += len(rows)
         if brand_ids is None:
             AEOCitationCheck.objects.for_team(team_id, canonical=True).filter(id__in=ids).update(
@@ -444,6 +518,7 @@ _RESOLVE_FIELDS = (
     "cited_urls",
     "top_cited_domains",
     "retrieved_urls",
+    "mention_place",
 )
 
 
@@ -586,32 +661,42 @@ def resolve_run(team_id: int, run_id: str) -> ResolveResult:
 
 
 def resolve_stale_brands(team_id: int) -> ResolveResult:
-    """Resolve again, over the team's whole history, the brands whose name, aliases or domain changed
-    since their rows were written, and the brands that never had any. Only those brands' rows are
-    rewritten, so an edit to one brand never rewrites the rows of the others, and only the checks that
-    could name, cite or have retrieved them are read.
+    """Resolve again, over the team's whole history, the brands whose name, aliases, domain, kind or
+    status changed since their rows were written, the brands that never had any, and the brands whose
+    names overlap those. Only those brands' rows are rewritten, and only the checks that could name, cite
+    or have retrieved them are read. Those checks also get their mention place again.
 
     The pass saves its place after every page, so one that its task's time limit stops resumes there.
     A brand gets its new key only when its identity is still the one the pass matched, so an edit
     that lands during the pass leaves the brand stale, and the next pass starts it over."""
     team_id = resolve_effective_team_id(team_id)
     brands = AEOBrand.objects.for_team(team_id, canonical=True)
-    stale = [
-        (brand, identity)
+    catalog = [
+        (brand, identity_of(brand))
         for brand in brands.only(
-            "id",
-            "name",
-            "aliases",
-            "domain",
+            *_IDENTITY_FIELDS,
             "mentions_key",
             "mentions_resolving_key",
             "mentions_resolved_before",
             "mentions_resolved_before_id",
         )
-        if (identity := identity_of(brand)).key != brand.mentions_key
     ]
+    stale = [(brand, identity) for brand, identity in catalog if identity.key != brand.mentions_key]
     if not stale:
         return ResolveResult(checks=0, brands=0, rows=0)
+    # A brand that starts a pass for a new identity can take mentions from the brands whose names overlap
+    # its own, since the longest name wins, so those brands resolve their history again too.
+    starting = [identity for brand, identity in stale if brand.mentions_resolving_key != identity.key]
+    stale_ids = {identity.brand_id for _, identity in stale}
+    neighbours = overlapping_brands(
+        starting, [identity for _, identity in catalog if identity.brand_id not in stale_ids]
+    )
+    if neighbours:
+        mark_brands_stale(team_id, neighbours)
+        for brand, identity in catalog:
+            if brand.id in neighbours:
+                brand.mentions_resolving_key = None
+                stale.append((brand, identity))
     groups: dict[_ResumePoint | None, list[BrandIdentity]] = {}
     for brand, identity in stale:
         resume = None
@@ -634,7 +719,7 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
     # The whole catalog matches, so a host goes to the brand on its most specific domain, as in a full pass:
     # news.ycombinator.com stays with its own brand when only ycombinator.com changed. Only the stale
     # brands' rows are written.
-    matcher = BrandMatcher(catalog_identities(team_id))
+    matcher = BrandMatcher(identity for _, identity in catalog)
     for resume, identities in groups.items():
         # A brand that a newer pass took over or finished no longer resolves this pass's identity.
         resolving = reduce(
@@ -659,10 +744,7 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
                     mentions_resolved_before=page.resume.created_at, mentions_resolved_before_id=page.resume.id
                 )
             read += len(page.checks)
-        current = {
-            brand.id: identity_of(brand).key
-            for brand in brands.filter(resolving).only("id", "name", "aliases", "domain")
-        }
+        current = {brand.id: identity_of(brand).key for brand in brands.filter(resolving).only(*_IDENTITY_FIELDS)}
         for identity in identities:
             if current.get(identity.brand_id) == identity.key:
                 brands.filter(id=identity.brand_id, mentions_resolving_key=identity.key).update(
@@ -674,6 +756,46 @@ def resolve_stale_brands(team_id: int) -> ResolveResult:
     if read:
         bump_data_version_on_commit(team_id)
     return ResolveResult(checks=read, brands=len(stale), rows=written)
+
+
+def _term_words(identity: BrandIdentity) -> list[tuple[str, ...]]:
+    return [words for term, _ in identity.terms if (words := tuple(_WORD.findall(term)))]
+
+
+def _words_overlap(first: tuple[str, ...], second: tuple[str, ...]) -> bool:
+    """Whether the two word sequences can cover the same words of a text: one holds the other, or one
+    ends with the words the other starts with."""
+    for offset in range(1 - len(second), len(first)):
+        shared = range(max(0, offset), min(len(first), offset + len(second)))
+        if all(first[index] == second[index - offset] for index in shared):
+            return True
+    return False
+
+
+def overlapping_brands(changed: Iterable[BrandIdentity], catalog: Iterable[BrandIdentity]) -> set[uuid.UUID]:
+    """The other brands of the catalog with a name that can overlap a name of a changed brand in a text.
+    The matcher keeps only the longest of two overlapping names, so a change to one decides the other's
+    mentions: adding "Google Analytics 4" takes mentions from Google."""
+    by_word: dict[str, list[tuple[uuid.UUID, tuple[str, ...]]]] = {}
+    for identity in catalog:
+        for words in _term_words(identity):
+            for word in set(words):
+                by_word.setdefault(word, []).append((identity.brand_id, words))
+    found: set[uuid.UUID] = set()
+    for identity in changed:
+        for words in _term_words(identity):
+            for word in set(words):
+                for brand_id, other in by_word.get(word, ()):
+                    if brand_id != identity.brand_id and brand_id not in found and _words_overlap(words, other):
+                        found.add(brand_id)
+    return found
+
+
+def mark_brands_stale(team_id: int, brand_ids: Iterable[uuid.UUID]) -> None:
+    """Make the next pass resolve these brands' whole history again, from the start."""
+    AEOBrand.objects.for_team(team_id, canonical=True).filter(id__in=list(brand_ids)).update(
+        mentions_key=None, mentions_resolving_key=None, mentions_resolved_before=None, mentions_resolved_before_id=None
+    )
 
 
 def _resolve(
@@ -714,7 +836,7 @@ def enrich_lock(team_id: int, *, timeout: int) -> Lock:
 def has_stale_brands(team_id: int) -> bool:
     """Whether a brand waits for the pass over its history."""
     brands = AEOBrand.objects.for_team(resolve_effective_team_id(team_id), canonical=True).only(
-        "id", "name", "aliases", "domain", "mentions_key"
+        *_IDENTITY_FIELDS, "mentions_key"
     )
     return any(identity_of(brand).key != brand.mentions_key for brand in brands)
 

@@ -67,6 +67,7 @@ from products.aeo.backend.brand import (
     mention_filter,
     segment_filter,
 )
+from products.aeo.backend.check_brands import catalog_identities, identity_of, mark_brands_stale, overlapping_brands
 from products.aeo.backend.credits import raise_if_out_of_ai_credits
 from products.aeo.backend.engines import MAX_PROMPT_LENGTH, is_target_host, top_domains
 from products.aeo.backend.facade.contracts import (
@@ -661,56 +662,6 @@ def _top_domains(
     )
 
 
-# The tracked brands are the own brands and the competitors nobody ignored. An answer's place is 1 plus the
-# competitors it names before its first own brand, so several own brands count as one.
-_MENTION_PLACE_SQL = f"""
-    WITH named AS MATERIALIZED (
-        SELECT check_brand.citation_check_id AS id, brand.kind = %s AS own, check_brand.first_position
-        FROM posthog_aeo_check_brand AS check_brand
-        JOIN posthog_aeo_brand AS brand ON brand.id = check_brand.brand_id
-        JOIN posthog_aeo_citation_check AS check_row ON check_row.id = check_brand.citation_check_id
-        WHERE check_brand.team_id = %s AND check_brand.created_at >= %s AND check_brand.created_at < %s
-            AND check_brand.first_position IS NOT NULL
-            AND brand.team_id = %s AND brand.kind IN (%s, %s) AND brand.status <> %s
-            AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s
-            AND check_row.check_failed = false AND check_row.mode = 'web_search' AND {SCOPE_SQL}
-    ),
-    own AS (
-        SELECT id, min(first_position) AS first_position FROM named WHERE own GROUP BY id
-    )
-    SELECT avg(1 + (
-        SELECT count(*) FROM named AS other
-        WHERE other.id = own.id AND NOT other.own AND other.first_position < own.first_position
-    ))
-    FROM own
-"""
-
-
-def _avg_mention_place(team_id: int, *, window: CheckWindow, scope: CheckScope) -> float | None:
-    # The ORM reads above map a child environment to its parent; raw SQL has to do the same.
-    team_id = resolve_effective_team_id(team_id)
-    with connection.cursor() as cursor:
-        cursor.execute(
-            _MENTION_PLACE_SQL,
-            [
-                BrandKind.OWN.value,
-                team_id,
-                window.start,
-                window.until,
-                team_id,
-                BrandKind.OWN.value,
-                BrandKind.COMPETITOR.value,
-                BrandStatus.IGNORED.value,
-                team_id,
-                window.start,
-                window.until,
-                *scope_sql_params(scope),
-            ],
-        )
-        (place,) = cursor.fetchone()
-    return float(place) if place is not None else None
-
-
 # One statement, so the window is read once: `searches` has one row per answered check and distinct
 # search it ran, lowercased with whitespace collapsed; `ranked` keeps the top searches and `top_prompts`
 # the prompts that ran each of them most. Postgres materializes `searches` because both read it.
@@ -951,7 +902,11 @@ def _compute_prompt_set_overview(
             scope=scope,
         ),
         top_searches=_top_searches(team_id, window=window, target_domains=target_domains, scope=scope),
-        avg_mention_place=_avg_mention_place(team_id, window=window, scope=scope),
+        avg_mention_place=current.filter(check_failed=False).aggregate(place=Avg("mention_place"))["place"],
+        tracked_competitors=AEOBrand.objects.for_team(team_id)
+        .filter(kind=BrandKind.COMPETITOR)
+        .exclude(status=BrandStatus.IGNORED)
+        .count(),
     )
 
 
@@ -1233,6 +1188,7 @@ def create_brand(team_id: int, new: BrandCreate) -> Brand:
 def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person: bool = True) -> Brand:
     brand = _get_brand_row(team_id, brand_id)
     previous_kind, previous_status = brand.kind, brand.status
+    before = identity_of(brand)
     # Only the fields sent are written, so two people editing different fields do not undo each other.
     changed: list[str] = []
     if change.name is not None:
@@ -1258,9 +1214,14 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
         if by_person and jev.mode(brand.team_id) is not None:
             _capture_brand_reviewed_on_commit(brand, previous_kind=previous_kind, previous_status=previous_status)
-    # Kind and status only label the brand rows, which reads join to the catalog. A new name or alias
-    # changes which answers name the brand.
     if "name" in changed or "aliases" in changed:
+        # The pass sees only the new names, so the brands that the old names took mentions from are
+        # marked here: renaming "Google Analytics 4" gives Google those mentions back.
+        if neighbours := overlapping_brands([before], catalog_identities(brand.team_id)):
+            mark_brands_stale(brand.team_id, neighbours)
+    # A new name or alias changes which answers name the brand, and a new kind or status changes the
+    # mention place of the answers that name it. Either changes the brand's key.
+    if changed:
         _enrich_check_brands_on_commit(brand.team_id)
     return _to_brand(brand)
 
