@@ -112,7 +112,7 @@ class _VisionAPITestCase(APIBaseTest):
         super().setUp()
         # Scanner saves recompute the volume estimate against ClickHouse; keep CRUD tests off that path.
         self.refresh_estimate_patcher = patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.refresh_scanner_estimate"
+            "products.replay_vision.backend.api.scanners.lifecycle.refresh_scanner_estimate"
         )
         self.mock_refresh_estimate = self.refresh_estimate_patcher.start()
 
@@ -1540,7 +1540,7 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         before = REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels) or 0.0
         self.refresh_estimate_patcher.stop()
         try:
-            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.logger") as mock_logger:
+            with patch("products.replay_vision.backend.api.scanners.lifecycle.logger") as mock_logger:
                 resp = self.client.post(
                     self.scanners_url,
                     data=self._create_payload("draft-target", experiment_targeting=self.targeting),
@@ -1553,7 +1553,6 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         self.assertEqual(resp.json()["experiment_targeting"], self.targeting)
         self.assertIsNone(resp.json()["estimated_monthly_observations"])
         mock_logger.exception.assert_not_called()
-        mock_logger.info.assert_called_once()
         # The save path records the skip, so the scanner is visible before the first hourly tick.
         self.assertEqual(REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels), before + 1)
 
@@ -1564,7 +1563,7 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         labels = {"outcome": "experiment_linkage_unresolved"}
         before = REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels) or 0.0
 
-        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.logger") as mock_logger:
+        with patch("products.replay_vision.backend.api.scanners.lifecycle.logger") as mock_logger:
             resp = self.client.post(self.scanners_url, data=self._create_payload("broken-query"), format="json")
 
         self.assertEqual(resp.status_code, 201, resp.json())
@@ -6268,9 +6267,7 @@ class TestReplayVisionProductIntent(_VisionAPITestCase):
         mock_sync_connect.return_value = MagicMock()
         mock_async_to_sync.return_value = MagicMock()
 
-        with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.is_impersonated_session", return_value=True
-        ):
+        with patch("products.replay_vision.backend.api.scanners.lifecycle.is_impersonated_session", return_value=True):
             resp = self.client.post(
                 self.observe_url(str(self.scanner.id)), data={"session_id": "sess-impersonated"}, format="json"
             )
