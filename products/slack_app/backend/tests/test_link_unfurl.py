@@ -91,6 +91,9 @@ class _FakeSlackWebClient:
         self.emails = emails
         self.unfurls: list[_SlackUnfurl] = []
 
+    def auth_test(self) -> dict:
+        return {"ok": True, "user_id": "U_BOT"}
+
     def users_info(self, *, user: str) -> dict:
         profile = {"email": self.emails[user]} if user in self.emails else {}
         return {"ok": True, "user": {"id": user, "profile": profile}}
