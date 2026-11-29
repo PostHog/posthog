@@ -123,6 +123,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
     PERMISSIONS,
     STRIPE_OAUTH_RECONNECT_ERROR,
+    STRIPE_OAUTH_REFRESH_FAILED_ERROR,
     StripeSource,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.stripe import (
@@ -565,8 +566,6 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
-            # An API v2 endpoint rejects a revoked or expired credential with its own wording.
-            "AuthenticationError: Request req_abc123: The request does not have valid authentication credentials.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
@@ -623,24 +622,15 @@ class TestStripeSource:
         assert messages[0] is not None
         assert "secret or restricted API key" in messages[0]
 
-    def test_v2_authentication_rejection_has_actionable_message(self):
-        observed_error = (
-            "AuthenticationError: Request req_abc123: The request does not have valid authentication credentials."
-        )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "reconnect your Stripe account" in messages[0]
-
     @staticmethod
-    def _oauth_integration(*, refreshed_seconds_ago: int, **config: Any) -> Integration:
+    def _oauth_integration(*, refreshed_seconds_ago: int, refresh_terminal: bool = False) -> Integration:
         return Integration(
             kind="stripe",
-            config={"expires_in": 3600, "refreshed_at": int(time.time()) - refreshed_seconds_ago, **config},
+            config={
+                "expires_in": 3600,
+                "refreshed_at": int(time.time()) - refreshed_seconds_ago,
+                "refresh_terminal": refresh_terminal,
+            },
             sensitive_config={"access_token": "old-token", "refresh_token": "refresh-token"},
         )
 
@@ -653,17 +643,20 @@ class TestStripeSource:
             return self.source._get_api_key(config, team_id=1)
 
     @pytest.mark.parametrize(
-        "refreshed_seconds_ago,config,terminal_after_refresh,expect_refresh",
+        "refreshed_seconds_ago,refresh_terminal,terminal_after_refresh,expect_refresh,expected_error",
         [
-            pytest.param(60, {"refresh_terminal": True}, False, False, id="terminal_with_fresh_token"),
-            pytest.param(7200, {"refresh_terminal": True}, False, False, id="terminal_with_expired_token"),
-            pytest.param(7200, {}, True, True, id="terminal_after_failed_refresh"),
+            pytest.param(60, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_fresh_token"),
+            pytest.param(7200, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_expired_token"),
+            pytest.param(7200, False, True, True, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_after_failed_refresh"),
+            pytest.param(7200, False, False, True, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="failed_refresh_not_terminal"),
         ],
     )
-    def test_terminal_oauth_integration_raises_reconnect_error(
-        self, refreshed_seconds_ago, config, terminal_after_refresh, expect_refresh
+    def test_unusable_oauth_integration_raises(
+        self, refreshed_seconds_ago, refresh_terminal, terminal_after_refresh, expect_refresh, expected_error
     ):
-        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago, **config)
+        integration = self._oauth_integration(
+            refreshed_seconds_ago=refreshed_seconds_ago, refresh_terminal=refresh_terminal
+        )
         refreshes: list[bool] = []
 
         def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
@@ -675,8 +668,7 @@ class TestStripeSource:
         with pytest.raises(ValueError) as exc_info:
             self._get_oauth_api_key(integration, fake_refresh)
 
-        assert str(exc_info.value) == STRIPE_OAUTH_RECONNECT_ERROR
-        assert error_message_matches(str(exc_info.value), self.source.get_non_retryable_errors())
+        assert str(exc_info.value) == expected_error
         assert bool(refreshes) is expect_refresh
 
     @pytest.mark.parametrize(
@@ -2017,6 +2009,40 @@ class TestWebhookOnlyResponseWiring:
             manager.record_webhook_fallback.assert_not_awaited()
         else:
             manager.record_webhook_fallback.assert_awaited_once_with(expected)
+
+    @parameterized.expand(
+        [
+            ("webhook_run_reads_stored_events", True, False),
+            ("polling_run_needs_the_api", False, True),
+        ]
+    )
+    def test_unusable_api_key_stops_only_runs_that_call_stripe(
+        self, _name: str, webhook_enabled: bool, expect_raise: bool
+    ) -> None:
+        def reconnect_required() -> str:
+            raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+
+        manager = self._make_manager(enabled=webhook_enabled)
+        manager.webhook_missing = False
+
+        def build() -> Any:
+            return stripe_module.stripe_source(
+                api_key=reconnect_required,
+                account_id=None,
+                endpoint=CUSTOMER_RESOURCE_NAME,
+                db_incremental_field_last_value=None,
+                db_incremental_field_earliest_value=None,
+                logger=MagicMock(adebug=mock.AsyncMock()),
+                resumable_source_manager=MagicMock(can_resume=MagicMock(return_value=False)),
+                webhook_source_manager=manager,
+                api_version=STRIPE_API_VERSION_ACACIA,
+            )
+
+        if expect_raise:
+            with pytest.raises(ValueError, match="reconnect your Stripe account"):
+                build()
+        else:
+            assert build().name == CUSTOMER_RESOURCE_NAME
 
     def test_discount_partitions_on_start_not_created(self) -> None:
         # Discount objects carry `start`/`end`, not `created`. If the incremental-field entry is

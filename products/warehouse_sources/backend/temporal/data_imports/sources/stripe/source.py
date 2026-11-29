@@ -1,4 +1,5 @@
 import re
+from datetime import timedelta
 from typing import TYPE_CHECKING, Optional, cast
 
 from django.db import close_old_connections, connection
@@ -90,6 +91,10 @@ from products.warehouse_sources.backend.types import ExternalDataSourceType
 
 STRIPE_OAUTH_RECONNECT_ERROR = (
     "Your Stripe OAuth connection has expired or been revoked. Please reconnect your Stripe account."
+)
+
+STRIPE_OAUTH_REFRESH_FAILED_ERROR = (
+    "Couldn't refresh your Stripe OAuth connection. This is usually temporary, and the sync will try again."
 )
 
 STRIPE_BASE_URL = "https://dashboard.stripe.com"
@@ -509,7 +514,12 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         # than the full message: "notified of the problem" covers Stripe's backend-communication
         # errors, and "An unknown error occurred" covers the generic 5xx it can't attribute to a more
         # specific cause (some of which arrive without the "notified" boilerplate).
-        return {"Request rate limit exceeded", "notified of the problem", "An unknown error occurred"}
+        return {
+            "Request rate limit exceeded",
+            "notified of the problem",
+            "An unknown error occurred",
+            STRIPE_OAUTH_REFRESH_FAILED_ERROR,
+        }
 
     def _get_api_key(self, config: StripeSourceConfig, team_id: int) -> str:
         if config.auth_method.selection == "api_key":
@@ -532,6 +542,10 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             integration = oauth_integration.refresh_access_token()
             if integration.config.get("refresh_terminal"):
                 raise ValueError(STRIPE_OAUTH_RECONNECT_ERROR)
+            # A failed refresh that is not terminal returns the old token. Once that token is past
+            # its real expiry, raise a retryable error, because Stripe's 401 for it is non-retryable.
+            if OauthIntegration(integration).access_token_expired(time_threshold=timedelta(minutes=1)):
+                raise ValueError(STRIPE_OAUTH_REFRESH_FAILED_ERROR)
 
         if not integration.access_token:
             raise ValueError("Stripe access token not found")
@@ -779,10 +793,9 @@ If automatic creation failed with a permissions error, the fix depends on how yo
         inputs: SourceInputs,
     ) -> SourceResponse:
         webhook_source_manager = self.get_webhook_source_manager(inputs)
-        api_key = self._get_api_key(config, inputs.team_id)
 
         return stripe_source(
-            api_key=api_key,
+            api_key=lambda: self._get_api_key(config, inputs.team_id),
             account_id=config.stripe_account_id,
             endpoint=inputs.schema_name,
             should_use_incremental_field=inputs.should_use_incremental_field,
