@@ -945,6 +945,7 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
         summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))
         return f"scan_id={scan_id}\n{summary}", {
             "scan_id": str(scan_id),
+            "scanner_id": str(scanner.id),
             "results": results,
         }
 
@@ -1008,7 +1009,12 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
     def _request_for(self, scan_id: str) -> ReplayObservationRequest | None:
         if self._team.parent_team_id is not None or not is_uuid(scan_id):
             return None
-        return ReplayObservationRequest.objects.for_team(self._team.id).filter(id=scan_id).first()
+        # The tool only hands out its own requests, so an API or workflow request id reads as not found.
+        return (
+            ReplayObservationRequest.objects.for_team(self._team.id)
+            .filter(id=scan_id, source=ObservationRequestSource.ASSISTANT)
+            .first()
+        )
 
     def _read_request(
         self, request: ReplayObservationRequest, session_ids: list[str] | None
@@ -1028,9 +1034,10 @@ class GetReplayVisionScanResultsTool(ReplayVisionGatesMixin, MaxTool):
         counts: Counter[str] = Counter()
         reported: set[str] = set()
         for session in sessions:
-            if session.observation is not None:
-                if session.observation.id not in readable:
-                    continue
+            if session.observation is not None and session.observation.id not in readable:
+                continue
+            # A lost scan's row can still say running, so the request's verdict wins over it.
+            if session.observation is not None and session.state != RequestSessionState.LOST:
                 lines.append(_result_line(session.observation))
                 counts[str(session.observation.status)] += 1
             else:

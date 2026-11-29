@@ -207,7 +207,9 @@ const OUTCOMES_THAT_MINT_AN_OBSERVATION = ['started', 'already_running', 'alread
  */
 function replayVisionScanWidgetDef(toolCall: EnhancedToolCall): ReplayVisionScanWidgetDef | null {
     const payload = toolCall.result?.ui_payload?.scan_replay_vision_sessions
-    const scanId = typeof payload?.scan_id === 'string' ? payload.scan_id : null
+    // Older payloads carry only `scan_id`, which named the scanner before it named the scan request.
+    const scannerId = payload?.scanner_id ?? payload?.scan_id
+    const scanId = typeof scannerId === 'string' ? scannerId : null
     if (!scanId || !Array.isArray(payload?.results)) {
         return null
     }
