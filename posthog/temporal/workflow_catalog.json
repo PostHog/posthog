@@ -420,6 +420,11 @@
     "task_queues": "WEEKLY_DIGEST_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "data-catalog-proposed-metrics",
+    "product": "data_catalog",
+    "task_queues": "WEEKLY_DIGEST_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "data-catalog-usage-scan",
     "product": "data_catalog",
     "task_queues": "WEEKLY_DIGEST_TASK_QUEUE"
