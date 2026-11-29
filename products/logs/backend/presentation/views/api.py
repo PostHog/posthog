@@ -1647,6 +1647,11 @@ class LogsViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
         except CHQueryErrorTooManyBytes as error:
             # The read cap is deliberate, so a query over it is the caller's to narrow, not a server error.
             raise ClickHouseBytesLimitExceeded(LOGS_READ_CAP_USER_MESSAGE) from error
+        except ClickHouseBytesLimitExceeded as error:
+            # The failure breaker replays the raw ClickHouse text on a retry, so the hint is restored here.
+            retry_hint = re.search(r"It can run again in about [^.]*\.", str(error.detail))
+            detail = f"{LOGS_READ_CAP_USER_MESSAGE} {retry_hint.group(0)}" if retry_hint else LOGS_READ_CAP_USER_MESSAGE
+            raise ClickHouseBytesLimitExceeded(detail) from error
         assert isinstance(response, LogsQueryResponse | CachedLogsQueryResponse)
         return response
 

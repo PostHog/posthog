@@ -23,6 +23,7 @@ from products.logs.backend.count_query_runner import CountQueryRunner
 from products.logs.backend.count_ranges_query_runner import CountRangesQueryRunner
 from products.logs.backend.impact_query_runner import ImpactQueryRunner
 from products.logs.backend.log_facet_values_query_runner import LogFacetValuesQueryRunner
+from products.logs.backend.presentation.views.api import LOGS_READ_CAP_USER_MESSAGE
 
 _FIXTURE_WINDOW = {"date_from": "2025-12-14T00:00:00Z", "date_to": "2025-12-19T00:00:00Z"}
 
@@ -119,15 +120,23 @@ class TestCountApi(ClickhouseTestMixin, APIBaseTest):
             runner_class,
             "_calculate",
             side_effect=CHQueryErrorTooManyBytes("Limit for (uncompressed) bytes to read exceeded", code=307),
-        ):
-            response = self.client.post(
-                f"/api/projects/{self.team.id}/logs/{path}",
-                data={"query": {"dateRange": _FIXTURE_WINDOW, **extra_query}},
-                content_type="application/json",
-            )
+        ) as calculate:
+            # The retry is refused by the query failure breaker, which replays the stored ClickHouse error.
+            responses = [
+                self.client.post(
+                    f"/api/projects/{self.team.id}/logs/{path}",
+                    data={"query": {"dateRange": _FIXTURE_WINDOW, **extra_query}},
+                    content_type="application/json",
+                )
+                for _ in range(2)
+            ]
 
-        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
-        self.assertEqual(response.json()["code"], "too_many_bytes")
+        self.assertEqual(calculate.call_count, 1)
+        for response in responses:
+            self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+            self.assertEqual(response.json()["code"], "too_many_bytes")
+            self.assertTrue(response.json()["detail"].startswith(LOGS_READ_CAP_USER_MESSAGE))
+            self.assertNotIn("Limit for (uncompressed) bytes", response.json()["detail"])
 
     @parameterized.expand(
         [
