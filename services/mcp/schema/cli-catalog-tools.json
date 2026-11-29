@@ -6796,6 +6796,10 @@
                 {
                     "param": "parent_suggestion",
                     "key": "parent_suggestion"
+                },
+                {
+                    "param": "baseline_of_model",
+                    "key": "baseline_of_model"
                 }
             ],
             "injectBody": {},
@@ -6814,7 +6818,8 @@
                     "train_score",
                     "holdout_score",
                     "status",
-                    "parent_suggestion"
+                    "parent_suggestion",
+                    "baseline_of_model"
                 ],
                 "selectable": false
             },

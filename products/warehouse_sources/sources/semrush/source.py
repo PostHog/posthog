@@ -19,7 +19,11 @@ from products.warehouse_sources.sources.sdk import (
 )
 from products.warehouse_sources.sources.semrush._config import SemrushSourceConfig
 from products.warehouse_sources.sources.semrush.canonical_descriptions import CANONICAL_DESCRIPTIONS
-from products.warehouse_sources.sources.semrush.semrush import semrush_source, validate_credentials
+from products.warehouse_sources.sources.semrush.semrush import (
+    DOMAIN_REPORT_ROW_ERROR,
+    semrush_source,
+    validate_credentials,
+)
 from products.warehouse_sources.sources.semrush.settings import (
     ACCESS_ERROR,
     API_DOCS_URL,
@@ -32,6 +36,7 @@ from products.warehouse_sources.sources.semrush.settings import (
     INCREMENTAL_FIELDS,
     PROJECT_ID_ERROR,
     REQUEST_ERROR,
+    SHOULD_SYNC_DEFAULT,
     TABLES,
 )
 
@@ -56,6 +61,8 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
             REQUEST_ERROR: REQUEST_ERROR,
             DATABASE_ACCESS_ERROR: DATABASE_ACCESS_ERROR,
             DOMAIN_REPORT_ERROR: DOMAIN_REPORT_ERROR,
+            # The whole report is already billed when a row has the wrong shape, and a retry gets the same shape.
+            DOMAIN_REPORT_ROW_ERROR: DOMAIN_REPORT_ROW_ERROR,
             DOMAIN_ERROR: DOMAIN_ERROR,
             "401 Client Error": AUTH_ERROR,
             "403 Client Error": ACCESS_ERROR,
@@ -73,7 +80,7 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        return build_endpoint_schemas(TABLES, INCREMENTAL_FIELDS, names)
+        return build_endpoint_schemas(TABLES, INCREMENTAL_FIELDS, names, should_sync_default=SHOULD_SYNC_DEFAULT)
 
     def validate_credentials(
         self,
@@ -109,8 +116,8 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
                 "Syncs use your account's API units: 100 units per table request. Retries can use more units. "
                 "Connection validation also uses 100 units. "
                 "Site audit history costs 10,000 units per audit snapshot, and incremental syncs fetch only new snapshots. "
-                "Domain organic reports cost 10 units (keywords) or 40 units (competitors) per row, "
-                "and each sync reads up to 10,000 rows."
+                "Domain reports cost 10 units (organic keywords and pages), 20 units (paid keywords) "
+                "or 40 units (organic competitors) per row, and each sync reads up to 10,000 rows."
             ),
             iconPath="/static/services/semrush.png",
             fields=cast(
@@ -134,7 +141,7 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
                     ),
                     SourceFieldInputConfig(
                         name="domain",
-                        label="Domain for organic reports",
+                        label="Domain for search reports",
                         type=SourceFieldInputConfigType.TEXT,
                         required=False,
                         placeholder="example.com",
@@ -144,7 +151,7 @@ class SemrushSource(SimpleSource[SemrushSourceConfig]):
                     ),
                     SourceFieldInputConfig(
                         name="database",
-                        label="Regional database for organic reports",
+                        label="Regional database for search reports",
                         type=SourceFieldInputConfigType.TEXT,
                         required=False,
                         placeholder="us",
