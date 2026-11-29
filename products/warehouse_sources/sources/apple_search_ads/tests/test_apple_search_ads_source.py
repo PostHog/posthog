@@ -18,6 +18,7 @@ from products.warehouse_sources.sources.apple_search_ads.apple_search_ads import
     AppleSearchAdsResumeConfig,
 )
 from products.warehouse_sources.sources.apple_search_ads.oauth import (
+    GRANT_REPLACED_MESSAGE,
     MISSING_TOKEN_MESSAGE,
     TOKEN_REFRESH_FAILED_MESSAGE,
     AppleAdsOauthError,
@@ -143,6 +144,7 @@ class TestAppleSearchAdsSource:
         [
             ("token_refresh_failed", TOKEN_REFRESH_FAILED_MESSAGE),
             ("missing_access_token", MISSING_TOKEN_MESSAGE),
+            ("grant_replaced", GRANT_REPLACED_MESSAGE),
         ]
     )
     def test_non_retryable_errors_cover_oauth_grant_failures(self, _name: str, error_msg: str) -> None:
@@ -230,6 +232,14 @@ class TestAppleSearchAdsSource:
         # The setup steps still name the signed-in path as the one that fills the list.
         assert "Sign in with Apple" in config.caption
         assert "**Ad account** list" in config.caption
+
+    def test_the_sign_in_caption_warns_that_a_new_sign_in_replaces_the_older_one(self) -> None:
+        caption = self.source.get_source_config.caption
+
+        assert caption is not None
+        assert "one active sign-in for each Apple Ads user" in caption
+        assert "one PostHog project for each Apple Ads user" in caption
+        assert "**API key pair**" in caption
 
     def test_the_connect_form_does_not_require_either_context_id(self) -> None:
         # `required` cannot express "depends on the version pin", so `validate_credentials`
@@ -467,16 +477,42 @@ class TestAppleAdsAccessToken:
 
         assert token == "old-token"
 
-    def test_a_terminal_refresh_failure_raises_the_reconnect_error(self) -> None:
+    @parameterized.expand(
+        [
+            (
+                "invalid_grant_streak",
+                {"refresh_terminal": True, "refresh_invalid_grant_count": 5},
+                GRANT_REPLACED_MESSAGE,
+            ),
+            ("unreadable_secret", {"refresh_terminal": True}, TOKEN_REFRESH_FAILED_MESSAGE),
+        ]
+    )
+    def test_a_terminal_refresh_failure_raises_the_reconnect_error(
+        self, _name: str, terminal_config: dict[str, Any], expected_message: str
+    ) -> None:
         integration = _apple_ads_integration(refreshed_seconds_ago=7200)
 
         def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
-            oauth.integration.config["refresh_terminal"] = True
+            oauth.integration.config.update(terminal_config)
             return oauth.integration
 
         with mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh):
-            with pytest.raises(AppleAdsOauthError, match=TOKEN_REFRESH_FAILED_MESSAGE):
+            with pytest.raises(AppleAdsOauthError) as raised:
                 apple_ads_access_token(integration)
+
+        assert str(raised.value) == expected_message
+
+    def test_an_invalid_grant_streak_that_has_not_gone_terminal_keeps_the_old_token(self) -> None:
+        integration = _apple_ads_integration(refreshed_seconds_ago=7200)
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            oauth.integration.config["refresh_invalid_grant_count"] = 4
+            return oauth.integration
+
+        with mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh):
+            token = apple_ads_access_token(integration)
+
+        assert token == "old-token"
 
     def test_no_access_token_raises(self) -> None:
         integration = Integration(kind="apple-ads", config={}, sensitive_config={})

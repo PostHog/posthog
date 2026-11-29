@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.apple_search_ads.apple_search_ads import
     validate_credentials as validate_apple_search_ads_credentials,
 )
 from products.warehouse_sources.sources.apple_search_ads.oauth import (
+    GRANT_REPLACED_MESSAGE,
     MISSING_TOKEN_MESSAGE,
     TOKEN_REFRESH_FAILED_MESSAGE,
     apple_ads_access_token,
@@ -112,6 +113,7 @@ class AppleSearchAdsSource(
             # customer has to reconnect.
             TOKEN_REFRESH_FAILED_MESSAGE: TOKEN_REFRESH_FAILED_MESSAGE,
             MISSING_TOKEN_MESSAGE: MISSING_TOKEN_MESSAGE,
+            GRANT_REPLACED_MESSAGE: GRANT_REPLACED_MESSAGE,
             "400 Client Error: Bad Request for url: https://appleid.apple.com/auth/oauth2/token": "Apple rejected the signed client secret. Check your client ID, team ID, key ID and private key.",
             "401 Client Error: Unauthorized for url: https://appleid.apple.com/auth/oauth2/token": "Apple rejected the signed client secret. Check your client ID, team ID, key ID and private key.",
             "401 Client Error: Unauthorized for url: https://api.ads.apple.com": "Apple rejected the access token. Your API client may have been removed. Create a new one in Apple Ads and reconnect this source.",
@@ -166,6 +168,8 @@ class AppleSearchAdsSource(
             caption="""Connect your Apple Ads account, formerly Apple Search Ads, to pull campaigns, ad groups, keywords and daily performance into the PostHog Data warehouse.
 
 Choose **Sign in with Apple** and authorize PostHog. Apple sends you back here, and the **Ad account** list fills with the accounts you can read.
+
+Apple keeps one active sign-in for each Apple Ads user, so signing in again ends the older connection. Use one PostHog project for each Apple Ads user, or connect the other projects with the **API key pair** option.
 
 Either way, your Apple Ads user needs an API role first, or the connection reads nothing. An account admin grants one in [Apple Ads](https://ads.apple.com) under **Account settings > User management**.
 
