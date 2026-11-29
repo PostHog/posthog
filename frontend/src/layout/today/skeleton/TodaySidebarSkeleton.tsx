@@ -11,7 +11,6 @@ export function TodaySidebarSkeleton({ width, className = '' }: { width: number;
             // eslint-disable-next-line react/forbid-dom-props
             style={{ ...phase, width }}
         >
-            {/* An overlay like the real sidebar's, so the border takes no space. */}
             <div className="pointer-events-none absolute inset-0 rounded-[inherit] border border-b-0 border-[var(--border)]" />
             <div className="flex h-10.5 shrink-0 items-center justify-between px-4">
                 <div className="flex items-center gap-2">

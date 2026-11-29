@@ -42,7 +42,6 @@ export function TodayRailSkeleton({ tiles, footTile, className = '' }: TodayRail
                 ))}
             </div>
             {footTile && <RailTileSkeleton />}
-            {/* More, then the account menu, which has no label. */}
             <RailTileSkeleton />
             <div className={`${TODAY_SKELETON} size-10 shrink-0`} />
         </div>

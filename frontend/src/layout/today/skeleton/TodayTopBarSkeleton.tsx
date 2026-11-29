@@ -11,7 +11,6 @@ export function TodayTopBarSkeleton({ className = '' }: { className?: string }):
             // eslint-disable-next-line react/forbid-dom-props
             style={{ ...phase, '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
         >
-            {/* The org logo is a 28px tile, centered in TodayOrgMenu's 40px button. */}
             <div className="flex translate-y-1 justify-center">
                 <div className={`${TODAY_SKELETON} size-7`} />
             </div>

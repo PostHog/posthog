@@ -21,9 +21,7 @@ export function readTodayBootLayout(): TodayBootLayout | null {
         if (parsed && typeof parsed.railTiles === 'number' && typeof parsed.sidebarWidth === 'number') {
             return { railTiles: parsed.railTiles, footTile: !!parsed.footTile, sidebarWidth: parsed.sidebarWidth }
         }
-    } catch {
-        // Storage can be blocked or hold a value from another version. The boot then shows the spinner.
-    }
+    } catch {}
     return null
 }
 

@@ -41,11 +41,9 @@ export function TodayFramedLayout({
     const { mobileLayout } = useValues(navigationLogic)
     const { isLayoutNavCollapsed, navbarWidth, sidePanelWidth } = useValues(panelLayoutLogic)
     const { leftNavWidth, onAiPage, sidebarVisible, sidebarWidth } = useValues(todayShellLogic)
-    // The rail's own logic loads with the shell, so its placeholder takes the tile count from the last visit.
     const [railShape] = useState(() => readTodayBootLayout() ?? TODAY_BOOT_LAYOUT_DEFAULT)
 
     const drawerOpen = mobileLayout && sidebarVisible
-    // The scene's config is known before its code, so the placeholder takes the real scene's header and padding.
     const sceneLayout = sceneConfig?.layout
     const sceneLoading = useMemo(
         () => (
@@ -93,28 +91,28 @@ export function TodayFramedLayout({
             {/* The chrome token exists only in a quill scope, so the backdrop carries data-quill. */}
             <div data-quill aria-hidden className="TodayAppLayout__backdrop bg-[var(--chrome)]" />
 
-            <SceneLoadingFallbackContext.Provider value={sceneLoading}>
-                <MainContentColumn
-                    sceneConfig={sceneConfig}
-                    className={cn('TodayAppLayout__content', {
-                        // A docked sidebar draws the corner and the seam.
-                        'TodayAppLayout__content--corner': mobileLayout || !sidebarVisible,
-                        'TodayAppLayout__content--side-panel': sidePanelWidth > 0,
-                    })}
-                    inert={drawerOpen}
-                    // The frame uses quill's border token to match the sidebar seam.
-                    frame={<div data-quill aria-hidden className="TodayAppLayout__frame" />}
-                    overlay={
-                        !onAiPage && (
-                            <Suspense fallback={null}>
-                                <TodayContextPanelFloating />
-                            </Suspense>
-                        )
-                    }
-                >
+            <MainContentColumn
+                sceneConfig={sceneConfig}
+                className={cn('TodayAppLayout__content', {
+                    // A docked sidebar draws the corner and the seam.
+                    'TodayAppLayout__content--corner': mobileLayout || !sidebarVisible,
+                    'TodayAppLayout__content--side-panel': sidePanelWidth > 0,
+                })}
+                inert={drawerOpen}
+                // The frame uses quill's border token to match the sidebar seam.
+                frame={<div data-quill aria-hidden className="TodayAppLayout__frame" />}
+                overlay={
+                    !onAiPage && (
+                        <Suspense fallback={null}>
+                            <TodayContextPanelFloating />
+                        </Suspense>
+                    )
+                }
+            >
+                <SceneLoadingFallbackContext.Provider value={sceneLoading}>
                     {children}
-                </MainContentColumn>
-            </SceneLoadingFallbackContext.Provider>
+                </SceneLoadingFallbackContext.Provider>
+            </MainContentColumn>
 
             <Suspense fallback={null}>
                 <TodaySidePanel />
