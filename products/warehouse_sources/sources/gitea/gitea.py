@@ -30,9 +30,8 @@ REQUEST_TIMEOUT_SECONDS = 60
 # Gitea instances have no rate limiting by default, but admins can enable it and
 # self-hosted boxes are often small — back off on 429/5xx.
 MAX_RETRY_ATTEMPTS = 5
-# A run of fan-out children that all fail with a skipped status is an outage, not a few bad
-# parents, so the run fails and retries instead of finishing with the children missing.
-MAX_CONSECUTIVE_SKIPPED_PARENTS = 10
+# When this many fan-out children 404 and none has answered, the instance lacks the endpoint.
+MIN_CHILDREN_NOT_FOUND_FOR_MISSING_ENDPOINT = 5
 
 # Managing repo webhooks needs admin rights on the repository; a read-scoped token gets
 # 403 (or 404 when the instance hides the resource entirely).
@@ -381,7 +380,6 @@ def _get_fan_out_rows(
 
     parents_seen = 0
     parents_not_found = 0
-    consecutive_skipped = 0
     for parent_page in _iter_pages(session, parent_url, parent_config, base_url, logger):
         for parent in parent_page.rows:
             number = parent.get("number")
@@ -391,38 +389,51 @@ def _get_fan_out_rows(
             child_url = _build_initial_url(
                 config, base_url, repository, should_use_incremental_field, db_incremental_field_last_value, number
             )
+            child_pages_read = 0
             try:
-                for page_index, child_page in enumerate(_iter_pages(session, child_url, config, base_url, logger)):
+                for child_page in _iter_pages(session, child_url, config, base_url, logger):
+                    child_pages_read += 1
                     rows = [item_mapper(row) for row in child_page.rows] if item_mapper else child_page.rows
                     for row in rows:
                         row[config.parent_number_column] = number
                     if rows:
                         yield rows
-                    if child_page.next_url and config.max_child_pages and page_index + 1 >= config.max_child_pages:
+                    if child_page.next_url and config.max_child_pages and child_pages_read >= config.max_child_pages:
                         logger.warning(
-                            f"Gitea: {config.parent} #{number} has more than {config.max_child_pages} pages "
-                            f"of {config.name}, keeping the first {config.max_child_pages}"
+                            "Gitea: page cap reached, keeping the first pages",
+                            endpoint=config.name,
+                            parent=config.parent,
+                            parent_number=number,
+                            max_child_pages=config.max_child_pages,
                         )
                         break
                     # Rows are yielded at once, and the staged cursor is the start of this parent
                     # page, so a resume here repeats children but loses none.
                     resumable_source_manager.safe_point()
-                consecutive_skipped = 0
             except requests.HTTPError as e:
                 status_code = e.response.status_code if e.response is not None else None
                 # The parent was deleted after the parent page was listed.
                 if status_code == 404:
                     parents_not_found += 1
-                    consecutive_skipped = 0
+                    if (
+                        config.not_found_error
+                        and parents_not_found == parents_seen
+                        and parents_not_found >= MIN_CHILDREN_NOT_FOUND_FOR_MISSING_ENDPOINT
+                    ):
+                        raise ValueError(config.not_found_error) from e
                     logger.debug(f"Gitea: {config.parent} #{number} not found, skipping {config.name}")
-                elif status_code in config.skipped_statuses:
-                    consecutive_skipped += 1
-                    if consecutive_skipped >= MAX_CONSECUTIVE_SKIPPED_PARENTS:
-                        raise GiteaRetryableError(
-                            f"Gitea returned {status_code} for {config.name} of {consecutive_skipped} "
-                            f"{config.parent} in a row"
-                        ) from e
+                elif status_code in config.skipped_statuses and child_pages_read == 0:
+                    # A longer outage also fails the next parent page request, which still
+                    # retries and then fails the run.
                     logger.warning(f"Gitea: {config.parent} #{number} returned {status_code}, skipping {config.name}")
+                elif status_code in config.skipped_statuses:
+                    # Earlier pages of this parent are already yielded, so a skip would keep a
+                    # partial list. Gitea computes the same diff for every page, so this is not
+                    # the permanent failure that the skip is for.
+                    raise GiteaRetryableError(
+                        f"Gitea returned {status_code} on page {child_pages_read + 1} of {config.name} "
+                        f"for {config.parent} #{number}"
+                    ) from e
                 else:
                     raise
             # A child walk can end with no page at all (Gitea sends a JSON null for an empty list).
@@ -479,7 +490,16 @@ def get_rows(
         for page in _iter_pages(session, url, config, base_url, logger):
             rows = [item_mapper(item) for item in page.rows] if item_mapper else page.rows
             if config.dedupe_across_pages:
-                rows = [row for row in rows if row.get("id") not in seen_ids]
+                unseen = [row for row in rows if row.get("id") not in seen_ids]
+                if len(unseen) < len(rows):
+                    # The total is fixed, so a repeated entry means another one moved past
+                    # this page boundary and this run may miss it.
+                    logger.warning(
+                        "Gitea: page repeated entries of an unordered list, so the run may miss some",
+                        endpoint=config.name,
+                        repeated=len(rows) - len(unseen),
+                    )
+                rows = unseen
                 seen_ids.update(row.get("id") for row in rows)
             if rows:
                 yield rows
@@ -488,6 +508,8 @@ def get_rows(
                 # Save state AFTER yielding so a crash re-yields the in-flight page
                 # (merge dedupes on primary key).
                 resumable_source_manager.save_state(GiteaResumeConfig(next_url=page.next_url))
+            # Every row of this page is yielded, and a page can hold only repeated entries.
+            resumable_source_manager.safe_point()
     except requests.HTTPError as e:
         if config.not_found_error and e.response is not None and e.response.status_code in config.not_found_statuses:
             raise ValueError(config.not_found_error) from e

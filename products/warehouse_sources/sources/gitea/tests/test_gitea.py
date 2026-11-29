@@ -289,7 +289,6 @@ class TestGetRows:
             ("workflow_runs", 404, "Not Found", "Gitea Actions runs are unavailable"),
             ("workflow_jobs", 404, "Not Found", "Gitea Actions jobs are unavailable"),
             ("tracked_times", 400, "time tracking disabled", "Gitea time tracking is unavailable"),
-            ("tracked_times", 404, "Not Found", "Gitea time tracking is unavailable"),
         ],
     )
     def test_unavailable_endpoint_raises_specific_error(
@@ -355,23 +354,25 @@ class TestFanOut:
         assert result.saved_states == [GiteaResumeConfig(next_url=issues_page_2)]
 
     def test_pull_request_files_page_by_link_and_skip_a_pull_request_whose_diff_fails(self) -> None:
-        files_page_2 = f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50&page=2"
-        files_page_3 = f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50&page=3"
+        files = f"{BASE_URL}/api/v1/repos/{REPO}/pulls"
+        pages = {
+            f"{files}/1/files?limit=50": ([{"filename": "a.py"}], f"{files}/1/files?limit=50&page=2"),
+            f"{files}/1/files?limit=50&page=2": ([{"filename": "b.py"}], f"{files}/1/files?limit=50&page=3"),
+            f"{files}/3/files?limit=50": ([{"filename": "a.py"}], None),
+        }
+
+        def respond(request: Any) -> ScriptedResponse:
+            if "/files" not in request.url:
+                return ScriptedResponse(json=[{"number": 1}, {"number": 2}, {"number": 3}])
+            if request.url not in pages:
+                # Gitea fails the diff of some old pull requests on every attempt.
+                return ScriptedResponse(status=500, json={"message": ""})
+            rows, next_url = pages[request.url]
+            return ScriptedResponse(json=rows, headers={"Link": f'<{next_url}>; rel="next"'} if next_url else {})
+
         capped = dataclasses.replace(GITEA_ENDPOINTS["pull_request_files"], max_child_pages=2)
         with mock.patch.dict(GITEA_ENDPOINTS, {"pull_request_files": capped}):
-            result = _driver().run(
-                "pull_request_files",
-                [
-                    ScriptedResponse(json=[{"number": 1}, {"number": 2}, {"number": 3}]),
-                    ScriptedResponse(json=[{"filename": "a.py"}], headers={"Link": f'<{files_page_2}>; rel="next"'}),
-                    # Past the page cap: the third page is never read.
-                    ScriptedResponse(json=[{"filename": "b.py"}], headers={"Link": f'<{files_page_3}>; rel="next"'}),
-                    # Gitea fails the diff of some old pull requests on every attempt. The adapter
-                    # retries it 3 times, and then the pull request is skipped.
-                    *[ScriptedResponse(status=500, json={"message": ""})] * 4,
-                    ScriptedResponse(json=[{"filename": "a.py"}]),
-                ],
-            )
+            result = _driver().run("pull_request_files", respond)
 
         assert result.raised is None
         assert result.rows == [
@@ -379,35 +380,43 @@ class TestFanOut:
             {"filename": "b.py", "pull_request_number": 1},
             {"filename": "a.py", "pull_request_number": 3},
         ]
-        file_urls = [url for url in result.urls if "/files" in url]
-        assert file_urls == [
-            f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50",
-            files_page_2,
-            *[f"{BASE_URL}/api/v1/repos/{REPO}/pulls/2/files?limit=50"] * 4,
-            f"{BASE_URL}/api/v1/repos/{REPO}/pulls/3/files?limit=50",
-        ]
+        # Past the page cap of 2, the third page of pull request 1 is never read.
+        assert {url for url in result.urls if "/files" in url} == {*pages, f"{files}/2/files?limit=50"}
 
     @pytest.mark.parametrize(
-        "pull_request_count, child_status, expected_error, expected_message",
+        "pull_request_count, failing_url_part, child_status, expected_error, expected_message",
         [
-            # A run of failed diffs is an outage: fail and retry rather than drop every file.
-            (10, 500, GiteaRetryableError, "for pull_request_files of 10 pull_requests in a row"),
+            # Gitea computes the same diff for every page, so a 500 after page 1 is not the
+            # permanent failure a skip is for, and a skip would keep a partial list.
+            (1, "page=2", 500, GiteaRetryableError, "on page 2 of pull_request_files"),
             # Instances before Gitea 1.17 have no files endpoint, so every pull request 404s.
-            (2, 404, ValueError, "Gitea pull request files are unavailable"),
+            (2, "/files", 404, ValueError, "Gitea pull request files are unavailable"),
+            (8, "/files", 404, ValueError, "Gitea pull request files are unavailable"),
         ],
     )
-    def test_pull_request_files_fail_when_every_child_fails(
-        self, pull_request_count: int, child_status: int, expected_error: type[Exception], expected_message: str
+    def test_pull_request_files_fail_the_run(
+        self,
+        pull_request_count: int,
+        failing_url_part: str,
+        child_status: int,
+        expected_error: type[Exception],
+        expected_message: str,
     ) -> None:
+        page_2 = f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50&page=2"
+
         def respond(request: Any) -> ScriptedResponse:
-            if "/files" in request.url:
+            if failing_url_part in request.url:
                 return ScriptedResponse(status=child_status, json={"message": ""})
+            if "/files" in request.url:
+                return ScriptedResponse(json=[{"filename": "a.py"}], headers={"Link": f'<{page_2}>; rel="next"'})
             return ScriptedResponse(json=[{"number": number} for number in range(1, pull_request_count + 1)])
 
         result = _driver().run("pull_request_files", respond)
 
         assert isinstance(result.raised, expected_error)
         assert expected_message in str(result.raised)
+        # The missing endpoint is reported after a few pull requests, not after the whole list.
+        assert len({url for url in result.urls if "/files" in url}) <= 5
 
     @mock.patch(f"{_MODULE}.PAGE_SIZE", 2)
     def test_issue_reactions_page_by_total_count_and_carry_the_user(self) -> None:

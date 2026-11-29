@@ -275,7 +275,7 @@ GITEA_ENDPOINTS: dict[str, GiteaEndpointConfig] = {
         incremental_fields=[],
         # Gitea answers 500 on every attempt when it cannot compute the diff of an old pull
         # request (for example, a missing head ref), so skip that pull request after the
-        # adapter's short retries.
+        # adapter's short retries. A 500 after the first page still fails the run.
         skipped_statuses=(500,),
         # Each page makes Gitea compute the whole diff again, so cap it at 1000 files.
         max_child_pages=20,
