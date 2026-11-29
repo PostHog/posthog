@@ -446,7 +446,8 @@ describe('AdventFlowStage', () => {
             const focused = document.activeElement
             const shown = card()
             if (focused && shown?.contains(focused)) {
-                return focused === within(shown).queryByRole('button', { name: 'Close' }) ? 'close' : 'card'
+                const close = within(shown).queryByLabelText('Close', { selector: 'button' })
+                return focused === close ? 'close' : 'card'
             }
             const places = new Map<Element | null, string>([
                 [door(3), 'door'],
