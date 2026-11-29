@@ -5510,14 +5510,14 @@ Note: Tiny API - the documented endpoints are symbols, latest, historical, conve
 
 ## Expo (EAS) — **thin**
 
-Today (2): `builds`, `submissions`
+Today (6): `builds`, `observe_errors`, `observe_update_downloads`, `submissions`, `updates`, `workflow_runs`
 
 Diffed against: <https://raw.githubusercontent.com/expo/eas-cli/main/packages/eas-cli/src/graphql/generated.ts>
 
-- [ ] `Updates (GraphQL app.byId.updatesPaginated)` — analyze published application updates, rollouts, platforms, and release frequency beyond native builds (high)
-- [ ] `Workflow runs and jobs (GraphQL app.byId.workflowRunsPaginated, WorkflowRun.jobs)` — analyze automation success, failures, execution time, and individual job results (high)
-- [ ] `Observe error occurrences (GraphQL app.byId.observe.errors.occurrences)` — measure application errors and connect failures to deployed versions and devices (high)
-- [ ] `EAS Update download activity (GraphQL app.byId.observe.easUpdates.list)` — measure update adoption and download activity beyond publication counts (high)
+- [x] `Updates (GraphQL app.byId.updatesPaginated)` — analyze published application updates, rollouts, platforms, and release frequency beyond native builds (high) — added as `updates`
+- [x] `Workflow runs and jobs (GraphQL app.byId.workflowRunsPaginated, WorkflowRun.jobs)` — analyze automation success, failures, execution time, and individual job results (high) — added as `workflow_runs`, with each run's jobs in a nested `jobs` column
+- [x] `Observe error occurrences (GraphQL app.byId.observe.errors.occurrences)` — measure application errors and connect failures to deployed versions and devices (high) — added as `observe_errors` (incremental on `timestamp`)
+- [x] `EAS Update download activity (GraphQL app.byId.observe.easUpdates.list)` — measure update adoption and download activity beyond publication counts (high) — added as `observe_update_downloads` (totals over the 90-day Observe retention window)
 - [ ] `Update channels (GraphQL app.byId.channelsPaginated)` — connect build updateChannel IDs to branch mappings and release destinations (medium)
 - [ ] `Update branches (GraphQL app.byId.branchesPaginated)` — analyze release streams and the relationships between branches, channels, and updates (medium)
 - [ ] `Usage metrics (GraphQL app.byId.usageMetrics.metricsForServiceMetric)` — measure EAS service consumption and attribute usage to projects and billing periods (medium)
@@ -6589,8 +6589,8 @@ Diffed against: <https://developer.gladly.com/rest/>
 - [x] `/api/v1/customers/{customerId}/tasks` — customer tasks with assignment and completion state, a distinct work object from conversations (medium). Covered by `tasks` (Task Export report via `POST /api/v1/reports`, one row per task with assignment and closure columns). The per-customer endpoint itself is skipped: it is unpaginated, returns at most 2000 tasks, and would need one request per customer.
 - [x] `/api/v1/answers` — knowledge-base answer catalog, needed to analyze self-service deflection (medium). Added as `answers` (full refresh).
 - [x] `/api/v1/conversation-items/{itemId}/voice-transcript` — voice transcripts for call-content analysis; the export ships item metadata only (medium). Added as `voice_transcripts` (fan-out over the phone call and voicemail items of each export job, incremental on the job watermark).
-- [ ] `/api/v1/audiences` — lookup resolving audience IDs on answers (low)
-- [ ] `/api/v1/tasks/{taskId}/comments` — task discussion thread (low)
+- [x] `/api/v1/audiences` — lookup resolving audience IDs on answers (low). Added as `audiences` (full refresh).
+- [ ] `/api/v1/tasks/{taskId}/comments` — task discussion thread (low). Skipped: per-task only and unpaginated, with no list-all endpoint or change filter, so each sync would need one request per task.
 
 Note: Important: PostHog does not use Gladly's REST list endpoints — it ingests the file-based Export API (scheduled jobs producing JSONL, 14-day retention), and the spec confirms the export ships exactly four files: agents.jsonl, conversation_items.jsonl, customers.jsonl, topics.jsonl. So export coverage is complete; every gap below requires adding REST calls alongside the export path, and several Gladly REST resources are per-ID only with no list-all endpoint. Endpoint list extracted from the embedded Redoc spec (\_\_redoc_state) on the docs page, not from the summarized page text.
 
@@ -10436,7 +10436,7 @@ Note: The API reference is a single large HTML page; extracted all /api/v2/\* pa
 
 ## Northflank — gaps
 
-Today (13): `addons`, `job_builds`, `job_runs`, `jobs`, `pipelines`, `plans`, `projects`, `release_flow_runs`, `service_builds`, `services`, `usage`, `volumes`, `workflow_runs`
+Today (19): `addons`, `cluster_nodes`, `clusters`, `job_builds`, `job_runs`, `jobs`, `pipeline_preview_environments`, `pipelines`, `plans`, `preview_environments`, `projects`, `release_flow_runs`, `service_builds`, `service_containers`, `services`, `tags`, `usage`, `volumes`, `workflow_runs`
 
 Diffed against: <https://northflank.com/docs/sitemap.xml>
 
@@ -10448,10 +10448,10 @@ Diffed against: <https://northflank.com/docs/sitemap.xml>
 - [x] `GET /v1/projects/{projectId}/workflows/{workflowId}/runs` — workflow execution history, the release automation audit trail (medium)
 - [x] `GET /v1/projects/{projectId}/pipelines` — pipeline definitions that services and release flows belong to - the missing grouping dimension (medium)
 - [x] `GET /v1/projects/{projectId}/pipelines/{pipelineId}/release-flows/{id}/runs` — release flow run history: what shipped, when, and whether it succeeded (medium)
-- [ ] `GET /v1/projects/{projectId}/preview-environments` — preview environment inventory and lifetimes, a major driver of ephemeral spend (medium)
-- [ ] `GET /v1/tags` — lookup table resolving the tag ids attached to projects, services and addons (medium)
-- [ ] `GET /v1/clusters and /v1/clusters/{id}/nodes` — BYOC cluster and node inventory - the infrastructure dimension services are scheduled onto (medium)
-- [ ] `GET /v1/projects/{projectId}/services/{serviceId}/containers` — running container instances per service, the replica-level detail behind service state (low)
+- [x] `GET /v1/projects/{projectId}/preview-environments` — preview environment inventory and lifetimes, a major driver of ephemeral spend (medium). Built from `GET /v1/projects/{projectId}/preview-blueprints/{id}/previews` and `GET /v1/projects/{projectId}/pipelines/{id}/preview-envs/previews`; the audited path does not exist.
+- [x] `GET /v1/tags` — lookup table resolving the tag ids attached to projects, services and addons (medium)
+- [x] `GET /v1/clusters and /v1/clusters/{id}/nodes` — BYOC cluster and node inventory - the infrastructure dimension services are scheduled onto (medium). Built from `GET /v1/cloud-providers/clusters` and `GET /v1/cloud-providers/clusters/{clusterId}/nodes`; the audited paths do not exist.
+- [x] `GET /v1/projects/{projectId}/services/{serviceId}/containers` — running container instances per service, the replica-level detail behind service state (low)
 
 Note: Northflank publishes no OpenAPI document (api.northflank.com/v1/openapi.json 404s); enumerated the ~170 API reference pages from the docs sitemap and spot-verified the actual HTTP paths on list-service-builds, get-job-runs, list-plans and list-usage. PostHog syncs the five top-level resource inventories but none of the run/build/usage history that makes them analytically useful.
 
@@ -11499,7 +11499,7 @@ Note: Persona's own repo note (products/warehouse_sources/sources/persona/api_in
 
 ## Personio — **thin**
 
-Today (11): `absence_periods`, `absence_types`, `attendance_periods`, `compensations`, `cost_centers`, `employments`, `org_units`, `persons`, `recruiting_categories`, `recruiting_jobs`, `salary_bands`
+Today (16): `absence_periods`, `absence_types`, `attendance_periods`, `compensation_types`, `compensations`, `cost_centers`, `employments`, `jobs`, `legal_entities`, `org_units`, `persons`, `project_members`, `projects`, `recruiting_categories`, `recruiting_jobs`, `salary_bands`
 
 Diffed against: <https://developer.personio.de/llms.txt>
 
@@ -11509,10 +11509,10 @@ Diffed against: <https://developer.personio.de/llms.txt>
 - [x] `GET /v2/org-units` — department/team hierarchy lookup for grouping persons, absences and attendance (high)
 - [x] `GET /v2/cost-centers` — cost center lookup for allocating attendance and compensation to finance dimensions (medium)
 - [x] `GET /v2/salary-bands` — salary band ranges (min/max/mid, currency) and the workplaces they apply to (medium)
-- [ ] `GET /v2/legal-entities` — legal entity lookup for multi-entity headcount and payroll splits (medium)
-- [ ] `GET /v2/jobs` — job/position catalog referenced from employments (medium)
-- [ ] `GET /v2/compensations/types` — lookup resolving compensation type IDs on compensation rows (medium)
-- [ ] `GET /v2/projects and /v2/projects/{id}/members` — project catalog and membership that attendance periods are booked against (medium)
+- [x] `GET /v2/legal-entities` — legal entity lookup for multi-entity headcount and payroll splits (medium)
+- [x] `GET /v2/jobs` — job/position catalog referenced from employments (medium)
+- [x] `GET /v2/compensations/types` — lookup resolving compensation type IDs on compensation rows (medium)
+- [x] `GET /v2/projects and /v2/projects/{id}/members` — project catalog and membership that attendance periods are booked against (medium)
 - [ ] `GET /v2/recruiting/applications` — application pipeline records, the main recruiting funnel object (medium)
 - [ ] `GET /v2/recruiting/applications/{id}/stage-transitions` — stage transition history - exactly the state-change data needed for time-in-stage metrics (medium)
 - [ ] `GET /v2/recruiting/candidates` — candidate records joined to applications above (medium)
@@ -12442,10 +12442,10 @@ Diffed against: <https://api-docs.render.com/reference/introduction>
 - [x] `/blueprints and /blueprints/{id}/syncs` — IaC definitions plus their sync history, the deploy path for most multi-service accounts (medium)
 - [x] `/snapshots (list-snapshots)` — backup/restore point history for Postgres instances already synced (medium) — the operation is `/disks/{diskId}/snapshots`, so this is persistent disk snapshots, synced as `disk_snapshots`
 - [x] `/postgres/{id}/top-queries, /table-scans, /processes` — database performance insight rows - the reason most people query Render data at all (medium) — top queries and table scans added; processes skipped, as it is a live `pg_stat_activity` view with no history
-- [ ] `/tasks and /task-runs (listtasks, listtaskruns)` — Render Tasks execution history, analogous to the jobs table already exposed (medium)
-- [ ] `/workflows and /workflows/{id}/versions` — workflow definitions and version history for the newer Workflows product (medium)
-- [ ] `/redis (list-redis)` — legacy Redis instances are a separate resource from key_value and are invisible today (medium)
-- [ ] `/maintenance (list-maintenance)` — scheduled maintenance windows, needed to explain downtime in deploy/event analysis (low)
+- [x] `/tasks and /task-runs (listtasks, listtaskruns)` — Render Tasks execution history, analogous to the jobs table already exposed (medium)
+- [x] `/workflows and /workflows/{id}/versions` — workflow definitions and version history for the newer Workflows product (medium). The version list is `/workflowversions` with the `workflowID` filter.
+- [ ] `/redis (list-redis)` — legacy Redis instances are a separate resource from key_value and are invisible today (medium). Skipped: Render deprecated this endpoint in favor of `/key-value`, which includes legacy Redis instances.
+- [x] `/maintenance (list-maintenance)` — scheduled maintenance windows, needed to explain downtime in deploy/event analysis (low)
 - [ ] `/logs (list-logs)` — application and request logs joinable to services and deploys (low)
 
 Note: Render's ReadMe-hosted OpenAPI file (api-docs.render.com/openapi/6140fb3daeae351056086186) now 404s; the resource list was read from the reference sidebar embedded in the introduction page.
