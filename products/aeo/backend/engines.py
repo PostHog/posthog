@@ -99,7 +99,6 @@ class CitationCheck:
     # Engine-reported cost (Exa, and Perplexity when its response carries usage.cost). Gateway
     # engines also report cost on their $ai_generation event, which joins on trace_id.
     cost_usd: float | None = None
-    # Web searches the provider billed, where its response says (OpenAI only).
     billed_searches: int | None = None
     trace_id: str | None = None
     error: str | None = None
@@ -314,7 +313,6 @@ def parse_openai_responses_citations(body: dict[str, Any]) -> ParsedAnswer:
         if item_type == "web_search_call":
             action = item.get("action")
             if isinstance(action, dict):
-                # A search action names its queries as a list; older bodies carried a single query.
                 item_queries = action.get("queries")
                 if not (isinstance(item_queries, list) and item_queries):
                     item_queries = [action.get("query")]

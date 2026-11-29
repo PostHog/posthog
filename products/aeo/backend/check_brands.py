@@ -20,7 +20,7 @@ import uuid
 import hashlib
 import datetime as dt
 import operator
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from functools import partial, reduce
 from urllib.parse import urlparse
 
@@ -238,9 +238,18 @@ class BrandMatcher:
                 return
             _keep_mention(found.setdefault(brand_id, {}), mention)
 
-        # Where two terms overlap, only the one that starts first counts, and the longest of those that start
-        # there: "Google Analytics 4" names that brand, not Google. Words are read in order, so a term that
-        # starts before the end of the last kept one overlaps it.
+        for start, term in (*self._word_terms(folded), *self._wordless_terms(folded)):
+            add(term.brand_id, Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start))
+        for brand_id, mention in links:
+            add(brand_id, mention)
+        return {brand_id: [at[start] for start in sorted(at)] for brand_id, at in found.items()}
+
+    def _word_terms(self, folded: str) -> Iterator[tuple[int, _Term]]:
+        """Where the text names each term that starts with a word, and the term.
+
+        Where two terms overlap, only the one that starts first counts, and the longest of those that start
+        there: "Google Analytics 4" names that brand, not Google. Words are read in order, so a term that
+        starts before the end of the last kept one overlaps it."""
         covered_until = 0
         for word in _WORD.finditer(folded):
             matches = [
@@ -252,22 +261,16 @@ class BrandMatcher:
                 continue
             first = min(start for start, _ in matches)
             longest = max(len(term.text) for start, term in matches if start == first)
-            for start, term in matches:
-                if start == first and len(term.text) == longest:
-                    add(term.brand_id, Mention(surface=text[start : start + longest], kind=term.kind, start=start))
+            yield from ((start, term) for start, term in matches if start == first and len(term.text) == longest)
             covered_until = first + longest
+
+    def _wordless_terms(self, folded: str) -> Iterator[tuple[int, _Term]]:
         for term in self._wordless:
             start = folded.find(term.text)
             while start >= 0:
                 if _whole(folded, term.text, start):
-                    add(
-                        term.brand_id,
-                        Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start),
-                    )
+                    yield start, term
                 start = folded.find(term.text, start + 1)
-        for brand_id, mention in links:
-            add(brand_id, mention)
-        return {brand_id: [at[start] for start in sorted(at)] for brand_id, at in found.items()}
 
     def match(self, check: AEOCitationCheck) -> list[BrandMatch]:
         """The brands one check names, cites or retrieved. A failed check has none."""
