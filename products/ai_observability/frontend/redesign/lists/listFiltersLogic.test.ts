@@ -197,7 +197,7 @@ describe('listFiltersLogic', () => {
     ])('clears the filters, the scope, the typed search and their params: %s', (_name, clear, testAccounts) => {
         const filters = encodeURIComponent(JSON.stringify([MODEL_FILTER]))
         mountAt(
-            `${LIST_PATH}?filters=${filters}&filter_test_accounts=true&trace_search=invoice&view=errors&date_from=-7d&tool=search_docs`,
+            `${LIST_PATH}?filters=${filters}&filter_test_accounts=true&trace_search=invoice&view=errors&date_from=-7d&person=p1&tool=search_docs`,
             SCOPED_FILTERS
         )
 
