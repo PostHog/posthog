@@ -880,47 +880,61 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("saved_insight", ["insight"]),
-            ("two_saved_insights", ["insight", "other_insight"]),
-            ("unsaved_insight", ["adhoc"]),
+            ("saved_insight", ["insight"], ["insight"], True),
+            ("two_saved_insights", ["insight", "other_insight"], ["insight", "other_insight"], False),
+            ("unsaved_insight", ["adhoc"], [], True),
+            ("insight_of_another_project", ["foreign_insight"], [], False),
         ]
     )
     @patch("products.slack_app.backend.tasks.start_slack_unfurl_charts.delay")
     @patch("products.slack_app.backend.slack_link_unfurl.sync_connect")
     def test_advent_calendar_link_changes_nothing_for_the_resource_links_beside_it(
-        self, _name: str, resources: list[str], mock_sync_connect: MagicMock, mock_delay: MagicMock
+        self,
+        _name: str,
+        resources: list[str],
+        posted_cards: list[str],
+        charted: bool,
+        mock_sync_connect: MagicMock,
+        mock_delay: MagicMock,
     ) -> None:
         self._make_bot_ready()
         other = Insight.objects.create(team=self.team, short_id="insight2", name="Signups", saved=True)
+        foreign_team = Team.objects.create(organization=self.organization, name="Another project")
+        foreign = Insight.objects.create(team=foreign_team, short_id="foreign1", name="Churn", saved=True)
         query = {"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": [{"kind": "EventsNode"}]}}
         base = f"http://testserver/project/{self.team.pk}"
         urls = {
             "insight": f"{base}/insights/{self.insight.short_id}",
             "other_insight": f"{base}/insights/{other.short_id}",
             "adhoc": f"{base}/insights/new#q={quote(json.dumps(query))}",
+            "foreign_insight": f"http://testserver/project/{foreign_team.pk}/insights/{foreign.short_id}",
         }
         mock_delay.side_effect = lambda **kwargs: start_slack_unfurl_charts(**json.loads(json.dumps(kwargs)))
         chart_runs: dict[str, tuple[list[str], dict]] = {}
 
-        async def start_workflow(_workflow: Any, inputs: Any, *, id: str, **_: Any) -> None:
-            chart_runs[id.split(":")[1]] = ([chart.url for chart in inputs.charts], inputs.unfurls)
+        async def start_workflow(_workflow: Any, inputs: Any, **_: Any) -> None:
+            chart_runs[inputs.channel] = ([chart.url for chart in inputs.charts], inputs.unfurls)
 
         mock_sync_connect.return_value.start_workflow = start_workflow
         slack = self._fake_slack(sharer_email=self.user.email)
         links = [urls[resource] for resource in resources]
 
         with self._advent_flag(on_for_team_id=self.team.pk):
-            self._unfurl_links(links, channel="C_WITHOUT")
             self._unfurl_links([_ADVENT_URL, *links], channel="C_WITH")
+            tips = get_feature_tips_state(self.integration.integration_id, "U1")
+            self._unfurl_links(links, channel="C_WITHOUT")
 
         without, with_calendar = (
             [posted.unfurls for posted in slack.unfurls if posted.channel == channel]
             for channel in ("C_WITHOUT", "C_WITH")
         )
         assert with_calendar == without
+        assert [set(posted) for posted in with_calendar] == (
+            [{urls[card] for card in posted_cards}] if posted_cards else []
+        )
         assert chart_runs.get("C_WITH") == chart_runs.get("C_WITHOUT")
-        assert [set(posted) for posted in without] == ([] if resources == ["adhoc"] else [set(links)])
-        assert ("C_WITHOUT" in chart_runs) == (len(resources) == 1)
+        assert ("C_WITH" in chart_runs) == charted
+        assert (SlackFeature.INSIGHT_UNFURL in tips.used) == bool(posted_cards)
 
     def _make_bot_ready(self) -> None:
         self.integration.config = {"scope": ",".join(sorted(REQUIRED_SLACK_SCOPES))}

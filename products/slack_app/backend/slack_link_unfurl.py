@@ -1362,10 +1362,11 @@ def start_unfurl_charts(
 
 
 def _without_pages_beside_resources(
-    cards: dict[str, tuple[str, _UnfurlCard]], skipped: list[dict[str, str]]
+    cards: dict[str, tuple[str, _UnfurlCard]], links: list[dict], skipped: list[dict[str, str]]
 ) -> dict[str, tuple[str, _UnfurlCard]]:
-    pages = {url: kind for url, (kind, _) in cards.items() if kind == PAGE_KIND}
-    if len(pages) == len(cards):
+    pages = [url for url, (kind, _) in cards.items() if kind == PAGE_KIND]
+    urls = [url for link in links if (url := link.get("url"))]
+    if not pages or not any(_page_ref(url) is None and parse_posthog_resource_link(url) for url in urls):
         return cards
     skipped.extend({"kind": PAGE_KIND, "ref": urlsplit(url).path, "reason": "multiple_links"} for url in pages)
     return {url: entry for url, entry in cards.items() if url not in pages}
@@ -1612,7 +1613,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             continue
         cards[raw_url] = (ref.kind, card)
 
-    cards = _without_pages_beside_resources(cards, skipped)
+    cards = _without_pages_beside_resources(cards, links, skipped)
 
     # A card shows a chart only when it is the only link. An ad hoc card has no card without its
     # chart, because the flag check is a network call this webhook cannot afford before it acks.
