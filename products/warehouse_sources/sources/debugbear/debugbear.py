@@ -12,11 +12,17 @@ from requests.exceptions import HTTPError, RequestException
 
 from products.warehouse_sources.sources.debugbear.settings import (
     BEFORE_PARAM,
+    QUICK_TESTS_LIMIT,
     RUM_BACKFILL_DAYS,
     RUM_GROUP_BY_TIME,
     RUM_PAGE_VIEWS_PAGE_SIZE,
 )
-from products.warehouse_sources.sources.sdk import SourceResponse, coerce_datetime_to_utc, make_tracked_session
+from products.warehouse_sources.sources.sdk import (
+    SourceResponse,
+    coerce_datetime_to_utc,
+    make_tracked_session,
+    reach_safe_point,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -364,6 +370,40 @@ def _iter_annotations_for_project(
         yield row
 
 
+def _flatten_quick_test(project_fields: dict[str, Any], item: dict[str, Any]) -> dict[str, Any] | None:
+    quick_test_id = item.get("id")
+    if quick_test_id is None:
+        return None
+    raw_metrics = item.get("metrics")
+    metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
+    row = {key: value for key, value in item.items() if key != "metrics"}
+    # Same dotted metric keys as pageMetrics (`"performance.score"`), flattened the same way.
+    for key, value in metrics.items():
+        row.setdefault(key.replace(".", "_"), value)
+    return {**row, "id": str(quick_test_id), **project_fields}
+
+
+def _iter_quick_tests_for_project(
+    session: Session, headers: dict[str, str], project: dict[str, Any]
+) -> Iterator[dict[str, Any]]:
+    project_fields = _project_fields(project)
+    if project_fields is None:
+        return
+
+    payload = _get_json(session, f"/project/{project['id']}/quickTests", headers, params={"limit": QUICK_TESTS_LIMIT})
+    if isinstance(payload, dict):
+        payload = payload.get("quickTests")
+    if not isinstance(payload, list):
+        return
+
+    for item in payload:
+        if not isinstance(item, dict):
+            continue
+        row = _flatten_quick_test(project_fields, item)
+        if row is not None:
+            yield row
+
+
 def debugbear_source(
     api_key: str,
     endpoint: str,
@@ -468,6 +508,25 @@ def debugbear_source(
             items=_iter_annotation_rows,
             primary_keys=["project_id", "id"],
             sort_mode="asc",
+        )
+
+    if endpoint == "QuickTests":
+
+        def _iter_quick_test_rows() -> Iterator[dict[str, Any]]:
+            for project in _iter_projects(session, headers):
+                yield from _iter_quick_tests_for_project(session, headers, project)
+                # A project with no quick tests yields nothing for its request.
+                reach_safe_point()
+
+        return SourceResponse(
+            name="quick_tests",
+            items=_iter_quick_test_rows,
+            primary_keys=["project_id", "id"],
+            partition_count=1,
+            partition_size=1,
+            partition_mode="datetime",
+            partition_format="month",
+            partition_keys=["createdAt"],
         )
 
     raise ValueError(f"Unknown DebugBear endpoint: {endpoint}")

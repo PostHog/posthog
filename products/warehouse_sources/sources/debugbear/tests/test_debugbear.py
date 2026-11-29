@@ -343,6 +343,7 @@ class TestDebugbearSourceRouting:
             ("RumMetrics", "rum_metrics", ["project_id", "metric", "date"], "desc", ["date"]),
             ("RumPageViews", "rum_page_views", ["project_id", "id"], "desc", ["date"]),
             ("Annotations", "annotations", ["project_id", "id"], "asc", None),
+            ("QuickTests", "quick_tests", ["project_id", "id"], None, ["createdAt"]),
         ],
     )
     def test_endpoint_routes_to_its_response(
@@ -350,7 +351,7 @@ class TestDebugbearSourceRouting:
         endpoint: str,
         name: str,
         primary_keys: list[str],
-        sort_mode: str,
+        sort_mode: str | None,
         partition_keys: list[str] | None,
     ) -> None:
         response = debugbear_source(api_key="key", endpoint=endpoint)
@@ -386,3 +387,96 @@ class TestDebugbearSourceRouting:
             "/api/v1/projects/proj2/pageMetrics",
             "/api/v1/projects/proj2/pageMetrics",
         ]
+
+    def test_quick_tests_reads_every_project_and_flattens_metrics(self) -> None:
+        driver = SourceDriver(DebugbearSource(), DebugbearSourceConfig(api_key="key"))
+        result = driver.run(
+            "QuickTests",
+            [
+                ScriptedResponse(json=[{"id": "proj1", "name": "Shop"}, {"id": "proj2", "name": "Blog"}]),
+                ScriptedResponse(
+                    json={
+                        "quickTests": [
+                            {
+                                "id": 42,
+                                "url": "https://shop.example.com/",
+                                "device": {"id": "9", "name": "Mobile", "formFactor": "mobile"},
+                                "hasFinished": True,
+                                "metrics": {"analysis.date": "2026-05-25T02:04:32.978Z", "performance.score": 0.8},
+                                "createdAt": "2026-05-25T01:46:21.000Z",
+                                "completedAt": "2026-05-25T01:46:43.808Z",
+                            },
+                            {"url": "https://shop.example.com/no-id", "createdAt": "2026-05-24T00:00:00.000Z"},
+                            {
+                                "id": "43",
+                                "url": "https://shop.example.com/running",
+                                "hasFinished": False,
+                                "createdAt": "2026-05-26T00:00:00.000Z",
+                                "completedAt": None,
+                            },
+                        ]
+                    }
+                ),
+                ScriptedResponse(json={"quickTests": []}),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths == [
+            "/api/v1/projects",
+            "/api/v1/project/proj1/quickTests",
+            "/api/v1/project/proj2/quickTests",
+        ]
+        assert result.params("limit") == [None, "1000", "1000"]
+        assert result.rows == [
+            {
+                "id": "42",
+                "url": "https://shop.example.com/",
+                "device": {"id": "9", "name": "Mobile", "formFactor": "mobile"},
+                "hasFinished": True,
+                "createdAt": "2026-05-25T01:46:21.000Z",
+                "completedAt": "2026-05-25T01:46:43.808Z",
+                "analysis_date": "2026-05-25T02:04:32.978Z",
+                "performance_score": 0.8,
+                "project_id": "proj1",
+                "project_name": "Shop",
+            },
+            {
+                "id": "43",
+                "url": "https://shop.example.com/running",
+                "hasFinished": False,
+                "createdAt": "2026-05-26T00:00:00.000Z",
+                "completedAt": None,
+                "project_id": "proj1",
+                "project_name": "Shop",
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        "payload",
+        [
+            {"error": "nope"},
+            "unexpected",
+            {"quickTests": ["unexpected", {"url": "https://example.com/"}]},
+        ],
+    )
+    def test_quick_tests_unusable_payloads_yield_nothing(self, payload: Any) -> None:
+        driver = SourceDriver(DebugbearSource(), DebugbearSourceConfig(api_key="key"))
+        result = driver.run("QuickTests", [ScriptedResponse(json=[{"id": "proj1"}]), ScriptedResponse(json=payload)])
+
+        assert result.raised is None
+        assert result.rows == []
+
+    def test_quick_test_metric_does_not_overwrite_a_top_level_field(self) -> None:
+        driver = SourceDriver(DebugbearSource(), DebugbearSourceConfig(api_key="key"))
+        result = driver.run(
+            "QuickTests",
+            [
+                ScriptedResponse(json=[{"id": "proj1"}]),
+                ScriptedResponse(
+                    json={"quickTests": [{"id": "1", "url": "https://example.com/", "metrics": {"url": "other"}}]}
+                ),
+            ],
+        )
+
+        assert [row["url"] for row in result.rows] == ["https://example.com/"]
