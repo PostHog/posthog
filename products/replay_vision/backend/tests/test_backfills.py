@@ -346,12 +346,19 @@ class TestBackfillTickActivities:
         running = _make_backfill(scanner)
         assert prepare_backfill_tick_activity(self._tick_inputs(running)).action == BackfillTickAction.SKIP
 
-    def test_reaper_reads_a_child_environment_backfill_under_the_scanners_team(self) -> None:
+    def test_a_child_environment_backfill_runs_under_the_scanners_team(self) -> None:
         parent = _make_scanner().team
         child = Team.objects.create(organization=parent.organization, project=parent.project, parent_team=parent)
         scanner = _make_scanner(team=child)
         backfill = _make_backfill(scanner)
         assert _active_backfills_by_id()[backfill.id] == (child.id, scanner.id, BackfillStatus.RUNNING)
+
+        with patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls:
+            query_cls.return_value.run.return_value = []
+            find_backfill_candidates_activity(
+                FindBackfillCandidatesInputs(backfill_id=backfill.id, team_id=child.id, candidate_limit=50)
+            )
+        assert query_cls.call_args.kwargs["team"].id == child.id
 
     def test_prepare_repauses_a_quota_paused_row(self) -> None:
         # The reaper can recreate a paused backfill's schedule unpaused; a SKIP here would tick forever.
