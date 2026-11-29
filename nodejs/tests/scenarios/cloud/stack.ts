@@ -1,8 +1,6 @@
 import { createHash } from 'crypto'
 import path from 'path'
 
-import { parseJSON } from '~/common/utils/json-parse'
-
 import { durationMs } from '../duration'
 import { Controller } from './admission'
 import { AwsError } from './aws'
@@ -123,18 +121,11 @@ async function hostStateOf(controller: Controller, stackName: string): Promise<s
 }
 
 export async function hostVolumesOf(controller: Controller, instanceId: string): Promise<string[]> {
-    try {
-        const mappings = (await instanceOf(controller, instanceId))?.BlockDeviceMappings ?? []
-        return mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [Ebs.VolumeId] : []))
-    } catch (error) {
-        if (error instanceof AwsError && error.code === 'InvalidInstanceID.NotFound') {
-            return []
-        }
-        throw error
-    }
+    const mappings = (await instanceOf(controller, instanceId))?.BlockDeviceMappings ?? []
+    return mappings.flatMap(({ Ebs }) => (Ebs?.VolumeId ? [Ebs.VolumeId] : []))
 }
 
-const hostVolumesKey = (manifest: Manifest): string => keyOf(manifest.runId, 'host-volumes.json')
+const hostVolumesPrefix = (manifest: Manifest): string => keyOf(manifest.runId, 'host-volumes/')
 
 export async function recordHostVolumes(
     controller: Controller,
@@ -142,10 +133,10 @@ export async function recordHostVolumes(
     manifest: Manifest,
     volumes: string[]
 ): Promise<void> {
-    await evidenceOf(controller.aws, profile.baseline.evidenceBucket).put(
-        hostVolumesKey(manifest),
-        JSON.stringify(volumes)
-    )
+    const evidence = evidenceOf(controller.aws, profile.baseline.evidenceBucket)
+    for (const volume of volumes) {
+        await evidence.put(`${hostVolumesPrefix(manifest)}${volume}`, '')
+    }
 }
 
 export async function recordedHostVolumesOf(
@@ -153,9 +144,9 @@ export async function recordedHostVolumesOf(
     profile: CloudProfile,
     manifest: Manifest
 ): Promise<string[]> {
-    const evidence = evidenceOf(controller.aws, profile.baseline.evidenceBucket)
-    const key = hostVolumesKey(manifest)
-    return (await evidence.keys(key)).includes(key) ? (parseJSON(await evidence.get(key)) as string[]) : []
+    const prefix = hostVolumesPrefix(manifest)
+    const keys = await evidenceOf(controller.aws, profile.baseline.evidenceBucket).keys(prefix)
+    return keys.map((key) => key.slice(prefix.length))
 }
 
 async function waitForHost(

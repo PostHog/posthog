@@ -1344,7 +1344,7 @@ describe('cloud controller', () => {
             (fake) => {
                 let failed = false
                 fake.failWhen('put-object', (args) => {
-                    const recording = !failed && args.some((arg) => arg.includes('/host-volumes.json'))
+                    const recording = !failed && args.some((arg) => arg.includes('/host-volumes'))
                     failed ||= recording
                     return recording
                 })
@@ -1409,6 +1409,17 @@ describe('cloud controller', () => {
         expect(volume).toMatch(/^AWS::EC2::Volume /)
         expect(err.join('\n')).toContain(`- ${volume}`)
         expect(cloud.schedules.size).toBe(2)
+    })
+
+    it('tears a run down clean when it cannot record its host volumes but they go with the stack', async () => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.failWhen('put-object', (args) => args.some((arg) => arg.includes('/host-volumes')))
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
+
+        expect(cloud.billable()).toEqual([])
+        expect(cloud.schedules.size).toBe(0)
+        expect(published()).toMatchObject({ teardown_clean: true, teardown_leftovers: [] })
     })
 
     it('judges a run whose host volume an outside schedule snapshotted, without counting the snapshot as left behind', async () => {

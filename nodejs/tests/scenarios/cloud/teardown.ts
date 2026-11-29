@@ -237,23 +237,17 @@ async function discoverHostVolumes(
     inventory: Inventory,
     list: (source: string, read: () => Promise<Resource[]>) => Promise<Resource[]>
 ): Promise<void> {
-    const record: { volumes?: string[] } = {}
-    await list('the host volumes recorded for this run', async () => {
-        record.volumes = await recordedHostVolumesOf(controller, profile, manifest)
-        return record.volumes.map(volumeOf)
-    })
+    const recorded = await list('the host volumes recorded for this run', async () =>
+        (await recordedHostVolumesOf(controller, profile, manifest)).map(volumeOf)
+    )
     const hosts = [...inventory.values()].filter(({ type }) => type === INSTANCE)
     const live = await list('the volumes of the run host', async () =>
         (await Promise.all(hosts.map(({ id }) => hostVolumesOf(controller, id)))).flat().map(volumeOf)
     )
-    const { volumes } = record
-    const unrecorded = live.map(({ id }) => id).filter((id) => !volumes?.includes(id))
-    if (volumes !== undefined && unrecorded.length > 0) {
-        await list('the record of the host volumes', async () => {
-            await recordHostVolumes(controller, profile, manifest, [...volumes, ...unrecorded])
-            return []
-        })
-    }
+    const unrecorded = live.map(({ id }) => id).filter((id) => !recorded.some((volume) => volume.id === id))
+    await recordHostVolumes(controller, profile, manifest, unrecorded).catch((error: Error) =>
+        controller.warn(`Could not record the volumes of the host of run ${manifest.runId}: ${error.message}`)
+    )
 }
 
 async function liveClusterCopiesOf(aws: Aws, clusterId: string): Promise<Resource[] | typeof GONE> {
