@@ -593,7 +593,11 @@ class TestDimensionalReadSelection(SimpleTestCase):
         assert candidates.limit == ast.Constant(value=DIMENSIONAL_TOP_K_PATHS)
         assert candidates.select_from is not None and isinstance(candidates.select_from.table, ast.Field)
         assert candidates.select_from.table.chain == [WEB_STATS_DIMENSIONAL_READ_TABLE]
-        assert candidates.where == builder.get_query().where
+        assert isinstance(candidates.where, ast.And)
+        query_filters, not_null = candidates.where.exprs
+        assert query_filters == builder.get_query().where
+        assert isinstance(not_null, ast.CompareOperation) and not_null.op == ast.CompareOperationOp.NotEq
+        assert not_null.right == ast.Constant(value=None)
 
         builder.set_top_k_candidates([["/a", 900, 1500], ["/b", 300, 1500]])
         query = builder.get_query()
@@ -601,20 +605,6 @@ class TestDimensionalReadSelection(SimpleTestCase):
         filters = _candidate_filters(query, ["/a", "/b"])
         assert len(filters) == expected_filters
         assert all(isinstance(f.left, ast.Call) for f in filters)
-
-    def test_top_k_paths_keep_the_null_exit_page_candidate(self):
-        builder = _top_k_builder(WebStatsBreakdown.EXIT_PAGE)
-        builder.set_top_k_candidates([["/a", 900, 1800], [None, 600, 1800], ["/b", 300, 1800]])
-        query = builder.get_query()
-
-        assert query.where is not None and isinstance(query.where, ast.And)
-        membership = query.where.exprs[-1]
-        assert isinstance(membership, ast.Or)
-        in_candidates, is_null = membership.exprs
-        assert _candidate_filters(query, ["/a", "/b"]) == [in_candidates]
-        assert isinstance(in_candidates, ast.CompareOperation)
-        assert isinstance(is_null, ast.CompareOperation) and is_null.right == ast.Constant(value=None)
-        assert is_null.op == ast.CompareOperationOp.Eq and is_null.left == in_candidates.left
 
     @parameterized.expand(
         [

@@ -386,7 +386,7 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
         super().__init__(runner)
         self.job_ids = job_ids
 
-    top_k_candidates: list[str | None] | None = None
+    top_k_candidates: list[str] | None = None
     top_k_last_candidate_views: int | None = None
     top_k_total_views: int = 0
     top_k_disabled: bool = False
@@ -436,7 +436,18 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
                 ),
             ],
             select_from=ast.JoinExpr(table=clone_expr(table)),
-            where=clone_expr(query.where),
+            # Live shows no row for sessions without a path, such as an exit page breakdown's app sessions, so a NULL
+            # path is never a candidate and its views stay out of the total.
+            where=ast.And(
+                exprs=[
+                    clone_expr(query.where),
+                    ast.CompareOperation(
+                        op=ast.CompareOperationOp.NotEq,
+                        left=clone_expr(breakdown.expr),
+                        right=ast.Constant(value=None),
+                    ),
+                ]
+            ),
             group_by=[ast.Field(chain=["value"])],
             order_by=[
                 ast.OrderExpr(expr=ast.Field(chain=["views"]), order="DESC"),
@@ -446,8 +457,7 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
         )
 
     def set_top_k_candidates(self, rows: list[Any]) -> None:
-        # An exit page breakdown keeps sessions without an exit path as a NULL row, so NULL stays a candidate.
-        self.top_k_candidates = [None if row[0] is None else str(row[0]) for row in rows]
+        self.top_k_candidates = [str(row[0]) for row in rows]
         # Fewer candidates than K means every path is a candidate and the read is exact by construction.
         self.top_k_last_candidate_views = int(rows[-1][1]) if len(rows) >= DIMENSIONAL_TOP_K_PATHS else None
         self.top_k_total_views = int(rows[0][2]) if rows else 0
@@ -588,18 +598,10 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
         return ast.Tuple(exprs=[bounce_rate(period_filters.current_period), previous])
 
 
-def _with_top_paths(where: ast.Expr, breakdown_value: ast.Expr, candidates: list[str | None]) -> ast.And:
-    membership: ast.Expr = ast.CompareOperation(
-        op=ast.CompareOperationOp.In,
-        left=clone_expr(breakdown_value),
-        right=ast.Constant(value=[candidate for candidate in candidates if candidate is not None]),
+def _with_top_paths(where: ast.Expr, breakdown_value: ast.Expr, candidates: list[str]) -> ast.And:
+    membership = ast.CompareOperation(
+        op=ast.CompareOperationOp.In, left=clone_expr(breakdown_value), right=ast.Constant(value=list(candidates))
     )
-    if None in candidates:
-        # `IN` never matches NULL.
-        is_null = ast.CompareOperation(
-            op=ast.CompareOperationOp.Eq, left=clone_expr(breakdown_value), right=ast.Constant(value=None)
-        )
-        membership = ast.Or(exprs=[membership, is_null])
     return ast.And(exprs=[where, membership])
 
 
