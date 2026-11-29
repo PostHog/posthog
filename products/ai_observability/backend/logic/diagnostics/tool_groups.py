@@ -6,7 +6,7 @@ from posthog.enums import LabeledStrEnum
 
 from ...facade.contracts import TraceMetricChangeTone
 from ...facade.diagnostics_contracts import ToolFailureState, ToolListItem, ToolOrder
-from .entity_keys import encode_entity_key
+from .entity_keys import entity_key
 from .trends import change_label
 
 DEFAULT_TOOL_ORDER: Final = ToolOrder.CALLS
@@ -36,6 +36,16 @@ class ToolGroupRow:
 
 
 @frozen
+class ToolTraceCallsRow:
+    """A tool's calls and failed results in one trace over the selection's range, with the latest of each."""
+
+    calls: int
+    last_call_at: datetime | None
+    failures: int
+    last_failure_at: datetime | None
+
+
+@frozen
 class ToolCountsRow:
     total: int
     failing: int
@@ -46,7 +56,7 @@ def tool_item(row: ToolGroupRow) -> ToolListItem:
     # Without a captured result the failures are unknown, not zero.
     captured = row.failure_rate is not None
     return ToolListItem(
-        key=encode_entity_key(row.name),
+        key=entity_key(row.name),
         name=row.name,
         calls=row.calls,
         change_label=change_label(row.calls, row.previous_calls),

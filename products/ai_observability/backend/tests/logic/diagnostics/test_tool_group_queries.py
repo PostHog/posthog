@@ -7,14 +7,21 @@ from parameterized import parameterized
 from posthog.paging import PageRequest
 
 from products.ai_observability.backend.facade.diagnostics_contracts import ToolOrder
+from products.ai_observability.backend.logic.diagnostics.entity_keys import entity_key
 from products.ai_observability.backend.logic.diagnostics.tool_group_queries import (
     ToolPageRead,
     has_any_tool_call,
     load_tool_group,
     load_tool_page,
+    load_tool_trace_calls,
     load_tool_traces,
 )
-from products.ai_observability.backend.logic.diagnostics.tool_groups import ToolCountsRow, ToolGroupRow, ToolView
+from products.ai_observability.backend.logic.diagnostics.tool_groups import (
+    ToolCountsRow,
+    ToolGroupRow,
+    ToolTraceCallsRow,
+    ToolView,
+)
 from products.ai_observability.backend.logic.traces.trace_metrics import BucketSize, bucket_starts
 from products.ai_observability.backend.logic.traces.trace_selection import TraceSelection
 
@@ -130,7 +137,7 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
         assert [row.name for row in read.rows] == ["run_query", "lookup", "search_docs"]
         assert read.bucket_starts == tuple(bucket_starts(self._selection().window, BucketSize.HOUR))
 
-    def test_results_and_failures_come_from_later_generations_by_name(self) -> None:
+    def test_results_and_failures_come_from_later_generations_by_name_and_a_failure_is_a_result(self) -> None:
         seed(
             self.team,
             [
@@ -138,6 +145,7 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
                 _generation(11, "pay-1", results="charge_card, refund ", errors=" charge_card"),
                 _generation(20, "pay-2", called="charge_card,lookup"),
                 _generation(21, "pay-2", results="charge_card"),
+                _generation(22, "pay-2", errors="lookup"),
                 _generation(-50, "pay-before", called="charge_card"),
                 _generation(-49, "pay-before", results="charge_card", errors="charge_card"),
             ],
@@ -148,7 +156,7 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
         assert {name: (row.results, row.failures, row.failure_rate) for name, row in rows.items()} == {
             "charge_card": (2, 1, 0.5),
             "refund": (1, 0, 0.0),
-            "lookup": (0, 0, None),
+            "lookup": (1, 1, 1.0),
         }
 
     def test_only_tool_counts_single_tool_generations(self) -> None:
@@ -204,12 +212,12 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
         page = self._page()
         [page_row] = [row for row in page.rows if row.name == LOOKUP]
 
-        detail = load_tool_group(self.team, self.user, self._selection(), LOOKUP)
+        detail = load_tool_group(self.team, self.user, self._selection(), entity_key(LOOKUP))
 
         assert detail is not None
         assert detail.row == page_row
         assert detail.previous_series == (3, 5, 0)
-        assert load_tool_group(self.team, self.user, self._selection(), "never_called") is None
+        assert load_tool_group(self.team, self.user, self._selection(), entity_key("never_called")) is None
 
     @parameterized.expand(
         [
@@ -281,16 +289,43 @@ class TestToolGroupQueries(ClickhouseTestMixin, BaseTest):
     def test_tool_traces_count_the_ranges_traces_calling_each_named_tool(self) -> None:
         self._seed_tools()
 
-        traces = load_tool_traces(self.team, self.user, self._selection(), [FETCH_PAGE, LOOKUP, "never_called"])
+        traces = load_tool_traces(
+            self.team, self.user, self._selection(), [entity_key(name) for name in (FETCH_PAGE, LOOKUP, "never_called")]
+        )
 
-        assert traces == {FETCH_PAGE: 3, LOOKUP: 2}
+        assert traces == {entity_key(FETCH_PAGE): 3, entity_key(LOOKUP): 2}
 
-    @parameterized.expand([("inside_the_lookback", 20, True), ("past_the_lookback", 40, False)])
-    def test_any_tool_call_looks_back_from_the_range(self, _name: str, days_before: int, expected: bool) -> None:
+    def test_trace_calls_count_each_traces_calls_and_failures_of_the_tool_with_the_latest_of_each(self) -> None:
         seed(
             self.team,
             [
-                _generation(-days_before * DAY, "called", called="run_query"),
+                _generation(10, "repeats", called="search, search"),
+                _generation(30, "repeats", called="search, fetch"),
+                _generation(31, "repeats", errors="search"),
+                _generation(20, "other-tool", called="fetch"),
+            ],
+        )
+
+        calls = load_tool_trace_calls(
+            self.team, self.user, self._selection(), entity_key("search"), ["repeats", "other-tool", "unknown"]
+        )
+
+        assert calls == {
+            "repeats": ToolTraceCallsRow(calls=3, last_call_at=at(30), failures=1, last_failure_at=at(31)),
+        }
+
+    @parameterized.expand(
+        [
+            ("inside_the_lookback", -20 * DAY, True),
+            ("past_the_lookback", -40 * DAY, False),
+            ("just_after_the_range_end", 125, False),
+        ]
+    )
+    def test_any_tool_call_looks_back_from_the_range(self, _name: str, minute: int, expected: bool) -> None:
+        seed(
+            self.team,
+            [
+                _generation(minute, "called", called="run_query"),
                 _generation(10, "not-called", results="run_query"),
             ],
         )

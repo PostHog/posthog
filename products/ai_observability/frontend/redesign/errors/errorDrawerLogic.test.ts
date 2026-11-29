@@ -28,8 +28,9 @@ const LIST_PATH = urls.aiObservabilityErrors()
 const DETAIL_URL = '/api/projects/:team_id/ai_observability/errors/:key/'
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const MESSAGE = 'TimeoutError: the café model took longer than 30s?'
-// The server's encode_entity_key of MESSAGE: unpadded base64url of its UTF-8 bytes.
-const MESSAGE_KEY = 'VGltZW91dEVycm9yOiB0aGUgY2Fmw6kgbW9kZWwgdG9vayBsb25nZXIgdGhhbiAzMHM_'
+// A key as the server hands it out: 16 lowercase hex digits of a hash of the message.
+const MESSAGE_KEY = '5f0c1e2d3b4a6978'
+const OTHER_KEY = 'a1b2c3d4e5f60718'
 const FILTERS = [
     { key: '$ai_model', value: ['example-model'], operator: PropertyOperator.Exact, type: PropertyFilterType.Event },
 ]
@@ -63,6 +64,7 @@ describe('errorDrawerLogic', () => {
     let traceRequests: Record<string, string>[]
     let readSignals: { detail: AbortSignal[]; recent_traces: AbortSignal[] }
     let previewReads: string[][]
+    let previewInputsTimeOut: boolean
     let pageKeys: string[]
     let firstSeenReads: { params: Record<string, string>; keys: string[] }[]
     let pageHeld: Promise<void> | null
@@ -88,6 +90,7 @@ describe('errorDrawerLogic', () => {
         traceRequests = []
         readSignals = { detail: [], recent_traces: [] }
         previewReads = []
+        previewInputsTimeOut = false
         pageKeys = ['error-a', 'error-b']
         firstSeenReads = []
         pageHeld = null
@@ -138,7 +141,10 @@ describe('errorDrawerLogic', () => {
                     if (failing?.read === 'previews') {
                         return [500, { detail: 'failed' }]
                     }
-                    return [200, { items: body.trace_ids.map((id) => makeTracePreview(id)) }]
+                    const missing = previewInputsTimeOut
+                        ? { input: null, inputMissingReason: 'timed_out' as const }
+                        : {}
+                    return [200, { items: body.trace_ids.map((id) => makeTracePreview(id, missing)) }]
                 },
             },
         })
@@ -244,11 +250,11 @@ describe('errorDrawerLogic', () => {
         await mountAt(
             combineUrl(LIST_URL, { error: MESSAGE_KEY, trace: 'trace-1', ts: '2026-09-01', step: 'step-1' }).url
         )
-        const other = makeErrorListItem({ key: 'T3RoZXI', message: 'Other' })
+        const other = makeErrorListItem({ key: OTHER_KEY, message: 'Other' })
 
         logic.actions.openError(other)
 
-        expect([param('error'), param('trace'), param('ts'), param('step')]).toEqual(['T3RoZXI', null, null, null])
+        expect([param('error'), param('trace'), param('ts'), param('step')]).toEqual([OTHER_KEY, null, null, null])
     })
 
     it('drops only its own param when it closes', async () => {
@@ -339,7 +345,7 @@ describe('errorDrawerLogic', () => {
         }
     )
 
-    it.each(['../../../../users/@me', 'a/b', 'a%2Fb', 'key=='])(
+    it.each(['../../../../users/@me', 'a/b', 'a%2Fb', 'key==', 'VGltZW91dA', '5F0C1E2D3B4A6978'])(
         'reads nothing for an error param the server never hands out: %s',
         async (value) => {
             await mountAt(combineUrl(LIST_URL, { error: value }).url)
@@ -350,7 +356,7 @@ describe('errorDrawerLogic', () => {
     )
 
     it.each([
-        ['another error opens', () => logic.actions.openError(makeErrorListItem({ key: 'T3RoZXI', message: 'Other' }))],
+        ['another error opens', () => logic.actions.openError(makeErrorListItem({ key: OTHER_KEY, message: 'Other' }))],
         ['the drawer closes', () => logic.actions.close()],
     ])('aborts the reads in flight when %s', async (_name, discard) => {
         let release = (): void => {}
@@ -379,7 +385,7 @@ describe('errorDrawerLogic', () => {
         expect(logic.values.recentTracesLoad).toEqual({ status: 'error' })
         held = new Promise(() => {})
 
-        router.actions.push(combineUrl(LIST_URL, { error: 'T3RoZXI' }).url)
+        router.actions.push(combineUrl(LIST_URL, { error: OTHER_KEY }).url)
         await expectLogic(logic).toDispatchActions(['loadErrorDetail'])
 
         expect(logic.values.recentTracesLoad).toEqual({ status: 'loading' })
@@ -398,5 +404,35 @@ describe('errorDrawerLogic', () => {
             ['trace-1', 'trace-2'],
         ])
         expect(logic.values.previews.get('trace-1')).toEqual({ status: 'ready', value: makeTracePreview('trace-1') })
+    })
+
+    it('reads a preview whose input timed out again on retry', async () => {
+        previewInputsTimeOut = true
+        await mountAt(combineUrl(LIST_URL, { error: MESSAGE_KEY }).url)
+        expect(logic.values.previews.get('trace-1')).toMatchObject({ value: { inputMissingReason: 'timed_out' } })
+
+        previewInputsTimeOut = false
+        await expectLogic(logic, () => logic.actions.retry()).toFinishAllListeners()
+
+        expect(previewReads).toHaveLength(2)
+        expect(logic.values.previews.get('trace-1')).toEqual({ status: 'ready', value: makeTracePreview('trace-1') })
+    })
+
+    it('shows the numbers of a row opened again until its detail is read again', async () => {
+        await mountAt(LIST_URL)
+        logic.actions.openError(makeErrorListItem({ key: MESSAGE_KEY, message: MESSAGE, occurrences: 10 }))
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.close()
+        let release = (): void => {}
+        held = new Promise((resolve) => {
+            release = resolve
+        })
+
+        logic.actions.openError(makeErrorListItem({ key: MESSAGE_KEY, message: MESSAGE, occurrences: 24 }))
+
+        expect(logic.values.item?.occurrences).toEqual(24)
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.item?.occurrences).toEqual(640)
     })
 })

@@ -1,11 +1,6 @@
 from parameterized import parameterized
 
-from products.ai_observability.backend.logic.diagnostics.trends import (
-    Trend,
-    change_label,
-    error_change_tone,
-    paired_with_range,
-)
+from products.ai_observability.backend.logic.diagnostics.trends import Trend, change_label, error_change_tone
 from products.ai_observability.backend.logic.traces.trace_metrics import ChangeTone
 
 
@@ -35,15 +30,3 @@ def test_change_label(_name: str, current: int, previous: int | None, expected: 
 )
 def test_error_change_tone(_name: str, trend: Trend, expected: ChangeTone) -> None:
     assert error_change_tone(trend) == expected
-
-
-@parameterized.expand(
-    [
-        ("previous_has_a_bucket_more", (1, 2, 3, 4), 3, (1, 2, 3)),
-        ("previous_has_a_bucket_fewer", (1, 2), 3, (1, 2, 0)),
-        ("same_length", (1, 2, 3), 3, (1, 2, 3)),
-        ("no_previous_period", (), 3, ()),
-    ]
-)
-def test_paired_with_range(_name: str, previous: tuple[int, ...], bucket_count: int, expected: tuple[int, ...]) -> None:
-    assert paired_with_range(previous, bucket_count) == expected

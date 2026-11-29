@@ -41,6 +41,7 @@ from products.ai_observability.backend.presentation.views.session_previews impor
 from products.ai_observability.backend.presentation.views.session_resource import SESSION_LOOKUP
 from products.ai_observability.backend.presentation.views.session_turns import SessionTurnsViewSet
 from products.ai_observability.backend.presentation.views.sessions import SessionViewSet
+from products.ai_observability.backend.presentation.views.tool_trace_calls import ToolTraceCallsViewSet
 from products.ai_observability.backend.presentation.views.tool_trace_shares import ToolTraceSharesViewSet
 from products.ai_observability.backend.presentation.views.tools import ToolViewSet
 from products.ai_observability.backend.presentation.views.trace_clusters import TraceClustersViewSet
@@ -136,11 +137,17 @@ def register_routes(routers: RouterRegistry) -> None:
         ["team_id"],
     )
     routers.projects.register(r"ai_observability/errors", ErrorViewSet, "project_ai_observability_errors", ["team_id"])
-    # Registered before the tools, so that the tool route does not read "trace_shares" as a tool key.
+    # Registered before the tools, so that the tool route does not read "trace_shares" or "trace_calls" as a tool key.
     routers.projects.register(
         r"ai_observability/tools/trace_shares",
         ToolTraceSharesViewSet,
         "project_ai_observability_tool_trace_shares",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"ai_observability/tools/trace_calls",
+        ToolTraceCallsViewSet,
+        "project_ai_observability_tool_trace_calls",
         ["team_id"],
     )
     routers.projects.register(r"ai_observability/tools", ToolViewSet, "project_ai_observability_tools", ["team_id"])
