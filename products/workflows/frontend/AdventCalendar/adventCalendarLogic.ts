@@ -138,6 +138,7 @@ export interface adventCalendarLogicValues {
     currentProjectId: number | null // projectLogic
     searchParams: Record<string, any> // router
     user: UserType | null // userLogic
+    earnedTicketDay: number | null
     graph: AdventGraph
     isLive: boolean
     localDate: number
@@ -230,9 +231,11 @@ export interface adventCalendarLogicActions {
     }
     receiveOpen: (
         day: number,
-        ticketDays: number[] | undefined
+        ticketDays: number[] | undefined,
+        isEarned: boolean
     ) => {
         day: number
+        isEarned: boolean
         ticketDays: number[] | undefined
     }
     receivePollResults: (
@@ -332,7 +335,11 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
             isOnTime,
             stored: storedProgressByUser(),
         }),
-        receiveOpen: (day: number, ticketDays: number[] | undefined) => ({ day, ticketDays }),
+        receiveOpen: (day: number, ticketDays: number[] | undefined, isEarned: boolean) => ({
+            day,
+            ticketDays,
+            isEarned,
+        }),
         dropOpen: (day: number) => ({ day }),
         landTicket: true,
         refreshClock: () => {
@@ -388,6 +395,13 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
             {
                 receivePollResults: (state, { results }) => withServerTicketDays(state, results.ticket_days),
                 receiveOpen: (state, { ticketDays }) => withServerTicketDays(state, ticketDays),
+            },
+        ],
+        earnedTicketDay: [
+            null as number | null,
+            {
+                openDoor: () => null,
+                receiveOpen: (state, { day, isEarned }) => (isEarned ? day : state),
             },
         ],
         sendingTicketDay: [
@@ -594,7 +608,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 .then(
                     (open) => {
                         if (!mount.isDisposed) {
-                            actions.receiveOpen(day, open.ticket_days)
+                            actions.receiveOpen(day, open.ticket_days, open.ticket_earned === true)
                         }
                     },
                     (error) => {

@@ -1,4 +1,5 @@
 import { act, fireEvent, render, RenderResult, screen, within } from '@testing-library/react'
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
@@ -26,27 +27,33 @@ const CONFLICT = {
 }
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
+const ERRORS: Record<number, typeof CONFLICT> = {
+    409: CONFLICT,
+    500: { ...CONFLICT, code: 'error', detail: 'A server error occurred.' },
+}
+
 function calendarMocks(
     tickets: number[],
-    earns = true,
-    answer: Promise<number> = Promise.resolve(200),
-    listed: Promise<void> = Promise.resolve()
+    earned: boolean | null = true,
+    answer: Promise<number> = Promise.resolve(200)
 ): Mocks {
     return {
         get: {
-            '/api/projects/:team_id/workflow_advent_calendar/results/': async () => {
-                await listed
-                return [200, { questions: [], ticket_days: tickets }]
-            },
+            '/api/projects/:team_id/workflow_advent_calendar/results/': () => [
+                200,
+                { questions: [], ticket_days: tickets },
+            ],
         },
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                 const { day } = (await request.json()) as { day: number }
-                if ((await answer) === 409) {
-                    return [409, CONFLICT]
+                const status = await answer
+                if (status !== 200) {
+                    return [status, ERRORS[status]]
                 }
-                const ticketDays = earns && !tickets.includes(day) ? [...tickets, day] : tickets
-                return [200, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays }]
+                const ticketDays = earned !== false && !tickets.includes(day) ? [...tickets, day] : tickets
+                const field = earned === null ? {} : { ticket_earned: earned }
+                return [200, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays, ...field }]
             },
         },
     }
@@ -61,7 +68,7 @@ describe('AdventRaffleFlowStage', () => {
         now: Date,
         opened: number[],
         size: { width: number; height: number },
-        isListLoaded = true
+        search: Record<string, string> = {}
     ): Promise<void> {
         jest.useFakeTimers({ now, advanceTimers: true })
         window.localStorage.setItem(
@@ -70,12 +77,11 @@ describe('AdventRaffleFlowStage', () => {
         )
         initKeaTests()
         await expectLogic(userLogic).toFinishAllListeners()
-        userLogic.actions.loadUserSuccess({ ...userLogic.values.user, uuid: UUID } as UserType)
+        userLogic.actions.loadUserSuccess({ ...userLogic.values.user, uuid: UUID, is_staff: !!search.day } as UserType)
+        router.actions.push('/workflows/advent', search)
         measure.mockReturnValue(size as DOMRect)
         adventCalendarLogic.mount()
-        if (isListLoaded) {
-            await expectLogic(adventCalendarLogic).toFinishAllListeners()
-        }
+        await expectLogic(adventCalendarLogic).toFinishAllListeners()
         stage = render(<AdventRaffleFlowStage />)
     }
 
@@ -163,14 +169,23 @@ describe('AdventRaffleFlowStage', () => {
     const NOTICE = '1 ticket added to the raffle'
 
     it.each([
-        ['on a phone, at the opened door without scrolling', PHONE, 3, [1], true, [null, NOTICE, '2 tickets']],
-        ['on a desktop, at the present once it has landed', DESKTOP, 3, [1], true, [null, NOTICE, '2 tickets']],
-        ['nowhere for a door opened late', PHONE, 4, [1], false, [null, null, '1 ticket']],
-        ['nowhere for a ticket the account already holds', PHONE, 3, [1, 3], true, [null, null, '2 tickets']],
-        ['nowhere when the server leaves the day out', DESKTOP, 3, [1], false, [null, null, '1 ticket']],
-    ])('shows the ticket notice %s', async (_, size, today, tickets, earns, expected) => {
-        useMocks(calendarMocks(tickets, earns))
-        await renderOn(new Date(2026, 11, today, 9, 0), [1, 2], size)
+        ['on a phone, at the opened door without scrolling', PHONE, 3, {}, [1], true, [null, NOTICE, '2 tickets']],
+        ['on a desktop, at the present once it has landed', DESKTOP, 3, {}, [1], true, [null, NOTICE, '2 tickets']],
+        ['nowhere for a door opened late', PHONE, 4, {}, [1], false, [null, null, '1 ticket']],
+        ['nowhere for a door the account opened before', PHONE, 3, {}, [1, 3], false, [null, null, '2 tickets']],
+        [
+            'nowhere when the server does not say a ticket was earned',
+            DESKTOP,
+            3,
+            {},
+            [1],
+            null,
+            [null, null, '2 tickets'],
+        ],
+        ['nowhere in a preview of the day', DESKTOP, 3, { day: '3' }, [1], true, [null, null, '1 ticket']],
+    ])('shows the ticket notice %s', async (_, size, today, search, tickets, earned, expected) => {
+        useMocks(calendarMocks(tickets, earned))
+        await renderOn(new Date(2026, 11, today, 9, 0), [1, 2], size, search)
         act(() => {
             track().scrollTop = 40
         })
@@ -194,21 +209,17 @@ describe('AdventRaffleFlowStage', () => {
     })
 
     it.each([
-        ['once the server confirms it', 200, false, [NOTICE, NOTICE, '']],
-        ['once the ticket list loads while the open waits', 200, true, [NOTICE, NOTICE, '']],
-        ['never when the server refuses it', 409, false, [null, '', '']],
-    ])('announces a ticket that lands before the server answers %s', async (_, status, isListHeld, expected) => {
+        ['once the server confirms it', 200, [NOTICE, NOTICE, '']],
+        ['never when the server refuses it', 409, [null, '', '']],
+        ['never when the open fails', 500, [null, '', '']],
+    ])('announces a ticket that lands before the server answers %s', async (_, status, expected) => {
         let answer: (status: number) => void = () => undefined
-        let list: () => void = () => undefined
-        const listed = isListHeld ? new Promise<void>((resolve) => (list = resolve)) : Promise.resolve()
-        useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve)), listed))
-        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], DESKTOP, !isListHeld)
+        useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve))))
+        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], DESKTOP)
 
         await openDoorThree(DESKTOP)
         landFlight()
         const beforeAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]
-        list()
-        await advance(100)
         answer(status)
         await advance(100)
         const afterAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]

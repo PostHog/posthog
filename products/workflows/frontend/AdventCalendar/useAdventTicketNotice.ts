@@ -1,5 +1,5 @@
 import { useValues } from 'kea'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 
 import { adventCalendarLogic } from './adventCalendarLogic'
 
@@ -11,17 +11,6 @@ export interface AdventTicketNotice {
     announcement: string
     onLanded: (day: number) => void
     hide: () => void
-}
-
-function useNewAwards(): Record<number, boolean> {
-    const { sendingTicketDay, serverTicketDays } = useValues(adventCalendarLogic)
-    const isNew = useRef<Record<number, boolean>>({})
-    useEffect(() => {
-        if (sendingTicketDay !== null && serverTicketDays && !(sendingTicketDay in isNew.current)) {
-            isNew.current[sendingTicketDay] = !serverTicketDays.includes(sendingTicketDay)
-        }
-    }, [sendingTicketDay, serverTicketDays])
-    return isNew.current
 }
 
 function useAnnouncement(): [string, (day: number) => void] {
@@ -37,22 +26,17 @@ function useAnnouncement(): [string, (day: number) => void] {
 }
 
 export function useAdventTicketNotice(): AdventTicketNotice {
-    const { sendingTicketDay, serverTicketDays, isLive } = useValues(adventCalendarLogic)
-    const isNew = useNewAwards()
+    const { earnedTicketDay } = useValues(adventCalendarLogic)
     const [announcement, announce] = useAnnouncement()
     const [landedDay, setLandedDay] = useState<number | null>(null)
     const [shownDay, setShownDay] = useState<number | null>(null)
 
     useEffect(() => {
-        if (landedDay === null || sendingTicketDay === landedDay) {
-            return
-        }
-        if (isLive && isNew[landedDay] && serverTicketDays?.includes(landedDay)) {
+        if (landedDay !== null && landedDay === earnedTicketDay) {
             setShownDay(landedDay)
             announce(landedDay)
         }
-        setLandedDay(null)
-    }, [landedDay, sendingTicketDay, serverTicketDays, isLive, isNew, announce])
+    }, [landedDay, earnedTicketDay, announce])
 
     const hide = useCallback(() => setShownDay(null), [])
     return { shownDay, announcement, onLanded: setLandedDay, hide }
