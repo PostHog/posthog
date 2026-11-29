@@ -12,7 +12,6 @@ export interface TodayPinnedGroup {
     rows: HomeObjectRow[]
 }
 
-/** The first of `panes` that lists pins of this type, or null when none of them does. */
 export function pinnedRowPane(type: string, panes: TodayRailPane[]): TodayRailPane | null {
     // The Analytics pane picks its pins with `isAnalyticsType`, so it has no type list for `railEntryMatchesPane`.
     if (panes.includes('analytics') && isAnalyticsType(fileSystemBaseType(type))) {

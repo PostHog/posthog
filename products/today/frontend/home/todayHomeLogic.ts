@@ -246,7 +246,6 @@ export const todayHomeLogic = kea<todayHomeLogicType>([
             (products: TodayPaneProduct[], searchQuery: string): TodayPaneProduct[] =>
                 matchingProducts(products, searchQuery),
         ],
-        /** The products the person starred, under Home's own rows. */
         starredRows: [
             (s) => [s.shortcutData, s.navProducts, s.products],
             (

@@ -13,7 +13,6 @@ import { todayPinnedLogic } from './todayPinnedLogic'
 
 const SKELETON_ROW_WIDTHS = ['w-3/5', 'w-4/5', 'w-2/5'] as const
 
-/** Every pin in one list, grouped by the pane that lists it, in the person's rail order. */
 export function TodayPinnedSidebar(): JSX.Element {
     const { groups, listState, searchQuery, isSearching, isGroupOpen, activePath } = useValues(todayPinnedLogic)
     const { setSearchQuery, toggleGroup } = useActions(todayPinnedLogic)

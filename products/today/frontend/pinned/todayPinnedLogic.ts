@@ -81,7 +81,6 @@ export type todayPinnedLogicType = MakeLogicType<
     todayPinnedLogicMeta
 >
 
-/** The Pinned pane: every pin, grouped by the pane that lists it. */
 export const todayPinnedLogic = kea<todayPinnedLogicType>([
     path(['products', 'today', 'frontend', 'pinned', 'todayPinnedLogic']),
     connect(() => ({
