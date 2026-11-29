@@ -87,4 +87,16 @@ describe('advent calendar styles', () => {
             expect(problems).toEqual([])
         }
     )
+
+    test('the flow stage column cannot scroll while a door opens', () => {
+        const stage = sheets.find((sheet) => sheet.name === path.join('flow', 'AdventFlowStage.scss'))
+        const overflow: string[] = []
+        stage?.root.walkRules('.AdventFlowStage__track--opening', (rule) => {
+            rule.walkDecls('overflow-y', (declaration) => {
+                overflow.push(declaration.value)
+            })
+        })
+
+        expect(overflow).toEqual(['hidden'])
+    })
 })
