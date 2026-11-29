@@ -1,10 +1,11 @@
-import { act, fireEvent, render, RenderResult, screen } from '@testing-library/react'
+import { act, fireEvent, render, RenderResult, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
 import { userLogic } from 'scenes/userLogic'
 
+import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { UserType } from '~/types'
 
@@ -330,22 +331,109 @@ describe('AdventFlowStage', () => {
         }
     )
 
-    it.each([
-        ['a pinned card', 2, true],
-        ['the card of a door still opening', 3, false],
-    ])('closes %s when the phone column scrolls under it', async (_, day, isPinnedBeforeScroll) => {
+    it('closes a pinned card when the phone column scrolls under it', async () => {
         jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
         seed([1, 2], { 2: 'tim' })
         renderStage({ width: 375, height: 700 })
 
-        act(() => fireEvent.click(door(day) as HTMLElement))
+        act(() => fireEvent.click(door(2) as HTMLElement))
         const isPinned = !!card()
         act(() => fireEvent.scroll(document.querySelector('.AdventFlowStage__track') as HTMLElement))
         await act(async () => {
-            await jest.advanceTimersByTimeAsync(2600)
+            await jest.advanceTimersByTimeAsync(600)
         })
 
-        expect([isPinned, card()]).toEqual([isPinnedBeforeScroll, null])
+        expect([isPinned, card()]).toEqual([true, null])
+    })
+
+    const track = (): HTMLElement => document.querySelector('.AdventFlowStage__track') as HTMLElement
+
+    const scrollColumnTo = (top: number): void => {
+        act(() => {
+            track().scrollTop = top
+            fireEvent.scroll(track())
+        })
+    }
+
+    const advance = async (...steps: number[]): Promise<void> => {
+        for (const step of steps) {
+            await act(async () => {
+                await jest.advanceTimersByTimeAsync(step)
+            })
+        }
+    }
+
+    it.each([
+        ['a scroll of the column, and opens its card when the opening ends', 2600, null],
+        ['a tap on the blank canvas, which ends the opening with its card open', 0, 'true'],
+    ])('keeps the door that is opening on a phone selected through %s', async (name, wait, openAtOnce) => {
+        jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 375, height: 700 })
+
+        act(() => fireEvent.click(door(3) as HTMLElement))
+        const whileOpening = card()
+        if (name.startsWith('a scroll')) {
+            scrollColumnTo(40)
+        } else {
+            act(() => fireEvent.click(track()))
+        }
+        await advance(100)
+        const afterTouch = card()?.getAttribute('data-open') ?? null
+        await advance(wait, 100)
+
+        const title = document.getElementById(card()?.getAttribute('aria-labelledby') ?? '')?.textContent
+        expect([whileOpening, afterTouch, card()?.getAttribute('data-open'), title]).toEqual([
+            null,
+            openAtOnce,
+            'true',
+            'Reading',
+        ])
+    })
+
+    it.each([
+        ['the opening runs out', 2600],
+        ['a tap on the blank canvas ends the opening', 0],
+    ])('locks the phone column from scrolling while a door opens, until %s', async (_, wait) => {
+        jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 375, height: 700 })
+        const isLocked = (): boolean => track().classList.contains('AdventFlowStage__track--opening')
+        const before = isLocked()
+
+        act(() => fireEvent.click(door(3) as HTMLElement))
+        const whileOpening = isLocked()
+        if (wait === 0) {
+            act(() => fireEvent.click(track()))
+        }
+        await advance(wait, 100)
+
+        expect([before, whileOpening, isLocked()]).toEqual([false, true, false])
+    })
+
+    it('shows the raffle terms and the ticket count on the card of the locked last door', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: [1, 2] },
+            },
+        })
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 1200, height: 830 })
+        await act(async () => {
+            await jest.advanceTimersByTimeAsync(100)
+        })
+
+        act(() => fireEvent.mouseEnter(door(24) as HTMLElement))
+        await act(async () => {
+            await jest.advanceTimersByTimeAsync(600)
+        })
+        const shown = card() as HTMLElement
+
+        expect([
+            !!within(shown).queryByText('Opens December 24.'),
+            !!within(shown).queryByText('Open each door on its day to enter the raffle.'),
+            !!within(shown).queryByText('You have 2 tickets.'),
+        ]).toEqual([true, true, true])
     })
 
     it.each([
@@ -534,5 +622,36 @@ describe('AdventFlowStage', () => {
         act(() => fireEvent.click(document.querySelector('[data-attr="advent-exit"]') as HTMLElement))
 
         expect(document.body.textContent).toContain('Drawn after the 24th.')
+    })
+
+    it('shows both shares of a question in the card of its open door', async () => {
+        useMocks({
+            get: {
+                '/api/projects/:team_id/workflow_advent_calendar/results/': {
+                    questions: [
+                        {
+                            day: 2,
+                            answer: 'tim',
+                            shares: [
+                                { option: 'james', share: 38 },
+                                { option: 'tim', share: 62 },
+                            ],
+                        },
+                    ],
+                    ticket_days: [],
+                },
+            },
+        })
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 1200, height: 830 })
+        await act(async () => {
+            await jest.advanceTimersByTimeAsync(100)
+        })
+
+        act(() => fireEvent.click(door(2) as HTMLElement))
+
+        expect(document.querySelector('[data-attr="advent-door-shares"]')?.textContent).toBe(
+            'How people answeredJames38%Tim62%'
+        )
     })
 })

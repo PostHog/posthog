@@ -95,11 +95,15 @@ export function AdventFlowStage({
     }
     const onTrackClick = (event: MouseEvent): void => {
         if (!(event.target as Element).closest('button')) {
-            dismiss()
+            if (revealingDoor) {
+                finishReveal()
+            } else {
+                dismiss()
+            }
         }
     }
     const onColumnScroll = (): void => {
-        if (revealingDoor || hover.card.current?.doorId) {
+        if (!revealingDoor && hover.card.current?.doorId) {
             dismiss()
         }
     }
@@ -127,7 +131,11 @@ export function AdventFlowStage({
                 <>
                     <div
                         ref={track}
-                        className={cn('AdventFlowStage__track', !isRows && 'AdventFlowStage__track--column')}
+                        className={cn(
+                            'AdventFlowStage__track',
+                            !isRows && 'AdventFlowStage__track--column',
+                            !isRows && !!revealingDoor && 'AdventFlowStage__track--opening'
+                        )}
                         onScroll={isRows ? undefined : onColumnScroll}
                         onClick={onTrackClick}
                     >
