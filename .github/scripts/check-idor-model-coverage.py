@@ -154,6 +154,7 @@ def get_scoped_models() -> tuple[dict[str, set[str]], set[str], set[str], set[st
         # fail-closed manager (.for_team / safely_get_queryset) scopes every query by team_id.
         "StamphogRepoConfig",
         "StamphogInstallation",
+        "StamphogProjectSettings",
         "PullRequest",
         "ReviewRun",
         "DigestChannel",
