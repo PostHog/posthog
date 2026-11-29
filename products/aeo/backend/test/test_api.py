@@ -1325,13 +1325,9 @@ class TestAEOPromptAPI(APIBaseTest):
                     team=self.team, name=name, domain=f"{name.lower()}.io", kind=kind, status=status, source="manual"
                 )
         for answer in [
-            # Place 3: two tracked competitors come first.
             "Acme and Rival lead, then Example.",
-            # Place 1: an ignored competitor and a publisher are not tracked.
             "Skipped and Daily say Example is first, then Acme.",
-            # Place 1: the own brand named twice counts once, at its first mention.
             "Example, then Acme, then Example again.",
-            # Left out: the text never names the own brand.
             "Only Acme.",
         ]:
             self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text=answer)
