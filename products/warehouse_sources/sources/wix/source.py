@@ -50,6 +50,7 @@ class WixSource(ResumableSource[WixSourceConfig, WixResumeConfig]):
             "401 Client Error: Unauthorized for url: https://www.wixapis.com": "Wix rejected this API key. Create a new key in the Wix API Key Manager and reconnect the source.",
             "403 Client Error: Forbidden for url: https://www.wixapis.com": "This API key is missing a permission for this table. Grant it in the Wix API Key Manager and reconnect the source.",
             "428 Client Error": "Wix could not find this site. Check the site ID matches the site you want to sync.",
+            "Wix rejected the request for": "Wix rejected the request for this table. Check that the site uses the Wix app this table reads from, then turn the table back on. If it keeps failing, contact support.",
         }
 
     @property

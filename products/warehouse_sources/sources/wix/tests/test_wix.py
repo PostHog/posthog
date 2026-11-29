@@ -6,6 +6,7 @@ from unittest import mock
 
 import requests
 
+from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
     WixResumeConfig,
     _to_wix_datetime,
@@ -245,17 +246,38 @@ class TestWixTransport:
         retried_body = session.post.call_args_list[1].kwargs["json"]["search"]
         assert "cursor" not in retried_body["cursorPaging"]
 
-    def test_a_400_on_the_first_page_is_not_swallowed(self) -> None:
+    @pytest.mark.parametrize(
+        "endpoint,resume_state",
+        [
+            ("orders", None),
+            ("bookings", None),
+            # A resumed run whose fresh first page is also rejected.
+            ("bookings", WixResumeConfig("stale")),
+        ],
+    )
+    def test_a_400_without_a_cursor_stops_the_sync_with_the_wix_error_code(
+        self, endpoint: str, resume_state: WixResumeConfig | None
+    ) -> None:
         session = mock.MagicMock()
-        response = _response(status_code=400)
+        response = _response(
+            status_code=400,
+            payload={
+                "message": "potentially sensitive upstream error",
+                "details": {"applicationError": {"code": "NO_METASITE_IN_CALL_CONTEXT"}},
+            },
+        )
         response.text = "potentially sensitive upstream error"
         session.post.return_value = response
         logger = mock.MagicMock()
 
         with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            with pytest.raises(requests.HTTPError):
-                list(get_rows("key", "site", "orders", logger, _manager()))
+            with pytest.raises(requests.HTTPError) as error:
+                list(get_rows("key", "site", endpoint, logger, _manager(resume_state)))
 
+        message = str(error.value).lower()
+        assert "no_metasite_in_call_context" in message
+        assert any(pattern.lower() in message for pattern in WixSource().get_non_retryable_errors())
+        assert "potentially sensitive upstream error" not in message
         assert "potentially sensitive upstream error" not in str(logger.error.call_args)
 
     @pytest.mark.parametrize(

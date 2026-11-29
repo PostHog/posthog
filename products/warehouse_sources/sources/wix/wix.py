@@ -18,6 +18,36 @@ class WixResumeConfig:
     cursor: str
 
 
+class WixRequestRejectedError(requests.HTTPError):
+    """Wix answered 400 to a request, so sending the same request again fails the same way."""
+
+
+def _wix_error_codes(response: requests.Response) -> str:
+    """Name the structured error codes in a Wix error body, but never its free-text messages."""
+    try:
+        details = (response.json() or {}).get("details") or {}
+    except Exception:
+        return "unknown"
+    codes: list[str] = []
+    application_code = (details.get("applicationError") or {}).get("code")
+    if application_code:
+        codes.append(str(application_code))
+    for violation in (details.get("validationError") or {}).get("fieldViolations") or []:
+        codes.append(f"{violation.get('field')}:{violation.get('violatedRule') or violation.get('ruleName')}")
+    return ", ".join(codes) or "unknown"
+
+
+def _raise_for_status(response: requests.Response, endpoint: str, logger: FilteringBoundLogger) -> None:
+    if response.ok:
+        return
+    if response.status_code != 400:
+        logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
+        response.raise_for_status()
+    codes = _wix_error_codes(response)
+    logger.error(f"Wix API request failed for {endpoint}: status=400 codes={codes}")
+    raise WixRequestRejectedError(f"Wix rejected the request for {endpoint} (codes: {codes})", response=response)
+
+
 def _get_session(api_key: str, site_id: str) -> requests.Session:
     return make_tracked_session(
         headers={
@@ -170,9 +200,7 @@ def _get_offset_rows(
             response = session.post(
                 url, json={config.body_key: criteria, **config.extra_body}, timeout=REQUEST_TIMEOUT_SECONDS
             )
-        if not response.ok:
-            logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
-            response.raise_for_status()
+        _raise_for_status(response, endpoint, logger)
         items = response.json().get(config.data_key) or []
         if items:
             yield [_to_row(config, item) for item in items]
@@ -207,9 +235,7 @@ def _get_cursor_rows(
         response = session.post(
             url, json={config.body_key: criteria, **config.extra_body}, timeout=REQUEST_TIMEOUT_SECONDS
         )
-        if not response.ok:
-            logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
-            response.raise_for_status()
+        _raise_for_status(response, endpoint, logger)
         return response.json()
 
     seen_cursors = {cursor} if cursor is not None else set()
@@ -262,9 +288,7 @@ def _get_order_child_rows(
         rows: list[dict[str, Any]] = []
         if created_dates:
             response = session.post(url, json={config.body_key: list(created_dates)}, timeout=REQUEST_TIMEOUT_SECONDS)
-            if not response.ok:
-                logger.error(f"Wix API request failed for {endpoint}: status={response.status_code}")
-                response.raise_for_status()
+            _raise_for_status(response, endpoint, logger)
             rows = [
                 {**order_rows, "orderCreatedDate": created_dates.get(order_rows.get("orderId"))}
                 for order_rows in response.json().get(config.data_key) or []
