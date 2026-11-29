@@ -3,25 +3,10 @@ from typing import Any, NoReturn, cast
 from uuid import UUID
 
 from django.db import IntegrityError, models, transaction
-from django.db.models import (
-    CharField,
-    Count,
-    Exists,
-    F,
-    IntegerField,
-    OuterRef,
-    Prefetch,
-    Q,
-    QuerySet,
-    Subquery,
-    Sum,
-    Value,
-)
-from django.db.models.functions import Coalesce, NullIf
+from django.db.models import Count, Exists, OuterRef, Prefetch, QuerySet
 from django.utils import timezone
 
 import structlog
-import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import (
     OpenApiParameter,
@@ -70,13 +55,7 @@ from products.access_control.backend.presentation.access_control import (
 )
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
-from products.replay_vision.backend.api.filters import (
-    MultiChoiceFilter,
-    OrderByFilter,
-    ordering_enum,
-    split_csv,
-    validate_csv_choices,
-)
+from products.replay_vision.backend.api.filters import ordering_enum, split_csv, validate_csv_choices
 from products.replay_vision.backend.api.observations import ReplayObservationSerializer
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
@@ -126,12 +105,10 @@ from products.replay_vision.backend.quota import (
     ScannerSpend,
     compute_scanner_budgets,
     credits_used_by_scanner,
-    current_period_bounds,
     free_credits_ceiling,
     free_credits_used_up,
     org_credit_cap,
     quota_state,
-    scanner_period_receipts,
     spend_projection,
 )
 from products.replay_vision.backend.scan_trigger import (
@@ -150,7 +127,6 @@ from products.replay_vision.backend.scanner_access import (
     is_experiment_accessible,
     readable_observation_scanner_ids,
     recording_viewer_access,
-    scanner_experiment_scope_q,
     scanners_for_reading_observations,
 )
 from products.replay_vision.backend.scanner_config import (
@@ -172,23 +148,16 @@ from products.replay_vision.backend.scanner_draft import (
     UnknownExperimentVariantError,
     UnwatchableExperimentError,
     draft_scanner_from_goal,
-    readable_entity_kinds,
     scopes_allow_read,
 )
-from products.replay_vision.backend.scanner_query import (
-    ScannerQueryError,
-    chosen_scope,
-    clean_scanner_query,
-    query_references,
-    unresolved_references,
-)
+from products.replay_vision.backend.scanner_query import ScannerQueryError, chosen_scope
 from products.replay_vision.backend.scanning import (
     MAX_SESSIONS_PER_SCAN,
     run_inline_scan,
     scan_existing_scanner,
     scan_outcome_counts,
 )
-from products.replay_vision.backend.scope.experiment import ExperimentScope, VariantsSource
+from products.replay_vision.backend.scope.experiment import ExperimentScope
 from products.replay_vision.backend.scope.flag import scope_api_enabled
 from products.replay_vision.backend.scope.load import experiment_id_of, scope_for
 from products.replay_vision.backend.scout_writes import (
@@ -212,6 +181,10 @@ from products.replay_vision.backend.watch_rank import (
     views_by,
 )
 from products.signals.backend.facade.api import get_outcomes_for_signal_source_slice
+
+from . import list_filters, scanner_fields
+
+logger = structlog.get_logger(__name__)
 
 
 class ScannerCreationMethod(models.TextChoices):
@@ -275,75 +248,6 @@ _MAX_DESCRIPTION_LENGTH = 1_000
 # Each tag costs get_or_create round trips in set_tags_on_object, so cap the list.
 _MAX_TAGS = 32
 
-# A scope rides into every observation's snapshot, so a padded variant list is paid for on every
-# scan. Well past any real experiment's variant count, because the flag is what limits it.
-_MAX_SCOPE_VARIANTS = 128
-
-logger = structlog.get_logger(__name__)
-
-
-class RecordingsQueryField(serializers.JSONField):
-    """A scanner's recording filter, a `RecordingsQuery`. The rules in `scanner_query` decide what a
-    scanner may keep, so this only refuses a value that is not an object, before any of them reads it.
-
-    The OpenAPI type stays open on purpose. The app types this with the query schema's own
-    `RecordingsQuery`, which the generated duplicate does not accept.
-    """
-
-    def to_internal_value(self, data: Any) -> Any:
-        value = super().to_internal_value(data)
-        if not isinstance(value, dict):
-            raise serializers.ValidationError("Recording filter must be a JSON object.")
-        return value
-
-
-def query_reference_error(
-    query: dict[str, Any],
-    *,
-    team: Team,
-    user_access_control: UserAccessControl,
-    allowed_scopes: list[str] | None,
-) -> str | None:
-    """Why the actions and cohorts a recording filter names can't be used, or None when they can.
-
-    Gated before anything resolves, so a caller without read access learns nothing about which ids
-    exist. A reference the query builder cannot load would fail every estimate and every run, and
-    the estimate cannot tell that apart from a timeout, so it is refused here too. Create, update,
-    the estimate and the draft all run the filter, so all of them check it.
-    """
-    try:
-        refs = query_references(query, team)
-    except ScannerQueryError as error:
-        return str(error)
-    kinds = readable_entity_kinds(user_access_control, allowed_scopes)
-    for kind, ids in (("action", refs.actions), ("cohort", refs.cohorts)):
-        if ids and kind not in kinds:
-            return f"This recording filter uses {kind}s, which your access doesn't cover."
-    missing = unresolved_references(query, team, access_control=user_access_control)
-    if missing:
-        return f"This recording filter uses {', '.join(missing)}, which this project doesn't have."
-    return None
-
-
-def _clean_query(value: dict[str, Any]) -> dict[str, Any]:
-    try:
-        return clean_scanner_query(value)
-    except ScannerQueryError as error:
-        raise serializers.ValidationError(str(error))
-
-
-# Query keys that narrow which sessions a scanner matches. Date keys are schedule-controlled
-# and stripped on save, so they never count as user-chosen filters.
-SCANNER_QUERY_FILTER_KEYS = (
-    "events",
-    "actions",
-    "properties",
-    "console_log_filters",
-    "having_predicates",
-    "duration",
-    "distinct_ids",
-)
-
 
 def _register_replay_vision_intent(
     request: Request,
@@ -385,7 +289,7 @@ def scanner_lifecycle_properties(scanner: ReplayScanner) -> dict[str, Any]:
         "enabled": scanner.enabled,
         # An experiment scope narrows the population server-side, so it counts as filtered; the
         # separate flag keeps experiment-scoped scanners countable apart from hand-filtered ones.
-        "has_filters": any(query.get(key) for key in SCANNER_QUERY_FILTER_KEYS) or bool(experiment_scope),
+        "has_filters": any(query.get(key) for key in list_filters.SCANNER_QUERY_FILTER_KEYS) or bool(experiment_scope),
         "has_experiment_targeting": bool(experiment_scope),
         # True when the prompt is a stock template's word for word, so a creation-flow experiment can
         # tell a scanner tailored to the team from a template saved with its defaults.
@@ -450,146 +354,10 @@ def _scanner_copy_name(team_id: int, source_name: str) -> str:
     return source_name
 
 
-class ScannerExperimentTargetingSerializer(serializers.Serializer):
-    """The experiment a scanner watches. Scans derive their person-scoped exposure filter from
-    this blob at query time, so it is the only place an experiment can enter a scanner's
-    targeting — which is what lets the write-side access check and read-side redaction cover it."""
-
-    experiment_id = serializers.IntegerField(
-        min_value=1,
-        help_text="The experiment the scanner watches.",
-    )
-    variant = serializers.CharField(
-        max_length=400,
-        allow_blank=False,
-        allow_null=True,
-        required=False,
-        default=None,
-        help_text="Narrow to sessions of people exposed to this variant. Null means every variant.",
-    )
-
-
-class ScannerScopeKind(models.TextChoices):
-    EXPERIMENT = ExperimentScope.kind, "Experiment"
-
-
-class ScannerExperimentScopeSerializer(serializers.Serializer):
-    """An experiment scope: the sessions of people exposed to an experiment, labeled by variant."""
-
-    kind = serializers.ChoiceField(
-        choices=ScannerScopeKind.choices,
-        help_text="The kind of scope. Only `experiment` exists today.",
-    )
-    experiment_id = serializers.IntegerField(
-        min_value=1,
-        help_text="The experiment whose exposed sessions the scanner watches.",
-    )
-    variants = serializers.ListField(
-        child=serializers.CharField(max_length=400, allow_blank=False),
-        allow_empty=False,
-        max_length=_MAX_SCOPE_VARIANTS,
-        # Not required only while rows exist whose scope the mirror derived from a legacy store
-        # that named no variant. The backfill gives every row an explicit list and makes it
-        # required again.
-        required=False,
-        help_text=(
-            "Every variant the scanner watches, named explicitly, with no repeats. Read them from "
-            "the experiment first, because a variant added to the experiment later is not watched "
-            "until it is added here. Absent only on a scope carried over from the older targeting "
-            "shapes, which watches every variant."
-        ),
-    )
-    variants_source = serializers.ChoiceField(
-        choices=VariantsSource.choices,
-        required=False,
-        help_text=(
-            "Whether `variants` was the experiment's full variant set when the scanner was made, "
-            "or a subset someone picked. The launch receiver adds new variants only to the first."
-        ),
-    )
-    # Declared so a caller that sends back the scope it read keeps them. `to_internal_value` returns
-    # only the declared fields, so an undeclared setting is dropped from the resend, and every
-    # changed-scope guard compares that stripped dict against the full stored blob: an unchanged
-    # resend reads as a new scope write, which overwrites the setting with its default. A scanner
-    # sampling proportionally would start sampling evenly on its next sweep, and one waiting for a
-    # launch would stop waiting. `required=False` and the stored blob's `exclude_defaults` keep a
-    # defaulted value out of what is persisted, so the shape the mirror compares against is unchanged.
-    balance = serializers.BooleanField(
-        required=False,
-        help_text=(
-            "Whether the budget is spent about evenly across the watched variants. False samples "
-            "them proportionally to the experiment's rollout. Defaults to true."
-        ),
-    )
-    start_on_launch = serializers.BooleanField(
-        required=False,
-        help_text=(
-            "Whether a scanner saved off against a draft experiment turns itself on when that "
-            "experiment launches. Cleared once it starts. Defaults to false."
-        ),
-    )
-
-    def validate_variants(self, value: list[str]) -> list[str]:
-        """Refuse repeats rather than dropping them, because a caller that sent the same variant
-        twice means something different from the deduplicated list it would otherwise store."""
-        if len(set(value)) != len(value):
-            raise serializers.ValidationError("Name each variant once.")
-        return value
-
-
-SCOPE_SERIALIZERS: dict[str, type[serializers.Serializer]] = {
-    ExperimentScope.kind: ScannerExperimentScopeSerializer,
-}
-
-
-@extend_schema_field(ScannerExperimentScopeSerializer(allow_null=True))
-class ScannerScopeField(serializers.JSONField):
-    """The scope blob, validated whole against the serializer its `kind` names.
-
-    A JSONField subclass for the same reason as `ScannerExperimentTargetingField`: a partial PATCH
-    must not save a half-filled scope, and DRF propagates the parent's `partial` into a nested
-    serializer. Each write goes through a fresh non-partial serializer instead.
-    """
-
-    def to_internal_value(self, data: Any) -> Any:
-        data = super().to_internal_value(data)
-        if data is None:
-            return None
-        if not isinstance(data, dict):
-            raise serializers.ValidationError("Scope must be an object.")
-        kind = data.get("kind")
-        nested_cls = SCOPE_SERIALIZERS.get(kind) if isinstance(kind, str) else None
-        if nested_cls is None:
-            known = ", ".join(sorted(SCOPE_SERIALIZERS))
-            raise serializers.ValidationError({"kind": f"Unknown scope kind. Known kinds: {known}."})
-        nested = nested_cls(data=data)
-        nested.is_valid(raise_exception=True)
-        return dict(nested.validated_data)
-
-
-@extend_schema_field(ScannerExperimentTargetingSerializer(allow_null=True))
-class ScannerExperimentTargetingField(serializers.JSONField):
-    """The experiment-targeting blob, always validated whole.
-
-    A JSONField subclass rather than a nested serializer field so a partial PATCH can't save a
-    half-filled object: DRF propagates the parent's `partial` into nested serializers, but this
-    validates every write through a fresh non-partial serializer. Decorating the class (not an
-    instance) is what makes `extend_schema_field` land, so the generated types get the real shape.
-    """
-
-    def to_internal_value(self, data: Any) -> Any:
-        data = super().to_internal_value(data)
-        if data is None:
-            return None
-        nested = ScannerExperimentTargetingSerializer(data=data)
-        nested.is_valid(raise_exception=True)
-        return dict(nested.validated_data)
-
-
 class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerializerMixin, serializers.ModelSerializer):
     """A Replay Vision scanner: its type, targeting query, and AI configuration."""
 
-    experiment_targeting = ScannerExperimentTargetingField(
+    experiment_targeting = scanner_fields.ScannerExperimentTargetingField(
         required=False,
         allow_null=True,
         help_text=(
@@ -597,7 +365,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "Set null when the experiment targeting is removed."
         ),
     )
-    scope = ScannerScopeField(
+    scope = scanner_fields.ScannerScopeField(
         required=False,
         allow_null=True,
         help_text=(
@@ -679,7 +447,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
             "Falls back to the prompt's first line when no question matches the current prompt."
         ),
     )
-    query = RecordingsQueryField(
+    query = scanner_fields.RecordingsQueryField(
         required=False,
         help_text=(
             "Persisted `RecordingsQuery` shape used to pick candidate sessions. "
@@ -1466,9 +1234,9 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
 
     def validate_query(self, value: dict[str, Any]) -> dict[str, Any]:
         # Persist exactly what the user sent (validated), minus the date keys the schedule controls.
-        query = _clean_query(value)
+        query = scanner_fields._clean_query(value)
         request = self.context.get("request")
-        if error := query_reference_error(
+        if error := scanner_fields.query_reference_error(
             query,
             team=self.context["get_team"](),
             user_access_control=cast(UserAccessControl, self.user_access_control),
@@ -1710,173 +1478,6 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         raise error
 
 
-SCANNER_ORDER_FIELDS = (
-    "name",
-    "created_at",
-    "updated_at",
-    "scanner_type",
-    "enabled",
-    "sampling_rate",
-    "created_by",
-    "credits_this_month",
-)
-_SCANNER_ENABLED_CHOICES = frozenset({"enabled", "disabled"})
-# Map `?enabled=true/false/1/0` to the CSV form so the conventional boolean stays supported.
-_SCANNER_ENABLED_ALIASES = {"true": "enabled", "false": "disabled", "1": "enabled", "0": "disabled"}
-
-
-class _ScannerOrderByFilter(OrderByFilter):
-    """Plain columns + `created_by` sorted by the display label so UI order matches the column."""
-
-    _allowed_keys = frozenset(SCANNER_ORDER_FIELDS)
-
-    def _handle(self, qs: QuerySet[ReplayScanner], key: str, descending: bool) -> QuerySet[ReplayScanner]:
-        if key == "credits_this_month":
-            # Same receipts and window as `credits_this_month`, in SQL so the database can order by it.
-            organization_id = qs.values_list("team__organization_id", flat=True).first()
-            if organization_id is None:
-                return qs.order_by(self._tiebreaker)
-            period = current_period_bounds(organization_id)
-            spend = (
-                scanner_period_receipts(organization_id, period)
-                .filter(scanner_id=OuterRef("pk"))
-                .order_by()
-                .values("scanner_id")
-                .annotate(total=Sum("credits"))
-                .values("total")
-            )
-            qs = qs.annotate(
-                _order_credits=Coalesce(Subquery(spend, output_field=IntegerField()), Value(0)),
-            )
-            return self._order_plain(qs, "_order_credits", descending)
-        if key == "created_by":
-            # Mirrors the frontend `createdByLabel` fallback so a row rendered "Brown" sorts on "Brown", not its email.
-            qs = qs.annotate(
-                _order_created_by=Coalesce(
-                    NullIf(F("created_by__first_name"), Value("")),
-                    NullIf(F("created_by__last_name"), Value("")),
-                    F("created_by__email"),
-                    output_field=CharField(),
-                ),
-            )
-            return self._order_nulls_last(qs, "_order_created_by", descending)
-        return self._order_plain(qs, key, descending)
-
-
-class ReplayScannerFilter(django_filters.FilterSet):
-    enabled = django_filters.CharFilter(
-        method="_filter_enabled",
-        help_text=(
-            "Filter by enabled state. Accepts `enabled`, `disabled`, a comma-separated list of both, "
-            "or the boolean form `true`/`false`. Omit to list every scanner."
-        ),
-    )
-    scanner_type = MultiChoiceFilter(
-        field_name="scanner_type",
-        valid_choices=frozenset(v for v, _ in ScannerType.choices),
-        help_text=("Filter by scanner type (monitor, classifier, scorer, summarizer). Accepts a comma-separated list."),
-    )
-    emits_signals = django_filters.BooleanFilter(
-        field_name="emits_signals",
-        help_text="Filter to scanners that emit Signals.",
-    )
-    created_by = django_filters.CharFilter(
-        method="_filter_created_by",
-        help_text="Filter to scanners created by the given user IDs (comma-separated).",
-    )
-    search = django_filters.CharFilter(
-        method="_filter_search",
-        help_text="Case-insensitive substring match across name, description, and the prompt in scanner_config.",
-    )
-    experiment_id = django_filters.CharFilter(
-        method="_filter_experiment_id",
-        help_text="Filter to scanners whose scope watches the given experiment.",
-    )
-    scope_kind = django_filters.ChoiceFilter(
-        method="_filter_scope_kind",
-        choices=[(ExperimentScope.kind, "Experiment")],
-        help_text="Filter to scanners whose scope is of this kind.",
-    )
-    tags = django_filters.CharFilter(
-        method="_filter_tags",
-        help_text="Filter to scanners carrying at least one of the given tags (comma-separated).",
-    )
-    order_by = _ScannerOrderByFilter(
-        help_text=f"Sort scanners by {', '.join(SCANNER_ORDER_FIELDS)}. Prefix with `-` for descending.",
-    )
-
-    class Meta:
-        model = ReplayScanner
-        fields = ["enabled", "scanner_type", "emits_signals", "created_by", "search", "experiment_id", "tags"]
-
-    @staticmethod
-    def _filter_enabled(queryset: QuerySet[ReplayScanner], _name: str, value: str) -> QuerySet[ReplayScanner]:
-        # `method=` bypasses `MultiChoiceFilter.filter`, so call the shared validator directly.
-        normalized = ",".join(_SCANNER_ENABLED_ALIASES.get(v.strip().lower(), v) for v in split_csv(value))
-        values = set(validate_csv_choices(normalized, _SCANNER_ENABLED_CHOICES, "enabled"))
-        if not values or values == _SCANNER_ENABLED_CHOICES:
-            return queryset
-        return queryset.filter(enabled=("enabled" in values))
-
-    @staticmethod
-    def _filter_created_by(queryset: QuerySet[ReplayScanner], _name: str, value: str) -> QuerySet[ReplayScanner]:
-        tokens = split_csv(value)
-        if not tokens:
-            return queryset
-        invalid = sorted(t for t in tokens if not t.isdecimal())
-        if invalid:
-            raise ValidationError({"created_by": f"Non-numeric value(s) {invalid}; user IDs must be integers."})
-        return queryset.filter(created_by_id__in=[int(t) for t in tokens])
-
-    def _filter_experiment_id(
-        self, queryset: QuerySet[ReplayScanner], _name: str, value: str
-    ) -> QuerySet[ReplayScanner]:
-        # An int, not NumberFilter's Decimal, which the JSONField lookup can't serialize to JSON.
-        # isdecimal, not isdigit: isdigit accepts characters like superscripts that int() rejects.
-        # Cap at the Postgres bigint max the id column can hold: a larger value can't be a real PK,
-        # and feeding it to the id lookup below raises NumericValueOutOfRange (a 500) instead of a 400.
-        stripped = value.strip()
-        if not stripped.isdecimal() or not 1 <= int(stripped) <= BIG_INTEGER_FIELD_MAX:
-            raise ValidationError({"experiment_id": "Must be a positive integer."})
-        experiment_id = int(stripped)
-        # Gate on the caller's experiment access, mirroring validate_experiment_targeting and
-        # _can_view_targeted_experiment: without it, a scanner-viewer could pass ?experiment_id= to
-        # confirm (by match count and returned scanner names) that a scanner targets an experiment
-        # they can't otherwise see. An inaccessible or nonexistent id reads as no matches.
-        # Reuse the viewset's resolved team and access control rather than reparsing the URL:
-        # view.team_id handles @current and token-derived teams, and user_access_control is already built.
-        view = self.request.parser_context.get("view") if self.request else None
-        if view is None or not is_experiment_accessible(view.user_access_control, view.team_id, experiment_id):
-            return queryset.none()
-        return queryset.filter(scanner_experiment_scope_q(experiment_ids=[experiment_id]))
-
-    @staticmethod
-    def _filter_scope_kind(queryset: QuerySet[ReplayScanner], _name: str, value: str) -> QuerySet[ReplayScanner]:
-        if not value:
-            return queryset
-        # Only the column answers this: neither older store records a kind, because both only ever
-        # meant "experiment". A row still held in one of them is reachable through ?experiment_id=.
-        return queryset.filter(scope__kind=value)
-
-    @staticmethod
-    def _filter_search(queryset: QuerySet[ReplayScanner], _name: str, value: str) -> QuerySet[ReplayScanner]:
-        q = value.strip()
-        if not q:
-            return queryset
-        return queryset.filter(
-            Q(name__icontains=q) | Q(description__icontains=q) | Q(scanner_config__prompt__icontains=q)
-        )
-
-    @staticmethod
-    def _filter_tags(queryset: QuerySet[ReplayScanner], _name: str, value: str) -> QuerySet[ReplayScanner]:
-        # Writes normalize tag names through tagify(), so filter values must be normalized the same way.
-        tags = [tagify(tag) for tag in split_csv(value)]
-        if not tags:
-            return queryset
-        # distinct(): a scanner matching several requested tags would otherwise appear once per match.
-        return queryset.filter(tagged_items__tag__name__in=tags).distinct()
-
-
 class ObserveRequestSerializer(serializers.Serializer):
     """Body of POST /vision/scanners/{id}/observe/."""
 
@@ -2094,7 +1695,7 @@ class EstimateExperimentScopeSerializer(serializers.Serializer):
 class EstimateRequestSerializer(serializers.Serializer):
     """Body of POST /vision/scanners/estimate/ — a proposed, unsaved scanner config."""
 
-    query = RecordingsQueryField(
+    query = scanner_fields.RecordingsQueryField(
         required=False,
         help_text=(
             "Proposed `RecordingsQuery` for the candidate filter. `date_from`/`date_to` are "
@@ -2124,7 +1725,7 @@ class EstimateRequestSerializer(serializers.Serializer):
         help_text="Proposed model; determines `credits_per_observation` in the response.",
     )
 
-    experiment_targeting = ScannerExperimentTargetingField(
+    experiment_targeting = scanner_fields.ScannerExperimentTargetingField(
         required=False,
         allow_null=True,
         default=None,
@@ -2150,7 +1751,7 @@ class EstimateRequestSerializer(serializers.Serializer):
         return attrs
 
     def validate_query(self, value: dict[str, Any]) -> dict[str, Any]:
-        return _clean_query(value)
+        return scanner_fields._clean_query(value)
 
 
 class ScannerTypeStatsSerializer(serializers.Serializer):
@@ -2483,7 +2084,7 @@ class DraftScannerRequestSerializer(serializers.Serializer):
             "The draft is then an `experiment` scanner on it."
         ),
     )
-    query = RecordingsQueryField(
+    query = scanner_fields.RecordingsQueryField(
         required=False,
         help_text=(
             "A `RecordingsQuery` the person already chose, as the replay list holds it. The draft starts from "
@@ -2529,13 +2130,13 @@ class DraftScannerResponseSerializer(serializers.Serializer):
         allow_blank=True,
         help_text="Why the draft picked this scanner type and configuration, addressed to the user.",
     )
-    query = RecordingsQueryField(
+    query = scanner_fields.RecordingsQueryField(
         allow_null=True,
         help_text=(
             "`RecordingsQuery` narrowing which sessions get scanned; null when the draft targets every session."
         ),
     )
-    query_additions = RecordingsQueryField(
+    query_additions = scanner_fields.RecordingsQueryField(
         allow_null=True,
         help_text=(
             "When the request passed a `query`: the filters the draft ANDed onto it, which `query` already "
@@ -2739,8 +2340,10 @@ class ScannerSelfDrivingStatsSerializer(serializers.Serializer):
                 str,
                 OpenApiParameter.QUERY,
                 required=False,
-                enum=ordering_enum(SCANNER_ORDER_FIELDS),
-                description=(f"Sort scanners by {', '.join(SCANNER_ORDER_FIELDS)}. Prefix with `-` for descending."),
+                enum=ordering_enum(list_filters.SCANNER_ORDER_FIELDS),
+                description=(
+                    f"Sort scanners by {', '.join(list_filters.SCANNER_ORDER_FIELDS)}. Prefix with `-` for descending."
+                ),
             )
         ]
     )
@@ -2772,7 +2375,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
     serializer_class = ReplayScannerSerializer
     queryset = ReplayScanner.objects.all()
     filter_backends = [DjangoFilterBackend]
-    filterset_class = ReplayScannerFilter
+    filterset_class = list_filters.ReplayScannerFilter
     http_method_names = ["get", "post", "patch", "delete", "head", "options"]
 
     # Same authorization as /observe/: configuring a scanner indirectly exposes recording contents.
@@ -3727,7 +3330,7 @@ class ReplayScannerViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, vi
         )
 
     def _check_query_references(self, query: dict[str, Any], allowed_scopes: list[str] | None) -> None:
-        if error := query_reference_error(
+        if error := scanner_fields.query_reference_error(
             query, team=self.team, user_access_control=self.user_access_control, allowed_scopes=allowed_scopes
         ):
             raise ValidationError({"query": error})

@@ -40,10 +40,10 @@ from products.cohorts.backend.models.cohort import Cohort
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.activity_log_config import replay_scanner_machine_fields
+from products.replay_vision.backend.api.scanners.scanner_fields import ScannerScopeField
 from products.replay_vision.backend.api.scanners.scanner_serializer import (
     HighlightFeedQuerySerializer,
     ReplayScannerSerializer,
-    ScannerScopeField,
 )
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey

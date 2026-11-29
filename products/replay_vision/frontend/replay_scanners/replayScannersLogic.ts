@@ -49,7 +49,7 @@ const FILTER_RESET_KEYS = [
     'sort',
 ] as const
 
-// Keep in sync with `SCANNER_ORDER_FIELDS` in products/replay_vision/backend/api/scanners/scanner_serializer.py.
+// Keep in sync with `SCANNER_ORDER_FIELDS` in products/replay_vision/backend/api/scanners/list_filters.py.
 export const SORTABLE_COLUMN_KEYS = [
     'name',
     'enabled',
