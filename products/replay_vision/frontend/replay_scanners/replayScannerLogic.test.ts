@@ -204,17 +204,17 @@ describe('replayScannerLogic', () => {
             }
             draftSpy.mockReturnValue([200, draft])
             router.actions.push(urls.replayVisionScannerGoal('new'))
-            logic.actions.setGoalDraftInput('understand what users come here to do')
+            wizardLogic.actions.setGoalDraftInput('understand what users come here to do')
 
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'understand what users come here to do',
                     spend: { monthlyCreditBudget: 2500 },
                 })
             ).toFinishAllListeners()
 
             expect(draftSpy).toHaveBeenCalled()
-            expect(logic.values.goalDraftInput).toEqual('understand what users come here to do')
+            expect(wizardLogic.values.goalDraftInput).toEqual('understand what users come here to do')
             expect(logic.values.scanner).toMatchObject({
                 goal: 'understand what users come here to do',
                 name: draft.name,
@@ -227,9 +227,9 @@ describe('replayScannerLogic', () => {
             expect(router.values.location.pathname).toContain(urls.replayVisionScannerOverview('new'))
 
             // The rationale stays available for the configure step, until starting from scratch replaces the draft.
-            expect(logic.values.goalDraft?.rationale).toEqual(draft.rationale)
-            logic.actions.startFromScratch()
-            expect(logic.values.goalDraft).toBeNull()
+            expect(wizardLogic.values.goalDraft?.rationale).toEqual(draft.rationale)
+            wizardLogic.actions.startFromScratch()
+            expect(wizardLogic.values.goalDraft).toBeNull()
         })
 
         it.each([
@@ -275,7 +275,7 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerGoal('new'))
 
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'what are users doing?',
                     spend: freeOnly ? { freeOnly: true } : { monthlyCreditBudget: 4000 },
                 })
@@ -334,7 +334,7 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerGoal('new'))
 
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'what are users doing?',
                     spend: { monthlyCreditBudget: 2500 },
                 })
@@ -388,7 +388,7 @@ describe('replayScannerLogic', () => {
                 router.actions.push(urls.replayVisionScannerGoal('new'))
 
                 await expectLogic(logic, () =>
-                    logic.actions.draftScannerFromGoal({
+                    wizardLogic.actions.draftScannerFromGoal({
                         goal: 'friction in the new AI entrypoint',
                         spend: { monthlyCreditBudget: 2500 },
                     })
@@ -402,7 +402,7 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerGoal('new'))
 
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'Track the checkout test',
                     spend: { monthlyCreditBudget: 500 },
                     experimentId: 11,
@@ -460,7 +460,7 @@ describe('replayScannerLogic', () => {
                 expect(logic.values.linkedExperimentContext).toMatchObject({ experiment: { id: 7 }, variantKey: null })
 
                 await expectLogic(logic, () =>
-                    logic.actions.draftScannerFromGoal({
+                    wizardLogic.actions.draftScannerFromGoal({
                         goal: 'where do people give up in billing',
                         spend: { monthlyCreditBudget: 2500 },
                     })
@@ -505,7 +505,7 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerGoal('new'))
 
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'where do people get stuck',
                     spend: { monthlyCreditBudget: 2500 },
                 })
@@ -528,7 +528,7 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerGoal('new'))
 
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'understand what users come here to do',
                     spend: { monthlyCreditBudget: 2500 },
                 })
@@ -541,13 +541,16 @@ describe('replayScannerLogic', () => {
         it('keeps the form untouched when drafting fails', async () => {
             draftSpy.mockReturnValue([503, { detail: 'model down' }])
 
-            await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({ goal: 'find rage clicks', spend: { monthlyCreditBudget: 2500 } })
+            await expectLogic(wizardLogic, () =>
+                wizardLogic.actions.draftScannerFromGoal({
+                    goal: 'find rage clicks',
+                    spend: { monthlyCreditBudget: 2500 },
+                })
             )
                 .toDispatchActions(['draftScannerFromGoalFailure'])
                 .toFinishAllListeners()
 
-            expect(logic.values.goalDraft).toBeNull()
+            expect(wizardLogic.values.goalDraft).toBeNull()
             expect(logic.values.scanner).toMatchObject({
                 name: 'MockHog App + Marketing monitor',
                 scanner_type: 'monitor',
@@ -564,7 +567,7 @@ describe('replayScannerLogic', () => {
 
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
 
-            expect(logic.values.goalDraftInput).toEqual('')
+            expect(wizardLogic.values.goalDraftInput).toEqual('')
             expect(draftSpy).not.toHaveBeenCalled()
         })
 
@@ -578,7 +581,7 @@ describe('replayScannerLogic', () => {
             markScannerGoalDraftIntent({ goal: 'tell me what to watch' })
             router.actions.push(urls.replayVisionScannerGoal('new'))
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            expect(logic.values.goalDraftInput).toEqual('tell me what to watch')
+            expect(wizardLogic.values.goalDraftInput).toEqual('tell me what to watch')
             expect(draftSpy).toHaveBeenCalledTimes(1)
 
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
@@ -601,7 +604,10 @@ describe('replayScannerLogic', () => {
             router.actions.push(urls.replayVisionScannerGoal('new'))
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({ goal: 'find rage clicks', spend: { monthlyCreditBudget: 900 } })
+                wizardLogic.actions.draftScannerFromGoal({
+                    goal: 'find rage clicks',
+                    spend: { monthlyCreditBudget: 900 },
+                })
             ).toFinishAllListeners()
 
             const bodies = await Promise.all(
@@ -622,11 +628,11 @@ describe('replayScannerLogic', () => {
             popover.mount()
             visionQuotaLogic.actions.loadQuotaSuccess(makeQuota({ free_monthly_credits: 1000 }))
 
-            const prefilled = [logic.values.goalBudgetInput, popover.values.budget]
-            logic.actions.setGoalBudgetInput(4000)
+            const prefilled = [wizardLogic.values.goalBudgetInput, popover.values.budget]
+            wizardLogic.actions.setGoalBudgetInput(4000)
             popover.actions.setBudget(null)
 
-            expect([...prefilled, logic.values.goalBudgetInput, popover.values.budget]).toEqual([
+            expect([...prefilled, wizardLogic.values.goalBudgetInput, popover.values.budget]).toEqual([
                 1000,
                 1000,
                 4000,
@@ -671,7 +677,7 @@ describe('replayScannerLogic', () => {
             const captureSpy = jest.spyOn(posthog, 'capture')
             router.actions.push(urls.replayVisionScannerGoal('new'), { entry_point: param })
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
-            logic.actions.startFromScratch()
+            wizardLogic.actions.startFromScratch()
 
             expect(captureSpy).toHaveBeenCalledWith(
                 'replay_vision_scanner_creation_started',
@@ -689,7 +695,7 @@ describe('replayScannerLogic', () => {
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
             nowSpy.mockRestore()
 
-            expect(logic.values.goalDraftInput).toBeFalsy()
+            expect(wizardLogic.values.goalDraftInput).toBeFalsy()
             expect(draftSpy).not.toHaveBeenCalled()
         })
 
@@ -698,7 +704,7 @@ describe('replayScannerLogic', () => {
 
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
 
-            expect(logic.values.goalDraftInput).toEqual('find rage clicks in checkout')
+            expect(wizardLogic.values.goalDraftInput).toEqual('find rage clicks in checkout')
             expect(draftSpy).not.toHaveBeenCalled()
             expect(router.values.searchParams.goal).toBeUndefined()
         })
@@ -925,7 +931,7 @@ describe('replayScannerLogic', () => {
 
         it.each([
             ['scannerSaved', () => logic.actions.scannerSaved(logic.values.scanner!)],
-            ['startFromScratch', () => logic.actions.startFromScratch()],
+            ['startFromScratch', () => wizardLogic.actions.startFromScratch()],
             ['discardScannerDraft', () => logic.actions.discardScannerDraft()],
         ])('clears the draft on %s', async (_label, act) => {
             const teamId = teamLogic.values.currentTeamId!
@@ -1541,7 +1547,7 @@ describe('replayScannerLogic', () => {
         // Both paths end on the same created event, so these captures are the only path marker.
         it('starting from scratch reports the scratch path', () => {
             const captureSpy = jest.spyOn(posthog, 'capture')
-            logic.actions.startFromScratch()
+            wizardLogic.actions.startFromScratch()
             expect(captureSpy).toHaveBeenCalledWith('replay_vision_scanner_creation_started', {
                 creation_method: 'scratch',
                 template_key: null,
@@ -1557,7 +1563,7 @@ describe('replayScannerLogic', () => {
             async (_, templateKey, reportedKey, freeOnly, spendMode) => {
                 const captureSpy = jest.spyOn(posthog, 'capture')
                 await expectLogic(logic, () => {
-                    logic.actions.draftScannerFromGoal({
+                    wizardLogic.actions.draftScannerFromGoal({
                         goal: '  find users who get stuck  ',
                         spend: freeOnly ? { freeOnly: true } : { monthlyCreditBudget: 2500 },
                         templateKey,
@@ -1579,15 +1585,15 @@ describe('replayScannerLogic', () => {
             // scratch saved a hand-built scanner. Reporting the first path would credit the AI flow
             // with a scanner it did not produce.
             await expectLogic(logic, () => {
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'find users who get stuck',
                     spend: { monthlyCreditBudget: 2500 },
                 })
             }).toFinishAllListeners()
-            expect(logic.values.creationMethod).toEqual('ai')
+            expect(wizardLogic.values.creationMethod).toEqual('ai')
 
-            logic.actions.startFromScratch()
-            expect(logic.values.creationMethod).toEqual('scratch')
+            wizardLogic.actions.startFromScratch()
+            expect(wizardLogic.values.creationMethod).toEqual('scratch')
         })
 
         it.each([
@@ -1627,7 +1633,7 @@ describe('replayScannerLogic', () => {
             ])
             router.actions.push(urls.replayVisionScannerGoal('new'))
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'why do people visit',
                     spend: { monthlyCreditBudget: 2500 },
                 })
@@ -1660,7 +1666,7 @@ describe('replayScannerLogic', () => {
             ])
             router.actions.push(urls.replayVisionScannerGoal('new'))
             await expectLogic(logic, () =>
-                logic.actions.draftScannerFromGoal({
+                wizardLogic.actions.draftScannerFromGoal({
                     goal: 'why do people visit',
                     spend: { monthlyCreditBudget: 2500 },
                 })
@@ -1707,7 +1713,7 @@ describe('replayScannerLogic', () => {
             await expectLogic(logic, () => {
                 logic.actions.rebuildExperimentContext()
                 // Fires during the in-flight experiment request; resetScanner drops the form targeting.
-                logic.actions.startFromScratch()
+                wizardLogic.actions.startFromScratch()
             }).toFinishAllListeners()
 
             expect(logic.values.scanner?.experiment_targeting).toBeFalsy()

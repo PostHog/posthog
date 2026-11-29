@@ -11,8 +11,10 @@ import {
     path,
     props,
     reducers,
+    selectors,
 } from 'kea'
 import type { DeepPartial, FieldName } from 'kea-forms/lib'
+import { loaders } from 'kea-loaders'
 import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
@@ -23,17 +25,25 @@ import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { NodeKind, type RecordingsQuery } from '~/queries/schema/schema-general'
 
-import type { ScannerCreationMethodEnumApi, VisionQuotaApi } from '../generated/api.schemas'
+import type { ExperimentBasicApi } from 'products/experiments/frontend/generated/api.schemas'
+
+import { visionScannersDraftCreate } from '../generated/api'
+import type { DraftScannerResponseApi, ScannerCreationMethodEnumApi, VisionQuotaApi } from '../generated/api.schemas'
 import type { ScannerTypeEnumApi } from '../generated/api.schemas'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { freeCreditsLeft } from '../utils/quotaProjection'
 import {
     ExperimentScannerContext,
+    buildExperimentTargeting,
+    experimentScannerName,
+    experimentScannerQuery,
     parseExperimentScannerParams,
     prefillScannerForExperiment,
+    ScannerExperimentScope,
     reconcileVariantKey,
 } from './experimentTargeting'
 import { newScanner } from './newScanner'
@@ -41,8 +51,7 @@ import { ReplayScannerLogicProps, omitStamps, replayScannerLogic } from './repla
 import { clearScannerDraft, readScannerDraft, writeScannerDraft } from './scannerDraft'
 import { scannerEditorSceneLogic, scannerStepUrl } from './scannerEditorSceneLogic'
 import { consumeScannerGoalDraftIntent, consumeScannerHandoffIntent } from './scannerHandoffIntent'
-import { defaultScannerName } from './types'
-import type { ScannerFormValues } from './types'
+import { ExperimentScannerConfig, ScannerConfig, ScannerFormValues, ScannerType, defaultScannerName } from './types'
 
 // The filter UI spreads each of these straight into its list of filter values, so a string here
 // renders one filter per character instead of failing.
@@ -87,6 +96,62 @@ function prefillQueryFromUrl(): RecordingsQuery | null {
 /** Until experiment scanners ship, the experiment entry points keep creating legacy targeting. */
 function experimentScannersEnabled(): boolean {
     return !!featureFlagLogic.values.featureFlags[FEATURE_FLAGS.VISION_EXPERIMENT_SCANNER]
+}
+
+function draftExperimentScope(goalDraft: DraftScannerResponseApi): ScannerExperimentScope | null {
+    if (goalDraft.scanner_type !== 'experiment') {
+        return null
+    }
+    const config = goalDraft.scanner_config as ExperimentScannerConfig
+    return config.experiment_id ? { experimentId: config.experiment_id, variants: config.variants ?? null } : null
+}
+
+/** A draft that watches an experiment becomes the experiment type, keeping the drafted prompt as its focus. */
+function draftScannerTypeAndConfig(
+    goalDraft: DraftScannerResponseApi,
+    draftedExperiment: ScannerExperimentScope | null,
+    context: ExperimentScannerContext | null
+): Pick<ScannerFormValues, 'scanner_type' | 'scanner_config'> {
+    const draftConfig = goalDraft.scanner_config as ScannerConfig
+    const scope =
+        draftedExperiment ??
+        (context
+            ? {
+                  experimentId: context.experiment.id as number,
+                  variants: context.variantKey ? [context.variantKey] : null,
+              }
+            : null)
+    if (!scope) {
+        return { scanner_type: goalDraft.scanner_type as ScannerType, scanner_config: draftConfig } as Pick<
+            ScannerFormValues,
+            'scanner_type' | 'scanner_config'
+        >
+    }
+    return {
+        scanner_type: 'experiment',
+        scanner_config: {
+            prompt: draftConfig.prompt,
+            length: ('length' in draftConfig && draftConfig.length) || 'medium',
+            experiment_id: scope.experimentId,
+            variants: scope.variants,
+            balance_variants: true,
+        },
+    }
+}
+
+/** Without the experiment type, a drafted experiment scanner becomes the summarizer it is built on, and its
+ * experiment moves to legacy targeting. */
+function legacyDraftTypeAndConfig(
+    goalDraft: DraftScannerResponseApi
+): Pick<ScannerFormValues, 'scanner_type' | 'scanner_config'> {
+    if (goalDraft.scanner_type !== 'experiment') {
+        return {
+            scanner_type: goalDraft.scanner_type as ScannerType,
+            scanner_config: goalDraft.scanner_config as ScannerConfig,
+        } as Pick<ScannerFormValues, 'scanner_type' | 'scanner_config'>
+    }
+    const config = goalDraft.scanner_config as ExperimentScannerConfig
+    return { scanner_type: 'summarizer', scanner_config: { prompt: config.prompt, length: config.length ?? 'medium' } }
 }
 
 export type GoalSpendMode = 'free' | 'budget'
@@ -146,15 +211,24 @@ export function goalSpendChoice(
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface scannerWizardLogicValues {
-    creationMethod: ScannerCreationMethodEnumApi // replayScannerLogic
-    entryPoint: string | null // replayScannerLogic
-    goalBudgetInput: number | null // replayScannerLogic
-    goalDraftBaseline: ScannerFormValues | null // replayScannerLogic
-    goalDraftLoading: boolean // replayScannerLogic
-    goalSpendMode: GoalSpendMode // replayScannerLogic
+    experimentContext: ExperimentScannerContext | null // replayScannerLogic
     linkedExperimentContext: ExperimentScannerContext | null // replayScannerLogic
     originalScanner: ScannerFormValues | null // replayScannerLogic
     scanner: ScannerFormValues // replayScannerLogic
+    quota: VisionQuotaApi | null // visionQuotaLogic
+    creationMethod: ScannerCreationMethodEnumApi
+    entryPoint: string | null
+    goalBudgetEdit: {
+        budget: number | null
+    } | null
+    goalBudgetInput: number | null
+    goalDraft: DraftScannerResponseApi | null
+    goalDraftBaseline: ScannerFormValues | null
+    goalDraftInput: string
+    goalDraftLoading: boolean
+    goalDraftQuery: RecordingsQuery | null
+    goalExperiment: ExperimentBasicApi | null
+    goalSpendMode: GoalSpendMode
     scannerDraftSavedAt: number | null
 }
 
@@ -162,9 +236,6 @@ export interface scannerWizardLogicValues {
 export interface scannerWizardLogicActions {
     discardScannerDraft: () => {
         value: true
-    } // replayScannerLogic
-    draftScannerFromGoal: (request: GoalDraftRequest) => {
-        request: GoalDraftRequest
     } // replayScannerLogic
     linkExperimentContext: (context: ExperimentScannerContext) => {
         context: ExperimentScannerContext
@@ -178,32 +249,14 @@ export interface scannerWizardLogicActions {
     rebuildExperimentContext: (linkedExperimentId?: number | null | undefined) => {
         linkedExperimentId: number | null
     } // replayScannerLogic
+    resetScanner: (values?: ScannerFormValues | undefined) => {
+        values?: ScannerFormValues
+    } // replayScannerLogic
     scannerSaved: (scanner: ScannerFormValues) => {
         scanner: ScannerFormValues
     } // replayScannerLogic
-    setCreationMethod: (creationMethod: ScannerCreationMethodEnumApi) => {
-        creationMethod: ScannerCreationMethodEnumApi
-    } // replayScannerLogic
-    setEntryPoint: (entryPoint: string | null) => {
-        entryPoint: string | null
-    } // replayScannerLogic
     setExperimentContext: (context: ExperimentScannerContext | null) => {
         context: ExperimentScannerContext | null
-    } // replayScannerLogic
-    setGoalBudgetInput: (budget: number | null) => {
-        budget: number | null
-    } // replayScannerLogic
-    setGoalDraftBaseline: (baseline: ScannerFormValues | null) => {
-        baseline: ScannerFormValues | null
-    } // replayScannerLogic
-    setGoalDraftInput: (goal: string) => {
-        goal: string
-    } // replayScannerLogic
-    setGoalDraftQuery: (query: RecordingsQuery | null) => {
-        query: RecordingsQuery | null
-    } // replayScannerLogic
-    setGoalSpendMode: (mode: GoalSpendMode) => {
-        mode: GoalSpendMode
     } // replayScannerLogic
     setScannerType: (scannerType: ScannerTypeEnumApi) => {
         scannerType: ScannerTypeEnumApi
@@ -218,17 +271,70 @@ export interface scannerWizardLogicActions {
     setScannerValues: (values: DeepPartial<ScannerFormValues>) => {
         values: DeepPartial<ScannerFormValues>
     } // replayScannerLogic
-    startFromScratch: () => {
-        value: true
-    } // replayScannerLogic
+    draftScannerFromGoal: (request: GoalDraftRequest) => {
+        request: GoalDraftRequest
+    }
+    draftScannerFromGoalFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    draftScannerFromGoalSuccess: (
+        goalDraft: DraftScannerResponseApi | null,
+        payload?: {
+            request: GoalDraftRequest
+        }
+    ) => {
+        goalDraft: DraftScannerResponseApi | null
+        payload?: {
+            request: GoalDraftRequest
+        }
+    }
+    setCreationMethod: (creationMethod: ScannerCreationMethodEnumApi) => {
+        creationMethod: ScannerCreationMethodEnumApi
+    }
+    setEntryPoint: (entryPoint: string | null) => {
+        entryPoint: string | null
+    }
+    setGoalBudgetInput: (budget: number | null) => {
+        budget: number | null
+    }
+    setGoalDraftBaseline: (baseline: ScannerFormValues | null) => {
+        baseline: ScannerFormValues | null
+    }
+    setGoalDraftInput: (goal: string) => {
+        goal: string
+    }
+    setGoalDraftQuery: (query: RecordingsQuery | null) => {
+        query: RecordingsQuery | null
+    }
+    setGoalExperiment: (experiment: ExperimentBasicApi | null) => {
+        experiment: ExperimentBasicApi | null
+    }
+    setGoalSpendMode: (mode: GoalSpendMode) => {
+        mode: GoalSpendMode
+    }
     setScannerDraftSavedAt: (savedAt: number | null) => {
         savedAt: number | null
+    }
+    startFromScratch: () => {
+        value: true
     }
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface scannerWizardLogicMeta {
     key: string
+    __keaTypeGenInternalSelectorTypes: {
+        goalBudgetInput: (
+            goalBudgetEdit: {
+                budget: number | null
+            } | null,
+            quota: VisionQuotaApi | null
+        ) => number | null
+    }
 }
 
 export type scannerWizardLogicType = MakeLogicType<
@@ -238,6 +344,8 @@ export type scannerWizardLogicType = MakeLogicType<
     scannerWizardLogicMeta
 >
 
+/** The new-scanner wizard: the goal draft, its spend inputs, how the form was built, and the saved draft. It
+ * shares the scanner logic's key and does nothing for a saved scanner. */
 export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scannerWizardLogicType>([
     path(['products', 'replay_vision', 'frontend', 'replay_scanners', 'scannerWizardLogic']),
     props({} as ReplayScannerLogicProps),
@@ -245,17 +353,9 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
     connect((props: ReplayScannerLogicProps) => ({
         values: [
             replayScannerLogic(props),
-            [
-                'scanner',
-                'originalScanner',
-                'linkedExperimentContext',
-                'creationMethod',
-                'entryPoint',
-                'goalDraftBaseline',
-                'goalDraftLoading',
-                'goalSpendMode',
-                'goalBudgetInput',
-            ],
+            ['scanner', 'originalScanner', 'experimentContext', 'linkedExperimentContext'],
+            visionQuotaLogic,
+            ['quota'],
         ],
         actions: [
             replayScannerLogic(props),
@@ -265,27 +365,53 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 'setScannerValue',
                 'setScannerValues',
                 'setScannerType',
+                'resetScanner',
                 'setExperimentContext',
                 'linkExperimentContext',
                 'rebuildExperimentContext',
                 'discardScannerDraft',
                 'scannerSaved',
-                'startFromScratch',
-                'setEntryPoint',
-                'setCreationMethod',
-                'setGoalDraftBaseline',
-                'setGoalDraftInput',
-                'setGoalDraftQuery',
-                'setGoalSpendMode',
-                'setGoalBudgetInput',
-                'draftScannerFromGoal',
             ],
         ],
     })),
 
     actions({
+        startFromScratch: true,
         setScannerDraftSavedAt: (savedAt: number | null) => ({ savedAt }),
+        draftScannerFromGoal: (request: GoalDraftRequest) => ({ request }),
+        setGoalDraftInput: (goal: string) => ({ goal }),
+        setGoalExperiment: (experiment: ExperimentBasicApi | null) => ({ experiment }),
+        setGoalBudgetInput: (budget: number | null) => ({ budget }),
+        setGoalSpendMode: (mode: GoalSpendMode) => ({ mode }),
+        setGoalDraftQuery: (query: RecordingsQuery | null) => ({ query }),
+        setEntryPoint: (entryPoint: string | null) => ({ entryPoint }),
+        setGoalDraftBaseline: (baseline: ScannerFormValues | null) => ({ baseline }),
+        setCreationMethod: (creationMethod: ScannerCreationMethodEnumApi) => ({ creationMethod }),
     }),
+
+    loaders(({ values }) => ({
+        goalDraft: [
+            null as DraftScannerResponseApi | null,
+            {
+                // Errors surface through draftScannerFromGoalFailure; kea-loaders dispatches it for us.
+                draftScannerFromGoal: async ({ request: { goal, spend, experimentId } }) => {
+                    const teamId = teamLogic.values.currentTeamId
+                    if (!teamId || !goal.trim()) {
+                        return values.goalDraft
+                    }
+                    return await visionScannersDraftCreate(String(teamId), {
+                        goal: goal.trim(),
+                        // The server sizes a free-only draft to the free credits itself.
+                        ...('freeOnly' in spend
+                            ? { free_only: true }
+                            : { monthly_credit_budget: spend.monthlyCreditBudget }),
+                        experiment_id: experimentId,
+                        ...(values.goalDraftQuery ? { query: values.goalDraftQuery } : {}),
+                    })
+                },
+            },
+        ],
+    })),
 
     reducers({
         scannerDraftSavedAt: [
@@ -293,6 +419,97 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
             {
                 setScannerDraftSavedAt: (_, { savedAt }) => savedAt,
             },
+        ],
+        goalDraftInput: [
+            '',
+            {
+                setGoalDraftInput: (_, { goal }) => goal,
+                // Kept through a successful draft so "Start over" on the review step returns with the goal
+                // still there to edit. Starting from scratch, a discard, or a save ends that goal.
+                startFromScratch: () => '',
+                discardScannerDraft: () => '',
+                scannerSaved: () => '',
+            },
+        ],
+        // Picked from the goal flow's experiment starter, and sent with the goal even after the goal is edited.
+        goalExperiment: [
+            null as ExperimentBasicApi | null,
+            {
+                setGoalExperiment: (_, { experiment }) => experiment,
+                startFromScratch: () => null,
+                discardScannerDraft: () => null,
+                scannerSaved: () => null,
+            },
+        ],
+        // What the person typed into the goal flow's budget input; null until they edit it.
+        goalBudgetEdit: [
+            null as { budget: number | null } | null,
+            {
+                setGoalBudgetInput: (_, { budget }) => ({ budget }),
+            },
+        ],
+        goalSpendMode: [
+            'free' as GoalSpendMode,
+            {
+                setGoalSpendMode: (_, { mode }) => mode,
+            },
+        ],
+        // Kept through a failed draft, so a retry from the goal page still watches the chosen recordings.
+        goalDraftQuery: [
+            null as RecordingsQuery | null,
+            {
+                setGoalDraftQuery: (_, { query }) => query,
+                startFromScratch: () => null,
+                discardScannerDraft: () => null,
+                scannerSaved: () => null,
+            },
+        ],
+        // Kept through a path switch, because a person who builds by hand after the AI flow still started there.
+        entryPoint: [
+            null as string | null,
+            {
+                setEntryPoint: (_, { entryPoint }) => entryPoint,
+                discardScannerDraft: () => null,
+                scannerSaved: () => null,
+            },
+        ],
+        // Starting from scratch replaces the drafted form, so its rationale no longer describes the config.
+        goalDraft: [
+            null as DraftScannerResponseApi | null,
+            {
+                startFromScratch: () => null,
+            },
+        ],
+        // The form as the AI draft filled it, so the save can report what the person changed on review.
+        goalDraftBaseline: [
+            null as ScannerFormValues | null,
+            {
+                setGoalDraftBaseline: (_, { baseline }) => baseline,
+                draftScannerFromGoal: () => null,
+                startFromScratch: () => null,
+                discardScannerDraft: () => null,
+                scannerSaved: () => null,
+            },
+        ],
+        // How the form standing in front of the user was built, sent with the create request so the
+        // saved scanner can be attributed. Last path taken wins, because each of these replaces the
+        // form: someone who drafts with AI and then starts from scratch saved a hand-built scanner.
+        creationMethod: [
+            'scratch' as ScannerCreationMethodEnumApi,
+            {
+                draftScannerFromGoal: () => 'ai' as ScannerCreationMethodEnumApi,
+                startFromScratch: () => 'scratch' as ScannerCreationMethodEnumApi,
+                setCreationMethod: (_, { creationMethod }) => creationMethod,
+            },
+        ],
+    }),
+
+    selectors({
+        // The monthly credit budget input on the goal-based creation flow, used when the person sets a budget.
+        goalBudgetInput: [
+            (s) => [s.goalBudgetEdit, s.quota],
+            (edit: { budget: number | null } | null, quota: VisionQuotaApi | null): number | null =>
+                edit ? edit.budget : defaultGoalBudget(quota),
         ],
     }),
 
@@ -508,6 +725,114 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 persistDraft()
             },
 
+            // Fires on request rather than result, so failed drafts still count as entering the AI path.
+            draftScannerFromGoal: ({ request: { goal, templateKey, spend } }) => {
+                posthog.capture('replay_vision_scanner_creation_started', {
+                    creation_method: 'ai',
+                    // Set when a starter wrote the goal and it was sent unedited, or when an experiment was picked,
+                    // so the funnel can split typed goals from starter ones.
+                    template_key: templateKey ?? null,
+                    entry_point: values.entryPoint,
+                    query_pinned: !!values.goalDraftQuery,
+                    spend_mode: 'freeOnly' in spend ? 'free' : 'budget',
+                    // The goal is customer text, so only its length is captured.
+                    goal_length: goal.trim().length,
+                })
+                // Land on the overview immediately, in its skeleton state, so the wait reads as
+                // progress rather than a stuck button.
+                router.actions.push(urls.replayVisionScannerOverview('new'))
+            },
+
+            // A successful AI draft seeds the wizard form, which the overview then shows for review.
+            draftScannerFromGoalSuccess: ({ goalDraft, payload }) => {
+                if (!goalDraft) {
+                    return
+                }
+                // The model call can take a while; if the user navigated away from the overview
+                // skeleton meanwhile, their newer state wins and the stale draft is dropped.
+                if (!router.values.location.pathname.endsWith(urls.replayVisionScannerOverview('new'))) {
+                    return
+                }
+                // An experiment prefill (experiment type, scoped name, test-account setting) has to
+                // survive the AI draft the same way it survives a fresh start, or a scanner started
+                // from an experiment would end up watching every visitor instead of the participants.
+                // A draft that named an experiment itself is fresher intent, so it wins.
+                const asExperimentScanner = experimentScannersEnabled()
+                const draftedExperiment = draftExperimentScope(goalDraft)
+                const linkedContext = values.linkedExperimentContext
+                const context = draftedExperiment ? null : linkedContext
+                if (values.experimentContext && (draftedExperiment || !linkedContext)) {
+                    // rebuildExperimentContext keeps a card whose experiment id already matches, so a
+                    // draft that renames the variant would leave the Recordings step showing the old
+                    // one while the scanner saves the new one. Drop the card and let it rebuild.
+                    actions.setExperimentContext(null)
+                }
+                const freeOnlyDraft = !!goalDraft.free_only
+                const base = newScanner(teamLogic.values.currentTeam?.name)
+                actions.resetScanner(context ? prefillScannerForExperiment(base, context, asExperimentScanner) : base)
+                const draftQuery = goalDraft.query as RecordingsQuery | undefined
+                // Applied as form values (not baked into the reset) so the draft persists like hand-edited
+                // input and survives a reload of the configure step.
+                actions.setScannerValues({
+                    // Saved with the scanner, so it keeps the intent it was drafted from.
+                    goal: payload?.request.goal.trim() || null,
+                    name: context ? experimentScannerName(goalDraft.name, context.experiment.name) : goalDraft.name,
+                    description: goalDraft.description,
+                    ...(asExperimentScanner
+                        ? draftScannerTypeAndConfig(goalDraft, draftedExperiment, context)
+                        : legacyDraftTypeAndConfig(goalDraft)),
+                    // The drafted session filter (when the goal mapped to real screens or events); the
+                    // triggers step shows it for review like any hand-picked filter. Under an
+                    // experiment prefill it keeps that experiment's test-account setting.
+                    ...(draftQuery
+                        ? {
+                              query: context
+                                  ? { ...draftQuery, ...experimentScannerQuery(context.experiment) }
+                                  : draftQuery,
+                          }
+                        : {}),
+                    // The sampling rate the draft solved; a draft whose costing failed keeps the wizard default.
+                    ...(goalDraft.sampling_rate != null ? { sampling_rate: goalDraft.sampling_rate } : {}),
+                    // The model the draft chose for the goal, and the credit cap set to the stated
+                    // budget. credit_limit_enabled is UI-only form state, so turn it on alongside.
+                    ...(goalDraft.model ? { model: goalDraft.model } : {}),
+                    ...(freeOnlyDraft
+                        ? { free_only: true, credit_limit: null, credit_limit_enabled: false }
+                        : goalDraft.credit_limit != null
+                          ? { credit_limit: goalDraft.credit_limit, credit_limit_enabled: true }
+                          : {}),
+                    // The experiment type carries the experiment. Without it, the experiment the goal
+                    // named (or the one the wizard was entered from) stays legacy targeting.
+                    experiment_targeting: asExperimentScanner
+                        ? null
+                        : draftedExperiment
+                          ? {
+                                experiment_id: draftedExperiment.experimentId,
+                                variant: draftedExperiment.variants?.[0] ?? null,
+                            }
+                          : context
+                            ? buildExperimentTargeting(context)
+                            : null,
+                })
+                // Loads the experiment so the editor shows its name and variants, the same way it
+                // does for a scanner started from the experiment itself.
+                actions.rebuildExperimentContext()
+                actions.setGoalDraftBaseline(values.scanner)
+            },
+
+            draftScannerFromGoalFailure: ({ errorObject }) => {
+                lemonToast.error(errorObject?.detail ?? "Couldn't draft a scanner. Try again in a moment.")
+                // The draft moved to the overview skeleton on request; with no draft to show,
+                // send the user back to the questions, dropping the empty overview from history when it was pushed.
+                if (router.values.location.pathname.endsWith(urls.replayVisionScannerOverview('new'))) {
+                    if (router.values.lastMethod === 'PUSH') {
+                        window.history.back()
+                    } else {
+                        router.actions.replace(urls.replayVisionScannerGoal('new'))
+                    }
+                }
+            },
+
             setScannerValue: () => {
                 persistDraft()
             },
@@ -518,8 +843,24 @@ export const scannerWizardLogic: LogicWrapper<scannerWizardLogicType> = kea<scan
                 persistDraft()
             },
             startFromScratch: () => {
+                // Counterpart of the AI capture, so the creation funnel can split by path.
+                posthog.capture('replay_vision_scanner_creation_started', {
+                    creation_method: 'scratch',
+                    template_key: null,
+                    entry_point: values.entryPoint,
+                })
                 clearScannerDraft()
                 actions.setScannerDraftSavedAt(null)
+                // An experiment prefill (targeted query, scoped name) has to survive the reset, so
+                // re-apply it when the wizard was entered from an experiment.
+                const base = newScanner(teamLogic.values.currentTeam?.name)
+                const context = values.linkedExperimentContext
+                if (values.experimentContext && !context) {
+                    actions.setExperimentContext(null)
+                }
+                actions.resetScanner(
+                    context ? prefillScannerForExperiment(base, context, experimentScannersEnabled()) : base
+                )
             },
             discardScannerDraft: () => {
                 // Storage holds one draft, and it belongs to the new-scanner wizard.

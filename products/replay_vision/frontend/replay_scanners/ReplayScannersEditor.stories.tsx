@@ -113,7 +113,7 @@ const seedGoalOverviewDraft: Decorator = (StoryFn) => {
     wizardLogic.mount()
     // The success listener's stale-navigation guard sees the overview URL and skips its own
     // reset + redirect, so only the goalDraft reducer applies; the form is seeded by hand.
-    logic.actions.draftScannerFromGoalSuccess(goalDraft)
+    wizardLogic.actions.draftScannerFromGoalSuccess(goalDraft)
     logic.actions.setScannerValues({
         name: goalDraft.name,
         description: goalDraft.description,
@@ -163,7 +163,7 @@ export const ScannerEditorGoalOverviewFromReplayFilters: StoryObj = {
             logic.mount()
             const wizardLogic = scannerWizardLogic({ id: 'new' })
             wizardLogic.mount()
-            logic.actions.draftScannerFromGoalSuccess(goalDraftFromReplayFilters)
+            wizardLogic.actions.draftScannerFromGoalSuccess(goalDraftFromReplayFilters)
             logic.actions.setScannerValues({
                 name: goalDraftFromReplayFilters.name,
                 description: goalDraftFromReplayFilters.description,
@@ -250,7 +250,7 @@ export const ScannerEditorGoalOverviewExperiment: StoryObj = {
                     ],
                 } as RecordingsQuery,
             }
-            logic.actions.draftScannerFromGoalSuccess(draft)
+            wizardLogic.actions.draftScannerFromGoalSuccess(draft)
             logic.actions.setScannerValues({
                 name: draft.name,
                 description: draft.description,
@@ -302,7 +302,7 @@ export const ScannerEditorGoalOverviewLongFilters: StoryObj = {
                     events: [{ id: 'user_signed_in', name: 'user_signed_in', type: 'events', order: 0 }],
                 } as RecordingsQuery,
             }
-            logic.actions.draftScannerFromGoalSuccess(draft)
+            wizardLogic.actions.draftScannerFromGoalSuccess(draft)
             logic.actions.setScannerValues({
                 name: draft.name,
                 description: draft.description,
@@ -431,7 +431,7 @@ export const ScannerEditorGoalOverviewFreeOnly: StoryObj = {
             logic.mount()
             const wizardLogic = scannerWizardLogic({ id: 'new' })
             wizardLogic.mount()
-            logic.actions.draftScannerFromGoalSuccess(goalDraft)
+            wizardLogic.actions.draftScannerFromGoalSuccess(goalDraft)
             logic.actions.setScannerValues({
                 name: goalDraft.name,
                 description: goalDraft.description,
