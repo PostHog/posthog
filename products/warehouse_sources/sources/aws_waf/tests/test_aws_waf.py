@@ -933,6 +933,53 @@ def test_bot_traffic_top_paths_read_complete_days_with_pagination(
     assert result.rows[0]["top_bots"] == [{"BotName": "examplebot", "RequestCount": 30, "Percentage": 100.0}]
 
 
+def top_paths_script(answers: dict[datetime, ScriptedResponse]) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        payload = request.json()
+        if "WebAclArn" not in payload:
+            return ScriptedResponse(json={"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}]})
+        return answers[datetime.fromtimestamp(payload["TimeWindow"]["StartTime"], UTC)]
+
+    return respond
+
+
+def test_bot_traffic_top_paths_fail_on_a_refused_day_after_a_day_with_data() -> None:
+    refused = ScriptedResponse(status=400, json={"__type": "WAFInvalidParameterException"})
+    empty = ScriptedResponse(json={"PathStatistics": [], "TotalRequestCount": 0})
+    result = driver_run(
+        "bot_traffic_top_paths",
+        top_paths_script({DAY - timedelta(days=3): empty, DAY - timedelta(days=2): refused}),
+        incremental_field="date",
+        db_incremental_field_last_value=(DAY - timedelta(days=3)).isoformat(),
+    )
+    assert isinstance(result.raised, AwsWafError)
+    assert result.raised.code == "WAFInvalidParameterException"
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        (ScriptedResponse(status=400, json={"__type": "WAFInvalidParameterException"}), (True, None)),
+        (
+            ScriptedResponse(status=400, json={"__type": "AccessDeniedException"}),
+            (False, "Grant wafv2:ListWebACLs and wafv2:GetTopPathStatisticsByTraffic for this table."),
+        ),
+    ],
+)
+def test_bot_traffic_top_paths_probe_reads_the_last_complete_day(
+    answer: ScriptedResponse, expected: tuple[bool, str | None]
+) -> None:
+    with (
+        patch(f"{MODULE}.utc_now", return_value=NOW),
+        scripted_network(top_paths_script({DAY - timedelta(days=1): answer})) as network,
+    ):
+        assert validate_credentials(config(), CREDENTIALS, "bot_traffic_top_paths") == expected
+    assert network.requests_log[-1].json()["TimeWindow"] == {
+        "StartTime": (DAY - timedelta(days=1)).timestamp(),
+        "EndTime": DAY.timestamp(),
+    }
+
+
 SETTLEMENT: dict[str, Any] = {
     "Timestamp": (NOW - timedelta(hours=1)).timestamp(),
     "RequestTimestamp": (NOW - timedelta(hours=1, seconds=2)).timestamp(),

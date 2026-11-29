@@ -423,8 +423,15 @@ def probe_table(
     elif table == RATE_BASED_MANAGED_KEYS:
         probe_managed_keys(client, summaries[0])
     elif table == BOT_TRAFFIC_TOP_PATHS:
-        end = utc_now()
-        client.get_top_paths(summaries[0]["ARN"], end - timedelta(days=1), end, 1, 1, None)
+        today = utc_now().replace(hour=0, minute=0, second=0, microsecond=0)
+        try:
+            client.get_top_paths(
+                summaries[0]["ARN"], today - timedelta(days=1), today, TOP_PATHS_LIMIT, TOP_BOTS_PER_PATH, None
+            )
+        except AwsWafError as error:
+            # A web ACL younger than a day has no statistics yet. AWS checks permissions before the window.
+            if error.code not in TOP_PATHS_WINDOW_ERRORS:
+                raise
     else:
         client.get_resource(table, summaries[0])
 
@@ -789,6 +796,7 @@ def top_path_rows_for_web_acl(
     web_acl: dict[str, Any],
     days: list[datetime],
 ) -> Iterator[list[dict[str, Any]]]:
+    answered = False
     for day in days:
         marker: str | None = None
         while True:
@@ -797,14 +805,15 @@ def top_path_rows_for_web_acl(
                     web_acl["ARN"], day, day + timedelta(days=1), TOP_PATHS_LIMIT, TOP_BOTS_PER_PATH, marker
                 )
             except AwsWafError as error:
-                # A day outside the retention of this web ACL, or before it existed, has no statistics.
-                if error.code not in TOP_PATHS_WINDOW_ERRORS:
+                # Only the oldest days can fall outside the retention of a web ACL, or before it existed.
+                if error.code not in TOP_PATHS_WINDOW_ERRORS or answered:
                     raise
                 manager.safe_point()
                 break
             if result is None:
                 manager.safe_point()
                 return
+            answered = True
             rows = [
                 client.with_location(
                     {
