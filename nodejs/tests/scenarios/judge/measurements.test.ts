@@ -4,6 +4,7 @@ import { Registry, collectDefaultMetrics } from 'prom-client'
 
 import type { RoleTermination } from '../environment/supervisor'
 import type { VacuumRead, VacuumSample } from '../probe/vacuum-probe'
+import { readVacuumOf } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
 import type { ValveTimelineEntry } from '../valves/valves'
@@ -1652,6 +1653,46 @@ describe('measurements', () => {
                 unmeasured: 'the statistics went back in the step, as after a reset',
             },
             { name: 'step_index_blocks_read', key: 'jobs_pkey_100x', unit: 'blocks', value: 50, incomplete: true },
+        ])
+    })
+
+    it('counts a vacuum read in the step the database took it in, not the one it was sent in', async () => {
+        const reads: [sent: number, taken: number][] = [5, 15, 25, 35, 45, 55, 58, 75, 85, 95, 105, 115].map(
+            (second) => [second, second === 58 ? 62 : second]
+        )
+        let sentAt = 0
+        const pending = [...reads]
+        const read = readVacuumOf(
+            {
+                sample: () => {
+                    const [, taken] = pending.shift()!
+                    const { at, ...sample } = vacuumAt(taken, { autovacuums: taken < 60 ? 0 : 6 })
+                    return Promise.resolve({ ...(sample as VacuumSample), readAt: at })
+                },
+            },
+            () => sentAt
+        )
+        const vacuum: VacuumRead[] = []
+        for (const [sent] of reads) {
+            sentAt = atS(sent)
+            vacuum.push(await read())
+        }
+
+        expect(
+            measure(
+                VACUUM_MEASUREMENTS.filter(({ name }) => name === 'step_autovacuums'),
+                evidence({
+                    vacuum,
+                    drive: { startedAt: atS(0), endedAt: atS(120) },
+                    steps: [
+                        { scale: 1, fromMs: 0, toMs: 60_000 },
+                        { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                    ],
+                })
+            )
+        ).toEqual([
+            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 0, incomplete: true },
+            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 6 },
         ])
     })
 
