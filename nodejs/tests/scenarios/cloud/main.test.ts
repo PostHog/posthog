@@ -1410,6 +1410,8 @@ describe('cloud controller', () => {
         const unmarked = cloud.resources.find(({ tags }) => tags?.['dlm:managed'])!
         expect(err.join('\n')).toContain(`- AWS::EC2::Snapshot ${unmarked.id}: still tagged`)
         expect(published()).toMatchObject({
+            status: 'invalid',
+            m_writer_recovery_s: 42,
             teardown_clean: false,
             teardown_leftovers: [
                 `AWS::EC2::Snapshot ${unmarked.id}: still tagged, with no AWS Backup or Data Lifecycle Manager tag`,

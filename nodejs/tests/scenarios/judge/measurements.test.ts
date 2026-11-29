@@ -1581,6 +1581,7 @@ describe('measurements', () => {
                     },
                 })
             ),
+            vacuumSettings: { settings: {}, storage: {}, statsHidden: false },
             drive: { startedAt: atS(0), endedAt: atS(120) },
             steps: [
                 { scale: 1, fromMs: 0, toMs: 60_000 },
@@ -1588,6 +1589,14 @@ describe('measurements', () => {
             ],
         })
 
+        for (const vacuumSettings of [{ settings: {}, storage: {}, statsHidden: true }, { error: 'denied' }]) {
+            expect(measure(VACUUM_MEASUREMENTS.slice(0, 2), { ...recorded, vacuumSettings })).toEqual([
+                { name: 'step_xmin_age_peak', key: '1x', unit: 'xids', value: 40, incomplete: true },
+                { name: 'step_xmin_age_peak', key: '10x', unit: 'xids', value: 900, incomplete: true },
+                { name: 'step_idle_in_transaction_peak_seconds', key: '1x', unit: 's', value: 0, incomplete: true },
+                { name: 'step_idle_in_transaction_peak_seconds', key: '10x', unit: 's', value: 12.5, incomplete: true },
+            ])
+        }
         expect(measure(VACUUM_MEASUREMENTS, recorded)).toEqual([
             { name: 'step_xmin_age_peak', key: '1x', unit: 'xids', value: 40 },
             { name: 'step_xmin_age_peak', key: '10x', unit: 'xids', value: 900 },
@@ -1603,6 +1612,53 @@ describe('measurements', () => {
             { name: 'step_index_blocks_hit', key: 'jobs_dequeue_10x', unit: 'blocks', value: 10800 },
             { name: 'step_index_tuples_read', key: 'jobs_dequeue_1x', unit: 'tuples', value: 180 },
             { name: 'step_index_tuples_read', key: 'jobs_dequeue_10x', unit: 'tuples', value: 180 },
+        ])
+    })
+
+    it("counts a step's increase between the last reads at or before its start and its end, misses a failed one, and calls a counter that went back unmeasured", () => {
+        const recorded = evidence({
+            vacuum: Array.from({ length: 18 }, (_, i) => 5 + i * 10).map((second) =>
+                second === 175
+                    ? { at: atS(second), error: 'timeout' }
+                    : vacuumAt(second, {
+                          autovacuums: Math.floor(second / 10),
+                          indexReads: {
+                              jobs_dequeue: {
+                                  blocksRead: second < 130 ? second : second - 130,
+                                  blocksHit: 0,
+                                  tuplesRead: 0,
+                              },
+                          },
+                      })
+            ),
+            vacuumSettings: { settings: {}, storage: {}, statsHidden: false },
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(
+            measure(
+                VACUUM_MEASUREMENTS.filter(({ name }) => ['step_autovacuums', 'step_index_blocks_read'].includes(name)),
+                recorded
+            )
+        ).toEqual([
+            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 5, incomplete: true },
+            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 6 },
+            { name: 'step_autovacuums', key: '100x', unit: 'runs', value: 5, incomplete: true },
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 50, incomplete: true },
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 60 },
+            {
+                name: 'step_index_blocks_read',
+                key: 'jobs_dequeue_100x',
+                unit: 'blocks',
+                value: null,
+                censored: true,
+                unmeasured: 'the statistics went back in the step, as after a reset',
+            },
         ])
     })
 
