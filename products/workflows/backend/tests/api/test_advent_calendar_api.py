@@ -142,9 +142,14 @@ class TestAdventCalendarAPI(APIBaseTest):
             repeat = self._open_door_as(self.user, 3, "hoggy-elf", 60)
             other_day = self._open_door_as(self.user, 4, "hoggy-elf", 60)
 
-        assert first == {"day": 3, "opened_at": "2026-12-03T07:30:00Z", "ticket_days": [3]}
-        assert repeat == first
-        assert other_day == {"day": 4, "opened_at": "2026-12-04T07:30:00Z", "ticket_days": [3, 4]}
+        assert first == {"day": 3, "opened_at": "2026-12-03T07:30:00Z", "ticket_days": [3], "ticket_earned": True}
+        assert repeat == {**first, "ticket_earned": False}
+        assert other_day == {
+            "day": 4,
+            "opened_at": "2026-12-04T07:30:00Z",
+            "ticket_days": [3, 4],
+            "ticket_earned": True,
+        }
         stored = AdventCalendarDoorOpen.objects.get(user_id=self.user.id, day=3)
         assert (stored.hoggy, stored.utc_offset_minutes) == ("hoggy-santa", -300)
 
@@ -172,6 +177,7 @@ class TestAdventCalendarAPI(APIBaseTest):
         answered = self._answer_as(self.user, self.team, 2, "tim")
 
         assert [opened["ticket_days"], results["ticket_days"], answered["ticket_days"]] == [ticket_days] * 3
+        assert opened["ticket_earned"] == (ticket_days == [3])
 
     def test_an_open_as_another_person_than_the_signed_in_one_stores_nothing(self) -> None:
         teammate = User.objects.create_and_join(self.organization, "teammate@example.com", "password")
