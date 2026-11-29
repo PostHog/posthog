@@ -130864,7 +130864,7 @@ export namespace Schemas {
       failureState: ToolFailureState;
       /** Whether enough of the tool's captured results failed to pass the failing thresholds. */
       isFailing: boolean;
-      /** The share of calls made by a generation that called no other tool, from 0 to 1. */
+      /** The share of calls from generations that made exactly one tool call, from 0 to 1. */
       onlyToolShare: number;
       /** The latest call in the date range. */
       lastSeen: string;

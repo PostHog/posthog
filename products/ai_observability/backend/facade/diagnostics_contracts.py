@@ -166,7 +166,7 @@ class ToolListItem(Contract):
         description="Whether enough of the tool's captured results failed to pass the failing thresholds."
     )
     only_tool_share: float = Field(
-        description="The share of calls made by a generation that called no other tool, from 0 to 1."
+        description="The share of calls from generations that made exactly one tool call, from 0 to 1."
     )
     last_seen: datetime = Field(description="The latest call in the date range.")
     series: list[int] = Field(description="The calls in each bucket of `bucketStarts`.")
