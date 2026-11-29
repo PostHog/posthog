@@ -21,7 +21,7 @@ from dateutil.relativedelta import relativedelta
 from posthog.schema import WebStatsBreakdown
 
 from posthog.hogql import ast
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
 from posthog.clickhouse.query_tagging import clear_tag, tag_queries
@@ -293,6 +293,12 @@ def top_k_paths_requested(runner: "DimensionalReadRunner") -> bool:
     return _project_flag_enabled(WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG, runner)
 
 
+def reads_top_k_paths(runner: "DimensionalReadRunner") -> bool:
+    """Whether a path breakdown may take the two-phase read. Its fill fractions differ from the exact read's, so
+    the runner puts this in its cache key."""
+    return reads_dimensional(runner) and _reads_path_breakdown(runner) and top_k_paths_requested(runner)
+
+
 def _reads_path_breakdown(runner: "DimensionalReadRunner") -> bool:
     if runner.query.kind != "WebStatsTableQuery":
         return False
@@ -382,6 +388,7 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
 
     top_k_candidates: list[str | None] | None = None
     top_k_last_candidate_views: int | None = None
+    top_k_total_views: int = 0
     top_k_disabled: bool = False
 
     def wants_top_k_paths(self) -> bool:
@@ -406,17 +413,26 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
         return self.top_k_candidates is not None and not self.top_k_disabled
 
     def top_k_candidates_query(self) -> ast.SelectQuery:
-        """Phase 1: the paths with the most views under the query's own table and filters, with their views."""
+        """Phase 1: the paths with the most views under the query's own table and filters, with their views and the
+        current period's views of every path."""
         query = super().get_query()
         breakdown = query.select[0]
         assert isinstance(breakdown, ast.Alias) and query.select_from is not None and query.where is not None
         table = query.select_from.table
-        assert table is not None
+        assert isinstance(table, ast.Field)
+        table_name = str(table.chain[0])
         return ast.SelectQuery(
             select=[
                 ast.Alias(alias="value", expr=clone_expr(breakdown.expr)),
                 ast.Alias(
                     alias="views", expr=ast.Call(name="sumMerge", args=[ast.Field(chain=["pageviews_count_state"])])
+                ),
+                ast.Alias(
+                    alias="total_current_views",
+                    expr=parse_expr(
+                        "sum(sumMergeIf(pageviews_count_state, {current_period})) OVER ()",
+                        placeholders={"current_period": self.get_date_ranges(table_name=table_name).current_period},
+                    ),
                 ),
             ],
             select_from=ast.JoinExpr(table=clone_expr(table)),
@@ -434,6 +450,7 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
         self.top_k_candidates = [None if row[0] is None else str(row[0]) for row in rows]
         # Fewer candidates than K means every path is a candidate and the read is exact by construction.
         self.top_k_last_candidate_views = int(rows[-1][1]) if len(rows) >= DIMENSIONAL_TOP_K_PATHS else None
+        self.top_k_total_views = int(rows[0][2]) if rows else 0
 
     def top_k_bound_holds(self, results: list[Any], columns: list[str] | None) -> bool:
         """Whether the page is exact: no path outside the candidates can reach it.
@@ -468,6 +485,38 @@ class DimensionalStatsTableQueryBuilder(DimensionalTablesMixin, StatsTablePreAgg
             bounce_breakdown = join.table.select[0]
             assert isinstance(bounce_breakdown, ast.Alias) and join.table.where is not None
             join.table.where = _with_top_paths(join.table.where, bounce_breakdown.expr, self.top_k_candidates)
+        self._fill_from_all_paths(query)
+
+    def _fill_from_all_paths(self, query: ast.SelectQuery) -> None:
+        """The exact read divides each row's sort metric by its sum over every path, and phase 2 sees only the
+        candidates. Phase 1 sums every path's views, which is exact for a views sort. Summing every path's visitors
+        would cost what phase 1 saves, so a visitors sort counts each hidden path's views in place of its visitors.
+        A path never has more visitors than views, so a bar can be a little shorter than the exact read's, never
+        longer."""
+        order = self._get_order_by()
+        assert isinstance(order.expr, ast.Field)
+        total_views = ast.Constant(value=self.top_k_total_views)
+        denominator: ast.Expr = total_views
+        numerator = "context.columns.views"
+        if order.expr.chain[0] != "context.columns.views":
+            numerator = "context.columns.visitors"
+            denominator = parse_expr(
+                "sum({visitors}.1) OVER () + ({total_views} - sum({views}.1) OVER ())",
+                placeholders={
+                    "visitors": ast.Field(chain=["context.columns.visitors"]),
+                    "views": ast.Field(chain=["context.columns.views"]),
+                    "total_views": total_views,
+                },
+            )
+        for index, column in enumerate(query.select):
+            if isinstance(column, ast.Alias) and column.alias == "context.columns.ui_fill_fraction":
+                query.select[index] = ast.Alias(
+                    alias=column.alias,
+                    expr=parse_expr(
+                        "{metric}.1 / {denominator}",
+                        placeholders={"metric": ast.Field(chain=[numerator]), "denominator": denominator},
+                    ),
+                )
 
     def _initial_page_query(self) -> ast.SelectQuery:
         # Visitors and views come from the stats table, which stores host per event, so a host filter counts only the

@@ -72,6 +72,7 @@ from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
     dimensional_precompute_stale,
     dimensional_precomputed_at,
     reads_dimensional,
+    reads_top_k_paths,
     ready_dimensional_job_ids,
 )
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import lazy_precompute_ineligible_reason
@@ -245,6 +246,8 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
         variant = super().get_cache_key_variant()
         if reads_dimensional(self):
             variant = f"{variant}_dim"
+        if reads_top_k_paths(self):
+            variant = f"{variant}_topk"
         effective_breakdown = self._effective_breakdown()
         if effective_breakdown != self.query.breakdownBy:
             return f"{variant}_{effective_breakdown.value}"

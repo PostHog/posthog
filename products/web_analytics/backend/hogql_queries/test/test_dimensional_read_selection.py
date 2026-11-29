@@ -153,6 +153,19 @@ def _candidate_filters(query: ast.SelectQuery, candidates: list[str]) -> list[as
     return finder.found
 
 
+def _constant_values(node: ast.Expr) -> list:
+    class Finder(TraversingVisitor):
+        def __init__(self) -> None:
+            self.found: list = []
+
+        def visit_constant(self, node: ast.Constant) -> None:
+            self.found.append(node.value)
+
+    finder = Finder()
+    finder.visit(node)
+    return finder.found
+
+
 def _top_k_builder(
     breakdown_by: WebStatsBreakdown,
     top_k_paths: bool = True,
@@ -582,7 +595,7 @@ class TestDimensionalReadSelection(SimpleTestCase):
         assert candidates.select_from.table.chain == [WEB_STATS_DIMENSIONAL_READ_TABLE]
         assert candidates.where == builder.get_query().where
 
-        builder.set_top_k_candidates([["/a", 900], ["/b", 300]])
+        builder.set_top_k_candidates([["/a", 900, 1500], ["/b", 300, 1500]])
         query = builder.get_query()
 
         filters = _candidate_filters(query, ["/a", "/b"])
@@ -591,7 +604,7 @@ class TestDimensionalReadSelection(SimpleTestCase):
 
     def test_top_k_paths_keep_the_null_exit_page_candidate(self):
         builder = _top_k_builder(WebStatsBreakdown.EXIT_PAGE)
-        builder.set_top_k_candidates([["/a", 900], [None, 600], ["/b", 300]])
+        builder.set_top_k_candidates([["/a", 900, 1800], [None, 600, 1800], ["/b", 300, 1800]])
         query = builder.get_query()
 
         assert query.where is not None and isinstance(query.where, ast.And)
@@ -599,6 +612,7 @@ class TestDimensionalReadSelection(SimpleTestCase):
         assert isinstance(membership, ast.Or)
         in_candidates, is_null = membership.exprs
         assert _candidate_filters(query, ["/a", "/b"]) == [in_candidates]
+        assert isinstance(in_candidates, ast.CompareOperation)
         assert isinstance(is_null, ast.CompareOperation) and is_null.right == ast.Constant(value=None)
         assert is_null.op == ast.CompareOperationOp.Eq and is_null.left == in_candidates.left
 
@@ -620,7 +634,7 @@ class TestDimensionalReadSelection(SimpleTestCase):
             [WebAnalyticsOrderByFields.VIEWS, WebAnalyticsOrderByDirection.DESC] if order_field == "views" else None
         )
         builder = _top_k_builder(WebStatsBreakdown.PAGE, order_by=order_by)
-        rows = [["/x", i] for i in range(DIMENSIONAL_TOP_K_PATHS if last_candidate_views is not None else 2)]
+        rows = [["/x", i, 10**6] for i in range(DIMENSIONAL_TOP_K_PATHS if last_candidate_views is not None else 2)]
         if last_candidate_views is not None:
             rows[-1][1] = last_candidate_views
         builder.set_top_k_candidates(rows)
@@ -842,7 +856,7 @@ class TestTopKPathsFallbackWiring(BaseTest):
             ),
         )
         candidate_paths = [f"/c{i}" for i in range(DIMENSIONAL_TOP_K_PATHS)]
-        candidates = [[path, 1000 - i] for i, path in enumerate(candidate_paths)]
+        candidates = [[path, 1000 - i, 777_777] for i, path in enumerate(candidate_paths)]
         with (
             patch(f"{_STATS_TABLE}.ready_dimensional_job_ids", return_value=_JOB_IDS),
             patch(
@@ -861,6 +875,11 @@ class TestTopKPathsFallbackWiring(BaseTest):
             mock_candidates.call_args.kwargs["settings"].max_bytes_before_external_group_by
             == DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY
         )
-        assert len(_candidate_filters(mock_read.call_args_list[0].kwargs["query"], candidate_paths)) == 2
+        top_k_read = mock_read.call_args_list[0].kwargs["query"]
+        assert len(_candidate_filters(top_k_read, candidate_paths)) == 2
+        fill_fraction = next(
+            c for c in top_k_read.select if isinstance(c, ast.Alias) and c.alias == "context.columns.ui_fill_fraction"
+        )
+        assert 777_777 in _constant_values(fill_fraction)
         if reads == 2:
             assert _candidate_filters(mock_read.call_args_list[1].kwargs["query"], candidate_paths) == []
