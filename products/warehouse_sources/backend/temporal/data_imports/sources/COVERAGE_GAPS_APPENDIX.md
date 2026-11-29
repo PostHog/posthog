@@ -10467,10 +10467,10 @@ Diffed against: <https://developers.northpass.com/reference/get_v2-courses>
 - [x] `GET /v2/submissions and /v2/assignments/{assignment_uuid}/submissions` — learner assignment submissions with grades/status, the assessment counterpart to quizzes (high)
 - [x] `GET /v2/courses/{course_uuid}/activities` — the lesson/activity structure inside a course - required to break enrollment progress down below course level (high)
 - [x] `GET /v2/credentials` — lookup table resolving the credential definitions that achievements reference (medium)
-- [ ] `GET /v2/assignments` — assignment definitions, the lookup that submissions join back to (medium)
-- [ ] `GET /v2/transcripts/{learner_id}` — per-learner transcript rolling up all course and learning-path completions (medium)
-- [ ] `GET /v2/groups/{group_uuid}/courses` — course assignments per group - which cohorts were given which curriculum (medium)
-- [ ] `GET /v2/communications/deliveries` — email delivery records for course invitations and reminders, for nudge-effectiveness analysis (medium)
+- [x] `GET /v2/assignments` — assignment definitions, the lookup that submissions join back to (medium). Added as `assignments`.
+- [x] `GET /v2/transcripts/{learner_id}` — per-learner transcript rolling up all course and learning-path completions (medium). Added as `transcripts`.
+- [x] `GET /v2/groups/{group_uuid}/courses` — course assignments per group - which cohorts were given which curriculum (medium). Added as `group_courses`.
+- [x] `GET /v2/communications/deliveries` — email delivery records for course invitations and reminders, for nudge-effectiveness analysis (medium). Added as `communication_deliveries`.
 - [x] `GET /v2/properties/people and /v2/properties/courses` — custom properties on people and courses plus /v2/properties/property-definitions as the schema lookup - the segmentation dimensions customers configure (medium)
 - [ ] `GET /v2/quiz-attempts/{quiz_attempt_uuid}/answers and /v2/question-banks` — per-question answer detail and the question bank lookup; quizzes are synced but nothing about how learners answered (low)
 
