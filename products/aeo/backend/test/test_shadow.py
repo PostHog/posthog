@@ -3,9 +3,11 @@ from collections.abc import Callable
 from types import SimpleNamespace
 
 import pytest
+from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from products.aeo.backend import jev, shadow
+from products.aeo.backend.tasks.tasks import shadow_aeo_competitors_task
 from products.ml_inference.backend.facade.contracts import (
     DEFAULT_DECISION_MODEL,
     DecisionRequest,
@@ -99,3 +101,18 @@ def test_a_passed_deadline_stops_before_asking_the_model() -> None:
             1, SITE, [jev.BrandInput(name="Dev", domain="dev.to")], role="live", deadline=time.monotonic()
         )
     assert not decide.called
+
+
+class TestShadowTask(BaseTest):
+    def test_a_run_queued_before_ai_approval_was_revoked_asks_no_model(self) -> None:
+        self.organization.is_ai_data_processing_approved = False
+        self.organization.save()
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.ml_inference.backend.facade.api.decide_when_available") as decide,
+            patch("products.aeo.backend.shadow.build_anthropic_client") as build,
+            patch("products.aeo.backend.shadow.capture_ai_internal_for_team") as capture,
+        ):
+            shadow_aeo_competitors_task(self.team.id, PAYLOAD)
+
+        assert (decide.called, build.called, capture.called) == (False, False, False)

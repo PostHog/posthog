@@ -29,7 +29,7 @@ from posthog.ph_client import feature_enabled_or_false
 from posthog.redis import get_client
 from posthog.scoping_audit import skip_team_scope_audit
 
-from products.aeo.backend import auto_setup, keyword_suggestions, run_stop, shadow, suggestions
+from products.aeo.backend import auto_setup, jev, keyword_suggestions, run_stop, shadow, suggestions
 from products.aeo.backend.catalog import recompute_own_citations, sync_brands_from_run
 from products.aeo.backend.check_brands import enrich_check_brands, enrich_lock, has_stale_brands, has_unresolved_checks
 from products.aeo.backend.credits import out_of_ai_credits
@@ -435,6 +435,9 @@ def enrich_aeo_check_brands_task(self: Task, team_id: int, run_id: str | None = 
 @skip_team_scope_audit  # The payload carries everything the models read; nothing is written to team tables
 def shadow_aeo_competitors_task(team_id: int, payload: dict) -> None:
     """Run the models the live competitor read did not use, and capture every model's decisions."""
+    # The gate is read again here: the task can wait in the queue after the flag or AI approval is turned off.
+    if jev.mode(team_id) is None:
+        return
     shadow.run(team_id, payload)
 
 
