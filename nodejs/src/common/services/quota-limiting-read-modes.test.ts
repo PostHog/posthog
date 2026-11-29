@@ -1,3 +1,4 @@
+import { AddressInfo, Socket, createServer } from 'net'
 import { register } from 'prom-client'
 
 import { logger } from '~/common/utils/logger'
@@ -18,6 +19,7 @@ import {
 // nosemgrep: trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport
 const UNREACHABLE_COPY_URL = 'redis://127.0.0.1:1'
 const BOUND_MARGIN_MS = 750
+const READY_INFO = 'loading:0'
 
 const LIMITED_TOKEN = 'phc_limited'
 const OTHER_TOKEN = 'phc_other'
@@ -27,6 +29,7 @@ const teamManager = {} as TeamManager
 type FakeQuotaStore = {
     pool: RedisPool
     reads: number
+    clients: { released: number; destroyed: number }
     limit: (resource: QuotaResource, token: string) => void
     failReads: () => void
     /** Holds every read until the returned function runs. */
@@ -55,10 +58,17 @@ const fakeQuotaStore = (): FakeQuotaStore => {
     const store: FakeQuotaStore = {
         pool: {
             acquire: () => Promise.resolve(client),
-            release: () => Promise.resolve(),
-            destroy: () => Promise.resolve(),
+            release: () => {
+                store.clients.released++
+                return Promise.resolve()
+            },
+            destroy: () => {
+                store.clients.destroyed++
+                return Promise.resolve()
+            },
         } as unknown as RedisPool,
         reads: 0,
+        clients: { released: 0, destroyed: 0 },
         limit: (resource, token) => {
             const key = `${QUOTA_LIMITER_CACHE_KEY}${resource}`
             const members = sortedSets.get(key) ?? new Map<string, number>()
@@ -97,6 +107,38 @@ const lastCopySuccess = async (resource: QuotaResource): Promise<number | undefi
     return metric.values.find((value) => value.labels.resource === resource)?.value
 }
 
+type CopyServer = { url: string; close: () => Promise<void> }
+
+const startUnreachableCopy = (): Promise<CopyServer> =>
+    Promise.resolve({ url: UNREACHABLE_COPY_URL, close: () => Promise.resolve() })
+
+const startCopyThatHangsAfterConnecting = async (): Promise<CopyServer> => {
+    const sockets = new Set<Socket>()
+    const server = createServer((socket) => {
+        sockets.add(socket)
+        socket.on('close', () => sockets.delete(socket))
+        // ioredis sends a command only after INFO reports the server ready. A server that never answers
+        // INFO times out in the acquire, so only a ready client reaches the command timeout.
+        socket.on('data', (data) => {
+            if (data.toString().split('\r\n')[2]?.toLowerCase() === 'info') {
+                socket.write(`$${Buffer.byteLength(READY_INFO)}\r\n${READY_INFO}\r\n`)
+            }
+        })
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+    const { port } = server.address() as AddressInfo
+    return {
+        // nosemgrep: trailofbits.generic.redis-unencrypted-transport.redis-unencrypted-transport
+        url: `redis://127.0.0.1:${port}`,
+        close: async () => {
+            for (const socket of sockets) {
+                socket.destroy()
+            }
+            await new Promise<void>((resolve) => server.close(() => resolve()))
+        },
+    }
+}
+
 const closeCopyPool = async (quotaLimiting: QuotaLimiting): Promise<void> => {
     await quotaLimiting.copy?.pool.drain()
     await quotaLimiting.copy?.pool.clear()
@@ -120,14 +162,16 @@ describe('QuotaLimiting read modes', () => {
             firstReadSucceeds: true,
             limited: true,
             copyReads: { success: 1, failure: 1 },
+            copyClients: { released: 1, destroyed: 1 },
         },
         {
             scenario: 'answers not limited when the copy never answered',
             firstReadSucceeds: false,
             limited: false,
             copyReads: { failure: 2 },
+            copyClients: { released: 0, destroyed: 2 },
         },
-    ])('live $scenario', async ({ firstReadSucceeds, limited, copyReads }) => {
+    ])('live $scenario', async ({ firstReadSucceeds, limited, copyReads, copyClients }) => {
         const quotaLimiting = new QuotaLimiting(shared.pool, teamManager, { mode: 'live', pool: copy.pool })
         if (!firstReadSucceeds) {
             copy.failReads()
@@ -141,12 +185,17 @@ describe('QuotaLimiting read modes', () => {
         expect(shared.reads).toBe(0)
         expect(await countsByResult('quota_limiting_copy_reads_total', 'events')).toEqual(copyReads)
         expect((await lastCopySuccess('events')) !== undefined).toBe(firstReadSucceeds)
+        expect(copy.clients).toEqual(copyClients)
     })
 
-    it('live answers within the bound when the copy is unreachable', async () => {
+    it.each([
+        { copyState: 'unreachable', startCopy: startUnreachableCopy },
+        { copyState: 'hung after it connects', startCopy: startCopyThatHangsAfterConnecting },
+    ])('live answers within the bound when the copy is $copyState', async ({ startCopy }) => {
+        const copyServer = await startCopy()
         const quotaLimiting = createQuotaLimiting(
             {
-                QUOTA_LIMITING_REDIS_URL: UNREACHABLE_COPY_URL,
+                QUOTA_LIMITING_REDIS_URL: copyServer.url,
                 QUOTA_LIMITING_REDIS_READ_MODE: 'live',
                 REDIS_POOL_MAX_SIZE: 1,
             },
@@ -165,6 +214,7 @@ describe('QuotaLimiting read modes', () => {
             expect(shared.reads).toBe(0)
         } finally {
             await closeCopyPool(quotaLimiting)
+            await copyServer.close()
         }
     })
 
