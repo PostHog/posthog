@@ -1,7 +1,13 @@
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Any, Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    ResponseAction,
+)
 
 # The compensations listing only answers for one calendar month at a time, so a sync walks month
 # windows. This bounds how far back the walk starts when there is no watermark yet.
@@ -40,6 +46,24 @@ class PersonioEndpointConfig:
     query_variants: tuple[dict[str, str], ...] = ()
     # Walk calendar-month start_date/end_date windows (compensations).
     monthly_windows: bool = False
+    # Per-row transform, for a key that the API nests (e.g. project members' `person.id`).
+    row_map: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None
+    # Fan-out parent transform. Returning [] drops a parent that has no children to list.
+    parent_data_map: Optional[Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = None
+
+
+def _lift_person_id(row: dict[str, Any]) -> dict[str, Any]:
+    person = row.get("person")
+    return {**row, "person_id": person.get("id") if isinstance(person, dict) else None}
+
+
+# A project assigned to all employees cannot have members, so it has none to list.
+def _skip_assigned_to_all(project: dict[str, Any]) -> dict[str, Any] | list[dict[str, Any]]:
+    return [] if project.get("assigned_to_all") else project
+
+
+# A project deleted between the projects listing and its members fetch answers 404.
+_IGNORE_404: list[ResponseAction] = [{"status_code": 404, "action": "ignore"}]
 
 
 PERSONIO_ENDPOINTS: dict[str, PersonioEndpointConfig] = {
@@ -138,6 +162,50 @@ PERSONIO_ENDPOINTS: dict[str, PersonioEndpointConfig] = {
         path="/v2/recruiting/categories",
         scope="personio:recruiting:read",
         page_size=None,
+    ),
+    # Legal entities, jobs and compensation types are lookups with no timestamp filter, so they
+    # sync as full refresh only. The public reference names only the jobs scope. The legal entities
+    # and projects scopes follow the v2 naming.
+    "legal_entities": PersonioEndpointConfig(
+        name="legal_entities",
+        path="/v2/legal-entities",
+        scope="personio:legal-entities:read",
+    ),
+    "jobs": PersonioEndpointConfig(
+        name="jobs",
+        path="/v2/jobs",
+        scope="personio:jobs:read",
+    ),
+    "compensation_types": PersonioEndpointConfig(
+        name="compensation_types",
+        path="/v2/compensations/types",
+        scope="personio:compensations:read",
+    ),
+    # Projects carry updated_at, but the listing has no filter on it, so full refresh only.
+    "projects": PersonioEndpointConfig(
+        name="projects",
+        path="/v2/projects",
+        scope="personio:projects:read",
+        page_size=200,
+        partition_key="created_at",
+    ),
+    # Members are only listed per project, so the key carries the project id too.
+    "project_members": PersonioEndpointConfig(
+        name="project_members",
+        path="/v2/projects/{project_id}/members",
+        scope="personio:projects:read",
+        primary_keys=("project_id", "person_id"),
+        page_size=200,
+        row_map=_lift_person_id,
+        parent_data_map=_skip_assigned_to_all,
+        fanout=DependentEndpointConfig(
+            parent_name="projects",
+            resolve_param="project_id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "project_id"},
+            child_response_actions=_IGNORE_404,
+        ),
     ),
 }
 
