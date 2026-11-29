@@ -63,7 +63,7 @@ export function AdventShareModal({ isOpen, onClose }: AdventShareModalProps): JS
             onClose={onClose}
             width={720}
             title="Share your calendar"
-            description="Post about it, or add the picture of your village to a post."
+            description="Post about it, or add this picture of your hedgehogs and answers to a post."
             footer={
                 <div className="flex w-full flex-wrap items-center justify-end gap-2">
                     <LemonButton
