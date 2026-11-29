@@ -20,7 +20,7 @@ from products.ai_observability.backend.facade.diagnostics_contracts import (
     ToolFailureState,
     ToolListCounts,
 )
-from products.ai_observability.backend.logic.diagnostics.entity_keys import encode_entity_key
+from products.ai_observability.backend.logic.diagnostics.entity_keys import entity_key
 from products.ai_observability.backend.logic.traces.lookback import LOOKBACK
 from products.ai_observability.backend.logic.traces.trace_selection import TraceSelection, TraceWindow
 
@@ -114,7 +114,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         rising, new = page.page.results
         assert (rising.change_label, rising.change_tone, rising.trend) == ("+140%", "bad", ErrorTrend.INCREASING)
         assert new.model_dump(by_alias=True) == {
-            "key": encode_entity_key(SCHEMA_REJECTED),
+            "key": entity_key(SCHEMA_REJECTED),
             "message": SCHEMA_REJECTED,
             "occurrences": 2,
             "changeLabel": "was 0",
@@ -143,16 +143,16 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
     def test_get_error_builds_the_list_item_with_both_periods_series(self) -> None:
         self._seed_rising_and_new()
 
-        detail = diagnostics.get_error(self.team, self.user, self.selection, encode_entity_key(TIMED_OUT))()
+        detail = diagnostics.get_error(self.team, self.user, self.selection, entity_key(TIMED_OUT))()
 
         assert detail.item == self._list().page.results[0]
         assert detail.item.series == [2, 8, 2]
         assert detail.bucket_starts == [_bucket(0), _bucket(1), _bucket(2)]
         assert detail.previous_series == [1, 3, 1]
 
-    def test_get_error_pairs_the_previous_series_with_the_range_buckets(self) -> None:
+    def test_get_error_keeps_every_previous_occurrence_on_the_range_buckets(self) -> None:
         # From 06:00 for two and a half days in the project's zone, so the previous period starts at 18:00 and spans one
-        # more day than the range.
+        # more day than the range. Each previous occurrence lands on the range's bucket a period later.
         start = 870
         seed(
             self.team,
@@ -164,9 +164,10 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         )
         selection = TraceSelection(window=TraceWindow(start=at(start), end=at(start + 3600)))
 
-        detail = diagnostics.get_error(self.team, self.user, selection, encode_entity_key(TIMED_OUT))()
+        detail = diagnostics.get_error(self.team, self.user, selection, entity_key(TIMED_OUT))()
 
-        assert (len(detail.bucket_starts), detail.previous_series) == (3, [0, 1, 0])
+        assert (len(detail.bucket_starts), detail.previous_series) == (3, [1, 0, 1])
+        assert detail.item.change_label == "−50%"
 
     def test_an_errors_traces_is_the_total_of_the_traces_list_scoped_to_it(self) -> None:
         gpt_a, gpt_b = {"$ai_model": "gpt-a"}, {"$ai_model": "gpt-b"}
@@ -207,7 +208,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("never_raised", encode_entity_key("Never raised"), diagnostics.ErrorNotFoundError),
+            ("never_raised", entity_key("Never raised"), diagnostics.ErrorNotFoundError),
             ("malformed", "not a key!", diagnostics.MalformedEntityKeyError),
         ]
     )
@@ -234,7 +235,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
                 _flagged(REFUSED, 0, "refused-now"),
             ],
         )
-        keys = [encode_entity_key(message) for message in (stale, SCHEMA_REJECTED, REFUSED, "Never raised")]
+        keys = [entity_key(message) for message in (stale, SCHEMA_REJECTED, REFUSED, "Never raised")]
 
         first_seen = diagnostics.load_error_first_seen(self.team, self.user, self.selection, [*keys, keys[0]])
 
@@ -249,7 +250,7 @@ class TestErrorsFacade(ClickhouseTestMixin, BaseTest):
         )
 
     def test_first_seen_refuses_more_keys_than_the_limit(self) -> None:
-        keys = [encode_entity_key(f"Error {index}") for index in range(diagnostics.ERROR_FIRST_SEEN_MAX_KEYS + 1)]
+        keys = [entity_key(f"Error {index}") for index in range(diagnostics.ERROR_FIRST_SEEN_MAX_KEYS + 1)]
 
         with pytest.raises(diagnostics.ErrorFirstSeenTooManyKeysError):
             diagnostics.load_error_first_seen(self.team, self.user, self.selection, keys)
@@ -320,7 +321,7 @@ class TestToolsFacade(ClickhouseTestMixin, BaseTest):
             captured.only_tool_share,
         ) == (FETCH_PAGE, "+50%", 0.05, 1, ToolFailureState.CAPTURED, True, 2 / 3)
         assert not_captured.model_dump(by_alias=True) == {
-            "key": encode_entity_key(LOOKUP),
+            "key": entity_key(LOOKUP),
             "name": LOOKUP,
             "calls": 2,
             "changeLabel": "was 0",
@@ -394,7 +395,7 @@ class TestToolsFacade(ClickhouseTestMixin, BaseTest):
     def test_get_tool_builds_the_list_item_with_both_periods_series(self) -> None:
         self._seed_captured_and_not_captured()
 
-        detail = diagnostics.get_tool(self.team, self.user, self.selection, encode_entity_key(FETCH_PAGE))()
+        detail = diagnostics.get_tool(self.team, self.user, self.selection, entity_key(FETCH_PAGE))()
 
         assert detail.item == self._list().page.results[0]
         assert detail.item.series == [2, 1, 0]
@@ -403,7 +404,7 @@ class TestToolsFacade(ClickhouseTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("never_called", encode_entity_key("never_called"), diagnostics.ToolNotFoundError),
+            ("never_called", entity_key("never_called"), diagnostics.ToolNotFoundError),
             ("malformed", "not a key!", diagnostics.MalformedEntityKeyError),
         ]
     )
@@ -427,13 +428,11 @@ _LOADERS: list[tuple[str, Callable[..., Any]]] = [
             page=PageRequest(limit=50),
         ),
     ),
-    ("detail", lambda team, user, selection: diagnostics.get_error(team, user, selection, encode_entity_key("E"))),
+    ("detail", lambda team, user, selection: diagnostics.get_error(team, user, selection, entity_key("E"))),
     ("new_count", lambda team, user, selection: diagnostics.count_new_errors(team, user, selection, search=None)),
     (
         "first_seen",
-        lambda team, user, selection: diagnostics.load_error_first_seen(
-            team, user, selection, [encode_entity_key("E")]
-        ),
+        lambda team, user, selection: diagnostics.load_error_first_seen(team, user, selection, [entity_key("E")]),
     ),
     (
         "tool_list",
@@ -447,7 +446,7 @@ _LOADERS: list[tuple[str, Callable[..., Any]]] = [
             page=PageRequest(limit=50),
         ),
     ),
-    ("tool_detail", lambda team, user, selection: diagnostics.get_tool(team, user, selection, encode_entity_key("T"))),
+    ("tool_detail", lambda team, user, selection: diagnostics.get_tool(team, user, selection, entity_key("T"))),
 ]
 _REFUSED_WINDOWS: list[tuple[str, TraceWindow, type[Exception]]] = [
     (

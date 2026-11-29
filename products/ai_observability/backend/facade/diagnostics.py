@@ -6,8 +6,8 @@ from posthog.paging import Page, PageRequest
 
 from ..logic.diagnostics.entity_keys import (
     MalformedEntityKeyError as MalformedEntityKeyError,
-    decode_entity_key,
-    encode_entity_key,
+    checked_entity_key,
+    entity_key,
 )
 from ..logic.diagnostics.error_group_queries import (
     ErrorPageRead,
@@ -28,7 +28,7 @@ from ..logic.diagnostics.tool_groups import (
     ToolView as ToolView,
     tool_item,
 )
-from ..logic.diagnostics.trends import change_label, error_change_tone, paired_with_range
+from ..logic.diagnostics.trends import change_label, error_change_tone
 from ..logic.traces.lookback import has_no_lookback, seen_before
 from ..logic.traces.trace_metrics import bucket_size_for, bucket_starts, has_too_many_buckets, zoned_selection
 from ..logic.traces.trace_selection import (
@@ -99,18 +99,18 @@ def load_error_list(
 
 def get_error(team: Team, user: User | None, selection: TraceSelection, key: str) -> Callable[[], ErrorGroupDetail]:
     """Reads the error `key` names over the selection, with its series over the previous period, and returns the step
-    that builds it. Raises `MalformedEntityKeyError` for a key that names no message, `ErrorNotFoundError` when the
-    message has no occurrence in the selection, and the range errors of `load_error_list`."""
-    message = decode_entity_key(key)
+    that builds it. Raises `MalformedEntityKeyError` for a key the errors list never hands out, `ErrorNotFoundError`
+    when the message has no occurrence in the selection, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
     zoned = _readable(team, selection)
-    detail = load_error_group(team, user, zoned, message)
+    detail = load_error_group(team, user, zoned, key)
     if detail is None:
         raise ErrorNotFoundError(key)
     starts = bucket_starts(zoned.window, bucket_size_for(zoned.window))
     return lambda: ErrorGroupDetail(
         item=_to_list_item(detail.row),
         bucket_starts=starts,
-        previous_series=list(paired_with_range(detail.previous_series, len(starts))),
+        previous_series=list(detail.previous_series),
     )
 
 
@@ -119,21 +119,20 @@ def load_error_first_seen(
 ) -> ErrorFirstSeenList:
     """When each error first occurred, checked from the lookback start to the range end, one entry per distinct key in
     request order. Raises `ErrorFirstSeenTooManyKeysError` past `ERROR_FIRST_SEEN_MAX_KEYS` keys,
-    `MalformedEntityKeyError` for a key that names no message, and the range errors of `load_error_list`."""
-    requested = list(dict.fromkeys(keys))
+    `MalformedEntityKeyError` for a key the errors list never hands out, and the range errors of `load_error_list`."""
+    requested = [checked_entity_key(key) for key in dict.fromkeys(keys)]
     if len(requested) > ERROR_FIRST_SEEN_MAX_KEYS:
         raise ErrorFirstSeenTooManyKeysError(f"Send at most {ERROR_FIRST_SEEN_MAX_KEYS} keys.")
-    messages = {key: decode_entity_key(key) for key in requested}
     zoned = _readable(team, selection)
-    earliest = load_error_first_seen_rows(team, user, zoned, list(messages.values()))
+    earliest = load_error_first_seen_rows(team, user, zoned, requested)
     return ErrorFirstSeenList(
         items=[
             ErrorFirstSeen(
                 key=key,
-                first_seen=earliest.get(message),
-                is_new=first_seen_in_range(earliest.get(message), zoned.window.start),
+                first_seen=earliest.get(key),
+                is_new=first_seen_in_range(earliest.get(key), zoned.window.start),
             )
-            for key, message in messages.items()
+            for key in requested
         ],
         checked_from=seen_before(zoned.window).date(),
     )
@@ -169,18 +168,18 @@ def load_tool_list(
 
 def get_tool(team: Team, user: User | None, selection: TraceSelection, key: str) -> Callable[[], ToolGroupDetail]:
     """Reads the tool `key` names over the selection, with its series over the previous period, and returns the step
-    that builds it. Raises `MalformedEntityKeyError` for a key that names no tool, `ToolNotFoundError` when no
-    generation in the selection calls the tool, and the range errors of `load_error_list`."""
-    name = decode_entity_key(key)
+    that builds it. Raises `MalformedEntityKeyError` for a key the tools list never hands out, `ToolNotFoundError`
+    when no generation in the selection calls the tool, and the range errors of `load_error_list`."""
+    checked_entity_key(key)
     zoned = _readable(team, selection)
-    detail = load_tool_group(team, user, zoned, name)
+    detail = load_tool_group(team, user, zoned, key)
     if detail is None:
         raise ToolNotFoundError(key)
     starts = bucket_starts(zoned.window, bucket_size_for(zoned.window))
     return lambda: ToolGroupDetail(
         item=tool_item(detail.row),
         bucket_starts=starts,
-        previous_series=list(paired_with_range(detail.previous_series, len(starts))),
+        previous_series=list(detail.previous_series),
     )
 
 
@@ -211,7 +210,7 @@ def _to_error_page(read: ErrorPageRead, nothing_captured: bool) -> ErrorPage:
 
 def _to_list_item(row: ErrorGroupRow) -> ErrorListItem:
     return ErrorListItem(
-        key=encode_entity_key(row.message),
+        key=entity_key(row.message),
         message=row.message,
         occurrences=row.occurrences,
         change_label=change_label(row.occurrences, row.previous_occurrences),

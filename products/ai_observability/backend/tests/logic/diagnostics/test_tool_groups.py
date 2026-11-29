@@ -5,7 +5,7 @@ from parameterized import parameterized
 
 from products.ai_observability.backend.facade.contracts import TraceMetricChangeTone
 from products.ai_observability.backend.facade.diagnostics_contracts import ToolFailureState
-from products.ai_observability.backend.logic.diagnostics.entity_keys import encode_entity_key
+from products.ai_observability.backend.logic.diagnostics.entity_keys import entity_key
 from products.ai_observability.backend.logic.diagnostics.tool_groups import ToolGroupRow, tool_item
 
 
@@ -52,7 +52,7 @@ def test_tool_item_share_tone_and_key() -> None:
     item = tool_item(_row())
 
     assert (item.key, item.change_label, item.change_tone, item.only_tool_share) == (
-        encode_entity_key("run_query"),
+        entity_key("run_query"),
         "+100%",
         TraceMetricChangeTone.NEUTRAL,
         0.75,

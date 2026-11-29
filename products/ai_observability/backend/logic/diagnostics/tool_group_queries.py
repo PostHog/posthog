@@ -17,6 +17,7 @@ from ..traces.trace_expression_queries import EVENTS_COLUMNS, tool_names
 from ..traces.trace_metrics import BucketSize, bucket_size_for, bucket_starts, has_no_previous_window
 from ..traces.trace_selection import TraceSelection, TraceWindow
 from ..traces.trace_selection_queries import counted_events, execute_selection
+from .entity_keys import keyed_in
 from .group_page_queries import (
     bucket_seconds,
     change_order,
@@ -106,11 +107,13 @@ def _carries_tools() -> ast.Expr:
 
 
 def _tool_rows(team: Team, selection: TraceSelection, previous: TraceWindow | None) -> ast.SelectQuery:
-    """The counted generations that call a tool or receive a tool's result, over both windows."""
+    """The counted generations that call a tool or receive a tool's result, over both windows. A failed result is a
+    result too, also when the generation does not list it among its results."""
     span = selection.window if previous is None else TraceWindow(start=previous.start, end=selection.window.end)
     query = parse_select(
         """
-        SELECT properties.$ai_trace_id AS trace_id, timestamp, {called} AS called, {results} AS results,
+        SELECT properties.$ai_trace_id AS trace_id, timestamp, {called} AS called,
+            arrayConcat({results}, arrayFilter(name -> NOT has({results}, name), {failures})) AS results,
             {failures} AS failures
         FROM events
         WHERE {counted} AND {carries_tools}
@@ -209,10 +212,6 @@ def _groups(team: Team, selection: TraceSelection, size: BucketSize, match: ast.
     )
     assert isinstance(query, ast.SelectQuery)
     return query
-
-
-def _named(name: str) -> ast.Expr:
-    return parse_expr("name = {name}", placeholders={"name": ast.Constant(value=name)})
 
 
 def _page_query(
@@ -316,35 +315,43 @@ def load_tool_page(
     )
 
 
-def load_tool_group(team: Team, user: User | None, selection: TraceSelection, name: str) -> ToolGroupDetailRow | None:
-    """The tool's group over the selection, with its series over the previous window's buckets, or None when no
-    generation in the range calls the tool."""
+def load_tool_group(team: Team, user: User | None, selection: TraceSelection, key: str) -> ToolGroupDetailRow | None:
+    """The group of the tool whose entity key is `key` over the selection, with the previous window's series over the
+    range's buckets, or None when no generation in the range calls the tool."""
     window = selection.window
     size = bucket_size_for(window)
     query = parse_select(
         "SELECT {row}, previous_series FROM {groups} LIMIT 1",
         placeholders={
             "row": ast.Tuple(exprs=fields(_GROUP_COLUMNS)),
-            "groups": _groups(team, selection, size, _named(name)),
+            "groups": _groups(team, selection, size, keyed_in(ast.Field(chain=["name"]), [key])),
         },
     )
     results = execute_selection(team, user, selection, query, TOOL_GROUP_QUERY_NAME)
     if not results:
         return None
     [[values, previous_series]] = results
-    previous = previous_period(window)
+    starts = bucket_starts(window, size)
+    has_previous = previous_period(window) is not None
     return ToolGroupDetailRow(
-        row=_row(values, bucket_starts(window, size), has_previous=previous is not None),
-        previous_series=series_of(dict(zip(*previous_series)), bucket_starts(previous, size))
-        if previous is not None
-        else (),
+        row=_row(values, starts, has_previous=has_previous),
+        previous_series=series_of(dict(zip(*previous_series)), starts) if has_previous else (),
     )
 
 
 def has_any_tool_call(team: Team, user: User | None, selection: TraceSelection) -> bool:
-    """Whether any generation called a tool from the lookback start to the range end, under the lookback's rules."""
+    """Whether any generation called a tool from the lookback start to the range end, under the lookback's rules. The
+    range's read buffer is left out, so a call after the range never counts."""
     query = parse_select(
-        "SELECT 1 FROM events WHERE {since_lookback} AND event = '$ai_generation' AND notEmpty({called}) LIMIT 1",
-        placeholders={"since_lookback": since_lookback(team, selection), "called": _names("$ai_tools_called")},
+        """
+        SELECT 1 FROM events
+        WHERE {since_lookback} AND timestamp <= {end} AND event = '$ai_generation' AND notEmpty({called})
+        LIMIT 1
+        """,
+        placeholders={
+            "since_lookback": since_lookback(team, selection),
+            "end": ast.Constant(value=selection.window.end),
+            "called": _names("$ai_tools_called"),
+        },
     )
     return bool(execute_selection(team, user, lookback_selection(selection), query, TOOLS_CAPTURED_QUERY_NAME))

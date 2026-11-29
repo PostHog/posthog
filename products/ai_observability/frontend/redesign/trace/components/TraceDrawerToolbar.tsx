@@ -108,6 +108,9 @@ export function TraceDrawerToolbar({
                     icon={<IconExpand45 />}
                     to={fullPageHref}
                     targetBlank={fullPageInNewTab}
+                    // The link carries the list's params, such as an error message it is scoped to. Replay
+                    // compresses its snapshots before any redaction runs, so the link stays out of recordings.
+                    className="ph-no-capture"
                     data-attr="trace-drawer-full-page"
                 >
                     Open full page
