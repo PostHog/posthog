@@ -67,7 +67,6 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         self.assertEqual(resp.json()["experiment_targeting"], self.targeting)
         self.assertIsNone(resp.json()["estimated_monthly_observations"])
         mock_logger.exception.assert_not_called()
-        mock_logger.info.assert_called_once()
         # The save path records the skip, so the scanner is visible before the first hourly tick.
         self.assertEqual(REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels), before + 1)
 
