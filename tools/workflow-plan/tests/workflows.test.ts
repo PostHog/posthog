@@ -178,6 +178,7 @@ const EXPECTATIONS: Expectation[] = [
             runs: [
                 'changes',
                 'repo-checks',
+                'repo-boundaries',
                 'sdk-major-guard',
                 'check-migrations',
                 'check-openapi-types',
@@ -210,6 +211,7 @@ const EXPECTATIONS: Expectation[] = [
                 'turbo-discover',
                 'django',
                 'repo-checks',
+                'repo-boundaries',
                 'sdk-major-guard',
                 'check-migrations',
                 'check-openapi-types',
@@ -307,7 +309,15 @@ const EXPECTATIONS: Expectation[] = [
         { name: 'draft PR labeled no-ci', github: pullRequest({ draft: true, labels: ['no-ci'] }) },
         {
             runs: ['cancel-superseded-runs', 'django_tests'],
-            skipped: ['changes', 'django', 'turbo-tests', 'repo-checks', 'sdk-major-guard', 'check-migrations'],
+            skipped: [
+                'changes',
+                'django',
+                'turbo-tests',
+                'repo-checks',
+                'repo-boundaries',
+                'sdk-major-guard',
+                'check-migrations',
+            ],
         }
     ),
     // Depot CI never runs a fork's code. Only the gate runs, and it fails closed.
@@ -326,6 +336,7 @@ const EXPECTATIONS: Expectation[] = [
                 'get_clickhouse_versions',
                 'build_django_matrix',
                 'build-hogql-parser-rs',
+                'repo-boundaries',
                 'sdk-major-guard',
                 'backend-coverage-report',
             ],
@@ -335,7 +346,7 @@ const EXPECTATIONS: Expectation[] = [
         {
             name: 'ready PR, self-cancelled after a deterministic repo-checks failure',
             cancelled: true,
-            completedBeforeCancel: ['changes', 'repo-checks'],
+            completedBeforeCancel: ['changes', 'repo-checks', 'repo-boundaries'],
             steps: {
                 'repo-checks': {
                     'Run repo invariants (whole-repo pytest guards)': { outcome: 'failure' },

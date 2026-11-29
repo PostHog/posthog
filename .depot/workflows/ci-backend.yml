@@ -1790,12 +1790,100 @@ jobs:
             - name: Check every SDK stays on its pinned major
               run: python3 .github/scripts/check_sdk_majors.py
 
+    # The boundary scan was the slowest step of the per-commit checks, and it shares nothing with
+    # them once setup is done: `hoglint compare` reads a clean tree at HEAD^1, and every check left
+    # in `repo-checks` reads its own inputs. Run as a job of its own it runs beside them instead of
+    # ahead of them, so the gate stops serialising it behind a scaffold bootstrap and a pytest run.
+    repo-boundaries:
+        needs: [changes]
+        # Same trigger and skip rule as `repo-checks`: this job is its boundary half.
+        if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true') && github.event_name != 'schedule'
+        # The hoglint step's own 5-minute cap, plus setup on a 2-vCPU runner.
+        timeout-minutes: 15
+        outputs:
+            deterministic_failure: ${{ steps.deterministic-failure.outputs.deterministic_failure || 'false' }}
+        permissions:
+            contents: read
+        name: Repo boundaries (depot-ubuntu-24.04)
+        runs-on: depot-ubuntu-24.04
+        steps:
+            - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+            - name: Set up Python
+              uses: ./.depot/actions/setup-python-cached
+              with:
+                  python-version: 3.14.7
+            - name: Install uv
+              uses: ./.depot/actions/setup-uv
+              with:
+                  enable-cache: false
+            - name: Install Python dependencies
+              timeout-minutes: 5
+              retry: 1
+              run: UV_PROJECT_ENVIRONMENT=$pythonLocation timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
+            # Above the boundary below, for the reason `repo-checks` gives. `hoglint compare` judges
+            # the boundaries against the merge commit's first parent, so the clone needs one more
+            # level of history.
+            - name: Fetch the pull request base
+              if: github.event_name == 'pull_request'
+              run: |
+                  git remote get-url origin >/dev/null 2>&1 || git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+                  git fetch --no-tags --depth=2 origin "$GITHUB_SHA"
+              retry: 2
+            # Boundary between network-dependent setup and the deterministic check below. The
+            # "Flag deterministic failure" step keys off this step's outcome so a transient setup
+            # failure doesn't cancel the run.
+            - name: Mark setup complete
+              id: setup-complete
+              run: echo "Setup complete — any failure below is a deterministic check failure"
+            # The required boundary check. A pull request is judged against its base: old debt
+            # passes, and a new finding, a stale or new ledger line, a new unknown or a failed level
+            # claim fails the job. A crossing (public-surface, model-crossings, get-model) only
+            # reports. A finding on a line the pull request adds or edits becomes an annotation, and
+            # the step summary splits the rows that block from the rows that only report. The full
+            # view (`--all`) lists every row, which the default view can cut short. The script only
+            # reports; hoglint's exit decides the step. It reads a checkout of its own, so the
+            # scaffold bootstrap that edits tracked files cannot reach it. Exit 1 (violations) and 2
+            # (a blocking incomplete result or a config error) come from the tree, so they are a
+            # deterministic failure. Exit 2 with a line about "the base engine" is not: compare
+            # could not install, start or ask the engine the base pins, which a retry can fix. That
+            # case and any other status (3: hoglint could not run, 124 or 137: the timeout) set
+            # `transient`, so the job fails without cancelling the rest of the run.
+            - name: Check boundaries (hoglint)
+              id: hoglint
+              run: |
+                  output="$RUNNER_TEMP/hoglint.txt"
+                  errors="$RUNNER_TEMP/hoglint-stderr.txt"
+                  status=0
+                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --all > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
+                  else
+                      timeout --kill-after=10s 5m hoglint check --all > "$output" 2> "$errors" || status=$?
+                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" || true
+                  fi
+                  transient=false
+                  case "$status" in
+                      0 | 1) ;;
+                      2) if grep -qs "the base engine" "$output" "$errors"; then transient=true; fi ;;
+                      *) transient=true ;;
+                  esac
+                  if [ "$transient" = true ]; then echo "transient=true" >> "$GITHUB_OUTPUT"; fi
+                  exit "$status"
+            # Deterministic = a static check above failed after setup completed.
+            # A retry can't fix it, so this signals the cancellation gate to stop the run.
+            # A hoglint step that could not finish says so with `transient`, and is not one.
+            - name: Flag deterministic failure
+              id: deterministic-failure
+              if: failure() && steps.setup-complete.outcome == 'success' && steps.hoglint.outputs.transient != 'true'
+              run: echo "deterministic_failure=true" >> "$GITHUB_OUTPUT"
+
     repo-checks:
         needs: [changes]
         # product_yamls: ownership-only PRs still need the owners.yaml lint below.
-        # hoglint: Python the backend filter leaves out still needs `hoglint compare`.
+        # hoglint: Python the backend filter leaves out still needs `hoglint compare`, which
+        # `repo-boundaries` runs on the same trigger.
         if: (needs.changes.outputs.backend == 'true' || needs.changes.outputs.product_yamls == 'true' || needs.changes.outputs.repo_invariants == 'true' || needs.changes.outputs.hoglint == 'true') && github.event_name != 'schedule'
-        # Room for the hoglint step's own 5-minute cap and the scaffold check on top of the other checks.
+        # Room for the scaffold check, the owner lints and the repo invariants on top of setup.
         timeout-minutes: 15
         outputs:
             deterministic_failure: ${{ steps.deterministic-failure.outputs.deterministic_failure || 'false' }}
@@ -1858,45 +1946,13 @@ jobs:
             - name: Check deleted migrations
               if: steps.fetch-deleted-migrations.outcome == 'success'
               run: ./bin/hogli lint:migration-deletions < "$RUNNER_TEMP/deleted-migration-paths.txt"
-            # The required boundary check. A pull request is judged against its base: old debt
-            # passes, and a new finding, a stale or new ledger line, a new unknown or a failed level
-            # claim fails the job. A crossing (public-surface, model-crossings, get-model) only
-            # reports. A finding on a line the pull request adds or edits becomes an annotation, and
-            # the step summary splits the rows that block from the rows that only report. The full
-            # view (`--all`) lists every row, which the default view can cut short. The script only
-            # reports; hoglint's exit decides the step. It runs before the scaffold, which edits
-            # tracked files that compare would read as part of the change. Exit 1 (violations) and 2
-            # (a blocking incomplete result or a config error) come from the tree, so they are a
-            # deterministic failure. Exit 2 with a line about "the base engine" is not: compare
-            # could not install, start or ask the engine the base pins, which a retry can fix. That
-            # case and any other status (3: hoglint could not run, 124 or 137: the timeout) set
-            # `transient`, so the job fails without cancelling the rest of the run.
-            - name: Check boundaries (hoglint)
-              id: hoglint
-              run: |
-                  output="$RUNNER_TEMP/hoglint.txt"
-                  errors="$RUNNER_TEMP/hoglint-stderr.txt"
-                  status=0
-                  if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
-                      timeout --kill-after=10s 5m hoglint compare --base HEAD^1 --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" --base HEAD^1 || true
-                  else
-                      timeout --kill-after=10s 5m hoglint check --all > "$output" 2> "$errors" || status=$?
-                      python .github/scripts/hoglint_shadow.py "$output" --stderr "$errors" --status "$status" || true
-                  fi
-                  transient=false
-                  case "$status" in
-                      0 | 1) ;;
-                      2) if grep -qs "the base engine" "$output" "$errors"; then transient=true; fi ;;
-                      *) transient=true ;;
-                  esac
-                  if [ "$transient" = true ]; then echo "transient=true" >> "$GITHUB_OUTPUT"; fi
-                  exit "$status"
             - name: Bootstrap scaffold product
               run: ./bin/hogli product:bootstrap spline_reticulator --non-interactive
             # A bootstrapped product must pass hoglint from its first commit, its Isolated level
             # included. Bootstrap writes the product's level line into this job's copy of the
             # ledger, so a plain check also proves that bootstrap leaves the ledger complete.
+            # `repo-boundaries` runs the `compare` half on its own clean checkout, so nothing this
+            # job writes can reach that scan.
             - name: Check the scaffold product (hoglint)
               id: hoglint-scaffold
               run: |
@@ -1959,14 +2015,14 @@ jobs:
             # A hoglint step that could not finish says so with `transient`, and is not one.
             - name: Flag deterministic failure
               id: deterministic-failure
-              if: failure() && steps.setup-complete.outcome == 'success' && steps.hoglint.outputs.transient != 'true' && steps.hoglint-scaffold.outputs.transient != 'true'
+              if: failure() && steps.setup-complete.outcome == 'success' && steps.hoglint-scaffold.outputs.transient != 'true'
               run: echo "deterministic_failure=true" >> "$GITHUB_OUTPUT"
 
     cancel-backend-on-repo-check-failure:
-        needs: [repo-checks]
+        needs: [repo-checks, repo-boundaries]
         if: >
             always() &&
-            needs.repo-checks.outputs.deterministic_failure == 'true' &&
+            (needs.repo-checks.outputs.deterministic_failure == 'true' || needs.repo-boundaries.outputs.deterministic_failure == 'true') &&
             github.event_name == 'pull_request' &&
             github.event.pull_request.head.repo.full_name == github.repository
         timeout-minutes: 5
@@ -2007,7 +2063,7 @@ jobs:
                   # dual emission while CI traces migrate to the project behind POSTHOG_API_TOKEN
                   POSTHOG_CI_TRACES_EXTRA_TOKEN: ${{ secrets.POSTHOG_API_TOKEN }}
                   POSTHOG_OTLP_TRACES_ENDPOINT: ${{ vars.POSTHOG_OTLP_TRACES_ENDPOINT || 'https://us.i.posthog.com/i/v1/traces' }}
-                  FAILED_JOB_NAME: ${{ github.workflow }} / Repo checks (depot-ubuntu-24.04)
+                  FAILED_JOB_NAME: ${{ github.workflow }} / ${{ needs.repo-boundaries.outputs.deterministic_failure == 'true' && 'Repo boundaries (depot-ubuntu-24.04)' || 'Repo checks (depot-ubuntu-24.04)' }}
                   FAILED_JOB_RUN_ID: ${{ github.run_id }}
                   FAILED_JOB_RUN_ATTEMPT: ${{ github.run_attempt }}
                   FAILED_JOB_WORKFLOW: ${{ github.workflow }}
@@ -4703,6 +4759,7 @@ jobs:
                 detect-snapshot-mode,
                 handle-snapshots,
                 repo-checks,
+                repo-boundaries,
                 sdk-major-guard,
             ]
         name: Django Tests Pass on Depot
@@ -4713,6 +4770,7 @@ jobs:
         if: >
             !cancelled()
             || needs.repo-checks.outputs.deterministic_failure == 'true'
+            || needs.repo-boundaries.outputs.deterministic_failure == 'true'
             || needs.check-openapi-types.outputs.deterministic_failure == 'true'
         env:
             # The gate check posts the summary as its output, titled by the first line of the title file.
@@ -4738,6 +4796,7 @@ jobs:
                     echo "| check-migrations | ${{ needs.check-migrations.result }} |"
                     echo "| check-openapi-types | ${{ needs.check-openapi-types.result }} |"
                     echo "| repo-checks | ${{ needs.repo-checks.result }} |"
+                    echo "| repo-boundaries | ${{ needs.repo-boundaries.result }} |"
                     echo "| sdk-major-guard | ${{ needs.sdk-major-guard.result }} |"
                     echo "| turbo-discover | ${{ needs.turbo-discover.result }} |"
                     echo "| build-product-test-matrix | ${{ needs.build-product-test-matrix.result }} |"
@@ -4746,6 +4805,10 @@ jobs:
                     if [[ "${{ needs.repo-checks.outputs.deterministic_failure }}" == "true" ]]; then
                       echo ""
                       echo "**Root cause:** Repo checks failed deterministically. Open the repo checks job logs; downstream cancelled jobs are expected."
+                    fi
+                    if [[ "${{ needs.repo-boundaries.outputs.deterministic_failure }}" == "true" ]]; then
+                      echo ""
+                      echo "**Root cause:** Repo boundaries failed deterministically. Open the repo boundaries job logs; downstream cancelled jobs are expected."
                     fi
                     if [[ "${{ needs.check-openapi-types.outputs.deterministic_failure }}" == "true" ]]; then
                       echo ""
@@ -4845,6 +4908,10 @@ jobs:
                     echo "::error title=Repo checks failed deterministically::Open the repo checks job for the root failure. Backend CI cancelled downstream jobs to save runners; retrying will not fix this."
                   fi
 
+                  if [[ "${{ needs.repo-boundaries.outputs.deterministic_failure }}" == "true" ]]; then
+                    echo "::error title=Repo boundaries failed deterministically::Open the repo boundaries job for the root failure. Backend CI cancelled downstream jobs to save runners; retrying will not fix this."
+                  fi
+
                   if [[ "${{ needs.check-openapi-types.outputs.deterministic_failure }}" == "true" ]]; then
                     echo "::error title=OpenAPI type checks failed deterministically::Open the OpenAPI type check job for the root failure. Backend CI cancelled downstream jobs to save runners; retrying will not fix this."
                   fi
@@ -4872,6 +4939,7 @@ jobs:
                   check_required_result "Migration checks" "${{ needs.check-migrations.result }}"
                   check_required_result "OpenAPI type checks" "${{ needs.check-openapi-types.result }}"
                   check_required_result "Repo checks" "${{ needs.repo-checks.result }}"
+                  check_required_result "Repo boundaries" "${{ needs.repo-boundaries.result }}"
                   check_required_result "SDK major guard" "${{ needs.sdk-major-guard.result }}"
                   check_required_result "Turbo discover" "${{ needs.turbo-discover.result }}"
                   check_required_result "Product test matrix build" "${{ needs.build-product-test-matrix.result }}"

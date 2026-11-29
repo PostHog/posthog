@@ -362,9 +362,10 @@ It tests your working tree on Depot without a push. The `depot-ci` skill has the
 depot ci run --workflow .depot/workflows/ci-backend.yml --job <job>
 ```
 
-- `<job>` is `repo-checks` or `sdk-major-guard`. Always pass `--job`: the whole workflow is over Depot's inline size limit.
+- `<job>` is `repo-checks`, `repo-boundaries` or `sdk-major-guard`. Always pass `--job`: the whole workflow is over Depot's inline size limit.
 - Any other job needs approval. CLI runs skip test selection, and `check-migrations` and `check-openapi-types` mishandle the patch.
 - `repo-checks` skips its pull-request-only steps on a CLI run, so a green run does not cover them.
+- `repo-boundaries` is the `hoglint compare` half of `repo-checks`. A red boundary check usually reproduces with `hoglint compare --base HEAD^1 --all` in the working tree, which is cheaper than a Depot run.
 - At most 2 runs per task without approval.
 - Ask before every run when `HEAD` is an open PR's head: the run posts its checks to that commit.
 - Only tracked files reach the patch. `git add` new files first.
