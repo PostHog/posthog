@@ -72,8 +72,9 @@ class AmazonAdsEndpointConfig:
     profile_discovery_params: Optional[dict[str, str]] = None
     # False for an endpoint that refuses a page size next to a page token.
     page_size_with_token: bool = True
-    # A child table read once per row of its parent table, in each profile. `path` holds a
-    # `{parent_id}` placeholder, and each child row carries the parent id under `fan_out_parent_key`.
+    # A child table read once per row of its parent table, in each profile (or once, when the
+    # child is not profile scoped). The parent id goes into a `{parent_id}` placeholder in `path`,
+    # or into `fan_out_parent_header`, and each child row carries it under `fan_out_parent_key`.
     fan_out_parent: Optional[str] = None
     fan_out_parent_key: Optional[str] = None
     # Header that carries the parent id, for a child whose path has no placeholder.

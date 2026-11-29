@@ -623,8 +623,27 @@ class TestAccountAndBillingRows:
         ]
         assert all("amazon-advertising-api-scope" not in request.headers for request in result.requests)
 
-    @pytest.mark.parametrize("status, skipped", [(403, True), (404, True), (400, False)])
-    def test_account_users_skip_only_an_account_that_denies_the_users_call(self, status: int, skipped: bool) -> None:
+    @pytest.mark.parametrize(
+        "status, open_account_status, open_second_page_status, expected_rows, raised_status",
+        [
+            (403, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
+            (404, 200, 200, [("acc-open", "u1"), ("acc-open", "u2")], None),
+            (400, 200, 200, [], 400),
+            # Every account refuses, so the credentials lack the access and the run fails.
+            (403, 403, 200, [], 403),
+            # A refusal after the first page would cut the account's users short, also when
+            # another account answers.
+            (200, 200, 403, [("acc-open", "u1")], 403),
+        ],
+    )
+    def test_account_users_skip_only_an_account_that_denies_the_users_call(
+        self,
+        status: int,
+        open_account_status: int,
+        open_second_page_status: int,
+        expected_rows: list[tuple[str, str]],
+        raised_status: int | None,
+    ) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.url == LWA_TOKEN_URL:
                 return _token()
@@ -634,15 +653,22 @@ class TestAccountAndBillingRows:
                 )
             if request.headers["amazon-ads-accountid"] == "acc-denied":
                 return ScriptedResponse(status=status, json={"code": "FORBIDDEN"})
-            return ScriptedResponse(json={"users": [{"userId": "u1"}]})
+            if open_account_status != 200:
+                return ScriptedResponse(status=open_account_status, json={"code": "FORBIDDEN"})
+            if "nextToken" not in request.json():
+                return ScriptedResponse(json={"users": [{"userId": "u1"}], "nextToken": "tok"})
+            if open_second_page_status != 200:
+                return ScriptedResponse(status=open_second_page_status, json={"code": "FORBIDDEN"})
+            return ScriptedResponse(json={"users": [{"userId": "u2"}]})
 
         result = _driver().run("account_users", respond)
-        if skipped:
+        assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == expected_rows
+        if raised_status is None:
             assert result.raised is None
-            assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == [("acc-open", "u1")]
         else:
             assert isinstance(result.raised, requests.HTTPError)
-            assert result.rows == []
+            assert result.raised.response is not None
+            assert result.raised.response.status_code == raised_status
 
     def test_account_users_reach_a_safe_point_for_each_account_that_yields_nothing(self) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:

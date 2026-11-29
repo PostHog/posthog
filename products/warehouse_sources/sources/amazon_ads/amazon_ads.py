@@ -362,7 +362,11 @@ class AmazonAdsClient:
             raise AmazonAdsRetryableError(f"Amazon Ads API error (retryable): status={response.status_code}, url={url}")
 
         if not response.ok:
-            self.logger.error(f"Amazon Ads API error: status={response.status_code}, body={response.text}, url={url}")
+            # A fan-out skips a parent on these statuses, and logs that itself.
+            if response.status_code not in self.config.fan_out_skip_http_statuses:
+                self.logger.error(
+                    f"Amazon Ads API error: status={response.status_code}, body={response.text}, url={url}"
+                )
             response.raise_for_status()
 
         return response
@@ -607,6 +611,9 @@ def _fan_out_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     """A child endpoint read once per parent row, in each profile (or once, for an unscoped parent)."""
     config = client.config
+    read = 0
+    denial: Optional[requests.HTTPError] = None
+    denied = 0
     for profile_id in profile_ids:
         for parent_page in _paged_rows(client, profile_id, _list_query(parent), parent):
             for parent_row in parent_page:
@@ -615,20 +622,26 @@ def _fan_out_rows(
                 if parent_id is not None and parent_row.get("status") not in config.fan_out_skip_statuses:
                     path = config.path.format(parent_id=quote(str(parent_id), safe=""))
                     headers = {config.fan_out_parent_header: str(parent_id)} if config.fan_out_parent_header else None
+                    read += 1
                     try:
                         for page in _paged_rows(client, profile_id, _list_query(config), config, path, headers):
                             found = True
                             yield [{**row, parent_key: parent_id} for row in page]
                     except requests.HTTPError as e:
                         status = e.response.status_code if e.response is not None else None
-                        if status not in config.fan_out_skip_http_statuses:
+                        # A denial after some pages would leave this parent's rows cut short.
+                        if found or status not in config.fan_out_skip_http_statuses:
                             raise
+                        denial, denied = e, denied + 1
                         client.logger.warning(
                             f"Amazon Ads skipped {config.name} for {parent_key}={parent_id}: status={status}"
                         )
                 # Nothing is staged for this full refresh table, so a hand-off here only restarts it.
                 if not found and resumable_source_manager is not None:
                     resumable_source_manager.safe_point()
+    # Every parent refused, so the credentials lack the access, not one parent.
+    if denial is not None and denied == read:
+        raise denial
 
 
 def _history_event_id(event: dict[str, Any]) -> str:
