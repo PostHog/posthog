@@ -79,13 +79,10 @@
     justify-content: center;
     font-size: calc(var(--advent-share-door) * 0.34);
     font-weight: 700;
+    background: var(--color-white);
     border-style: solid;
     border-width: 0.2cqw;
     border-radius: calc(var(--advent-share-door) * 0.17);
-}
-
-.AdventShare .AdventShare__door {
-    background: var(--color-white);
 }
 
 .AdventShare__hog {

@@ -8,13 +8,19 @@ import { AdventShareCard } from './AdventShareCard'
 const REWARDS = drawAdventRewards('0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01')
 const DAYS = Array.from({ length: 24 }, (_, index) => index + 1)
 
-const doorsSeen = (container: HTMLElement): string[] =>
-    Array.from(container.querySelectorAll('[data-attr^="advent-hog-"], [data-attr^="advent-door-"]'))
-        .filter((door) => door.getAttribute('data-attr') !== 'advent-door-pick')
-        .map((door) => door.querySelector('img')?.getAttribute('alt') ?? door.textContent ?? '')
+const INTERACTIVE =
+    'button, a[href], input, select, textarea, [tabindex], [contenteditable], [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="tab"], [role="menuitem"]'
 
-const answersSeen = (container: HTMLElement): string[] =>
-    Array.from(container.querySelectorAll('[data-attr="advent-door-pick"]')).map((row) => row.textContent ?? '')
+const doorsSeen = (container: HTMLElement): string[] =>
+    Array.from(container.querySelectorAll('.AdventShare__doors > li')).map(
+        (door) => door.querySelector('img')?.getAttribute('alt') ?? door.textContent ?? ''
+    )
+
+const answersSeen = (container: HTMLElement): [string, string][] =>
+    Array.from(container.querySelectorAll('.AdventShare__answer-list > li')).map((row) => [
+        row.querySelector('.AdventShare__prompt')?.textContent ?? '',
+        row.querySelector('.AdventShare__pick')?.textContent ?? '',
+    ])
 
 describe('AdventShareCard', () => {
     it('shows every day in calendar order, the number of each closed door and the hog of each opened one, and nothing a viewer could click', () => {
@@ -27,20 +33,19 @@ describe('AdventShareCard', () => {
             DAYS.map((day) => (opened.includes(day) ? hogNames.get(day) : String(day)))
         )
         expect(container.textContent).toContain('4 of 24 doors open')
-        expect(
-            container.querySelectorAll(
-                'button, a[href], input, select, textarea, [tabindex], [role], [contenteditable]'
-            )
-        ).toHaveLength(0)
+        expect(container.querySelectorAll(INTERACTIVE)).toHaveLength(0)
     })
 
-    it.each<[string, number[], Record<number, string>, string[]]>([
+    it.each<[string, number[], Record<number, string>, [string, string][]]>([
         ['no answers panel before any question is answered', [1], {}, []],
         [
             'each answered question with only the answer picked there',
             [1, 2, 3, 4, 5],
             { 2: 'tim', 5: 'no' },
-            [`${ADVENT_QUESTIONS[2].prompt}Tim`, `${ADVENT_QUESTIONS[5].prompt}No`],
+            [
+                [ADVENT_QUESTIONS[2].prompt, 'Tim'],
+                [ADVENT_QUESTIONS[5].prompt, 'No'],
+            ],
         ],
     ])('shows %s', (_, opened, answers, expected) => {
         const graph = buildAdventGraph({ opened, answers }, Math.max(...opened) + 1, REWARDS)

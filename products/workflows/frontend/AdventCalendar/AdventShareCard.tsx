@@ -28,7 +28,7 @@ function ShareDoor({ door }: { door: AdventDoor }): JSX.Element {
         const color = adventDayColor(door.day)
         return (
             <li
-                className="AdventFlowStep__tile AdventShare__door"
+                className="AdventShare__door"
                 style={{ borderColor: color, color }}
                 data-attr={`advent-door-${door.day}`}
             >
