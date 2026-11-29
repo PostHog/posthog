@@ -12,6 +12,7 @@ import {
     aeoPromptsBulkSetTopic,
     aeoPromptsList,
     aeoPromptsPartialUpdate,
+    aeoPromptsRankings,
 } from 'products/web_analytics/frontend/generated/api'
 import type {
     AEOEngineSettingApi,
@@ -32,7 +33,6 @@ import { type AiVisibilityFilters, filtersToQueryParams } from './aiVisibilityFi
 import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { type TopicChangeKind, aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
-import { contentAutopilotRankingsLogic } from './contentAutopilotRankingsLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 import { type ContentAutopilotPromptsError, promptsErrorFrom } from './promptsError'
 import { promptImportMessage, promptLines, sortEngines } from './utils'
@@ -81,13 +81,15 @@ const withPromptActive = (
 export interface contentAutopilotPromptsLogicValues {
     engines: AEOEngineSettingApi[] | null // aiVisibilityEnginesLogic
     filters: AiVisibilityFilters // contentAutopilotFiltersLogic
-    rankings: AEOPromptSetRankingsApi | null // contentAutopilotRankingsLogic
     setupContext: AEOSetupContextApi | null // contentAutopilotSetupLogic
     currentTeamIdStrict: number | string // teamLogic
     addPromptsOpen: boolean
     addPromptsSubmitting: boolean
     brandFilter: string | null
     brandOptions: PromptBrandOption[]
+    brandRankings: AEOPromptSetRankingsApi | null
+    brandRankingsLoading: boolean
+    tracksCompetitors: boolean | null
     coverage: PromptCoverage | null
     excludeOwnBrand: boolean
     needsImprovement: boolean
@@ -174,6 +176,27 @@ export interface contentAutopilotPromptsLogicActions {
     loadAeoPrompts: () => {
         value: true
     }
+    loadBrandRankings: () => {
+        value: true
+    }
+    loadBrandRankingsFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    loadBrandRankingsSuccess: (
+        brandRankings: AEOPromptSetRankingsApi | null,
+        payload?: {
+            value: true
+        }
+    ) => {
+        brandRankings: AEOPromptSetRankingsApi | null
+        payload?: {
+            value: true
+        }
+    }
     loadAeoPromptsFailure: (
         error: string,
         errorObject?: any
@@ -259,7 +282,8 @@ export interface contentAutopilotPromptsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         selectablePromptIds: (prompts: PaginatedAEOPromptListApi | null) => string[]
         promptLimitReached: (setupContext: AEOSetupContextApi | null) => boolean
-        brandOptions: (rankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean) => PromptBrandOption[]
+        brandOptions: (brandRankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean) => PromptBrandOption[]
+        tracksCompetitors: (brandRankings: AEOPromptSetRankingsApi | null) => boolean | null
         promptEngines: (
             prompts: PaginatedAEOPromptListApi | null,
             engines: AEOEngineSettingApi[] | null,
@@ -288,8 +312,6 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             ['filters'],
             contentAutopilotSetupLogic,
             ['setupContext'],
-            contentAutopilotRankingsLogic,
-            ['rankings'],
         ],
         actions: [
             contentAutopilotFiltersLogic,
@@ -346,6 +368,7 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                             needs_improvement: values.needsImprovement || undefined,
                             coverage: values.coverage ?? undefined,
                             brand: values.brandFilter ?? undefined,
+                            include_brand_coverage: true,
                             exclude_own_brand: values.excludeOwnBrand || undefined,
                         })
                         breakpoint()
@@ -355,6 +378,24 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                         breakpoint()
                         throw error
                     }
+                },
+            },
+        ],
+        // The brand menu's options, the brands the rankings rank for the same filters. Read when the menu opens,
+        // not on mount, because the rankings are a full set-level read that most surfaces of this logic never show.
+        brandRankings: [
+            null as AEOPromptSetRankingsApi | null,
+            {
+                loadBrandRankings: async (_, breakpoint) => {
+                    if (values.brandRankings !== null) {
+                        return values.brandRankings
+                    }
+                    const rankings = await aeoPromptsRankings(
+                        String(values.currentTeamIdStrict),
+                        filtersToQueryParams(values.filters)
+                    )
+                    breakpoint()
+                    return rankings
                 },
             },
         ],
@@ -428,6 +469,14 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 setExcludeOwnBrand: (_, { excludeOwnBrand }) => excludeOwnBrand,
             },
         ],
+        // A filter change can change which competitors rank, so the menu reads them again when it next opens.
+        brandRankings: {
+            setDates: () => null,
+            setEngine: () => null,
+            setTopic: () => null,
+            setBrandedSegment: () => null,
+            applyUrlFilters: () => null,
+        },
         showArchived: [
             false,
             {
@@ -486,9 +535,16 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 !!setupContext && setupContext.active_prompts >= setupContext.max_active_prompts,
         ],
         brandOptions: [
-            (s) => [s.rankings, s.excludeOwnBrand],
-            (rankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean): PromptBrandOption[] =>
-                promptBrandOptions(rankings, excludeOwnBrand),
+            (s) => [s.brandRankings, s.excludeOwnBrand],
+            (brandRankings: AEOPromptSetRankingsApi | null, excludeOwnBrand: boolean): PromptBrandOption[] =>
+                promptBrandOptions(brandRankings, excludeOwnBrand),
+        ],
+        // Whether any competitor ranks, so an empty gap view can tell "no gaps" from "nothing to compare with".
+        // Null until the rankings are read.
+        tracksCompetitors: [
+            (s) => [s.brandRankings],
+            (brandRankings: AEOPromptSetRankingsApi | null): boolean | null =>
+                brandRankings === null ? null : brandRankings.brands.some((brand) => !brand.is_target),
         ],
         promptEngines: [
             (s) => [s.prompts, s.engines, s.filters, s.needsImprovement],
@@ -607,12 +663,17 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
         setExcludeOwnBrand: ({ excludeOwnBrand }) => {
             // pinned: analytics event name, renaming it breaks dashboards
             posthog.capture('web analytics ai visibility prompts own brand excluded', { excluded: excludeOwnBrand })
-            const ownDomain = values.rankings?.brands.find((brand) => brand.is_target)?.domain
+            const ownDomain = values.brandRankings?.brands.find((brand) => brand.is_target)?.domain
             // The own brand leaves the brand options, so a filter on it would be one the menu can't show or clear.
             if (excludeOwnBrand && ownDomain !== undefined && values.brandFilter === ownDomain) {
                 actions.setBrandFilter(null)
             } else {
                 actions.loadAeoPrompts()
+            }
+        },
+        loadAeoPromptsSuccess: ({ prompts }) => {
+            if (values.coverage === 'gap' && prompts.count === 0) {
+                actions.loadBrandRankings()
             }
         },
         setDates: () => actions.loadAeoPrompts(),

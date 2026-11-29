@@ -77,18 +77,36 @@ export const isRangeTooLong = (dateFrom: string, dateTo: string | null): boolean
     return false
 }
 
+/** Whether a range starts after it ends or after today, which the API refuses. Only dates it can compare count. */
+const isRangeReversed = (dateFrom: string, dateTo: string | null): boolean => {
+    if (!ISO_DAY.test(dateFrom)) {
+        return false
+    }
+    const start = dayjs(dateFrom).startOf('day')
+    return (
+        start.isAfter(dayjs().startOf('day')) ||
+        (dateTo !== null && ISO_DAY.test(dateTo) && start.isAfter(dayjs(dateTo).startOf('day')))
+    )
+}
+
 const BRANDED_VALUES = new Set<string>(Object.values(BrandedSegmentEnumApi))
 
-/** The filters a URL sets. A param that is missing or not valid is left out, so the current value stays. */
+/** The filters a URL sets. A param that is missing or not valid is left out, so the current value stays. A range
+ * the API would refuse counts as not valid, so an old or edited link can't leave every tab failing to load. */
 export const filtersFromSearchParams = (searchParams: Record<string, unknown>): Partial<AiVisibilityFilters> => {
     const filters: Partial<AiVisibilityFilters> = {}
-    if (isDateValue(searchParams.date_from)) {
-        filters.dateFrom = searchParams.date_from
-        filters.dateTo = isDateValue(searchParams.date_to) ? searchParams.date_to : null
-    } else if (/^\d+$/.test(String(searchParams.days ?? ''))) {
-        // Links from before the date range carry the window as a number of days.
-        filters.dateFrom = `-${searchParams.days}d`
-        filters.dateTo = null
+    const range = isDateValue(searchParams.date_from)
+        ? {
+              dateFrom: searchParams.date_from,
+              dateTo: isDateValue(searchParams.date_to) ? searchParams.date_to : null,
+          }
+        : /^\d+$/.test(String(searchParams.days ?? ''))
+          ? // Links from before the date range carry the window as a number of days.
+            { dateFrom: `-${searchParams.days}d`, dateTo: null }
+          : null
+    if (range && dateRangeProblem(range.dateFrom, range.dateTo) === null) {
+        filters.dateFrom = range.dateFrom
+        filters.dateTo = range.dateTo
     }
     if ('engine' in searchParams) {
         filters.engine = typeof searchParams.engine === 'string' && searchParams.engine ? searchParams.engine : null
@@ -110,6 +128,9 @@ export const dateRangeProblem = (dateFrom: string, dateTo: string | null): strin
     }
     if (isRangeTooLong(dateFrom, dateTo)) {
         return `Pick a date range of ${MAX_AI_VISIBILITY_RANGE_DAYS} days or less.`
+    }
+    if (isRangeReversed(dateFrom, dateTo)) {
+        return 'Pick a start date on or before the end date and today.'
     }
     return null
 }

@@ -42,6 +42,7 @@ import { ContentAutopilotEngineLabel } from './ContentAutopilotEngineLabel'
 import { ContentAutopilotFavicon } from './ContentAutopilotFavicon'
 import { ContentAutopilotFilterBar } from './ContentAutopilotFilterBar'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
+import { contentAutopilotLogic } from './contentAutopilotLogic'
 import { ContentAutopilotMentionResultTag } from './ContentAutopilotMentionResultTag'
 import { ContentAutopilotPromptActiveSwitch } from './ContentAutopilotPromptActiveSwitch'
 import { ContentAutopilotPromptBrands } from './ContentAutopilotPromptBrands'
@@ -197,13 +198,13 @@ const COVERAGE_OPTIONS: { value: PromptCoverage | typeof ALL; label: string }[] 
 const PromptsFilterMenu = (): JSX.Element => {
     const { needsImprovement, showArchived, coverage, brandFilter, brandOptions, excludeOwnBrand } =
         useValues(contentAutopilotPromptsLogic)
-    const { setNeedsImprovement, setShowArchived, setCoverage, setBrandFilter, setExcludeOwnBrand } =
+    const { setNeedsImprovement, setShowArchived, setCoverage, setBrandFilter, setExcludeOwnBrand, loadBrandRankings } =
         useActions(contentAutopilotPromptsLogic)
     const view: PromptsView = needsImprovement ? 'needs-improvement' : 'all'
     const active = needsImprovement || showArchived || coverage !== null || brandFilter !== null || excludeOwnBrand
 
     return (
-        <DropdownMenu>
+        <DropdownMenu onOpenChange={(open) => open && loadBrandRankings()}>
             <FilterMenuTrigger active={active} dataAttr="content-autopilot-prompts-filter" />
             <DropdownMenuContent align="start" className="min-w-64">
                 <FilterSubMenu
@@ -304,6 +305,8 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
         needsImprovement,
         coverage,
         brandFilter,
+        excludeOwnBrand,
+        tracksCompetitors,
     } = useValues(contentAutopilotPromptsLogic)
     const { loadAeoPrompts, setNeedsImprovement, setPromptsPage, setShowArchived, setCoverage, setBrandFilter } =
         useActions(contentAutopilotPromptsLogic)
@@ -311,6 +314,7 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
     const { promptTopics, promptTopicsError } = useValues(aiVisibilityTopicsLogic)
     const { filters } = useValues(contentAutopilotFiltersLogic)
     const { setTopic } = useActions(contentAutopilotFiltersLogic)
+    const { setWorkspaceTab } = useActions(contentAutopilotLogic)
 
     if (promptsError === 'forbidden') {
         return <ContentAutopilotPromptsDisabled />
@@ -396,16 +400,35 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
                                     <EmptyTitle>
                                         {needsImprovement
                                             ? 'No prompts need improvement'
-                                            : 'No prompts match these filters'}
+                                            : coverage === 'gap' && tracksCompetitors === false
+                                              ? 'Add competitors to see gaps'
+                                              : coverage === 'gap'
+                                                ? 'No prompt names a competitor without you in this range'
+                                                : 'No prompts match these filters'}
                                     </EmptyTitle>
                                     {needsImprovement ? (
                                         <EmptyDescription>
                                             A prompt shows here when an AI assistant answered it in the selected date
                                             range without citing your site.
                                         </EmptyDescription>
+                                    ) : coverage === 'gap' && tracksCompetitors === false ? (
+                                        <EmptyDescription>
+                                            A gap is a prompt whose answers name a competitor and never you. Confirm the
+                                            competitors to track in settings.
+                                        </EmptyDescription>
                                     ) : null}
                                 </EmptyHeader>
-                                {narrowed ? (
+                                {coverage === 'gap' && tracksCompetitors === false ? (
+                                    <EmptyContent>
+                                        <Button
+                                            variant="outline"
+                                            onClick={() => setWorkspaceTab('settings')}
+                                            data-attr="content-autopilot-prompts-gaps-add-competitors"
+                                        >
+                                            Open settings
+                                        </Button>
+                                    </EmptyContent>
+                                ) : narrowed ? (
                                     <EmptyContent>
                                         <Button
                                             variant="outline"
@@ -489,7 +512,9 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
                             },
                             {
                                 title: 'Relevancy',
-                                tooltip: 'The share of the answers in the date range that named any tracked brand.',
+                                tooltip: excludeOwnBrand
+                                    ? 'The share of the answers in the date range that named a tracked competitor.'
+                                    : 'The share of the answers in the date range that named any tracked brand.',
                                 key: 'relevancy',
                                 render: (_, { brand_coverage }) => (
                                     <ContentAutopilotRateBar rate={brand_coverage?.relevancy ?? null} />

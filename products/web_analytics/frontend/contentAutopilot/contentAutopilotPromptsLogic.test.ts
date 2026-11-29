@@ -82,7 +82,7 @@ describe('contentAutopilotPromptsLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
         const filters = contentAutopilotFiltersLogic
-        const base = { limit: PROMPTS_PAGE_SIZE, date_from: '-30d' }
+        const base = { limit: PROMPTS_PAGE_SIZE, date_from: '-30d', include_brand_coverage: true }
 
         logic.actions.setPromptsPage(3)
         await expectLogic(logic).toFinishAllListeners()
@@ -164,6 +164,11 @@ describe('contentAutopilotPromptsLogic', () => {
         logic = contentAutopilotPromptsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
+        // Most surfaces that mount the list never open the brand menu, so the rankings wait until it opens.
+        expect(mockPromptsRankings).not.toHaveBeenCalled()
+
+        logic.actions.loadBrandRankings()
+        await expectLogic(logic).toFinishAllListeners()
         expect(logic.values.brandOptions.map((option) => [option.domain, option.isOwn])).toEqual([
             ['example.com', true],
             ['flagship.example.io', false],
@@ -186,6 +191,33 @@ describe('contentAutopilotPromptsLogic', () => {
         logic.actions.setExcludeOwnBrand(false)
         logic.actions.setExcludeOwnBrand(true)
         await expectLogic(logic).toFinishAllListeners().toMatchValues({ brandFilter: 'rival.example.org' })
+
+        // A filter change can rank other competitors, so the menu reads them again with the new filters.
+        logic.actions.loadBrandRankings()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(mockPromptsRankings).toHaveBeenCalledTimes(1)
+        contentAutopilotFiltersLogic.actions.setEngine('exa-answer', 'prompts')
+        logic.actions.loadBrandRankings()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(mockPromptsRankings).toHaveBeenLastCalledWith(
+            String(MOCK_DEFAULT_TEAM.id),
+            expect.objectContaining({ engine: 'exa-answer' })
+        )
+        expect(mockPromptsRankings).toHaveBeenCalledTimes(2)
+    })
+
+    it.each([
+        ['ranks a competitor', EXAMPLE_PROMPT_SET_RANKINGS.brands, true],
+        ['ranks only the own brand', EXAMPLE_PROMPT_SET_RANKINGS.brands.filter((brand) => brand.is_target), false],
+    ])('tells an empty gap view whether the project %s', async (_, brands, tracksCompetitors) => {
+        mockPromptsRankings.mockResolvedValue({ ...EXAMPLE_PROMPT_SET_RANKINGS, brands })
+        logic = contentAutopilotPromptsLogic()
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+
+        mockPromptsList.mockResolvedValue({ count: 0, next: null, previous: null, results: [] })
+        logic.actions.setCoverage('gap')
+        await expectLogic(logic).toFinishAllListeners().toMatchValues({ tracksCompetitors })
     })
 
     it.each([
