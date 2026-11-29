@@ -1,5 +1,5 @@
 from datetime import timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from django.db import models, transaction
 from django.db.models.signals import post_save
@@ -151,7 +151,9 @@ def dispatch_queued_no_resolver(error: BaseException) -> bool:
 
 
 @receiver(post_save, sender=HogFlowBatchJob)
-def handle_hog_flow_batch_job_created(sender, instance, created, **kwargs):
+def handle_hog_flow_batch_job_created(
+    sender: type[HogFlowBatchJob], instance: HogFlowBatchJob, created: bool, **kwargs: Any
+) -> None:
     if created and instance.dispatch_on_save:
         dispatch_new_batch_job(instance)
 

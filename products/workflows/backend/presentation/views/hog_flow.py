@@ -6945,7 +6945,7 @@ class HogFlowViewSet(
 
     @extend_schema(request=HogFlowGraphUpdateSerializer, responses={200: HogFlowSerializer})
     @action(detail=True, methods=["PATCH"])
-    def graph(self, request: Request, *args, **kwargs):
+    def graph(self, request: Request, *args, **kwargs) -> Response:
         # Surgical graph editing: apply a small, id-addressed op list to the stored graph instead of
         # re-transmitting every action and edge. Reads, applies, validates, and saves atomically so a
         # rejected batch leaves the workflow untouched (and concurrent edits can't interleave).
@@ -7007,7 +7007,7 @@ class HogFlowViewSet(
         responses={200: HogFlowSerializer},
     )
     @action(detail=True, methods=["PATCH"], url_path=r"actions/(?P<action_id>[^/.]+)/email")
-    def action_email(self, request: Request, *args, **kwargs):
+    def action_email(self, request: Request, *args, **kwargs) -> Response:
         # Surgical email editing for one step: the library template patch's design ops applied to the
         # email embedded in a workflow action, with html re-rendered server-side so the design and the
         # sent content can't diverge. Rides the graph endpoint's draft/staleness/revision machinery.
@@ -7187,7 +7187,7 @@ class HogFlowViewSet(
         extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["POST"])
-    def publish(self, request: Request, *args, **kwargs):
+    def publish(self, request: Request, *args, **kwargs) -> Response:
         # Promote the staged draft to the live config. Two-step by design: a call without confirm only
         # echoes impact (how many runs are in flight), so callers — especially agents — never publish blind.
         param_serializer = HogFlowPublishRequestSerializer(data=request.data)
@@ -8757,7 +8757,7 @@ class HogFlowViewSet(
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
-    def batch_jobs(self, request: Request, *args, **kwargs):
+    def batch_jobs(self, request: Request, *args, **kwargs) -> Response:
         try:
             hog_flow = self._workflow_ref()
         except (Http404, exceptions.NotFound):
@@ -8928,7 +8928,7 @@ class HogFlowViewSet(
     # GET returns a bare list (no pagination) and ignores the viewset's HogFlow filterset; disable both so the
     # generated schema matches the actual response shape.
     @action(detail=True, methods=["GET", "POST"], pagination_class=None, filter_backends=[])
-    def schedules(self, request: Request, *args, **kwargs):
+    def schedules(self, request: Request, *args, **kwargs) -> Response:
         hog_flow = self._workflow_ref()
 
         if request.method == "POST":
@@ -8985,7 +8985,7 @@ class HogFlowViewSet(
         extensions=_BROADCAST_DOCS,
     )
     @action(detail=True, methods=["PATCH", "DELETE"], url_path="schedules/(?P<schedule_id>[^/.]+)")
-    def schedule_detail(self, request: Request, schedule_id=None, *args, **kwargs):
+    def schedule_detail(self, request: Request, schedule_id: str, *args, **kwargs) -> Response:
         hog_flow = self._workflow_ref()
         try:
             schedule = get_schedule(team_id=self.team_id, hog_flow_id=hog_flow.id, schedule_id=schedule_id)
