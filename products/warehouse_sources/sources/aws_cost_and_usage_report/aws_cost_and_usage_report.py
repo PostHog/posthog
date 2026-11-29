@@ -87,18 +87,17 @@ class S3ListPage:
     next_token: Optional[str]
 
 
-@dataclasses.dataclass(frozen=True)
+@frozen
 class ExportPartition:
-    """One partition directory of an export, the unit AWS delivers and a manifest describes."""
+    """One logical partition with delivery directories in order of preference."""
 
     # Sorts oldest first. The resume state names the partition by it.
     key: str
-    # Path under `data/` and `metadata/`, one or more `name=value` directories.
-    directory: str
+    directories: tuple[str, ...]
     start: dt.date
 
 
-@dataclasses.dataclass(frozen=True)
+@frozen
 class ExportTable:
     partition_noun: str
     empty_code: str
@@ -109,9 +108,24 @@ class ExportTable:
 
 
 EXPORT_TABLES: dict[str, ExportTable] = {
-    COST_AND_USAGE: ExportTable("billing period", NO_BILLING_PERIODS, BILLING_PERIOD_COLUMN, latest_only=False),
-    CARBON_EMISSIONS: ExportTable("usage period", NO_PARTITIONS, USAGE_PERIOD_COLUMN, latest_only=False),
-    COST_OPTIMIZATION_RECOMMENDATIONS: ExportTable("export date", NO_PARTITIONS, EXPORT_DATE_COLUMN, latest_only=True),
+    COST_AND_USAGE: ExportTable(
+        partition_noun="billing period",
+        empty_code=NO_BILLING_PERIODS,
+        partition_column=BILLING_PERIOD_COLUMN,
+        latest_only=False,
+    ),
+    CARBON_EMISSIONS: ExportTable(
+        partition_noun="usage period",
+        empty_code=NO_PARTITIONS,
+        partition_column=USAGE_PERIOD_COLUMN,
+        latest_only=False,
+    ),
+    COST_OPTIMIZATION_RECOMMENDATIONS: ExportTable(
+        partition_noun="export date",
+        empty_code=NO_PARTITIONS,
+        partition_column=EXPORT_DATE_COLUMN,
+        latest_only=True,
+    ),
 }
 
 
@@ -317,7 +331,7 @@ def list_billing_periods(client: S3Client, base: str, first_period: Optional[dt.
         if match:
             partitions[dt.date(int(match.group(2)), int(match.group(3)), 1)] = match.group(1)
     return [
-        ExportPartition(key=f"{period:%Y-%m}", directory=partitions[period], start=period)
+        ExportPartition(key=f"{period:%Y-%m}", directories=(partitions[period],), start=period)
         for period in sorted(partitions)
         if first_period is None or period >= first_period
     ]
@@ -328,26 +342,27 @@ def _model_version_order(version: str) -> tuple[tuple[int, ...], str]:
 
 
 def list_usage_periods(client: S3Client, base: str) -> list[ExportPartition]:
-    """Each month of a carbon emissions export, oldest first, from the newest model version that has it.
+    """List months oldest first, with candidate directories in descending model order.
 
-    AWS writes a month again under a new `model_version=` directory when it changes the methodology,
-    so reading every version would count that month twice.
+    AWS can list a newer model's directory before its manifest arrives. Keep older candidates
+    so the sync can select the newest complete delivery without counting a month twice.
     """
-    newest: dict[dt.date, tuple[tuple[tuple[int, ...], str], str]] = {}
-    for model_prefix in client.list_all(f"{base}/data/").prefixes:
-        model = MODEL_VERSION_DIRECTORY.search(model_prefix)
-        if not model:
-            continue
-        order = _model_version_order(model.group(2))
+    models = [
+        (model, prefix)
+        for prefix in client.list_all(f"{base}/data/").prefixes
+        if (model := MODEL_VERSION_DIRECTORY.search(prefix))
+    ]
+    partitions: dict[dt.date, list[str]] = {}
+    for model, model_prefix in sorted(models, key=lambda entry: _model_version_order(entry[0].group(2)), reverse=True):
         for period_prefix in client.list_all(f"{model_prefix.rstrip('/')}/").prefixes:
             match = USAGE_PERIOD_DIRECTORY.search(period_prefix)
             if not match:
                 continue
             period = dt.date(int(match.group(2)), int(match.group(3)), 1)
-            if period not in newest or order > newest[period][0]:
-                newest[period] = (order, f"{model.group(1)}/{match.group(1)}")
+            partitions.setdefault(period, []).append(f"{model.group(1)}/{match.group(1)}")
     return [
-        ExportPartition(key=f"{period:%Y-%m}", directory=newest[period][1], start=period) for period in sorted(newest)
+        ExportPartition(key=f"{period:%Y-%m}", directories=tuple(directories), start=period)
+        for period, directories in sorted(partitions.items())
     ]
 
 
@@ -358,7 +373,9 @@ def list_export_dates(client: S3Client, base: str) -> list[ExportPartition]:
         match = EXPORT_DATE_DIRECTORY.search(prefix)
         if match:
             partitions[dt.date(int(match.group(2)), int(match.group(3)), int(match.group(4)))] = match.group(1)
-    return [ExportPartition(key=day.isoformat(), directory=partitions[day], start=day) for day in sorted(partitions)]
+    return [
+        ExportPartition(key=day.isoformat(), directories=(partitions[day],), start=day) for day in sorted(partitions)
+    ]
 
 
 def list_partitions(
@@ -421,8 +438,19 @@ def manifest_column_types(manifest: Any) -> dict[str, str]:
     return types
 
 
-def latest_delivery(client: S3Client, bucket: str, base: str, export_name: str, partition: str) -> Optional[Delivery]:
-    """The latest complete delivery of one billing period, or None while it has no manifest.
+def latest_delivery(
+    client: S3Client, bucket: str, base: str, export_name: str, partition: ExportPartition
+) -> Optional[Delivery]:
+    for directory in partition.directories:
+        if (delivery := _delivery_for_directory(client, bucket, base, export_name, directory)) is not None:
+            return delivery
+    return None
+
+
+def _delivery_for_directory(
+    client: S3Client, bucket: str, base: str, export_name: str, directory: str
+) -> Optional[Delivery]:
+    """The latest complete delivery in a directory, or None while it has no manifest.
 
     AWS writes the manifest only after every data file of a delivery has landed, so a partition
     without one is still being delivered and its files would be incomplete.
@@ -431,8 +459,8 @@ def latest_delivery(client: S3Client, bucket: str, base: str, export_name: str, 
     # An export switched between the two leaves the old one behind, so the newer one wins.
     found: list[tuple[dt.datetime, str, S3Body]] = []
     for manifest_key in (
-        f"{base}/metadata/{partition}/{export_name.strip('/')}-Manifest.json",
-        f"{base}/metadata/{partition}/Manifest.json",
+        f"{base}/metadata/{directory}/{export_name.strip('/')}-Manifest.json",
+        f"{base}/metadata/{directory}/Manifest.json",
     ):
         manifest_object = client.get_object(manifest_key)
         reach_safe_point()
@@ -650,12 +678,12 @@ def iter_deliveries(
         for partition in partitions:
             if resume_key is not None and partition.key < resume_key:
                 continue
-            yield partition, latest_delivery(client, bucket, base, export_name, partition.directory)
+            yield partition, latest_delivery(client, bucket, base, export_name, partition)
         return
     # A resumed run stays on the snapshot it started, so its rows never mix two snapshots.
     candidates = [p for p in partitions if p.key == resume_key] if resume_key is not None else partitions[::-1]
     for partition in candidates:
-        delivery = latest_delivery(client, bucket, base, export_name, partition.directory)
+        delivery = latest_delivery(client, bucket, base, export_name, partition)
         if delivery is not None:
             yield partition, delivery
             return

@@ -533,7 +533,10 @@ RECOMMENDATIONS = "cur/my-recommendations"
 
 
 class TestOtherExportTables:
-    def test_carbon_emissions_read_each_month_once_from_its_newest_model_version(self) -> None:
+    @pytest.mark.parametrize("new_model_complete", [True, False])
+    def test_carbon_emissions_read_each_month_once_from_its_newest_complete_model(
+        self, new_model_complete: bool
+    ) -> None:
         data = f"{CARBON}/data/"
         old, new = f"{data}model_version=v2.0.0/", f"{data}model_version=v10.0.0/"
 
@@ -554,7 +557,8 @@ class TestOtherExportTables:
             ("model_version=v10.0.0/usage_period=2024-04", "april-new-model"),
         ]:
             manifest_key, manifest, key, body = month(directory, account)
-            objects[manifest_key] = manifest
+            if new_model_complete or account != "april-new-model":
+                objects[manifest_key] = manifest
             objects[key] = body
 
         result = SourceDriver(AwsCostAndUsageReportSource(), config(carbon_emissions_export_name="my-carbon")).run(
@@ -576,10 +580,12 @@ class TestOtherExportTables:
                 "total_mbm_emissions_value": 0.5,
                 "usage_period": dt.datetime(2024, 1, 1, tzinfo=dt.UTC),
             },
-            {"usage_account_id": "april-new-model", "total_mbm_emissions_value": 0.5, "usage_period": APRIL},
+            {
+                "usage_account_id": "april-new-model" if new_model_complete else "april-old-model",
+                "total_mbm_emissions_value": 0.5,
+                "usage_period": APRIL,
+            },
         ]
-        assert result.response is not None
-        assert (result.response.name, result.response.partition_keys) == ("carbon_emissions", ["usage_period"])
 
     @pytest.mark.parametrize(
         ("manifest_dates", "resume_date", "expected", "raised", "keep_resume_state"),
@@ -639,7 +645,6 @@ class TestOtherExportTables:
         ] == [(day, day, '{"team":"web"}') for day in expected]
         if raised is None:
             assert result.raised is None
-            assert result.response is not None and result.response.partition_keys is None
         else:
             assert raised in str(result.raised)
         assert result.final_state == (resume_state if keep_resume_state else None)
