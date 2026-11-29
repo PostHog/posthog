@@ -446,11 +446,11 @@ export const resentInvocations: MeasurementDefinition = {
     measure: () => [{ key: 'total', ...unmeasured('not measured: a run-scoped resend count is a follow-up') }],
 }
 
+const steppedWebhook = (entry: JournalEntry): entry is JournalEntry & { step: number } =>
+    entry.kind === 'webhook' && entry.step !== undefined
+
 function webhookTriggersByStep({ journal, steps }: MeasureEvidence): [Step, JournalEntry[]][] {
-    const byStep = Map.groupBy(
-        journal.filter(({ kind, step }) => kind === 'webhook' && step !== undefined),
-        ({ step }) => step!
-    )
+    const byStep = Map.groupBy(journal.filter(steppedWebhook), ({ step }) => step)
     return steps.map((step, index) => [step, byStep.get(index) ?? []])
 }
 
