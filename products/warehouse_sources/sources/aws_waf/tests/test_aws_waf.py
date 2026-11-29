@@ -758,6 +758,60 @@ def test_rate_based_managed_keys_cover_direct_and_rule_group_rules() -> None:
     assert len({row["id"] for row in result.rows}) == len(result.rows)
     assert result.rows[3]["id"] == f"{WEB_ACL_ARN}|shared-limits|burst|203.0.113.9/32"
     assert [options["capture"] for options in result.session_options] == [False]
+    assert [len(item) for item in result.items] == [4, 1]
+    assert result.committed_states == [
+        AwsWafResumeConfig(),
+        AwsWafResumeConfig(web_acl_offset=1),
+        AwsWafResumeConfig(web_acl_offset=2),
+    ]
+
+
+def single_web_acl_script(rules: list[dict[str, Any]], rule_group: ScriptedResponse) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        name = operation(request)
+        if name == "ListWebACLs":
+            return ScriptedResponse(
+                json={
+                    "WebACLs": [
+                        {"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"},
+                        {"ARN": WEB_ACL_ARN + "2", "Id": "id2", "Name": "second"},
+                    ]
+                }
+            )
+        if name == "GetWebACL":
+            payload = request.json()
+            arn = WEB_ACL_ARN if payload["Name"] == "main" else WEB_ACL_ARN + "2"
+            return ScriptedResponse(
+                json={"WebACL": {"ARN": arn, "Id": payload["Id"], "Name": payload["Name"], "Rules": rules}}
+            )
+        if name == "GetRuleGroup":
+            return rule_group
+        return ScriptedResponse(json={"ManagedKeysIPV4": {"IPAddressVersion": "IPV4", "Addresses": ["192.0.2.1/32"]}})
+
+    return respond
+
+
+def test_managed_keys_resume_skips_web_acls_already_yielded() -> None:
+    result = driver_run(
+        "rate_based_managed_keys",
+        single_web_acl_script([rate_rule("per-ip", "IP")], ScriptedResponse(json={})),
+        resume_state=AwsWafResumeConfig(web_acl_offset=1),
+    )
+    assert result.raised is None
+    assert [request.json()["Name"] for request in result.requests if operation(request) == "GetWebACL"] == ["second"]
+    assert [row["web_acl_name"] for row in result.rows] == ["second"]
+
+
+def test_managed_keys_fail_when_an_own_account_rule_group_is_denied() -> None:
+    result = driver_run(
+        "rate_based_managed_keys",
+        single_web_acl_script(
+            [group_rule("limits")], ScriptedResponse(status=400, json={"__type": "AccessDeniedException"})
+        ),
+    )
+    assert isinstance(result.raised, AwsWafError)
+    assert result.raised.code == "AccessDeniedException"
+    assert result.rows == []
 
 
 @pytest.mark.parametrize(
@@ -990,6 +1044,26 @@ def test_settlement_backfill_resumes_and_keeps_the_id_when_a_payment_settles() -
     assert settled.rows[0]["status"] == "SETTLED"
     assert settled.rows[0]["id"] == first.rows[0]["id"]
     assert settled.completed_state is None
+
+
+def test_settlements_without_a_request_id_keep_distinct_ids() -> None:
+    record = {"Status": "SETTLED", "Amount": "0.01", "Currency": "USDC"}
+    result = driver_run(
+        "settlement_records",
+        [
+            ScriptedResponse(
+                json={
+                    "Settlements": [
+                        {**record, "Timestamp": (NOW - timedelta(hours=2)).timestamp()},
+                        {**record, "Timestamp": (NOW - timedelta(hours=1)).timestamp()},
+                    ]
+                }
+            )
+        ],
+        scope="CLOUDFRONT",
+    )
+    assert result.raised is None
+    assert len({row["id"] for row in result.rows}) == 2
 
 
 def test_monetization_tables_skip_regional_scope() -> None:

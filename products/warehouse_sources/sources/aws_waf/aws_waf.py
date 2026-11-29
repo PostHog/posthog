@@ -75,6 +75,8 @@ class AwsWafResumeConfig:
     next_marker: str | None = None
     # Epoch seconds of the newest settlement read, so an interrupted backfill restarts there.
     last_timestamp: float | None = None
+    # Web ACLs of the current page whose rows are already yielded, for tables that yield one web ACL at a time.
+    web_acl_offset: int = 0
 
 
 class AwsWafError(Exception):
@@ -246,12 +248,12 @@ class AwsWafClient:
                 raise
             return {}
 
-    def get_rule_group(self, arn: str) -> dict[str, Any] | None:
+    def get_rule_group(self, arn: str, shared: bool) -> dict[str, Any] | None:
         try:
             return self.request("GetRuleGroup", {"ARN": arn})["RuleGroup"]
         except AwsWafError as error:
             # A rule group shared from another account can refuse GetRuleGroup to the accounts that use it.
-            if error.code != "WAFNonexistentItemException" and error.code not in ACCESS_DENIED_CODES:
+            if error.code != "WAFNonexistentItemException" and not (shared and error.code in ACCESS_DENIED_CODES):
                 raise
             return None
 
@@ -431,13 +433,17 @@ def iter_web_acls(
     client: AwsWafClient,
     manager: "ResumableSourceManager[AwsWafResumeConfig]",
     rows_for_web_acl: Callable[[dict[str, Any]], Iterator[list[dict[str, Any]]]],
+    buffer_per_web_acl: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
     """Yield the rows of every web ACL.
 
     The marker of the current page stays staged until the next page is read, so a resumed run reads that page again.
+    With `buffer_per_web_acl`, each web ACL's rows are yielded together with a cursor past that web ACL, so a resumed
+    full refresh does not append them twice.
     """
     state = manager.load_state() or AwsWafResumeConfig()
     marker = state.next_marker
+    offset = state.web_acl_offset if buffer_per_web_acl else 0
     while True:
         payload: dict[str, Any] = {"Scope": client.scope, "Limit": PAGE_SIZE}
         if marker:
@@ -446,13 +452,21 @@ def iter_web_acls(
         next_marker = result.get("NextMarker") or None
         if next_marker and next_marker == marker:
             raise ValueError("AWS WAF returned a repeated pagination marker.")
-        manager.save_state(AwsWafResumeConfig(next_marker=marker))
-        for web_acl in result["WebACLs"]:
-            yield from rows_for_web_acl(web_acl)
+        manager.save_state(AwsWafResumeConfig(next_marker=marker, web_acl_offset=offset))
+        web_acls = result["WebACLs"]
+        for index in range(offset, len(web_acls)):
+            if not buffer_per_web_acl:
+                yield from rows_for_web_acl(web_acls[index])
+                continue
+            rows = [row for batch in rows_for_web_acl(web_acls[index]) for row in batch]
+            manager.save_state(AwsWafResumeConfig(next_marker=marker, web_acl_offset=index + 1))
+            if rows:
+                yield rows
         manager.safe_point()
         if next_marker is None:
             return
         marker = next_marker
+        offset = 0
 
 
 def get_rows(
@@ -718,7 +732,7 @@ def managed_key_rows_for_web_acl(
             continue
         arn = reference["ARN"]
         if arn not in rule_groups:
-            rule_groups[arn] = client.get_rule_group(arn)
+            rule_groups[arn] = client.get_rule_group(arn, shared=arn_account(arn) != arn_account(web_acl["ARN"]))
             manager.safe_point()
         group = rule_groups[arn] or {}
         targets.extend(
@@ -760,7 +774,10 @@ def get_managed_key_rows(
     rule_groups: dict[str, dict[str, Any] | None] = {}
     try:
         yield from iter_web_acls(
-            client, manager, lambda summary: managed_key_rows_for_web_acl(client, manager, summary, rule_groups)
+            client,
+            manager,
+            lambda summary: managed_key_rows_for_web_acl(client, manager, summary, rule_groups),
+            buffer_per_web_acl=True,
         )
     finally:
         client.close()
@@ -837,20 +854,20 @@ def get_top_path_rows(
         client.close()
 
 
-def monetization_window(last_value: Any, resumed_from: float | None) -> tuple[datetime, datetime]:
-    end = utc_now()
+def monetization_start(last_value: Any, resumed_from: float | None, end: datetime) -> datetime:
     earliest = end - MONETIZATION_HISTORY
     start = resolve_incremental_start(True, last_value, default=MONETIZATION_HISTORY, floor=earliest, now=end)
     resumed = from_epoch(resumed_from)
-    return (max(start, resumed) if resumed else start), end
+    return max(start, resumed) if resumed else start
 
 
 def settlement_row(client: AwsWafClient, record: dict[str, Any]) -> dict[str, Any]:
     # Status and transaction id change when a pending payment settles, so they stay out of the key.
-    identity = [
-        record.get(key)
-        for key in ("WebAclArn", "RequestId", "RequestTimestamp", "PayerAddress", "ContentPath", "Amount")
-    ]
+    keys = ["WebAclArn", "RequestId", "RequestTimestamp", "PayerAddress", "ContentPath", "Amount"]
+    if not record.get("RequestId"):
+        # Only Timestamp, Status and Amount are required, so the settlement time tells apart records with no request.
+        keys.append("Timestamp")
+    identity = [record.get(key) for key in keys]
     row = {
         "id": hashlib.sha256(json.dumps(identity, default=str).encode()).hexdigest(),
         **snake_keys(record),
@@ -890,7 +907,8 @@ def get_monetization_rows(
             return
         state = manager.load_state() or AwsWafResumeConfig()
         last_timestamp = state.last_timestamp if settlements else None
-        start, end = monetization_window(last_value, last_timestamp)
+        end = utc_now()
+        start = monetization_start(last_value, last_timestamp, end)
         if not settlements:
             # Hourly points cover clock hours, so a start inside an hour would store that hour partly.
             start = start.replace(minute=0, second=0, microsecond=0)
