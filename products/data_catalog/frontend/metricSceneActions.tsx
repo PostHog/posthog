@@ -44,8 +44,7 @@ export interface MetricSceneActionsInput {
     metric: DataCatalogMetricApi
     mutating: boolean
     running: boolean
-    biModeEnabled: boolean
-    isMaxAvailable: boolean
+    isAiAvailable: boolean
     handlers: MetricSceneActionHandlers
 }
 
@@ -60,8 +59,7 @@ export function buildMetricSceneActions({
     metric,
     mutating,
     running,
-    biModeEnabled,
-    isMaxAvailable,
+    isAiAvailable,
     handlers,
 }: MetricSceneActionsInput): MetricSceneAction[] {
     const sourceShortId = metric.source_insight_short_id
@@ -70,7 +68,7 @@ export function buildMetricSceneActions({
     const isMarkdownMetric = metric.definition_kind === 'MarkdownDefinition'
 
     return [
-        ...(biModeEnabled && definitionSql
+        ...(definitionSql
             ? [
                   {
                       key: 'explore-bi',
@@ -123,7 +121,7 @@ export function buildMetricSceneActions({
                   label: 'Run with AI',
                   icon: <IconSparkles />,
                   onClick: handlers.runWithAI,
-                  disabledReason: isMaxAvailable ? undefined : MAX_UNAVAILABLE_REASON,
+                  disabledReason: isAiAvailable ? undefined : MAX_UNAVAILABLE_REASON,
                   opensFloatingUi: true,
               }
             : {
