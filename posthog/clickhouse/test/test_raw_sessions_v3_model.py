@@ -11,6 +11,7 @@ from posthog.test.base import (
 from parameterized import parameterized
 
 from posthog.clickhouse.client import query_with_columns, sync_execute
+from posthog.clickhouse.test.sessions_excluded_events_fixture import create_mcp_ai_and_web_events
 from posthog.models.raw_sessions.sessions_v3 import (
     DISTRIBUTED_RAW_SESSIONS_TABLE_V3,
     GET_NUM_RAW_SESSIONS_ACTIVE_PARTS,
@@ -844,24 +845,13 @@ class TestRawSessionsModel(ClickhouseTestMixin, BaseTest):
         ai_only_session_id = create_session_id()
         web_session_id = create_session_id()
 
-        def create(event: str, session_id: str, timestamp: str, url: str | None = None) -> None:
-            properties = {"$session_id": session_id}
-            if url is not None:
-                properties["$current_url"] = url
-            _create_event(
-                team=self.team,
-                event=event,
-                distinct_id=distinct_id,
-                properties=properties,
-                timestamp=timestamp,
-            )
-
-        create("$mcp_tool_call", mcp_only_session_id, "2024-03-08T10:00:00")
-        create("$ai_generation", ai_only_session_id, "2024-03-08T10:00:00")
-        create("$ai_generation", web_session_id, "2024-03-08T09:00:00", url="https://example.com/ai-before")
-        create("$pageview", web_session_id, "2024-03-08T10:00:00", url="https://example.com/entry")
-        create("$pageview", web_session_id, "2024-03-08T10:05:00", url="https://example.com/exit")
-        create("$ai_trace", web_session_id, "2024-03-08T11:00:00", url="https://example.com/ai-after")
+        create_mcp_ai_and_web_events(
+            self.team,
+            distinct_id,
+            mcp_only_session_id=mcp_only_session_id,
+            ai_only_session_id=ai_only_session_id,
+            web_session_id=web_session_id,
+        )
 
         if writer == "backfill":
             flush_persons_and_events()
