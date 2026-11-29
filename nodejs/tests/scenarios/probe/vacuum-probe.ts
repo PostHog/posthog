@@ -28,14 +28,12 @@ export type VacuumRead = { at: number } & (VacuumSample | { error: string })
 
 export type VacuumSettingsRead = VacuumSettings | { error: string }
 
-export type VacuumSampleTaken = VacuumSample & { readAt: number }
-
 export interface VacuumProbe {
-    sample(): Promise<VacuumSampleTaken>
+    sample(): Promise<VacuumSample>
     settings(): Promise<VacuumSettings>
 }
 
-type SampleRow = Record<Exclude<keyof VacuumSampleTaken, 'indexBytes' | 'indexReads'>, string | null> & {
+type SampleRow = Record<Exclude<keyof VacuumSample, 'indexBytes' | 'indexReads'>, string | null> & {
     indexBytes: Record<string, number>
     indexReads: Record<string, IndexReads>
 }
@@ -44,13 +42,11 @@ const numberOrNull = (value: string | null): number | null => (value === null ? 
 
 export const readVacuumOf =
     (probe: Pick<VacuumProbe, 'sample'>, now: () => number = Date.now) =>
-    async (): Promise<VacuumRead> => {
-        const at = now()
-        return probe.sample().then(
-            ({ readAt, ...sample }) => ({ ...sample, at: readAt }),
-            (error: unknown) => ({ at, error: error instanceof Error ? error.message : String(error) })
+    (): Promise<VacuumRead> =>
+        probe.sample().then(
+            (sample) => ({ ...sample, at: now() }),
+            (error: unknown) => ({ at: now(), error: error instanceof Error ? error.message : String(error) })
         )
-    }
 
 export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
     return {
@@ -58,7 +54,6 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
             withPostgres(async (client) => {
                 const { rows } = await client.query<SampleRow>(
                     `SELECT
-                         extract(epoch FROM clock_timestamp()) * 1000 AS "readAt",
                          s.n_live_tup AS "liveTuples",
                          s.n_dead_tup AS "deadTuples",
                          s.autovacuum_count AS autovacuums,
@@ -94,7 +89,6 @@ export function createVacuumProbe(cyclotronUrl: string): VacuumProbe {
                 )
                 const [row] = rows
                 return {
-                    readAt: Number(row.readAt),
                     liveTuples: Number(row.liveTuples),
                     deadTuples: Number(row.deadTuples),
                     autovacuums: Number(row.autovacuums),
