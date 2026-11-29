@@ -43,7 +43,7 @@ SELECT
     countIf(is_agent AND {previous_period}) AS agent_requests_prev
 FROM (
     SELECT
-        {page_key} AS page,
+        {page_group} AS page,
         timestamp,
         person_id,
         distinct_id,
@@ -64,7 +64,7 @@ FROM (
 )
 WHERE is_human OR is_agent
 GROUP BY page
-HAVING human_views + agent_requests > 0
+HAVING human_views + agent_requests + human_views_prev + agent_requests_prev > 0
 ORDER BY agent_requests DESC, human_views DESC, page ASC
 """
 
@@ -116,10 +116,22 @@ class PageAudienceQueryBuilder:
             return None
         return list(dict.fromkeys(self.query.pageKeys))[:MAX_PAGE_KEYS]
 
+    def _key_variants(self) -> dict[str, str]:
+        # Trailing-slash sites publish the `.md` twin without the slash, so each requested key
+        # also matches its slashed and unslashed spelling. Expanding the constants keeps the
+        # per-row work to the single regex in `_page_key`.
+        variants: dict[str, str] = {}
+        for key in self._page_keys() or []:
+            base = key.rstrip("/")
+            for variant in (base, base + "/", key):
+                variants.setdefault(variant, key)
+        return variants
+
     def _page_key(self) -> ast.Expr:
         # The `.md` twin of a page lands on the page's own row, so an agent fetching
-        # /docs/start.md and a person viewing /docs/start are compared on one page.
-        path = parse_expr(r"replaceRegexpAll(properties.$pathname, '(?i)\\.md$', '')")
+        # /docs/start.md or /docs/start/index.md and a person viewing /docs/start are
+        # compared on one page.
+        path = parse_expr(r"replaceRegexpAll(properties.$pathname, '(?i)(/index)?\\.md$', '')")
         return ast.Call(
             name="concat",
             args=[
@@ -128,14 +140,29 @@ class PageAudienceQueryBuilder:
             ],
         )
 
+    def _page_group(self) -> ast.Expr:
+        if self.query.pageKeys is None:
+            return self._page_key()
+        variants = self._key_variants()
+        return ast.Call(
+            name="transform",
+            args=[
+                self._page_key(),
+                ast.Array(exprs=[ast.Constant(value=variant) for variant in variants]),
+                ast.Array(exprs=[ast.Constant(value=key) for key in variants.values()]),
+                self._page_key(),
+            ],
+        )
+
     def _page_scope(self) -> ast.Expr:
-        page_keys = self._page_keys()
-        if page_keys is None:
+        if self.query.pageKeys is None:
             return ast.Constant(value=True)
         return ast.CompareOperation(
             op=ast.CompareOperationOp.In,
             left=self._page_key(),
-            right=ast.Tuple(exprs=[ast.Constant(value=key) for key in page_keys] or [ast.Constant(value="")]),
+            right=ast.Tuple(
+                exprs=[ast.Constant(value=key) for key in self._key_variants()] or [ast.Constant(value="")]
+            ),
         )
 
     def _page_tree_scope(self) -> ast.Expr:
@@ -144,17 +171,17 @@ class PageAudienceQueryBuilder:
             return ast.Constant(value=True)
         if not page_keys:
             return ast.Constant(value=False)
+        prefixes = dict.fromkeys(key.rstrip("/") + "/" for key in page_keys)
         return ast.Or(
             exprs=[
-                parse_expr(
-                    "{page} = {key} OR startsWith({page}, {prefix})",
-                    placeholders={
-                        "page": self._page_key(),
-                        "key": ast.Constant(value=key),
-                        "prefix": ast.Constant(value=key.rstrip("/") + "/"),
-                    },
-                )
-                for key in page_keys
+                self._page_scope(),
+                *(
+                    parse_expr(
+                        "startsWith({page}, {prefix})",
+                        placeholders={"page": self._page_key(), "prefix": ast.Constant(value=prefix)},
+                    )
+                    for prefix in prefixes
+                ),
             ]
         )
 
@@ -169,6 +196,7 @@ class PageAudienceQueryBuilder:
             "http_event": ast.Constant(value=AGENT_HTTP_EVENT),
             "agent_categories": self._agent_categories(),
             "page_key": self._page_key(),
+            "page_group": self._page_group(),
             "page_scope": self._page_scope(),
             "page_tree_scope": self._page_tree_scope(),
             "path_present": parse_expr("isNotNull(properties.$pathname) AND properties.$pathname != ''"),

@@ -64,6 +64,11 @@ class TestWebAgentAnalyticsPageAudience(ClickhouseTestMixin, APIBaseTest):
         self._event("$http_log", "reader", HUMAN_UA, "/docs/start/setup.md", status_code=404)
 
         self._event("$http_log", "crawler", CRAWLER_UA, "/docs/start", status_code=200)
+
+        self._event("$pageview", "reader", HUMAN_UA, "/retired", timestamp="2026-08-03T12:00:00Z")
+        self._event(
+            "$http_log", "assistant", ASSISTANT_UA, "/retired", status_code=200, timestamp="2026-08-03T12:00:00Z"
+        )
         flush_persons_and_events()
 
     def _run(
@@ -113,6 +118,11 @@ class TestWebAgentAnalyticsPageAudience(ClickhouseTestMixin, APIBaseTest):
         self.assertEqual(rows[f"{HOST}/pricing"]["human_views"], 1)
         self.assertEqual(rows[f"{HOST}/docs/starter"]["agent_not_found"], 1)
         self.assertNotIn(f"{HOST}/docs/start/logo.svg", rows)
+        retired = rows[f"{HOST}/retired"]
+        self.assertEqual(
+            [retired[key] for key in ("human_views", "human_views_prev", "agent_requests", "agent_requests_prev")],
+            [0, 1, 0, 1],
+        )
 
     def test_crawlers_count_as_agents_only_when_included(self) -> None:
         self._seed()
@@ -135,3 +145,23 @@ class TestWebAgentAnalyticsPageAudience(ClickhouseTestMixin, APIBaseTest):
             [(row["path"], row["agent_not_found"], row["human_not_found"]) for row in rows],
             [("/docs/start.md", 1, 0), ("/docs/start/setup.md", 1, 1)],
         )
+
+    def test_trailing_slash_page_folds_in_its_md_twins(self) -> None:
+        for distinct_id in ("reader", "assistant"):
+            _create_person(team_id=self.team.pk, distinct_ids=[distinct_id], properties={})
+        self._event("$pageview", "reader", HUMAN_UA, "/guides/intro/")
+        self._event("$http_log", "assistant", ASSISTANT_UA, "/guides/intro/", status_code=200)
+        self._event("$http_log", "assistant", ASSISTANT_UA, "/guides/intro.md", status_code=404)
+        self._event("$http_log", "assistant", ASSISTANT_UA, "/guides/intro/index.md", status_code=200)
+        flush_persons_and_events()
+        page_key = f"{HOST}/guides/intro/"
+
+        pages = self._run(page_keys=[page_key])
+        not_found = self._run(WebAgentAnalyticsQueryType.PAGE_NOT_FOUND_PATHS, page_keys=[page_key])
+
+        self.assertEqual(len(pages), 1)
+        self.assertEqual(
+            {key: pages[0][key] for key in ("human_views", "agent_requests", "agent_md_requests", "agent_not_found")},
+            {"human_views": 1, "agent_requests": 3, "agent_md_requests": 2, "agent_not_found": 1},
+        )
+        self.assertEqual([row["path"] for row in not_found], ["/guides/intro.md"])
