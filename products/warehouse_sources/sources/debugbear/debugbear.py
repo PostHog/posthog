@@ -20,6 +20,7 @@ from products.warehouse_sources.sources.debugbear.settings import (
 from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     coerce_datetime_to_utc,
+    lift_nested,
     make_tracked_session,
     reach_safe_point,
 )
@@ -375,11 +376,10 @@ def _flatten_quick_test(project_fields: dict[str, Any], item: dict[str, Any]) ->
     if quick_test_id is None:
         return None
     raw_metrics = item.get("metrics")
-    metrics = raw_metrics if isinstance(raw_metrics, dict) else {}
-    row = {key: value for key, value in item.items() if key != "metrics"}
-    # Same dotted metric keys as pageMetrics (`"performance.score"`), flattened the same way.
-    for key, value in metrics.items():
-        row.setdefault(key.replace(".", "_"), value)
+    if isinstance(raw_metrics, dict):
+        # Same dotted metric keys as pageMetrics (`"performance.score"`), renamed the same way.
+        item = {**item, "metrics": {key.replace(".", "_"): value for key, value in raw_metrics.items()}}
+    row = lift_nested(item, "metrics", on_clash="root")
     return {**row, "id": str(quick_test_id), **project_fields}
 
 
@@ -391,12 +391,22 @@ def _iter_quick_tests_for_project(
         return
 
     payload = _get_json(session, f"/project/{project['id']}/quickTests", headers, params={"limit": QUICK_TESTS_LIMIT})
-    if isinstance(payload, dict):
-        payload = payload.get("quickTests")
-    if not isinstance(payload, list):
-        return
+    quick_tests = payload.get("quickTests") if isinstance(payload, dict) else payload
+    if not isinstance(quick_tests, list):
+        # The table is a full refresh, so treating an unknown body as "no tests" would wipe the
+        # project's synced quick tests.
+        raise ValueError(
+            f"DebugBear returned an unexpected quick tests response for project {project_fields['project_id']}"
+        )
 
-    for item in payload:
+    if len(quick_tests) >= QUICK_TESTS_LIMIT:
+        logger.warning(
+            "DebugBear quick tests limit reached; older quick tests are not synced",
+            project_id=project_fields["project_id"],
+            limit=QUICK_TESTS_LIMIT,
+        )
+
+    for item in quick_tests:
         if not isinstance(item, dict):
             continue
         row = _flatten_quick_test(project_fields, item)

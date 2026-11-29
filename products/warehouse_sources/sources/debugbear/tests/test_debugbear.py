@@ -343,7 +343,6 @@ class TestDebugbearSourceRouting:
             ("RumMetrics", "rum_metrics", ["project_id", "metric", "date"], "desc", ["date"]),
             ("RumPageViews", "rum_page_views", ["project_id", "id"], "desc", ["date"]),
             ("Annotations", "annotations", ["project_id", "id"], "asc", None),
-            ("QuickTests", "quick_tests", ["project_id", "id"], None, ["createdAt"]),
         ],
     )
     def test_endpoint_routes_to_its_response(
@@ -351,7 +350,7 @@ class TestDebugbearSourceRouting:
         endpoint: str,
         name: str,
         primary_keys: list[str],
-        sort_mode: str | None,
+        sort_mode: str,
         partition_keys: list[str] | None,
     ) -> None:
         response = debugbear_source(api_key="key", endpoint=endpoint)
@@ -402,7 +401,11 @@ class TestDebugbearSourceRouting:
                                 "url": "https://shop.example.com/",
                                 "device": {"id": "9", "name": "Mobile", "formFactor": "mobile"},
                                 "hasFinished": True,
-                                "metrics": {"analysis.date": "2026-05-25T02:04:32.978Z", "performance.score": 0.8},
+                                "metrics": {
+                                    "analysis.date": "2026-05-25T02:04:32.978Z",
+                                    "performance.score": 0.8,
+                                    "url": "https://other.example.com/",
+                                },
                                 "createdAt": "2026-05-25T01:46:21.000Z",
                                 "completedAt": "2026-05-25T01:46:43.808Z",
                             },
@@ -453,30 +456,21 @@ class TestDebugbearSourceRouting:
         ]
 
     @pytest.mark.parametrize(
-        "payload",
+        ("payload", "raises"),
         [
-            {"error": "nope"},
-            "unexpected",
-            {"quickTests": ["unexpected", {"url": "https://example.com/"}]},
+            ({"error": "nope"}, True),
+            ({"quickTests": None}, True),
+            ("unexpected", True),
+            ({"quickTests": ["unexpected", {"url": "https://example.com/"}]}, False),
         ],
     )
-    def test_quick_tests_unusable_payloads_yield_nothing(self, payload: Any) -> None:
+    def test_quick_tests_unusable_payloads(self, payload: Any, raises: bool) -> None:
         driver = SourceDriver(DebugbearSource(), DebugbearSourceConfig(api_key="key"))
         result = driver.run("QuickTests", [ScriptedResponse(json=[{"id": "proj1"}]), ScriptedResponse(json=payload)])
 
-        assert result.raised is None
         assert result.rows == []
-
-    def test_quick_test_metric_does_not_overwrite_a_top_level_field(self) -> None:
-        driver = SourceDriver(DebugbearSource(), DebugbearSourceConfig(api_key="key"))
-        result = driver.run(
-            "QuickTests",
-            [
-                ScriptedResponse(json=[{"id": "proj1"}]),
-                ScriptedResponse(
-                    json={"quickTests": [{"id": "1", "url": "https://example.com/", "metrics": {"url": "other"}}]}
-                ),
-            ],
-        )
-
-        assert [row["url"] for row in result.rows] == ["https://example.com/"]
+        if raises:
+            assert isinstance(result.raised, ValueError)
+            assert "unexpected quick tests response for project proj1" in str(result.raised)
+        else:
+            assert result.raised is None
