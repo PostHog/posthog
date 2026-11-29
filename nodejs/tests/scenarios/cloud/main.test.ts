@@ -1402,12 +1402,12 @@ describe('cloud controller', () => {
 
     it("publishes the runner's dead-tuple peaks and their flags from a breaking-point run that teardown marks invalid", async () => {
         const peaks = {
-            m_step_dead_tuples_peak_1x: 500,
-            m_step_dead_tuples_peak_10x: 1100,
-            m_step_dead_tuples_peak_10x_incomplete: true,
-            m_step_dead_tuples_peak_100x: null,
-            m_step_dead_tuples_peak_100x_censored: true,
-            m_step_dead_tuples_peak_100x_unmeasured: 'no vacuum read landed in the step',
+            m_step_dead_tuples_peak_10x: 500,
+            m_step_dead_tuples_peak_20x: 1100,
+            m_step_dead_tuples_peak_20x_incomplete: true,
+            m_step_dead_tuples_peak_40x: null,
+            m_step_dead_tuples_peak_40x_censored: true,
+            m_step_dead_tuples_peak_40x_unmeasured: 'no vacuum read landed in the step',
         }
         const { controller } = prepare({ cloud: { card: { eventFields: peaks } } })
         cloud.hostVolumeSnapshots.push({ 'dlm:managed': 'true' })

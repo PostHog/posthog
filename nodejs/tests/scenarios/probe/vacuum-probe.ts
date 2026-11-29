@@ -31,7 +31,7 @@ export type VacuumRead = { at: number } & (VacuumSample | { error: string })
 export type VacuumSettingsRead = VacuumSettings | { error: string }
 
 export interface VacuumProbe {
-    sample(settled?: () => void): Promise<VacuumSample>
+    sample(): Promise<VacuumSample>
     read(): Promise<VacuumRead>
     settings(): Promise<VacuumSettings>
 }
@@ -46,8 +46,8 @@ const numberOrNull = (value: string | null): number | null => (value === null ? 
 export function createVacuumProbe(cyclotronUrl: string, now: () => number = Date.now): VacuumProbe {
     const connected = <T>(run: (client: Client) => Promise<T>, settled?: () => void): Promise<T> =>
         withPostgres(run, cyclotronUrl, PROBE_TIMEOUT_MS, settled)
-    const probe: VacuumProbe = {
-        sample: (settled) =>
+    const probe = {
+        sample: (settled?: () => void): Promise<VacuumSample> =>
             connected(async (client) => {
                 const { rows } = await client.query<SampleRow>(
                     `SELECT
@@ -71,7 +71,7 @@ export function createVacuumProbe(cyclotronUrl: string, now: () => number = Date
                           FROM pg_stat_activity a
                           WHERE a.datname = current_database() AND a.backend_type = 'client backend'
                             AND a.pid <> pg_backend_pid()) AS "oldestXminAge",
-                         (SELECT extract(epoch FROM now() - min(a.xact_start))
+                         (SELECT extract(epoch FROM clock_timestamp() - min(a.xact_start))
                           FROM pg_stat_activity a
                           WHERE a.datname = current_database() AND a.state LIKE 'idle in transaction%'
                             AND a.pid <> pg_backend_pid()) AS "idleInTransactionSeconds",
@@ -101,7 +101,7 @@ export function createVacuumProbe(cyclotronUrl: string, now: () => number = Date
                     indexReads: row.indexReads,
                 }
             }, settled),
-        read: async () => {
+        read: async (): Promise<VacuumRead> => {
             let settledAt: number | undefined
             try {
                 const sample = await probe.sample(() => (settledAt = now()))
