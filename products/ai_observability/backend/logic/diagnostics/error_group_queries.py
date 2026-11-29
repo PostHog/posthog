@@ -16,6 +16,7 @@ from ..traces.trace_expression_queries import EVENTS_COLUMNS, error_message, eve
 from ..traces.trace_metrics import BucketSize, bucket_size_for, bucket_starts, has_no_previous_window
 from ..traces.trace_selection import TraceSelection, TraceWindow
 from ..traces.trace_selection_queries import counted_events, execute_selection
+from .entity_keys import entity_key, keyed_in
 from .error_groups import DEFAULT_ERROR_ORDER, ErrorCountsRow, ErrorGroupRow, ErrorView
 from .group_page_queries import (
     bucket_seconds,
@@ -86,8 +87,8 @@ def _errored_matching(match: ast.Expr) -> ast.Expr:
     )
 
 
-def _named(messages: Sequence[str]) -> ast.Expr:
-    return ast.CompareOperation(op=ast.CompareOperationOp.In, left=_message(), right=ast.Constant(value=list(messages)))
+def _keyed(keys: Sequence[str]) -> ast.Expr:
+    return keyed_in(_message(), keys)
 
 
 def _counted_rows(
@@ -304,30 +305,27 @@ def load_error_page(
     )
 
 
-def load_error_group(
-    team: Team, user: User | None, selection: TraceSelection, message: str
-) -> ErrorGroupDetailRow | None:
-    """The message's group over the selection, with its series over the previous window's buckets, or None when the
-    message has no flagged event in the range."""
+def load_error_group(team: Team, user: User | None, selection: TraceSelection, key: str) -> ErrorGroupDetailRow | None:
+    """The group of the message whose entity key is `key` over the selection, with the previous window's series over
+    the range's buckets, or None when the message has no flagged event in the range."""
     window = selection.window
     size = bucket_size_for(window)
     query = parse_select(
         "SELECT {columns}, previous_series FROM {groups} LIMIT 1",
         placeholders={
             "columns": ast.Tuple(exprs=fields(_GROUP_COLUMNS)),
-            "groups": _groups(team, selection, size, _named([message]), ast.Constant(value=True)),
+            "groups": _groups(team, selection, size, _keyed([key]), ast.Constant(value=True)),
         },
     )
     results = execute_selection(team, user, selection, query, ERROR_GROUP_QUERY_NAME)
     if not results:
         return None
     [[values, previous_series]] = results
-    previous = previous_period(window)
+    starts = bucket_starts(window, size)
+    has_previous = previous_period(window) is not None
     return ErrorGroupDetailRow(
-        row=_row(values, bucket_starts(window, size), has_previous=previous is not None),
-        previous_series=series_of(dict(zip(*previous_series)), bucket_starts(previous, size))
-        if previous is not None
-        else (),
+        row=_row(values, starts, has_previous=has_previous),
+        previous_series=series_of(dict(zip(*previous_series)), starts) if has_previous else (),
     )
 
 
@@ -344,25 +342,30 @@ def count_new_errors(team: Team, user: User | None, selection: TraceSelection, *
 
 
 def load_error_first_seen(
-    team: Team, user: User | None, selection: TraceSelection, messages: Sequence[str]
+    team: Team, user: User | None, selection: TraceSelection, keys: Sequence[str]
 ) -> dict[str, datetime]:
-    """Each message's earliest flagged event from the lookback start to the range end, if it has one."""
-    if not messages:
+    """The earliest flagged event from the lookback start to the range end of each message whose entity key is one of
+    `keys`, keyed by that key. A key whose message has no such event has no entry."""
+    if not keys:
         return {}
     query = parse_select(
         "SELECT {message} AS message, min(timestamp) FROM events WHERE {from_lookback} GROUP BY message",
-        placeholders={"message": _message(), "from_lookback": _from_lookback(team, selection, _named(messages))},
+        placeholders={"message": _message(), "from_lookback": _from_lookback(team, selection, _keyed(keys))},
     )
     results = execute_selection(
         team, user, lookback_selection(selection), query, ERROR_FIRST_SEEN_QUERY_NAME, list_time_limit=False
     )
-    return {message: earliest.astimezone(UTC) for message, earliest in results}
+    return {entity_key(message): earliest.astimezone(UTC) for message, earliest in results}
 
 
 def has_any_error(team: Team, user: User | None, selection: TraceSelection) -> bool:
-    """Whether any flagged event with a message was captured from the lookback start to the range end."""
+    """Whether any flagged event with a message was captured from the lookback start to the range end. The range's read
+    buffer is left out, so an error after the range never counts."""
     query = parse_select(
-        "SELECT 1 FROM events WHERE {from_lookback} LIMIT 1",
-        placeholders={"from_lookback": _from_lookback(team, selection, ast.Constant(value=True))},
+        "SELECT 1 FROM events WHERE {from_lookback} AND timestamp <= {end} LIMIT 1",
+        placeholders={
+            "from_lookback": _from_lookback(team, selection, ast.Constant(value=True)),
+            "end": ast.Constant(value=selection.window.end),
+        },
     )
     return bool(execute_selection(team, user, lookback_selection(selection), query, ERRORS_CAPTURED_QUERY_NAME))

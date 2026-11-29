@@ -21,6 +21,8 @@ from products.ai_observability.backend.facade.diagnostics_contracts import (
     ToolListCounts,
     ToolListItem,
     ToolPage,
+    ToolTraceCallList,
+    ToolTraceCalls,
     ToolTraceShare,
     ToolTraceShareList,
 )
@@ -71,6 +73,12 @@ def _trace_shares(*_args: object) -> ToolTraceShareList:
     return ToolTraceShareList(items=[ToolTraceShare(key=KEY, trace_share=0.45)])
 
 
+def _trace_calls(*_args: object) -> ToolTraceCallList:
+    return ToolTraceCallList(
+        items=[ToolTraceCalls(trace_id="trace-1", calls=3, last_call_at=T0, failures=0, last_failure_at=None)]
+    )
+
+
 class TestToolViews(APIBaseTest):
     def _request(
         self,
@@ -85,6 +93,13 @@ class TestToolViews(APIBaseTest):
             self.client.logout()
             headers["authorization"] = f"Bearer {self.create_personal_api_key_with_scopes(scopes)}"
         base = f"/api/projects/{self.team.id}/ai_observability/tools/"
+        if endpoint == "trace_calls":
+            return self.client.post(
+                f"{base}trace_calls/?{urlencode(params or {})}",
+                {"key": KEY, "trace_ids": ["trace-1"] if keys is None else keys},
+                format="json",
+                headers=headers,
+            )
         if endpoint == "trace_shares":
             return self.client.post(
                 f"{base}trace_shares/?{urlencode(params or {})}",
@@ -100,8 +115,9 @@ class TestToolViews(APIBaseTest):
             patch.object(diagnostics, "load_tool_list", side_effect=_tool_page) as load_list,
             patch.object(diagnostics, "get_tool", side_effect=_tool_detail) as get_tool,
             patch.object(diagnostics, "load_tool_trace_shares", side_effect=_trace_shares) as trace_shares,
+            patch.object(diagnostics, "load_tool_trace_calls_list", side_effect=_trace_calls) as trace_calls,
         ):
-            yield {"list": load_list, "retrieve": get_tool, "trace_shares": trace_shares}
+            yield {"list": load_list, "retrieve": get_tool, "trace_shares": trace_shares, "trace_calls": trace_calls}
 
     def test_list_hands_its_params_to_the_facade_and_pages_its_answer(self) -> None:
         with self._facade() as facade:
@@ -234,7 +250,26 @@ class TestToolViews(APIBaseTest):
         if expected_status == 422:
             assert response.json() == TraceMetricsRangeTooLong().model_dump()
 
-    @parameterized.expand([("list",), ("retrieve",), ("trace_shares",)])
+    def test_trace_calls_take_the_list_filters_the_key_and_the_trace_ids(self) -> None:
+        with self._facade() as facade:
+            response = self._request("trace_calls", {"date_from": "2026-09-01T00:00:00Z"}, keys=["trace-1", "trace-2"])
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["items"][0] == {
+            "traceId": "trace-1",
+            "calls": 3,
+            "lastCallAt": T0.isoformat().replace("+00:00", "Z"),
+            "failures": 0,
+            "lastFailureAt": None,
+        }
+        _team, _user, selection, key, trace_ids = facade["trace_calls"].call_args.args
+        assert (selection.window.start, key, trace_ids) == (
+            datetime(2026, 9, 1, tzinfo=UTC),
+            KEY,
+            ["trace-1", "trace-2"],
+        )
+
+    @parameterized.expand([("list",), ("retrieve",), ("trace_shares",), ("trace_calls",)])
     def test_a_read_key_reaches_every_endpoint(self, endpoint: str) -> None:
         with self._facade():
             assert self._request(endpoint, scopes=["llm_analytics:read"]).status_code == 200
