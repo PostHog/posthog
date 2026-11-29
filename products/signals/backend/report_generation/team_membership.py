@@ -24,13 +24,12 @@ from posthog.dataclasses import frozen
 from posthog.models.team import Team
 
 from products.access_control.backend.facade.api import (
-    likely_role,
     list_external_role_references,
     valid_role_member_user_ids,
     valid_role_member_user_ids_by_role,
 )
-from products.access_control.backend.facade.contracts import RoleMatchSource
 from products.engineering_analytics.backend.facade.api import get_github_team_roster
+from products.signals.backend.facade.github_identity import likely_role
 
 logger = structlog.get_logger(__name__)
 
@@ -136,11 +135,10 @@ def resolve_role_team(team: Team, team_query: str, *, slug: str) -> RoleTeamReso
     except Exception:
         logger.warning("signals.team_membership.role_lookup_failed", team_id=team.pk, exc_info=True)
         return None
-    provider = GITHUB_PROVIDER if matched.source == RoleMatchSource.EXTERNAL_REFERENCE else POSTHOG_ROLE_PROVIDER
     return RoleTeamResolution(
         role_id=matched.id,
         role_name=matched.name,
-        provider=provider,
+        provider=GITHUB_PROVIDER,
         slug=slug,
         user_ids=user_ids,
     )
@@ -162,6 +160,8 @@ def resolve_user_mapped_teams(team: Team, user_ids: Sequence[int]) -> dict[int, 
     wanted_users = set(user_ids)
     teams_by_user: dict[int, list[MemberTeam]] = {}
     for ref in references:
+        if ref.orphaned_at is not None:
+            continue
         slug = (ref.provider_role_slug or ref.provider_role_id).strip().lower()
         if not slug:
             continue

@@ -10,24 +10,28 @@ import { teamLogic } from 'scenes/teamLogic'
 import type { IntegrationType, OrganizationType } from '~/types'
 
 import {
-    roleExternalReferencesApplySyncCreate,
     roleExternalReferencesCreate,
     roleExternalReferencesDestroy,
     roleExternalReferencesList,
     roleExternalReferencesPartialUpdate,
-    roleExternalReferencesSyncGithubCreate,
 } from 'products/integrations/frontend/generated/api'
-import type {
-    GitHubRoleSyncResponseApi,
-    RoleExternalReferenceApi,
-    RoleSyncActionModeEnumApi,
-} from 'products/integrations/frontend/generated/api.schemas'
+import type { RoleExternalReferenceApi, SyncModeEnumApi } from 'products/integrations/frontend/generated/api.schemas'
 import { rolesList } from 'products/platform_features/frontend/generated/api'
 import type { RoleApi } from 'products/platform_features/frontend/generated/api.schemas'
-import { signalsCodeownersTeamsList } from 'products/signals/frontend/generated/api'
-import type { CodeownersTeamApi, CodeownersTeamsResponseApi } from 'products/signals/frontend/generated/api.schemas'
+import {
+    signalsCodeownersTeamsList,
+    signalsGithubIdentityApplyRoleSyncCreate,
+    signalsGithubIdentitySyncCreate,
+} from 'products/signals/frontend/generated/api'
+import type {
+    CodeownersTeamApi,
+    CodeownersTeamsResponseApi,
+    GitHubIdentitySyncResponseApi,
+    RoleSyncActionModeEnumApi,
+} from 'products/signals/frontend/generated/api.schemas'
 
 import { captureInboxSettingsChanged } from '../inboxAnalytics'
+import { githubMemberMappingsLogic } from './githubMemberMappingsLogic'
 
 const GITHUB_ORG_RE = /^[a-z0-9][a-z0-9-]{0,38}$/
 const GITHUB_SLUG_RE = /^[a-z0-9][a-z0-9._-]*$/
@@ -48,6 +52,24 @@ export interface CodeownersRoleMappingRow {
     selectedRoleId: string | null
     suggestedRoleId: string | null
     suggestedRoleName: string | null
+    suggestedReason: string | null
+}
+
+function splitTeamIdentifier(
+    withoutAt: string,
+    defaultOrganization: string | null
+): { org: string; slug: string } | null {
+    if (withoutAt.includes('/')) {
+        const parts = withoutAt.split('/')
+        if (parts.length !== 2) {
+            return null
+        }
+        return { org: parts[0].trim().toLowerCase(), slug: parts[1].trim().toLowerCase() }
+    }
+    if (!defaultOrganization) {
+        return null
+    }
+    return { org: defaultOrganization.trim().toLowerCase(), slug: withoutAt.toLowerCase() }
 }
 
 export function parseCodeownersTeamInput(
@@ -62,28 +84,14 @@ export function parseCodeownersTeamInput(
     if (!withoutAt) {
         return null
     }
-    let org: string
-    let slug: string
-    if (withoutAt.includes('/')) {
-        const parts = withoutAt.split('/')
-        if (parts.length !== 2) {
-            return null
-        }
-        org = parts[0].trim().toLowerCase()
-        slug = parts[1].trim().toLowerCase()
-    } else if (defaultOrganization) {
-        org = defaultOrganization.trim().toLowerCase()
-        slug = withoutAt.toLowerCase()
-    } else {
-        return null
-    }
-    if (!GITHUB_ORG_RE.test(org) || !GITHUB_SLUG_RE.test(slug)) {
+    const split = splitTeamIdentifier(withoutAt, defaultOrganization)
+    if (!split || !GITHUB_ORG_RE.test(split.org) || !GITHUB_SLUG_RE.test(split.slug)) {
         return null
     }
     return {
-        providerOrganizationId: org,
-        teamSlug: slug,
-        handle: `@${org}/${slug}`,
+        providerOrganizationId: split.org,
+        teamSlug: split.slug,
+        handle: `@${split.org}/${split.slug}`,
     }
 }
 
@@ -138,6 +146,7 @@ function buildRowFromReference(key: string, ref: RoleExternalReferenceApi): Code
         selectedRoleId: ref.role,
         suggestedRoleId: null,
         suggestedRoleName: null,
+        suggestedReason: null,
     }
 }
 
@@ -162,7 +171,7 @@ export function mergeCodeownersMappingRows(
         const slug = scanned.team_slug.toLowerCase()
         const key = `${org}/${slug}`
         const explicitReference = activeRefByKey.get(key) ?? null
-        const isNameSuggestion = explicitReference === null && scanned.match_source === 'name_match'
+        const hasProposalOnly = explicitReference === null && scanned.match_status === 'proposed'
         rowsByKey.set(key, {
             key,
             providerOrganizationId: org,
@@ -171,8 +180,9 @@ export function mergeCodeownersMappingRows(
             repositories: [...scanned.repositories],
             explicitReference,
             selectedRoleId: explicitReference?.role ?? null,
-            suggestedRoleId: isNameSuggestion ? scanned.likely_role_id : null,
-            suggestedRoleName: isNameSuggestion ? scanned.likely_role_name : null,
+            suggestedRoleId: hasProposalOnly ? scanned.likely_role_id : null,
+            suggestedRoleName: hasProposalOnly ? scanned.likely_role_name : null,
+            suggestedReason: hasProposalOnly ? scanned.match_reason : null,
         })
     }
 
@@ -219,6 +229,27 @@ function mergeScanResponses(
     }
 }
 
+function upsertReferenceInList(
+    currentRefs: RoleExternalReferenceApi[],
+    updated: RoleExternalReferenceApi
+): RoleExternalReferenceApi[] {
+    const exists = currentRefs.some((item) => item.id === updated.id)
+    if (exists) {
+        return currentRefs.map((item) => (item.id === updated.id ? updated : item))
+    }
+    return [...currentRefs, updated]
+}
+
+function toastForSyncMode(mode: RoleSyncActionModeEnumApi, handle: string): string {
+    if (mode === 'auto') {
+        return `Keeping ${handle} in sync`
+    }
+    if (mode === 'once') {
+        return `Synced members for ${handle}`
+    }
+    return `Paused automatic sync for ${handle}`
+}
+
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface codeownersRoleMappingsLogicValues {
     githubIntegrations: IntegrationType[] // integrationsLogic
@@ -244,7 +275,7 @@ export interface codeownersRoleMappingsLogicValues {
     scanRepository: string
     scanResult: CodeownersTeamsResponseApi | null
     scanResultLoading: boolean
-    syncOutcome: GitHubRoleSyncResponseApi | null
+    syncOutcome: GitHubIdentitySyncResponseApi | null
     syncOutcomeLoading: boolean
 }
 
@@ -393,10 +424,10 @@ export interface codeownersRoleMappingsLogicActions {
         errorObject?: any
     }
     syncGithubTeamsSuccess: (
-        syncOutcome: GitHubRoleSyncResponseApi | null,
+        syncOutcome: GitHubIdentitySyncResponseApi | null,
         payload?: any
     ) => {
-        syncOutcome: GitHubRoleSyncResponseApi | null
+        syncOutcome: GitHubIdentitySyncResponseApi | null
         payload?: any
     }
 }
@@ -519,13 +550,13 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
             },
         ],
         syncOutcome: [
-            null as GitHubRoleSyncResponseApi | null,
+            null as GitHubIdentitySyncResponseApi | null,
             {
                 syncGithubTeams: async () => {
-                    if (!values.currentOrganizationId) {
+                    if (values.currentTeamId == null) {
                         return null
                     }
-                    return await roleExternalReferencesSyncGithubCreate(values.currentOrganizationId)
+                    return await signalsGithubIdentitySyncCreate(String(values.currentTeamId))
                 },
             },
         ],
@@ -660,10 +691,7 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
                 if (!parsedDraftTeam) {
                     return 'Use the @organization/team-slug format'
                 }
-                if (!draftRoleId) {
-                    return 'Pick a PostHog role'
-                }
-                return null
+                return draftRoleId ? null : 'Pick a PostHog role'
             },
         ],
     }),
@@ -672,6 +700,7 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
             actions.loadRoles()
             actions.loadReferences()
             actions.loadCodeownersTeams()
+            githubMemberMappingsLogic.findMounted()?.actions.loadMappings()
         },
         syncGithubTeamsSuccess: ({ syncOutcome }) => {
             actions.reloadAll()
@@ -681,7 +710,7 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
             if (syncOutcome.skipped_missing_members_permission) {
                 lemonToast.warning('GitHub organization Members: Read permission is required to sync teams')
             } else {
-                lemonToast.success('Synced GitHub teams with PostHog roles')
+                lemonToast.success('Synced GitHub teams and member mappings')
             }
             captureInboxSettingsChanged({
                 setting: 'github_roles_synced',
@@ -735,25 +764,25 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
             })
         },
         applyReferenceSync: async ({ row, mode }) => {
-            if (!values.currentOrganizationId || !row.explicitReference) {
+            if (values.currentTeamId == null || !row.explicitReference) {
                 actions.applyReferenceSyncFinished(row.key, null)
                 return
             }
             try {
-                const updated = await roleExternalReferencesApplySyncCreate(
-                    values.currentOrganizationId,
-                    row.explicitReference.id,
-                    { mode }
-                )
+                const applied = await signalsGithubIdentityApplyRoleSyncCreate(String(values.currentTeamId), {
+                    reference_id: row.explicitReference.id,
+                    mode,
+                })
+                const updated: RoleExternalReferenceApi = {
+                    ...row.explicitReference,
+                    sync_mode: applied.sync_mode as SyncModeEnumApi,
+                    match_reason: applied.match_reason,
+                    orphaned_at: applied.orphaned_at,
+                    last_synced_at: applied.last_synced_at,
+                }
                 actions.applyReferenceSyncFinished(row.key, updated)
                 actions.loadRoles()
-                lemonToast.success(
-                    mode === 'auto'
-                        ? `Keeping ${row.handle} in sync`
-                        : mode === 'once'
-                          ? `Synced members for ${row.handle}`
-                          : `Paused automatic sync for ${row.handle}`
-                )
+                lemonToast.success(toastForSyncMode(mode, row.handle))
                 captureInboxSettingsChanged({
                     setting: 'github_role_sync_mode_updated',
                     newValue: mode,
@@ -797,40 +826,34 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
                     return
                 }
 
-                if (row.explicitReference) {
-                    const updated = await roleExternalReferencesPartialUpdate(
-                        values.currentOrganizationId,
-                        row.explicitReference.id,
-                        { role: roleId }
-                    )
-                    const nextRefs = currentRefs.map((item) => (item.id === updated.id ? updated : item))
-                    actions.setTeamRoleFinished(row.key, nextRefs)
-                } else {
-                    const created = await roleExternalReferencesCreate(values.currentOrganizationId, {
-                        provider: 'github',
-                        provider_organization_id: row.providerOrganizationId,
-                        provider_role_id: row.teamSlug,
-                        provider_role_slug: row.teamSlug,
-                        provider_role_name: row.handle,
-                        role: roleId,
-                    })
-                    actions.setTeamRoleFinished(row.key, [...currentRefs, created])
-                }
+                const updated = row.explicitReference
+                    ? await roleExternalReferencesPartialUpdate(
+                          values.currentOrganizationId,
+                          row.explicitReference.id,
+                          { role: roleId }
+                      )
+                    : await roleExternalReferencesCreate(values.currentOrganizationId, {
+                          provider: 'github',
+                          provider_organization_id: row.providerOrganizationId,
+                          provider_role_id: row.teamSlug,
+                          provider_role_slug: row.teamSlug,
+                          provider_role_name: row.handle,
+                          role: roleId,
+                      })
+                actions.setTeamRoleFinished(row.key, upsertReferenceInList(currentRefs, updated))
                 captureInboxSettingsChanged({
                     setting: 'codeowners_role_mapping_saved',
-                    newValue: null,
+                    newValue: roleId,
                     success: true,
                     scope: 'team',
                 })
-            } catch (error) {
+                actions.loadCodeownersTeams()
+            } catch {
                 actions.setTeamRoleFinished(row.key, null)
-                const detail = (error as { detail?: string })?.detail
-                lemonToast.error(
-                    detail || (roleId === null ? "Couldn't remove role mapping" : "Couldn't save role mapping")
-                )
+                lemonToast.error("Couldn't save role mapping")
                 captureInboxSettingsChanged({
                     setting: roleId === null ? 'codeowners_role_mapping_removed' : 'codeowners_role_mapping_saved',
-                    newValue: null,
+                    newValue: roleId,
                     success: false,
                     scope: 'team',
                 })
@@ -845,46 +868,38 @@ export const codeownersRoleMappingsLogic = kea<codeownersRoleMappingsLogicType>(
             }
             const currentRefs = values.references ?? []
             const existing = currentRefs.find(
-                (item) =>
-                    item.orphaned_at === null &&
-                    item.provider_organization_id.toLowerCase() === parsed.providerOrganizationId &&
-                    (item.provider_role_slug || item.provider_role_id).toLowerCase() === parsed.teamSlug
+                (ref) =>
+                    ref.orphaned_at === null &&
+                    ref.provider_organization_id.toLowerCase() === parsed.providerOrganizationId &&
+                    (ref.provider_role_slug ?? ref.provider_role_id).toLowerCase() === parsed.teamSlug
             )
             try {
-                if (existing) {
-                    const updated = await roleExternalReferencesPartialUpdate(
-                        values.currentOrganizationId,
-                        existing.id,
-                        { role: roleId }
-                    )
-                    actions.addManualMappingFinished(
-                        currentRefs.map((item) => (item.id === updated.id ? updated : item)),
-                        true
-                    )
-                } else {
-                    const created = await roleExternalReferencesCreate(values.currentOrganizationId, {
-                        provider: 'github',
-                        provider_organization_id: parsed.providerOrganizationId,
-                        provider_role_id: parsed.teamSlug,
-                        provider_role_slug: parsed.teamSlug,
-                        provider_role_name: parsed.handle,
-                        role: roleId,
-                    })
-                    actions.addManualMappingFinished([...currentRefs, created], true)
-                }
+                const updated = existing
+                    ? await roleExternalReferencesPartialUpdate(values.currentOrganizationId, existing.id, {
+                          role: roleId,
+                      })
+                    : await roleExternalReferencesCreate(values.currentOrganizationId, {
+                          provider: 'github',
+                          provider_organization_id: parsed.providerOrganizationId,
+                          provider_role_id: parsed.teamSlug,
+                          provider_role_slug: parsed.teamSlug,
+                          provider_role_name: parsed.handle,
+                          role: roleId,
+                      })
+                actions.addManualMappingFinished(upsertReferenceInList(currentRefs, updated), true)
                 captureInboxSettingsChanged({
                     setting: 'codeowners_role_mapping_saved',
-                    newValue: null,
+                    newValue: roleId,
                     success: true,
                     scope: 'team',
                 })
-            } catch (error) {
+                actions.loadCodeownersTeams()
+            } catch {
                 actions.addManualMappingFinished(null, false)
-                const detail = (error as { detail?: string })?.detail
-                lemonToast.error(detail || "Couldn't save role mapping")
+                lemonToast.error("Couldn't add role mapping")
                 captureInboxSettingsChanged({
                     setting: 'codeowners_role_mapping_saved',
-                    newValue: null,
+                    newValue: roleId,
                     success: false,
                     scope: 'team',
                 })

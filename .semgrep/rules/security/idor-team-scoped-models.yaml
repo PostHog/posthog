@@ -1545,6 +1545,7 @@ rules:
                               |ReplayVisionOrgAdmissionBudget
                               |Role
                               |RoleExternalReference
+                              |GitHubMemberMapping
                               |RoleMembership
                               |SandboxSenderOrganizationBlock
                               |SlackChannelSettings
@@ -1634,6 +1635,7 @@ rules:
                         |ReplayVisionOrgAdmissionBudget
                         |Role
                         |RoleExternalReference
+                        |GitHubMemberMapping
                         |RoleMembership
                         |SandboxSenderOrganizationBlock
                         |SlackChannelSettings

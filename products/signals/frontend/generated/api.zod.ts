@@ -208,6 +208,36 @@ export const SignalsConfigCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Manually assign a GitHub username to an active PostHog organization member.
+ * @summary Create or override a GitHub member mapping
+ */
+export const signalsGithubIdentityCreateBodyGithubLoginMax = 255
+
+export const SignalsGithubIdentityCreateBody = /* @__PURE__ */ zod.object({
+    github_login: zod
+        .string()
+        .max(signalsGithubIdentityCreateBodyGithubLoginMax)
+        .describe('GitHub username to link (with or without leading `@`).'),
+    organization_member_id: zod
+        .uuid()
+        .describe('PostHog organization membership UUID to link to this GitHub username.'),
+})
+
+/**
+ * Sync role members once (`once`), keep the role in sync (`auto`), or pause automatic sync (`manual`).
+ * @summary Apply sync mode to a GitHub role reference
+ */
+export const SignalsGithubIdentityApplyRoleSyncCreateBody = /* @__PURE__ */ zod.object({
+    reference_id: zod.uuid().describe('UUID of the `RoleExternalReference` to update.'),
+    mode: zod
+        .enum(['once', 'auto', 'manual'])
+        .describe('\* `once` - Sync once\n\* `auto` - Keep in sync\n\* `manual` - Manual only')
+        .describe(
+            'Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).\n\n\* `once` - Sync once\n\* `auto` - Keep in sync\n\* `manual` - Manual only'
+        ),
+})
+
+/**
  * @summary Monitor a pull request
  */
 export const signalsMonitorPrCreateBodyPrUrlMax = 500

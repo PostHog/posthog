@@ -184,30 +184,38 @@ def test_codeowners_routes_without_owners_yaml_only_to_a_project_member(team):
 
 
 @pytest.mark.django_db
-@pytest.mark.parametrize("explicit_mapping", [True, False])
-@pytest.mark.parametrize("has_github_login", [True, False])
+@pytest.mark.parametrize("sync_mode", ["auto", "proposed"])
+@pytest.mark.parametrize("login_source", ["oauth", "member_mapping", "none"])
 def test_codeowners_resolves_posthog_role_without_github_team_members_api(
-    team, explicit_mapping: bool, has_github_login: bool
+    team, sync_mode: str, login_source: str
 ) -> None:
+    from products.signals.backend.models import GitHubMemberMapping
+
     member = User.objects.create(email="role-member@example.com")
     membership = OrganizationMembership.objects.create(organization=team.organization, user=member)
-    role_name = "Error Tracking" if explicit_mapping else "Replay"
-    role = Role.objects.create(name=role_name, organization=team.organization)
+    role = Role.objects.create(name="Error Tracking", organization=team.organization)
     RoleMembership.objects.create(role=role, user=member, organization_member=membership)
-    if explicit_mapping:
-        RoleExternalReference.objects.create(
+    RoleExternalReference.objects.create(
+        organization=team.organization,
+        role=role,
+        provider="github",
+        provider_organization_id="example",
+        provider_role_id="team-cymbal",
+        provider_role_slug="team-cymbal",
+        provider_role_name="@example/team-cymbal",
+        sync_mode=sync_mode,
+    )
+    if login_source == "member_mapping":
+        GitHubMemberMapping.objects.create(
             organization=team.organization,
-            role=role,
-            provider="github",
-            provider_organization_id="example",
-            provider_role_id="team-cymbal",
-            provider_role_slug="team-cymbal",
-            provider_role_name="@example/team-cymbal",
+            organization_member=membership,
+            github_login="mapped-handle",
+            status=GitHubMemberMapping.Status.CONFIRMED,
+            confidence=1.0,
         )
 
-    team_handle = "@example/team-cymbal" if explicit_mapping else "@example/team-replay"
     github = MagicMock()
-    github.get_file_contents.return_value = {"content": f"/src/ {team_handle}\n"}
+    github.get_file_contents.return_value = {"content": "/src/ @example/team-cymbal\n"}
     github.list_team_members.side_effect = AssertionError("GitHub team members API should not be called")
     with (
         patch(
@@ -218,15 +226,18 @@ def test_codeowners_resolves_posthog_role_without_github_team_members_api(
             "products.signals.backend.report_generation.ownership_reviewers.resolve_path_owners",
             return_value=PathOwnership(team_by_path={}, registry={}, resolved=False),
         ),
-        patch.object(User, "get_github_login", return_value="role-handle" if has_github_login else None),
+        patch.object(User, "get_github_login", return_value="role-handle" if login_source == "oauth" else None),
     ):
         reviewers = suggest_repository_owners(team.id, "example/app", ["src/app.py"], [])
 
+    expected_login = (
+        "role-handle" if login_source == "oauth" else "mapped-handle" if login_source == "member_mapping" else None
+    )
     assert reviewers == [
         OwnershipReviewer(
-            login="role-handle" if has_github_login else None,
+            login=expected_login,
             reason="CODEOWNERS: src/app.py",
-            user_uuid=None if has_github_login else str(member.uuid),
+            user_uuid=None if expected_login else str(member.uuid),
         )
     ]
 

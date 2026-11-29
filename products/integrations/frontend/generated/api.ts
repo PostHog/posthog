@@ -23,7 +23,6 @@ import type {
     GitHubReposRefreshResponseApi,
     GitHubReposResponseApi,
     GitHubRepositoryAccessResponseApi,
-    GitHubRoleSyncResponseApi,
     GitHubTeamsResponseApi,
     GitLabProjectsResponseApi,
     IntegrationAccessRequestApi,
@@ -59,7 +58,6 @@ import type {
     PushTokenImportRequestApi,
     PushTokenImportResponseApi,
     RoleExternalReferenceApi,
-    RoleExternalReferenceApplySyncApi,
     RoleExternalReferencesListParams,
     RoleExternalReferencesLookupRetrieveParams,
     RoleLookupResponseApi,
@@ -210,24 +208,6 @@ export const roleExternalReferencesDestroy = async (
     })
 }
 
-export const getRoleExternalReferencesApplySyncCreateUrl = (organizationId: string, id: string) => {
-    return `/api/organizations/${organizationId}/role_external_references/${id}/apply_sync/`
-}
-
-export const roleExternalReferencesApplySyncCreate = async (
-    organizationId: string,
-    id: string,
-    roleExternalReferenceApplySyncApi: RoleExternalReferenceApplySyncApi,
-    options?: RequestInit
-): Promise<RoleExternalReferenceApi> => {
-    return apiMutator<RoleExternalReferenceApi>(getRoleExternalReferencesApplySyncCreateUrl(organizationId, id), {
-        ...options,
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', ...options?.headers },
-        body: JSON.stringify(roleExternalReferenceApplySyncApi),
-    })
-}
-
 export const getRoleExternalReferencesLookupRetrieveUrl = (
     organizationId: string,
     params: RoleExternalReferencesLookupRetrieveParams
@@ -255,20 +235,6 @@ export const roleExternalReferencesLookupRetrieve = async (
     return apiMutator<RoleLookupResponseApi>(getRoleExternalReferencesLookupRetrieveUrl(organizationId, params), {
         ...options,
         method: 'GET',
-    })
-}
-
-export const getRoleExternalReferencesSyncGithubCreateUrl = (organizationId: string) => {
-    return `/api/organizations/${organizationId}/role_external_references/sync_github/`
-}
-
-export const roleExternalReferencesSyncGithubCreate = async (
-    organizationId: string,
-    options?: RequestInit
-): Promise<GitHubRoleSyncResponseApi> => {
-    return apiMutator<GitHubRoleSyncResponseApi>(getRoleExternalReferencesSyncGithubCreateUrl(organizationId), {
-        ...options,
-        method: 'POST',
     })
 }
 

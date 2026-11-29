@@ -150,6 +150,7 @@ from products.signals.backend.facade.tasks import (
     sweep_monitoring_research_requests,
     sweep_monitoring_tracker_issues,
     sweep_stuck_research_reports,
+    sync_all_github_identity_mappings,
     sync_pending_signals_refund_credits,
 )
 from products.skills.backend.tasks import sync_community_skills
@@ -1271,6 +1272,12 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(day_of_week="mon", hour="5", minute="35"),
         refresh_signal_repository_activity.s(),
         name="refresh signals repository activity",
+    )
+
+    sender.add_periodic_task(
+        crontab(hour="3", minute="23"),
+        sync_all_github_identity_mappings.s(),
+        name="sync signals github identity and role mappings",
     )
 
     add_periodic_task_with_expiry(

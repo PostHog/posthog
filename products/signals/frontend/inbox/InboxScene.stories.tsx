@@ -78,6 +78,8 @@ const sceneMocks = mswDecorator({
             200,
             { teams: [], scanned_repository_count: 0, total_repository_count: 0 },
         ],
+        '/api/projects/:id/signals/github_identity/': () => [200, { mappings: [] }],
+        '/api/projects/:id/signals/github_identity/pending_self/': () => [200, { mapping: null }],
         '/api/projects/:id/tasks/:taskId': (req) => [200, mockTask(req.params.taskId as string)],
         '/api/projects/:id/signals/source_configs': () => [200, mockSourceConfigs],
         '/api/projects/:id/signals/config': () => [200, mockTeamConfig],

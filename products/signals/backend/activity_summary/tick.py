@@ -450,6 +450,19 @@ def run_pair(input: ActivitySummaryPairInput, *, last_attempt: bool = True) -> A
             logger.exception(
                 "activity_summary_first_ranking_build_failed", team_id=input.team_id, user_id=input.user_id
             )
+    if update.status == UpdateStatus.OK:
+        try:
+            from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
+                maybe_enqueue_member_github_mapping_for_active_user,
+            )
+
+            maybe_enqueue_member_github_mapping_for_active_user(team_id=input.team_id, user_id=input.user_id)
+        except Exception:
+            logger.exception(
+                "activity_summary_github_member_mapping_trigger_failed",
+                team_id=input.team_id,
+                user_id=input.user_id,
+            )
     if update.status == UpdateStatus.OK and input.emit_embeddings:
         try:
             _emit_embedding(input.team_id, input.user_id, emit_profile=input.emit_profile_embeddings)

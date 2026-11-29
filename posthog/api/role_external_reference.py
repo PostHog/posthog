@@ -1,11 +1,10 @@
-import dataclasses
 from typing import Any
 
 from django.db import IntegrityError
 from django.db.models import Q, QuerySet
 
 from drf_spectacular.utils import extend_schema, extend_schema_view
-from rest_framework import mixins, serializers, status, viewsets
+from rest_framework import mixins, serializers, viewsets
 from rest_framework.decorators import action
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -16,8 +15,6 @@ from posthog.api.shared import UserBasicSerializer
 from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminWritePermissions, TimeSensitiveActionPermission
 
-from products.access_control.backend.facade import api as access_control_api
-from products.access_control.backend.facade.contracts import RoleSyncActionMode
 from products.access_control.backend.models.role import Role
 from products.access_control.backend.models.role_external_reference import RoleExternalReference
 
@@ -45,6 +42,7 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "role",
             "sync_mode",
             "role_created_by_sync",
+            "match_reason",
             "orphaned_at",
             "last_synced_at",
             "created_at",
@@ -54,6 +52,7 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "id",
             "sync_mode",
             "role_created_by_sync",
+            "match_reason",
             "orphaned_at",
             "last_synced_at",
             "created_at",
@@ -70,6 +69,9 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             },
             "role_created_by_sync": {
                 "help_text": "Whether the linked PostHog role was originally created by external team ingestion."
+            },
+            "match_reason": {
+                "help_text": "Explanation for why an external team was proposed or matched to this PostHog role."
             },
             "orphaned_at": {
                 "help_text": "Timestamp when the external team disappeared on the provider while keeping the PostHog role."
@@ -119,7 +121,11 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
     def update(self, instance: RoleExternalReference, validated_data: dict[str, Any]) -> RoleExternalReference:
         if "role" in validated_data and validated_data["role"].id != instance.role_id:
             validated_data["role_created_by_sync"] = False
-            if instance.sync_mode == RoleExternalReference.SyncMode.PROPOSED:
+            validated_data["match_reason"] = None
+            if instance.sync_mode in (
+                RoleExternalReference.SyncMode.PROPOSED,
+                RoleExternalReference.SyncMode.AUTO,
+            ):
                 validated_data["sync_mode"] = RoleExternalReference.SyncMode.MANUAL
         try:
             return super().update(instance, validated_data)
@@ -169,36 +175,6 @@ class RoleExternalReferenceListQuerySerializer(serializers.Serializer):
     role_id = serializers.UUIDField(
         required=False,
         help_text="Filter references mapped to a specific PostHog role UUID.",
-    )
-
-
-class RoleExternalReferenceApplySyncSerializer(serializers.Serializer):
-    mode = serializers.ChoiceField(
-        choices=RoleSyncActionMode.choices,
-        help_text="Sync operation to apply: `once` (reconcile members now), `auto` (keep in sync), or `manual` (pause automatic sync).",
-    )
-
-
-class GitHubRoleSyncResponseSerializer(serializers.Serializer):
-    created_roles = serializers.IntegerField(
-        read_only=True,
-        help_text="New PostHog roles created from GitHub teams.",
-    )
-    updated_roles = serializers.IntegerField(
-        read_only=True,
-        help_text="Existing GitHub role references refreshed.",
-    )
-    proposed_roles = serializers.IntegerField(
-        read_only=True,
-        help_text="Pre-existing manual PostHog roles matched as sync proposals without mutating members.",
-    )
-    orphaned_references = serializers.IntegerField(
-        read_only=True,
-        help_text="Previously synced references marked orphaned because their GitHub team was deleted.",
-    )
-    skipped_missing_members_permission = serializers.BooleanField(
-        read_only=True,
-        help_text="True when at least one GitHub organization installation lacked `members: read` permission.",
     )
 
 
@@ -257,38 +233,3 @@ class RoleExternalReferenceViewSet(
 
         serializer = self.get_serializer(reference) if reference else None
         return Response({"reference": serializer.data if serializer else None})
-
-    @extend_schema(
-        request=RoleExternalReferenceApplySyncSerializer,
-        responses={200: RoleExternalReferenceSerializer},
-    )
-    @action(detail=True, methods=["POST"], url_path="apply_sync")
-    def apply_sync(self, request: Request, **kwargs: Any) -> Response:
-        instance = self.get_object()
-        payload = RoleExternalReferenceApplySyncSerializer(data=request.data)
-        payload.is_valid(raise_exception=True)
-        try:
-            access_control_api.apply_role_external_reference_sync(
-                organization_id=self.organization.id,
-                reference_id=instance.id,
-                mode=RoleSyncActionMode(payload.validated_data["mode"]),
-            )
-        except access_control_api.ExternalRoleSyncUnavailableError as exc:
-            raise serializers.ValidationError({"detail": str(exc)}) from exc
-        refreshed = RoleExternalReference.objects.select_related("created_by", "role").get(
-            id=instance.id,
-            organization=self.organization,
-        )
-        return Response(self.get_serializer(refreshed).data)
-
-    @extend_schema(
-        request=None,
-        responses={200: GitHubRoleSyncResponseSerializer},
-    )
-    @action(detail=False, methods=["POST"], url_path="sync_github")
-    def sync_github(self, request: Request, **kwargs: Any) -> Response:
-        outcome = access_control_api.sync_organization_github_roles(
-            organization_id=self.organization.id,
-            interactive=True,
-        )
-        return Response(GitHubRoleSyncResponseSerializer(dataclasses.asdict(outcome)).data, status=status.HTTP_200_OK)

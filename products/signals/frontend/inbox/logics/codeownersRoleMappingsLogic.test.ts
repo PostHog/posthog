@@ -22,7 +22,7 @@ const CREATOR = {
     id: 1,
     uuid: '018f0000-0000-7000-8000-0000000000aa',
     distinct_id: 'admin-distinct-id',
-    email: 'admin@posthog.com',
+    email: 'admin@example.com',
     first_name: 'Admin',
     hedgehog_config: null,
 }
@@ -61,6 +61,7 @@ function makeReference(
         role: roleId,
         sync_mode: 'manual' as SyncModeEnumApi,
         role_created_by_sync: false,
+        match_reason: null,
         orphaned_at: null,
         last_synced_at: '2026-01-01T00:00:00Z',
         created_at: '2026-01-01T00:00:00Z',
@@ -69,15 +70,13 @@ function makeReference(
     }
 }
 
-const EXISTING_REF = makeReference('ref-1', 'team-cymbal', ERROR_TRACKING_ROLE.id, {
+const EXISTING_REF = makeReference('018f0000-0000-7000-8000-000000000201', 'team-cymbal', ERROR_TRACKING_ROLE.id, {
     sync_mode: 'proposed',
+    match_reason: 'Owns products/error_tracking in CODEOWNERS.',
 })
-const SYNCED_REF = makeReference('ref-1', 'team-cymbal', ERROR_TRACKING_ROLE.id, {
-    sync_mode: 'auto',
-})
-const CREATED_REF = makeReference('ref-2', 'team-devex', DEVEX_ROLE.id)
-const UPDATED_REF = makeReference('ref-1', 'team-cymbal', DEVEX_ROLE.id)
-const MANUAL_REF = makeReference('ref-3', 'team-manual', DEVEX_ROLE.id)
+const CREATED_REF = makeReference('018f0000-0000-7000-8000-000000000202', 'team-devex', DEVEX_ROLE.id)
+const UPDATED_REF = makeReference('018f0000-0000-7000-8000-000000000201', 'team-cymbal', DEVEX_ROLE.id)
+const MANUAL_REF = makeReference('018f0000-0000-7000-8000-000000000203', 'team-manual', DEVEX_ROLE.id)
 
 const SCAN_RESPONSE: CodeownersTeamsResponseApi = {
     teams: [
@@ -88,7 +87,8 @@ const SCAN_RESPONSE: CodeownersTeamsResponseApi = {
             repositories: ['PostHog/posthog'],
             likely_role_id: ERROR_TRACKING_ROLE.id,
             likely_role_name: ERROR_TRACKING_ROLE.name,
-            match_source: 'external_reference',
+            match_status: 'confirmed',
+            match_reason: null,
         },
         {
             provider_organization_id: 'posthog',
@@ -97,7 +97,8 @@ const SCAN_RESPONSE: CodeownersTeamsResponseApi = {
             repositories: ['PostHog/posthog'],
             likely_role_id: DEVEX_ROLE.id,
             likely_role_name: DEVEX_ROLE.name,
-            match_source: 'name_match',
+            match_status: 'proposed',
+            match_reason: 'Owns common/hogli in CODEOWNERS.',
         },
     ],
     scanned_repository_count: 1,
@@ -107,13 +108,13 @@ const SCAN_RESPONSE: CodeownersTeamsResponseApi = {
 describe('codeownersRoleMappingsLogic', () => {
     let logic: ReturnType<typeof codeownersRoleMappingsLogic.build> | undefined
     let capturedEvents: Array<{ event: string; props: Record<string, unknown> }>
-    let appliedModes: string[]
+    let appliedPayloads: Array<{ reference_id: string; mode: string }>
     let syncRequests: number
 
     beforeEach(() => {
         initKeaTests()
         capturedEvents = []
-        appliedModes = []
+        appliedPayloads = []
         syncRequests = 0
         ;(posthog.capture as jest.Mock).mockImplementation((event: string, props: Record<string, unknown>) => {
             capturedEvents.push({ event, props })
@@ -135,7 +136,7 @@ describe('codeownersRoleMappingsLogic', () => {
                     const body = (await request.json()) as { provider_role_slug?: string }
                     return [201, body.provider_role_slug === 'team-manual' ? MANUAL_REF : CREATED_REF]
                 },
-                '/api/organizations/:organization_id/role_external_references/sync_github/': () => {
+                '/api/projects/:team_id/signals/github_identity/sync/': () => {
                     syncRequests += 1
                     return [
                         200,
@@ -144,14 +145,27 @@ describe('codeownersRoleMappingsLogic', () => {
                             updated_roles: 1,
                             proposed_roles: 1,
                             orphaned_references: 0,
+                            verified_members: 2,
+                            proposed_members: 1,
                             skipped_missing_members_permission: false,
                         },
                     ]
                 },
-                '/api/organizations/:organization_id/role_external_references/:id/apply_sync/': async ({ request }) => {
-                    const body = (await request.json()) as { mode: string }
-                    appliedModes.push(body.mode)
-                    return [200, SYNCED_REF]
+                '/api/projects/:team_id/signals/github_identity/apply_role_sync/': async ({ request }) => {
+                    const body = (await request.json()) as { reference_id: string; mode: string }
+                    appliedPayloads.push(body)
+                    return [
+                        200,
+                        {
+                            reference_id: EXISTING_REF.id,
+                            role_id: ERROR_TRACKING_ROLE.id,
+                            sync_mode: 'auto',
+                            match_reason: EXISTING_REF.match_reason,
+                            orphaned_at: null,
+                            last_synced_at: '2026-02-01T00:00:00Z',
+                            applied_memberships: true,
+                        },
+                    ]
                 },
             },
             patch: {
@@ -181,12 +195,19 @@ describe('codeownersRoleMappingsLogic', () => {
 
         expect(capturedEvents.filter((item) => item.event === 'Inbox settings changed')).toEqual([])
 
+        const devexSuggested = logic.values.rows.find((row) => row.teamSlug === 'team-devex')!
+        expect(devexSuggested).toMatchObject({
+            suggestedRoleId: DEVEX_ROLE.id,
+            suggestedRoleName: DEVEX_ROLE.name,
+            suggestedReason: 'Owns common/hogli in CODEOWNERS.',
+        })
+
         const proposedCymbal = logic.values.rows.find((row) => row.teamSlug === 'team-cymbal')!
         expect(proposedCymbal.explicitReference?.sync_mode).toEqual('proposed')
 
         logic.actions.applyReferenceSync(proposedCymbal, 'auto')
         await expectLogic(logic).toFinishAllListeners()
-        expect(appliedModes).toEqual(['auto'])
+        expect(appliedPayloads).toEqual([{ reference_id: EXISTING_REF.id, mode: 'auto' }])
         expect(logic.values.rows.find((row) => row.teamSlug === 'team-cymbal')?.explicitReference?.sync_mode).toEqual(
             'auto'
         )

@@ -13,7 +13,7 @@ from django.contrib.postgres.indexes import GinIndex, OpClass
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import IntegrityError, connection, models, transaction
 from django.db.models.fields.json import KeyTextTransform
-from django.db.models.functions import MD5, Upper
+from django.db.models.functions import MD5, Lower, Upper
 from django.utils import timezone
 from django.utils.functional import Promise
 
@@ -4990,4 +4990,82 @@ class AnomalyScoringDueInsight(TeamScopedRootMixin, UUIDModel):
         ]
         indexes = [
             models.Index(fields=["next_due_at"], name="signals_anomaly_due_next_idx"),
+        ]
+
+
+class GitHubMemberMapping(UUIDModel):
+    """Organization-scoped mapping between a GitHub login and a PostHog organization member.
+
+    Maintained by the Self-driving identity and role mapping service so callers across PostHog
+    can resolve ``github_login <-> OrganizationMembership`` from indexed Postgres rows without
+    calling GitHub or an LLM at read time.
+    """
+
+    class Status(models.TextChoices):
+        VERIFIED = "verified", "Verified"
+        CONFIRMED = "confirmed", "Confirmed"
+        PROPOSED = "proposed", "Proposed"
+        UNMATCHED = "unmatched", "Unmatched"
+
+    # db_constraint=False on FKs targeting hot tables (posthog_organization, posthog_user) avoids
+    # SHARE ROW EXCLUSIVE parent locks during table creation while preserving Django cascades.
+    organization = models.ForeignKey(
+        "posthog.Organization",
+        on_delete=models.CASCADE,
+        db_constraint=False,
+        db_index=False,
+        related_name="+",
+    )
+    organization_member = models.ForeignKey(
+        "posthog.OrganizationMembership",
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        db_index=False,
+        related_name="+",
+    )
+    github_login = models.CharField(max_length=255)
+    github_user_id = models.BigIntegerField(null=True, blank=True)
+    status = models.CharField(
+        max_length=32,
+        choices=Status.choices,
+        default=Status.PROPOSED,
+        db_default=Status.PROPOSED,
+    )
+    confidence = models.FloatField(
+        default=1.0,
+        db_default=1.0,
+        validators=[MinValueValidator(0.0), MaxValueValidator(1.0)],
+    )
+    reason = models.CharField(max_length=500, blank=True, default="", db_default="")
+    rejected_organization_member_ids = ArrayField(models.UUIDField(), default=list, blank=True)
+    last_evaluated_at = models.DateTimeField(null=True, blank=True)
+    confirmed_by = models.ForeignKey(
+        "posthog.User",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        db_constraint=False,
+        related_name="+",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                "organization",
+                Lower("github_login"),
+                name="sig_gh_mem_map_org_login_uniq",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["organization", "organization_member"],
+                name="sig_gh_mem_map_member_idx",
+            ),
+            models.Index(
+                fields=["organization", "status"],
+                name="sig_gh_mem_map_status_idx",
+            ),
         ]

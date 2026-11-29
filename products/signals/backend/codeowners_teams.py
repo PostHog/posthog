@@ -14,8 +14,7 @@ from posthog.models.integration import GitHubIntegration
 from posthog.models.team.team import Team
 from posthog.ownership.github_files import AuthenticatedRepoFiles, GitHubFilesFetcher
 
-from products.access_control.backend.facade.api import likely_roles
-from products.access_control.backend.facade.contracts import RoleMatchSource
+from products.signals.backend.facade.github_identity import IdentityMatchStatus, likely_roles
 
 logger = structlog.get_logger(__name__)
 
@@ -52,7 +51,8 @@ class CodeownersTeam:
     repositories: tuple[str, ...]
     likely_role_id: UUID | None
     likely_role_name: str | None
-    match_source: RoleMatchSource | None
+    match_status: IdentityMatchStatus | None
+    match_reason: str | None
 
 
 @frozen
@@ -221,7 +221,8 @@ def _scan_targets(
                 else None
             ),
             likely_role_name=matched.name if matched else None,
-            match_source=matched.source if matched else None,
+            match_status=matched.status if matched else None,
+            match_reason=matched.match_reason if matched else None,
         )
         for item, repos in sorted(
             repos_by_team.items(),

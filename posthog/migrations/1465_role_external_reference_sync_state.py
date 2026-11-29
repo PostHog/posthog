@@ -16,6 +16,11 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name="roleexternalreference",
+            name="match_reason",
+            field=models.CharField(blank=True, max_length=500, null=True),
+        ),
+        migrations.AddField(
+            model_name="roleexternalreference",
             name="orphaned_at",
             field=models.DateTimeField(blank=True, null=True),
         ),

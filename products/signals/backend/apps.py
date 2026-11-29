@@ -32,6 +32,7 @@ class SignalsConfig(AppConfig):
         self._register_signal_emission_gate()
         self._register_scout_skill_archive_guard()
         self._register_scout_skill_rename_hook()
+        self._register_role_created_hook()
 
     def _register_task_spend_updates(self) -> None:
         from products.tasks.backend.facade.task_run_signals import connect_task_run_cost_updated
@@ -98,6 +99,21 @@ class SignalsConfig(AppConfig):
                 raise SkillRenameConflict(str(err)) from err
 
         register_skill_rename_hook(_hook)
+
+    def _register_role_created_hook(self) -> None:
+        from products.access_control.backend.facade.role_signals import connect_role_created_receiver
+
+        def _on_role_created(role_id: UUID, organization_id: UUID) -> None:
+            from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415 - keep LLM and GitHub clients off Django startup
+                on_posthog_role_created,
+            )
+
+            on_posthog_role_created(role_id, organization_id)
+
+        connect_role_created_receiver(
+            on_role_created=_on_role_created,
+            dispatch_uid="signals.github_identity_role_created",
+        )
 
 
 def _record_task_spend_delta(

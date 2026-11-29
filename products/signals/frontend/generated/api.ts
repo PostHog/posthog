@@ -18,6 +18,8 @@ import type {
     AnomalyPointsRequestApi,
     AnomalyPointsResponseApi,
     AnomalySearchResponseApi,
+    AppliedRoleSyncResponseApi,
+    ApplyRoleSyncRequestApi,
     CancelReportCheckRequestApi,
     CodeownersTeamsResponseApi,
     CommitDiffResponseApi,
@@ -31,6 +33,11 @@ import type {
     FleetFindingsSummaryApi,
     ForgetRequestApi,
     ForgetResponseApi,
+    GitHubIdentitySyncResponseApi,
+    GitHubMemberMappingApi,
+    GitHubMemberMappingListResponseApi,
+    GitHubMemberMappingPendingSelfResponseApi,
+    GitHubMemberMappingUpsertApi,
     InboxOnboardingDraftApi,
     InboxOnboardingExposureApi,
     InboxOnboardingStateApi,
@@ -482,6 +489,162 @@ export const signalsConfigCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(signalTeamConfigApi),
+    })
+}
+
+export const getSignalsGithubIdentityListUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/`
+}
+
+/**
+ * Return verified, confirmed, and proposed GitHub handle to PostHog member mappings.
+ * @summary List GitHub member mappings for the organization
+ */
+export const signalsGithubIdentityList = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<GitHubMemberMappingListResponseApi> => {
+    return apiMutator<GitHubMemberMappingListResponseApi>(getSignalsGithubIdentityListUrl(projectId), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSignalsGithubIdentityCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/`
+}
+
+/**
+ * Manually assign a GitHub username to an active PostHog organization member.
+ * @summary Create or override a GitHub member mapping
+ */
+export const signalsGithubIdentityCreate = async (
+    projectId: string,
+    gitHubMemberMappingUpsertApi: GitHubMemberMappingUpsertApi,
+    options?: RequestInit
+): Promise<GitHubMemberMappingApi> => {
+    return apiMutator<GitHubMemberMappingApi>(getSignalsGithubIdentityCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(gitHubMemberMappingUpsertApi),
+    })
+}
+
+export const getSignalsGithubIdentityDestroyUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/${id}/`
+}
+
+/**
+ * Remove a manual or proposed GitHub member mapping so the handle is unlinked.
+ * @summary Delete a non-OAuth GitHub member mapping
+ */
+export const signalsGithubIdentityDestroy = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getSignalsGithubIdentityDestroyUrl(projectId, id), {
+        ...options,
+        method: 'DELETE',
+    })
+}
+
+export const getSignalsGithubIdentityConfirmCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/${id}/confirm/`
+}
+
+/**
+ * Confirm a proposed GitHub handle mapping. Members may confirm their own proposal; admins may confirm any.
+ * @summary Confirm a proposed GitHub member mapping
+ */
+export const signalsGithubIdentityConfirmCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<GitHubMemberMappingApi> => {
+    return apiMutator<GitHubMemberMappingApi>(getSignalsGithubIdentityConfirmCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getSignalsGithubIdentityRejectCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/${id}/reject/`
+}
+
+/**
+ * Reject a proposed GitHub handle mapping and record a negative constraint so it is not re-proposed.
+ * @summary Reject a proposed GitHub member mapping
+ */
+export const signalsGithubIdentityRejectCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<GitHubMemberMappingApi> => {
+    return apiMutator<GitHubMemberMappingApi>(getSignalsGithubIdentityRejectCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
+export const getSignalsGithubIdentityApplyRoleSyncCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/apply_role_sync/`
+}
+
+/**
+ * Sync role members once (`once`), keep the role in sync (`auto`), or pause automatic sync (`manual`).
+ * @summary Apply sync mode to a GitHub role reference
+ */
+export const signalsGithubIdentityApplyRoleSyncCreate = async (
+    projectId: string,
+    applyRoleSyncRequestApi: ApplyRoleSyncRequestApi,
+    options?: RequestInit
+): Promise<AppliedRoleSyncResponseApi> => {
+    return apiMutator<AppliedRoleSyncResponseApi>(getSignalsGithubIdentityApplyRoleSyncCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(applyRoleSyncRequestApi),
+    })
+}
+
+export const getSignalsGithubIdentityPendingSelfRetrieveUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/pending_self/`
+}
+
+/**
+ * Return the highest-confidence proposed GitHub handle awaiting confirmation by the signed-in user.
+ * @summary Get pending proposed GitHub mapping for the current user
+ */
+export const signalsGithubIdentityPendingSelfRetrieve = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<GitHubMemberMappingPendingSelfResponseApi> => {
+    return apiMutator<GitHubMemberMappingPendingSelfResponseApi>(
+        getSignalsGithubIdentityPendingSelfRetrieveUrl(projectId),
+        {
+            ...options,
+            method: 'GET',
+        }
+    )
+}
+
+export const getSignalsGithubIdentitySyncCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/signals/github_identity/sync/`
+}
+
+/**
+ * Sync GitHub OAuth identities, propose member and role mappings for unmapped handles/teams, and reconcile auto-synced roles.
+ * @summary Sync GitHub teams and member mappings for the organization
+ */
+export const signalsGithubIdentitySyncCreate = async (
+    projectId: string,
+    options?: RequestInit
+): Promise<GitHubIdentitySyncResponseApi> => {
+    return apiMutator<GitHubIdentitySyncResponseApi>(getSignalsGithubIdentitySyncCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
     })
 }
 

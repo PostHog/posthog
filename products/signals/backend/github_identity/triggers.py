@@ -1,0 +1,301 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from django.core.cache import cache
+from django.db import transaction
+from django.db.models import Prefetch
+from django.utils import timezone
+
+import structlog
+from social_django.models import UserSocialAuth
+
+from posthog.egress.limiter.policies import Priority
+from posthog.github.installations import installation_team_ids
+from posthog.integrations import CrossTeamFilter, IntegrationManager
+from posthog.models import Team, User
+from posthog.models.integration import GitHubIntegration
+from posthog.models.user_integration import UserIntegration
+
+from products.access_control.backend.facade import api as access_control_api
+from products.signals.backend.github_identity.contracts import GitHubMemberMappingRecord
+from products.signals.backend.github_identity.evidence import GitHubTeamSnapshot, is_bot_github_login
+from products.signals.backend.github_identity.lookup import (
+    confirm_member_mapping,
+    reject_member_mapping,
+    upsert_manual_member_mapping,
+)
+from products.signals.backend.github_identity.service import (
+    GITHUB_PROVIDER,
+    IDENTITY_PAGE_SIZE,
+    evaluate_and_reconcile_org,
+    integration_is_github_organization,
+    integration_lacks_members_permission,
+    is_creating_synced_role,
+    iter_team_github_identity_rows,
+    org_github_integrations,
+    seed_verified_oauth_member_mappings,
+)
+from products.signals.backend.models import GitHubMemberMapping
+
+logger = structlog.get_logger(__name__)
+
+ACTIVE_USER_TRIGGER_COOLDOWN_SECONDS = 7 * 24 * 60 * 60
+ORG_SYNC_DEBOUNCE_TTL_SECONDS = 60
+ORG_SYNC_DEBOUNCE_COUNTDOWN_SECONDS = 15
+
+
+def _org_sync_debounce_key(organization_id: UUID) -> str:
+    return f"signals:github_identity:sync_debounce:{organization_id}"
+
+
+def release_org_sync_debounce_lock(organization_id: UUID | str) -> None:
+    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+    cache.delete(_org_sync_debounce_key(org_id))
+
+
+def enqueue_debounced_organization_github_identity_sync(
+    organization_id: UUID | str,
+    *,
+    reason: str,
+) -> bool:
+    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
+    lock_key = _org_sync_debounce_key(org_id)
+    if not cache.add(lock_key, reason, timeout=ORG_SYNC_DEBOUNCE_TTL_SECONDS):
+        return False
+    from products.signals.backend.tasks import sync_organization_github_identity_task  # noqa: PLC0415
+
+    try:
+        sync_organization_github_identity_task.apply_async(
+            kwargs={"organization_id": str(org_id)},
+            countdown=ORG_SYNC_DEBOUNCE_COUNTDOWN_SECONDS,
+        )
+    except Exception:
+        cache.delete(lock_key)
+        logger.warning(
+            "signals.github_identity.enqueue_sync_failed",
+            organization_id=str(org_id),
+            reason=reason,
+            exc_info=True,
+        )
+        return False
+    return True
+
+
+def handle_github_identity_webhook(
+    *,
+    installation_id: str,
+    action: str,
+    github_org_login: str,
+    github_team_id: int,
+    github_team_slug: str,
+    github_team_name: str,
+    member_login: str | None = None,
+) -> None:
+    """Process a GitHub ``team`` or team ``membership`` webhook delivery across linked PostHog organizations."""
+    team_ids = installation_team_ids({"installation": {"id": installation_id}})
+    if not team_ids:
+        return
+    org_ids = sorted(
+        set(Team.objects.filter(id__in=team_ids).values_list("organization_id", flat=True)),
+        key=str,
+    )
+    if not org_ids:
+        return
+
+    normalized_org = github_org_login.strip().lower()
+    normalized_slug = github_team_slug.strip().lower()
+    provider_role_id = str(github_team_id)
+    now = timezone.now()
+
+    if action == "deleted":
+        for org_id in org_ids:
+            refs = access_control_api.list_external_role_references(organization_id=org_id, provider=GITHUB_PROVIDER)
+            matching_ids = [
+                ref.id
+                for ref in refs
+                if ref.provider_organization_id.lower() == normalized_org
+                and (
+                    ref.provider_role_id == provider_role_id
+                    or (
+                        not ref.provider_role_id.isdigit() and (ref.provider_role_slug or "").lower() == normalized_slug
+                    )
+                )
+            ]
+            if matching_ids:
+                access_control_api.mark_external_role_references_orphaned(
+                    organization_id=org_id,
+                    reference_ids=matching_ids,
+                    orphaned_at=now,
+                )
+        return
+
+    for org_id in org_ids:
+        seed_verified_oauth_member_mappings(org_id)
+        integrations_by_org = org_github_integrations(org_id)
+        record = integrations_by_org.get(normalized_org)
+        if record is None or integration_lacks_members_permission(record):
+            continue
+        github = GitHubIntegration(record, source="signals_github_identity_webhook", priority=Priority.BATCH)
+        members_resp = github.list_team_members(normalized_org, normalized_slug)
+        if not members_resp.get("success"):
+            continue
+        logins = tuple(
+            sorted(
+                {
+                    str(login).strip().lower()
+                    for login in (members_resp.get("logins") or [])
+                    if isinstance(login, str) and str(login).strip() and not is_bot_github_login(str(login))
+                }
+            )
+        )
+        snapshot = GitHubTeamSnapshot(
+            provider_organization_id=normalized_org,
+            provider_role_id=provider_role_id,
+            slug=normalized_slug,
+            name=github_team_name.strip() or normalized_slug,
+            description="",
+            member_logins=logins,
+        )
+        focus_login = member_login.strip().lower() if member_login and action == "added" else None
+        evaluate_and_reconcile_org(
+            organization_id=org_id,
+            github_org=normalized_org,
+            github=github,
+            team_id=record.team_id,
+            snapshots=(snapshot,),
+            complete_org_team_list=False,
+            interactive=False,
+            focus_github_login=focus_login,
+        )
+
+
+def on_posthog_role_created(role_id: UUID, organization_id: UUID) -> None:
+    """Trigger GitHub team <-> role evaluation when a new PostHog role is created outside sync."""
+    if is_creating_synced_role():
+        return
+    if not org_github_integrations(organization_id):
+        return
+    transaction.on_commit(
+        lambda: enqueue_debounced_organization_github_identity_sync(organization_id, reason=f"role_created:{role_id}"),
+        robust=True,
+    )
+
+
+def maybe_enqueue_member_github_mapping_for_active_user(*, team_id: int, user_id: int) -> bool:
+    """Trigger GitHub member resolution when an active PostHog user gets an activity summary and has no GitHub linked."""
+    org_id = Team.objects.filter(id=team_id).values_list("organization_id", flat=True).first()
+    if org_id is None:
+        return False
+
+    has_existing = GitHubMemberMapping.objects.filter(
+        organization_id=org_id,
+        organization_member__user_id=user_id,
+        status__in=[
+            GitHubMemberMapping.Status.VERIFIED,
+            GitHubMemberMapping.Status.CONFIRMED,
+            GitHubMemberMapping.Status.PROPOSED,
+        ],
+    ).exists()
+    if has_existing:
+        return False
+
+    user = (
+        User.objects.filter(id=user_id, is_active=True)
+        .prefetch_related(
+            Prefetch(
+                "integrations",
+                UserIntegration.objects.filter(kind=UserIntegration.IntegrationKind.GITHUB),
+                to_attr="_prefetched_github_user_integrations",
+            ),
+            Prefetch("social_auth", UserSocialAuth.objects.filter(provider="github")),
+        )
+        .first()
+    )
+    if user is None:
+        return False
+    user._prefetched_github_integrations = iter_team_github_identity_rows([user.id])
+    if user.get_github_login():
+        seed_verified_oauth_member_mappings(org_id)
+        return False
+
+    if not org_github_integrations(org_id):
+        return False
+
+    user_cooldown_key = f"signals:github_identity:active_user_eval:{org_id}:{user_id}"
+    if not cache.add(user_cooldown_key, "1", timeout=ACTIVE_USER_TRIGGER_COOLDOWN_SECONDS):
+        return False
+
+    return enqueue_debounced_organization_github_identity_sync(org_id, reason=f"active_user:{user_id}")
+
+
+def confirm_member_mapping_and_enqueue_sync(
+    *,
+    organization_id: UUID | str,
+    mapping_id: UUID | str,
+    actor_user: User,
+    require_self: bool = False,
+) -> GitHubMemberMappingRecord:
+    record = confirm_member_mapping(
+        organization_id=organization_id,
+        mapping_id=mapping_id,
+        actor_user=actor_user,
+        require_self=require_self,
+    )
+    enqueue_debounced_organization_github_identity_sync(organization_id, reason="member_mapping_confirmed")
+    return record
+
+
+def reject_member_mapping_and_enqueue_sync(
+    *,
+    organization_id: UUID | str,
+    mapping_id: UUID | str,
+    actor_user: User,
+    require_self: bool = False,
+) -> GitHubMemberMappingRecord:
+    record = reject_member_mapping(
+        organization_id=organization_id,
+        mapping_id=mapping_id,
+        actor_user=actor_user,
+        require_self=require_self,
+    )
+    enqueue_debounced_organization_github_identity_sync(organization_id, reason="member_mapping_rejected")
+    return record
+
+
+def upsert_manual_member_mapping_and_enqueue_sync(
+    *,
+    organization_id: UUID | str,
+    github_login: str,
+    organization_member_id: UUID | str,
+    actor_user: User,
+) -> GitHubMemberMappingRecord:
+    record = upsert_manual_member_mapping(
+        organization_id=organization_id,
+        github_login=github_login,
+        organization_member_id=organization_member_id,
+        actor_user=actor_user,
+    )
+    enqueue_debounced_organization_github_identity_sync(organization_id, reason="member_mapping_manual")
+    return record
+
+
+def list_organizations_with_github_identity_candidates() -> list[UUID]:
+    team_ids: set[int] = set()
+    after_id: int | None = None
+    while True:
+        page = IntegrationManager.github.oauth.list_across_teams(
+            CrossTeamFilter(limit=IDENTITY_PAGE_SIZE, after_id=after_id)
+        )
+        for record in page:
+            if integration_is_github_organization(record) and not integration_lacks_members_permission(record):
+                team_ids.add(record.team_id)
+        if len(page) < IDENTITY_PAGE_SIZE:
+            break
+        after_id = page[-1].id
+    if not team_ids:
+        return []
+    return sorted(
+        set(Team.objects.filter(id__in=team_ids).values_list("organization_id", flat=True)),
+        key=str,
+    )

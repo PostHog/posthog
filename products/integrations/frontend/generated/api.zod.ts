@@ -145,15 +145,6 @@ export const RoleExternalReferencesPartialUpdateBody = /* @__PURE__ */ zod.objec
     role: zod.uuid().optional().describe('PostHog role UUID this external role maps to.'),
 })
 
-export const RoleExternalReferencesApplySyncCreateBody = /* @__PURE__ */ zod.object({
-    mode: zod
-        .enum(['once', 'auto', 'manual'])
-        .describe('\* `once` - Sync once\n\* `auto` - Keep in sync\n\* `manual` - Manual only')
-        .describe(
-            'Sync operation to apply: `once` (reconcile members now), `auto` (keep in sync), or `manual` (pause automatic sync).\n\n\* `once` - Sync once\n\* `auto` - Keep in sync\n\* `manual` - Manual only'
-        ),
-})
-
 export const IntegrationsCreateBody = /* @__PURE__ */ zod
     .object({
         kind: zod

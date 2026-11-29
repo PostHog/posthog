@@ -13,8 +13,8 @@ from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import OAuthAccessTokenAuthentication, PersonalAPIKeyAuthentication, SessionAuthentication
 from posthog.permissions import APIScopePermission
 
-from products.access_control.backend.facade.contracts import RoleMatchSource
 from products.signals.backend.facade.github import InvalidCodeownersRepositoryError, scan_team_codeowners
+from products.signals.backend.facade.github_identity import IdentityMatchStatus
 from products.signals.backend.presentation.scout_permissions import ScoutCanonicalTeamAccessPermission
 
 
@@ -58,11 +58,16 @@ class CodeownersTeamSerializer(serializers.Serializer):
         read_only=True,
         help_text="Display name of the resolved PostHog role, or null when no role matched.",
     )
-    match_source = serializers.ChoiceField(
-        choices=RoleMatchSource.choices,
+    match_status = serializers.ChoiceField(
+        choices=IdentityMatchStatus.choices,
         allow_null=True,
         read_only=True,
-        help_text="How `likely_role` resolved the PostHog role: `external_reference` or `name_match`.",
+        help_text="Confidence tier of the resolved PostHog role: `confirmed` or `proposed`.",
+    )
+    match_reason = serializers.CharField(
+        allow_null=True,
+        read_only=True,
+        help_text="Explanation recorded when the role mapping was proposed by repository and member analysis.",
     )
 
 

@@ -79,6 +79,19 @@ class TestSignalCodeownersTeamsAPI(APIBaseTest):
             provider_role_id="team-cymbal",
             provider_role_slug="team-cymbal",
             provider_role_name="@posthog/team-cymbal",
+            sync_mode=RoleExternalReference.SyncMode.AUTO,
+            created_by=self.user,
+        )
+        RoleExternalReference.objects.create(
+            organization=self.organization,
+            role=self.devex_role,
+            provider="github",
+            provider_organization_id="posthog",
+            provider_role_id="1002",
+            provider_role_slug="team-devex",
+            provider_role_name="Team DevEx",
+            sync_mode=RoleExternalReference.SyncMode.PROPOSED,
+            match_reason="Owns .github/CODEOWNERS and shares members with Dev Ex.",
             created_by=self.user,
         )
 
@@ -122,7 +135,8 @@ class TestSignalCodeownersTeamsAPI(APIBaseTest):
                 "repositories": ["PostHog/posthog"],
                 "likely_role_id": str(self.cymbal_role.id),
                 "likely_role_name": "Error Tracking",
-                "match_source": "external_reference",
+                "match_status": "confirmed",
+                "match_reason": None,
             },
             {
                 "provider_organization_id": "posthog",
@@ -131,7 +145,8 @@ class TestSignalCodeownersTeamsAPI(APIBaseTest):
                 "repositories": ["PostHog/posthog"],
                 "likely_role_id": str(self.devex_role.id),
                 "likely_role_name": "Dev Ex",
-                "match_source": "name_match",
+                "match_status": "proposed",
+                "match_reason": "Owns .github/CODEOWNERS and shares members with Dev Ex.",
             },
             {
                 "provider_organization_id": "posthog",
@@ -140,7 +155,8 @@ class TestSignalCodeownersTeamsAPI(APIBaseTest):
                 "repositories": ["PostHog/posthog"],
                 "likely_role_id": None,
                 "likely_role_name": None,
-                "match_source": None,
+                "match_status": None,
+                "match_reason": None,
             },
         ]
 

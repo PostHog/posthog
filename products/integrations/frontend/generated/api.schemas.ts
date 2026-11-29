@@ -149,6 +149,11 @@ export interface RoleExternalReferenceApi {
     /** Whether the linked PostHog role was originally created by external team ingestion. */
     readonly role_created_by_sync: boolean
     /**
+     * Explanation for why an external team was proposed or matched to this PostHog role.
+     * @nullable
+     */
+    readonly match_reason: string | null
+    /**
      * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
      * @nullable
      */
@@ -210,6 +215,11 @@ export interface PatchedRoleExternalReferenceApi {
     /** Whether the linked PostHog role was originally created by external team ingestion. */
     readonly role_created_by_sync?: boolean
     /**
+     * Explanation for why an external team was proposed or matched to this PostHog role.
+     * @nullable
+     */
+    readonly match_reason?: string | null
+    /**
      * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
      * @nullable
      */
@@ -223,44 +233,9 @@ export interface PatchedRoleExternalReferenceApi {
     readonly created_by?: UserBasicApi
 }
 
-/**
- * * `once` - Sync once
- * * `auto` - Keep in sync
- * * `manual` - Manual only
- */
-export type RoleSyncActionModeEnumApi = (typeof RoleSyncActionModeEnumApi)[keyof typeof RoleSyncActionModeEnumApi]
-
-export const RoleSyncActionModeEnumApi = {
-    Once: 'once',
-    Auto: 'auto',
-    Manual: 'manual',
-} as const
-
-export interface RoleExternalReferenceApplySyncApi {
-    /** Sync operation to apply: `once` (reconcile members now), `auto` (keep in sync), or `manual` (pause automatic sync).
-     *
-     * * `once` - Sync once
-     * * `auto` - Keep in sync
-     * * `manual` - Manual only */
-    mode: RoleSyncActionModeEnumApi
-}
-
 export interface RoleLookupResponseApi {
     /** Matching reference, or null if none exists. */
     reference: RoleExternalReferenceApi | null
-}
-
-export interface GitHubRoleSyncResponseApi {
-    /** New PostHog roles created from GitHub teams. */
-    readonly created_roles: number
-    /** Existing GitHub role references refreshed. */
-    readonly updated_roles: number
-    /** Pre-existing manual PostHog roles matched as sync proposals without mutating members. */
-    readonly proposed_roles: number
-    /** Previously synced references marked orphaned because their GitHub team was deleted. */
-    readonly orphaned_references: number
-    /** True when at least one GitHub organization installation lacked `members: read` permission. */
-    readonly skipped_missing_members_permission: boolean
 }
 
 /**

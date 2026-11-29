@@ -17426,6 +17426,47 @@ export namespace Schemas {
       date: string | null;
     }
 
+    export interface AppliedRoleSyncResponse {
+      /** UUID of the external role reference. */
+      readonly id: string;
+      /** Integration provider kind (`github`). */
+      readonly provider: string;
+      /** GitHub organization login. */
+      readonly provider_organization_id: string;
+      /** GitHub team ID. */
+      readonly provider_role_id: string;
+      /**
+         * GitHub team slug, or null when cleared.
+         * @nullable
+         */
+      readonly provider_role_slug: string | null;
+      /** Display name of the GitHub team. */
+      readonly provider_role_name: string;
+      /** Linked PostHog role UUID. */
+      readonly role_id: string;
+      /** Display name of the linked PostHog role. */
+      readonly role_name: string;
+      /** Updated sync mode (`manual`, `proposed`, or `auto`). */
+      readonly sync_mode: string;
+      /** Whether the linked PostHog role was created by GitHub sync. */
+      readonly role_created_by_sync: boolean;
+      /**
+         * Explanation recorded for a proposed match, if any.
+         * @nullable
+         */
+      readonly match_reason: string | null;
+      /**
+         * Timestamp when the GitHub team disappeared, or null.
+         * @nullable
+         */
+      readonly orphaned_at: string | null;
+      /**
+         * Timestamp of the most recent roster sync.
+         * @nullable
+         */
+      readonly last_synced_at: string | null;
+    }
+
     /**
      * * `everyone` - Everyone
      * * `members` - Members
@@ -17539,6 +17580,31 @@ export namespace Schemas {
        * * `ask` - Ask for destructive
        * * `block` - Block destructive */
       preset: MCPPolicyPresetEnum;
+    }
+
+    /**
+     * * `once` - Sync once
+     * * `auto` - Keep in sync
+     * * `manual` - Manual only
+     */
+    export type RoleSyncActionModeEnum = typeof RoleSyncActionModeEnum[keyof typeof RoleSyncActionModeEnum];
+
+
+    export const RoleSyncActionModeEnum = {
+      Once: 'once',
+      Auto: 'auto',
+      Manual: 'manual',
+    } as const;
+
+    export interface ApplyRoleSyncRequest {
+      /** UUID of the `RoleExternalReference` to update. */
+      reference_id: string;
+      /** Sync operation to apply: `once` (sync members now), `auto` (keep in sync), or `manual` (pause automatic sync).
+       *
+       * * `once` - Sync once
+       * * `auto` - Keep in sync
+       * * `manual` - Manual only */
+      mode: RoleSyncActionModeEnum;
     }
 
     /**
@@ -31240,15 +31306,17 @@ export namespace Schemas {
     }
 
     /**
-     * * `external_reference` - External reference
-     * * `name_match` - Name match
+     * * `verified` - Verified
+     * * `confirmed` - Confirmed
+     * * `proposed` - Proposed
      */
-    export type RoleMatchSourceEnum = typeof RoleMatchSourceEnum[keyof typeof RoleMatchSourceEnum];
+    export type IdentityMatchStatusEnum = typeof IdentityMatchStatusEnum[keyof typeof IdentityMatchStatusEnum];
 
 
-    export const RoleMatchSourceEnum = {
-      ExternalReference: 'external_reference',
-      NameMatch: 'name_match',
+    export const IdentityMatchStatusEnum = {
+      Verified: 'verified',
+      Confirmed: 'confirmed',
+      Proposed: 'proposed',
     } as const;
 
     export interface CodeownersTeam {
@@ -31270,11 +31338,17 @@ export namespace Schemas {
          * @nullable
          */
       readonly likely_role_name: string | null;
-      /** How `likely_role` resolved the PostHog role: `external_reference` or `name_match`.
+      /** Confidence tier of the resolved PostHog role: `confirmed` or `proposed`.
        *
-       * * `external_reference` - External reference
-       * * `name_match` - Name match */
-      readonly match_source: RoleMatchSourceEnum | null;
+       * * `verified` - Verified
+       * * `confirmed` - Confirmed
+       * * `proposed` - Proposed */
+      readonly match_status: IdentityMatchStatusEnum | null;
+      /**
+         * Explanation recorded when the role mapping was proposed by repository and member analysis.
+         * @nullable
+         */
+      readonly match_reason: string | null;
     }
 
     export interface CodeownersTeamsError {
@@ -59732,6 +59806,28 @@ export namespace Schemas {
       has_more: boolean;
     }
 
+    export interface GitHubIdentityError {
+      /** Why the request failed. */
+      detail: string;
+    }
+
+    export interface GitHubIdentitySyncResponse {
+      /** Members verified directly from GitHub OAuth connections. */
+      readonly verified_members: number;
+      /** Unlinked GitHub handles matched as new member proposals. */
+      readonly proposed_members: number;
+      /** New PostHog roles created from GitHub teams. */
+      readonly created_roles: number;
+      /** Existing GitHub role references refreshed. */
+      readonly updated_roles: number;
+      /** Pre-existing PostHog roles matched as sync proposals without mutating members. */
+      readonly proposed_roles: number;
+      /** Previously synced references marked orphaned because their GitHub team was deleted. */
+      readonly orphaned_references: number;
+      /** True when at least one GitHub organization installation lacked `members: read` permission. */
+      readonly skipped_missing_members_permission: boolean;
+    }
+
     /**
      * * `pending` - Pending
      * * `approved` - Approved
@@ -59819,6 +59915,102 @@ export namespace Schemas {
          * @nullable
          */
       installation_id?: string | null;
+    }
+
+    /**
+     * * `verified` - Verified
+     * * `confirmed` - Confirmed
+     * * `proposed` - Proposed
+     * * `unmatched` - Unmatched
+     */
+    export type GitHubMemberMappingStatusEnum = typeof GitHubMemberMappingStatusEnum[keyof typeof GitHubMemberMappingStatusEnum];
+
+
+    export const GitHubMemberMappingStatusEnum = {
+      Verified: 'verified',
+      Confirmed: 'confirmed',
+      Proposed: 'proposed',
+      Unmatched: 'unmatched',
+    } as const;
+
+    export interface GitHubMemberMapping {
+      /** UUID of the GitHub member mapping row. */
+      readonly id: string;
+      /**
+         * PostHog organization membership UUID matched to this GitHub handle, or null when unmatched.
+         * @nullable
+         */
+      readonly organization_member_id: string | null;
+      /**
+         * PostHog user integer ID for the matched member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_id: number | null;
+      /**
+         * PostHog user UUID for the matched member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_uuid: string | null;
+      /**
+         * Email address of the matched PostHog member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_email: string | null;
+      /**
+         * First name of the matched PostHog member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_first_name: string | null;
+      /**
+         * Last name of the matched PostHog member, or null when unmatched.
+         * @nullable
+         */
+      readonly user_last_name: string | null;
+      /** Normalized lowercased GitHub login (without leading `@`). */
+      readonly github_login: string;
+      /**
+         * Numeric GitHub account ID when known.
+         * @nullable
+         */
+      readonly github_user_id: number | null;
+      /** Verification state: `verified`, `confirmed`, `proposed`, or `unmatched`.
+       *
+       * * `verified` - Verified
+       * * `confirmed` - Confirmed
+       * * `proposed` - Proposed
+       * * `unmatched` - Unmatched */
+      readonly status: GitHubMemberMappingStatusEnum;
+      /** Confidence score between 0.0 and 1.0. */
+      readonly confidence: number;
+      /** Human-readable explanation for how this mapping was established or proposed. */
+      readonly reason: string;
+      /**
+         * When automated evaluation last checked this GitHub handle.
+         * @nullable
+         */
+      readonly last_evaluated_at: string | null;
+      /** When this mapping record was last modified. */
+      readonly updated_at: string;
+    }
+
+    export interface GitHubMemberMappingListResponse {
+      /** GitHub member mappings in this organization (`verified`, `confirmed`, and `proposed`). */
+      readonly mappings: readonly GitHubMemberMapping[];
+    }
+
+    export interface GitHubMemberMappingPendingSelfResponse {
+      /** Pending proposed GitHub mapping for the current user, or null when none awaits confirmation. */
+      readonly mapping: GitHubMemberMapping | null;
+    }
+
+    export interface GitHubMemberMappingUpsert {
+      /**
+         * GitHub username to link (with or without leading `@`).
+         * @maxLength 255
+         */
+      github_login: string;
+      /** PostHog organization membership UUID to link to this GitHub username. */
+      organization_member_id: string;
     }
 
     export interface GitHubOAuthAuthorizeRequest {
@@ -59916,19 +60108,6 @@ export namespace Schemas {
     export interface GitHubRepositoryAccessResponse {
       /** Whether a live GitHub request confirmed repository access. */
       available: boolean;
-    }
-
-    export interface GitHubRoleSyncResponse {
-      /** New PostHog roles created from GitHub teams. */
-      readonly created_roles: number;
-      /** Existing GitHub role references refreshed. */
-      readonly updated_roles: number;
-      /** Pre-existing manual PostHog roles matched as sync proposals without mutating members. */
-      readonly proposed_roles: number;
-      /** Previously synced references marked orphaned because their GitHub team was deleted. */
-      readonly orphaned_references: number;
-      /** True when at least one GitHub organization installation lacked `members: read` permission. */
-      readonly skipped_missing_members_permission: boolean;
     }
 
     export interface GitHubSource {
@@ -86150,6 +86329,11 @@ export namespace Schemas {
       /** Whether the linked PostHog role was originally created by external team ingestion. */
       readonly role_created_by_sync: boolean;
       /**
+         * Explanation for why an external team was proposed or matched to this PostHog role.
+         * @nullable
+         */
+      readonly match_reason: string | null;
+      /**
          * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
          * @nullable
          */
@@ -100626,6 +100810,11 @@ export namespace Schemas {
       readonly sync_mode?: SyncModeEnum;
       /** Whether the linked PostHog role was originally created by external team ingestion. */
       readonly role_created_by_sync?: boolean;
+      /**
+         * Explanation for why an external team was proposed or matched to this PostHog role.
+         * @nullable
+         */
+      readonly match_reason?: string | null;
       /**
          * Timestamp when the external team disappeared on the provider while keeping the PostHog role.
          * @nullable
@@ -117956,29 +118145,6 @@ export namespace Schemas {
     export interface RevokeOtherSessionsResponse {
       /** Number of other login sessions that were revoked. */
       revoked_count: number;
-    }
-
-    /**
-     * * `once` - Sync once
-     * * `auto` - Keep in sync
-     * * `manual` - Manual only
-     */
-    export type RoleSyncActionModeEnum = typeof RoleSyncActionModeEnum[keyof typeof RoleSyncActionModeEnum];
-
-
-    export const RoleSyncActionModeEnum = {
-      Once: 'once',
-      Auto: 'auto',
-      Manual: 'manual',
-    } as const;
-
-    export interface RoleExternalReferenceApplySync {
-      /** Sync operation to apply: `once` (reconcile members now), `auto` (keep in sync), or `manual` (pause automatic sync).
-       *
-       * * `once` - Sync once
-       * * `auto` - Keep in sync
-       * * `manual` - Manual only */
-      mode: RoleSyncActionModeEnum;
     }
 
     export interface RoleLookupResponse {

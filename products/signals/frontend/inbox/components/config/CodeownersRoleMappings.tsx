@@ -21,18 +21,27 @@ import { CodeownersRoleMappingRow, codeownersRoleMappingsLogic } from '../../log
 
 const MAPPINGS_PAGE_SIZE = 10
 
-function AutoMatchedTag({ roleName }: { roleName: string | null }): JSX.Element | null {
+function AutoMatchedTag({ roleName, reason }: { roleName: string | null; reason: string | null }): JSX.Element | null {
     if (!roleName) {
         return null
     }
+    const baseTooltip = 'Sync GitHub teams or select a role to pin an explicit mapping.'
+    const tooltipText = reason?.trim() ? `${reason.trim()} ${baseTooltip}` : `Proposed role match. ${baseTooltip}`
     return (
-        <Tooltip title="Matched automatically from the PostHog role name. Sync GitHub teams or select a role to pin an explicit mapping.">
+        <Tooltip title={tooltipText}>
             <LemonTag size="small" type="muted">
-                <span>Auto-matched:&nbsp;</span>
+                <span>Proposed:&nbsp;</span>
                 <span translate="no">{roleName}</span>
             </LemonTag>
         </Tooltip>
     )
+}
+
+function buildProposedSyncTooltip(matchReason: string | null | undefined): string {
+    const base =
+        'Pre-existing PostHog role whose GitHub roster has not been applied yet. Choose Sync once to update members now, or Keep in sync to follow future GitHub team changes.'
+    const trimmed = matchReason?.trim()
+    return trimmed ? `${trimmed} ${base}` : base
 }
 
 function ProposedSyncActions({
@@ -45,7 +54,7 @@ function ProposedSyncActions({
     const { applyReferenceSync } = useActions(codeownersRoleMappingsLogic)
     return (
         <div className="flex flex-wrap items-center gap-1">
-            <Tooltip title="Pre-existing PostHog role whose GitHub roster differs. Choose Sync once to update members now, or Keep in sync to follow future GitHub team changes.">
+            <Tooltip title={buildProposedSyncTooltip(row.explicitReference?.match_reason)}>
                 <LemonTag size="small" type="highlight">
                     Proposed
                 </LemonTag>
@@ -90,7 +99,7 @@ function RowSyncStatus({
           : undefined
 
     if (!ref) {
-        return <AutoMatchedTag roleName={row.suggestedRoleName} />
+        return <AutoMatchedTag roleName={row.suggestedRoleName} reason={row.suggestedReason} />
     }
     if (ref.orphaned_at !== null) {
         return (

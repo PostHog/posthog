@@ -4,6 +4,7 @@ import products.signals.backend.views as signals
 from products.signals.backend.presentation.activity_summary import ActivitySummaryMembersViewSet, ActivitySummaryViewSet
 from products.signals.backend.presentation.anomalies import AnomalyViewSet
 from products.signals.backend.presentation.codeowners_teams import SignalCodeownersTeamsViewSet
+from products.signals.backend.presentation.github_identity import SignalGitHubIdentityViewSet
 from products.signals.backend.presentation.inbox_status import InboxStatusViewSet
 from products.signals.backend.presentation.inbox_summary import InboxSummaryViewSet
 from products.signals.backend.presentation.monitor_pr import MonitorPRViewSet, PRBrowserViewSet
@@ -77,6 +78,12 @@ def register_routes(routers: RouterRegistry) -> None:
         r"signals/codeowners_teams",
         SignalCodeownersTeamsViewSet,
         "project_signals_codeowners_teams",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"signals/github_identity",
+        SignalGitHubIdentityViewSet,
+        "project_signals_github_identity",
         ["team_id"],
     )
     routers.projects.register(r"signals", SignalViewSet, "project_signals", ["team_id"])

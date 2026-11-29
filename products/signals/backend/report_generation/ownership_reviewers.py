@@ -16,7 +16,8 @@ from posthog.models.user import User
 from posthog.ownership.github_files import AuthenticatedRepoFiles, GitHubFilesFetcher
 from posthog.ownership.paths import UNOWNED_TEAM, resolve_path_owners
 
-from products.access_control.backend.facade.api import likely_roles, valid_role_member_user_ids_by_role
+from products.access_control.backend.facade.api import valid_role_member_user_ids_by_role
+from products.signals.backend.facade.github_identity import likely_github_logins, likely_roles
 from products.signals.backend.report_generation.resolve_reviewers import (
     _github_identity_prefetches,
     _with_team_github_integrations,
@@ -88,8 +89,8 @@ def _extract_org_team_handles(org: str, groups: list[tuple[list[str], str]]) -> 
     return team_handles
 
 
-def _candidate_identity_for_user(user: User) -> _CandidateIdentity:
-    raw_login = user.get_github_login()
+def _candidate_identity_for_user(user: User, fallback_login: str | None = None) -> _CandidateIdentity:
+    raw_login = user.get_github_login() or fallback_login
     login = raw_login.lower() if raw_login else None
     user_uuid = str(user.uuid)
     key = login if login else f"uuid:{user_uuid}"
@@ -124,6 +125,11 @@ def _resolve_role_team_members(
         .prefetch_related(*_github_identity_prefetches())
         .order_by("id")
     )
+    mapped_logins = likely_github_logins(
+        [user.id for user in accessible_users],
+        organization_id=team.organization_id,
+        include_proposed=False,
+    )
     users_by_id: dict[int, User] = {user.id: user for user in accessible_users}
 
     resolved_by_slug: dict[str, list[_CandidateIdentity]] = {}
@@ -134,7 +140,8 @@ def _resolve_role_team_members(
         identities: dict[str, _CandidateIdentity] = {}
         for user_id in sorted(role_user_ids.get(matched_role.id, ())):
             if (user := users_by_id.get(user_id)) is not None:
-                identity = _candidate_identity_for_user(user)
+                mapped = mapped_logins.get(user.id)
+                identity = _candidate_identity_for_user(user, mapped.github_login if mapped else None)
                 identities.setdefault(identity.key, identity)
         if identities:
             resolved_by_slug[slug] = list(identities.values())

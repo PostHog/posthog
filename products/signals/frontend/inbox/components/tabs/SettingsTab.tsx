@@ -8,6 +8,7 @@ import { urls } from 'scenes/urls'
 import { inboxUsageLogic } from '../../logics/inboxUsageLogic'
 import { AgentSteeringSection } from '../config/AgentSteeringSection'
 import { CodeownersRoleMappings } from '../config/CodeownersRoleMappings'
+import { GitHubMemberMappings } from '../config/GitHubMemberMappings'
 import { RepoRoutingRules } from '../config/RepoRoutingRules'
 import { SelfDrivingSection } from '../config/SelfDrivingSection'
 import { SlackNotificationsSection } from '../config/SlackNotificationsSection'
@@ -38,6 +39,7 @@ export function SettingsTab(): JSX.Element {
                 <GithubIntegration next={urls.inbox('settings')} connectSurface="signals_agent_setup" />
                 <RepoRoutingRules />
                 <CodeownersRoleMappings />
+                <GitHubMemberMappings />
             </SettingsSection>
             <SettingsSection
                 title="Notifications"

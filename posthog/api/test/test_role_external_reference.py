@@ -1,10 +1,6 @@
-from unittest.mock import patch
-
 from parameterized import parameterized
 from rest_framework import status
 
-from posthog.integrations import IntegrationManager
-from posthog.models.integration import GitHubIntegration
 from posthog.models.organization import Organization, OrganizationMembership
 
 from products.access_control.backend.models.role import Role
@@ -196,39 +192,20 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
         response = self.client.delete(f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_b.id}/")
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
-    def test_apply_sync_and_sync_github_endpoints_require_org_admin_and_update_sync_mode(self) -> None:
-        IntegrationManager.github.oauth.create(
-            self.team.id,
-            external_id="554433",
-            config={
-                "account": {"name": "PostHog", "type": "Organization"},
-                "installation_id": 554433,
-                "permissions": {"members": "read"},
-            },
-            created_by_id=self.user.id,
-        )
-        self.ref_a.sync_mode = RoleExternalReference.SyncMode.PROPOSED
+    def test_repointing_role_resets_sync_state_and_clears_match_reason(self) -> None:
+        other_role = Role.objects.create(name="Role A2", organization=self.org_a)
+        self.ref_a.sync_mode = RoleExternalReference.SyncMode.AUTO
+        self.ref_a.role_created_by_sync = True
+        self.ref_a.match_reason = "Matched from CODEOWNERS."
         self.ref_a.save()
 
-        with patch.object(
-            GitHubIntegration,
-            "list_team_members",
-            return_value={"success": True, "logins": []},
-        ):
-            apply_resp = self.client.post(
-                f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_a.id}/apply_sync/",
-                {"mode": "auto"},
-            )
-        self.assertEqual(apply_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(apply_resp.json()["sync_mode"], "auto")
-        self.assertNotIn("drift", apply_resp.json())
-
-        with patch.object(GitHubIntegration, "list_teams", return_value=([], False)):
-            sync_resp = self.client.post(f"/api/organizations/{self.org_a.id}/role_external_references/sync_github/")
-        self.assertEqual(sync_resp.status_code, status.HTTP_200_OK)
-        self.assertEqual(sync_resp.json()["created_roles"], 0)
-
-        self.organization_membership.level = OrganizationMembership.Level.MEMBER
-        self.organization_membership.save()
-        forbidden_resp = self.client.post(f"/api/organizations/{self.org_a.id}/role_external_references/sync_github/")
-        self.assertEqual(forbidden_resp.status_code, status.HTTP_403_FORBIDDEN)
+        patch_resp = self.client.patch(
+            f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_a.id}/",
+            {"role": str(other_role.id)},
+        )
+        self.assertEqual(patch_resp.status_code, status.HTTP_200_OK)
+        body = patch_resp.json()
+        self.assertEqual(body["role"], str(other_role.id))
+        self.assertEqual(body["sync_mode"], "manual")
+        self.assertFalse(body["role_created_by_sync"])
+        self.assertIsNone(body["match_reason"])

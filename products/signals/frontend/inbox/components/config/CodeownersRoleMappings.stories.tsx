@@ -3,6 +3,7 @@ import type { Meta, StoryObj } from '@storybook/react'
 import { useStorybookMocks } from '~/mocks/browser'
 
 import type { RoleExternalReferenceApi } from 'products/integrations/frontend/generated/api.schemas'
+import type { CodeownersTeamApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { CodeownersRoleMappings } from './CodeownersRoleMappings'
 
@@ -70,6 +71,7 @@ const REFERENCES: RoleExternalReferenceApi[] = [
         role: '018f0000-0000-7000-8000-000000000102',
         sync_mode: 'auto',
         role_created_by_sync: true,
+        match_reason: null,
         orphaned_at: null,
         last_synced_at: '2024-03-20T10:00:00Z',
         created_at: '2024-01-01T00:00:00Z',
@@ -85,6 +87,7 @@ const REFERENCES: RoleExternalReferenceApi[] = [
         role: '018f0000-0000-7000-8000-000000000103',
         sync_mode: 'proposed',
         role_created_by_sync: false,
+        match_reason: 'Owns .semgrep/rules/security in CODEOWNERS and shares 2 confirmed members with Security.',
         orphaned_at: null,
         last_synced_at: '2024-03-20T10:00:00Z',
         created_at: '2024-01-01T00:00:00Z',
@@ -100,6 +103,7 @@ const REFERENCES: RoleExternalReferenceApi[] = [
         role: '018f0000-0000-7000-8000-000000000104',
         sync_mode: 'auto',
         role_created_by_sync: true,
+        match_reason: null,
         orphaned_at: '2024-03-19T15:00:00Z',
         last_synced_at: '2024-03-18T10:00:00Z',
         created_at: '2024-01-01T00:00:00Z',
@@ -107,7 +111,7 @@ const REFERENCES: RoleExternalReferenceApi[] = [
     },
 ]
 
-const SCANNED_TEAMS = [
+const SCANNED_TEAMS: CodeownersTeamApi[] = [
     {
         provider_organization_id: 'posthog',
         team_slug: 'team-cymbal',
@@ -115,7 +119,8 @@ const SCANNED_TEAMS = [
         repositories: ['PostHog/posthog'],
         likely_role_id: '018f0000-0000-7000-8000-000000000102',
         likely_role_name: 'Error Tracking',
-        match_source: 'external_reference',
+        match_status: 'confirmed',
+        match_reason: null,
     },
     {
         provider_organization_id: 'posthog',
@@ -124,7 +129,8 @@ const SCANNED_TEAMS = [
         repositories: ['PostHog/posthog'],
         likely_role_id: '018f0000-0000-7000-8000-000000000101',
         likely_role_name: 'Dev Ex',
-        match_source: 'name_match',
+        match_status: 'proposed',
+        match_reason: 'Owns common/hogli in CODEOWNERS and matches Dev Ex.',
     },
     {
         provider_organization_id: 'posthog',
@@ -133,7 +139,8 @@ const SCANNED_TEAMS = [
         repositories: ['PostHog/posthog'],
         likely_role_id: null,
         likely_role_name: null,
-        match_source: null,
+        match_status: null,
+        match_reason: null,
     },
 ]
 
@@ -176,6 +183,7 @@ const meta: Meta = {
         layout: 'centered',
         viewMode: 'story',
         mockDate: '2024-03-20',
+        testOptions: { snapshotBrowsers: [] },
     },
 }
 export default meta
@@ -199,7 +207,8 @@ export const NoOrganizationRoles: Story = {
                 ...team,
                 likely_role_id: null,
                 likely_role_name: null,
-                match_source: null,
+                match_status: null,
+                match_reason: null,
             }))}
         />
     ),

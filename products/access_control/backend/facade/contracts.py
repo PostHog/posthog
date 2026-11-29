@@ -206,28 +206,17 @@ class UserRole:
     name: str
 
 
-class RoleMatchSource(LabeledStrEnum):
-    EXTERNAL_REFERENCE = "external_reference", "External reference"
-    NAME_MATCH = "name_match", "Name match"
-
-
 class RoleSyncMode(LabeledStrEnum):
     MANUAL = "manual", "Manual"
     PROPOSED = "proposed", "Proposed"
     AUTO = "auto", "Auto"
 
 
-class RoleSyncActionMode(LabeledStrEnum):
-    ONCE = "once", "Sync once"
-    AUTO = "auto", "Keep in sync"
-    MANUAL = "manual", "Manual only"
-
-
 @frozen
-class LikelyRole:
+class OrganizationRole:
     id: UUID
     name: str
-    source: RoleMatchSource
+    member_user_ids: frozenset[int]
 
 
 @frozen
@@ -242,17 +231,25 @@ class ExternalRoleReference:
     role_name: str
     sync_mode: RoleSyncMode = RoleSyncMode.MANUAL
     role_created_by_sync: bool = False
+    match_reason: str | None = None
     orphaned_at: datetime | None = None
     last_synced_at: datetime | None = None
 
 
 @frozen
-class GitHubRoleSyncOutcome:
-    created_roles: int
-    updated_roles: int
-    proposed_roles: int
-    orphaned_references: int
-    skipped_missing_members_permission: bool
+class UpsertExternalRoleReferenceInput:
+    provider: str
+    provider_organization_id: str
+    provider_role_id: str
+    provider_role_slug: str | None
+    provider_role_name: str
+    role_id: UUID
+    sync_mode: RoleSyncMode = RoleSyncMode.MANUAL
+    role_created_by_sync: bool = False
+    match_reason: str | None = None
+    orphaned_at: datetime | None = None
+    last_synced_at: datetime | None = None
+    reference_id: UUID | None = None
 
 
 @frozen

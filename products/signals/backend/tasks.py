@@ -1832,3 +1832,78 @@ def refresh_signal_repository_activity(after_team_id: int | None = None, after_r
             kwargs={"after_team_id": last_team_id, "after_repository": last_repository},
             countdown=_REFRESH_BATCH_INTERVAL_SECONDS,
         )
+
+
+_GITHUB_IDENTITY_FANOUT_STEP_SECONDS = 5
+
+
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    max_retries=0,
+    soft_time_limit=5 * 60,
+    time_limit=6 * 60,
+)
+@skip_team_scope_audit
+def sync_all_github_identity_mappings() -> None:
+    from products.signals.backend.github_identity.triggers import (  # noqa: PLC0415
+        list_organizations_with_github_identity_candidates,
+    )
+
+    org_ids = list_organizations_with_github_identity_candidates()
+    for index, org_id in enumerate(org_ids):
+        sync_organization_github_identity_task.apply_async(
+            kwargs={"organization_id": str(org_id)},
+            countdown=index * _GITHUB_IDENTITY_FANOUT_STEP_SECONDS,
+        )
+
+
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    max_retries=1,
+    default_retry_delay=120,
+    soft_time_limit=8 * 60,
+    time_limit=10 * 60,
+)
+@skip_team_scope_audit
+def sync_organization_github_identity_task(organization_id: str) -> None:
+    from products.signals.backend.github_identity.service import sync_organization_github_identity  # noqa: PLC0415
+    from products.signals.backend.github_identity.triggers import release_org_sync_debounce_lock  # noqa: PLC0415
+
+    try:
+        sync_organization_github_identity(organization_id=organization_id, interactive=False)
+    finally:
+        release_org_sync_debounce_lock(organization_id)
+
+
+@shared_task(
+    ignore_result=True,
+    queue=CeleryQueue.DEFAULT.value,
+    max_retries=1,
+    default_retry_delay=60,
+    soft_time_limit=5 * 60,
+    time_limit=6 * 60,
+)
+@skip_team_scope_audit
+def process_github_identity_webhook_task(
+    *,
+    installation_id: str,
+    action: str,
+    github_org_login: str,
+    github_team_id: int,
+    github_team_slug: str,
+    github_team_name: str,
+    member_login: str | None = None,
+) -> None:
+    from products.signals.backend.github_identity.triggers import handle_github_identity_webhook  # noqa: PLC0415
+
+    handle_github_identity_webhook(
+        installation_id=installation_id,
+        action=action,
+        github_org_login=github_org_login,
+        github_team_id=github_team_id,
+        github_team_slug=github_team_slug,
+        github_team_name=github_team_name,
+        member_login=member_login,
+    )

@@ -1,1 +1,1 @@
-0267_signalscoutconfig_max_messages_per_day
+0268_github_member_mapping
