@@ -1,112 +1,3 @@
-.AdventTrigger {
-    border-radius: 1.75rem 0.75rem 0.75rem 1.75rem;
-}
-
-.AdventStage {
-    position: relative;
-    flex: 1 1 0;
-    min-height: 20rem;
-    overflow: hidden;
-    background: var(--advent-night);
-    border-radius: var(--radius);
-}
-
-[theme='dark'] .AdventStage {
-    --color-bg-primary: var(--color-posthog-3000-50);
-    --color-bg-surface-primary: var(--color-white);
-    --color-bg-surface-secondary: var(--color-posthog-3000-100);
-    --color-bg-surface-popover: var(--color-white);
-    --color-bg-fill-highlight-50: color-mix(in oklab, var(--color-black) 5%, transparent);
-    --color-bg-fill-highlight-75: color-mix(in oklab, var(--color-black) 7.5%, transparent);
-    --color-text-primary: var(--color-neutral-950);
-    --color-text-secondary: var(--color-neutral-750);
-    --color-text-tertiary: var(--color-neutral-600);
-    --color-border-primary: var(--color-posthog-3000-200);
-    --color-accent: hsl(
-        var(--color-posthog-brand-orange-hue),
-        var(--color-posthog-brand-orange-saturation),
-        var(--color-posthog-brand-orange-lightness)
-    );
-    --color-accent-hover: hsl(
-        var(--color-posthog-brand-orange-hue),
-        var(--color-posthog-brand-orange-saturation),
-        calc(var(--color-posthog-brand-orange-lightness) + 10%)
-    );
-    --color-accent-active: hsl(
-        var(--color-posthog-brand-orange-hue),
-        var(--color-posthog-brand-orange-saturation),
-        calc(var(--color-posthog-brand-orange-lightness) + 15%)
-    );
-    --text-3000: var(--text-3000-light);
-    --secondary-3000-frame-bg: var(--secondary-3000-frame-bg-light);
-    --secondary-3000-button-border: var(--secondary-3000-button-border-light);
-    --secondary-3000-button-border-hover: var(--secondary-3000-button-border-hover-light);
-    --shadow-elevation-3000: 0 3px 0 var(--border-3000-light);
-
-    color: var(--color-text-primary);
-    color-scheme: light;
-}
-
-.AdventStage__track {
-    position: absolute;
-    inset: 0;
-    overflow: hidden;
-}
-
-.AdventStage__track--scrolls {
-    overflow-x: auto;
-    overscroll-behavior-x: contain;
-    scrollbar-width: none;
-}
-
-.AdventStage__workflow {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    transition: opacity 320ms ease-out;
-}
-
-.AdventStage--revealing .AdventStage__workflow {
-    pointer-events: none;
-    opacity: 0.14;
-}
-
-.AdventStage__scrim {
-    position: absolute;
-    inset: 0;
-    z-index: 2;
-    cursor: default;
-    background: transparent;
-    border: 0;
-}
-
-.AdventStage__grain {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    pointer-events: none;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0.24 0'/%3E%3C/filter%3E%3Crect width='180' height='180' fill='white' filter='url(%23n)'/%3E%3C/svg%3E");
-    opacity: 0.45;
-}
-
-.AdventStage__frame {
-    position: absolute;
-    inset: 0;
-    z-index: 5;
-    pointer-events: none;
-    border: 6px solid var(--advent-paper);
-    border-radius: inherit;
-    box-shadow:
-        inset 0 0 0 2px var(--advent-gold),
-        inset 0 0 48px color-mix(in oklab, var(--advent-ink) 30%, transparent);
-}
-
-.AdventPicture {
-    position: absolute;
-    isolation: isolate;
-    container-type: size;
-}
-
 .AdventCard {
     position: absolute;
     z-index: 10;
@@ -227,7 +118,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-    .AdventStage__workflow,
     .AdventCard,
     .AdventCard__fade {
         transition: none;
@@ -250,6 +140,127 @@
     z-index: 1;
     pointer-events: none;
     transform: translate(-50%, -50%);
+}
+
+.AdventFlowPresent {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    pointer-events: none;
+    transform: scale(var(--advent-present-grow));
+    transform-origin: 50% 25%;
+}
+
+.AdventFlowPresent__inside {
+    position: absolute;
+    inset: 0 -8px calc(50% + 2px);
+    overflow: hidden;
+}
+
+.AdventFlowPresent__hoggy {
+    position: absolute;
+    bottom: -16px;
+    left: 50%;
+    display: flex;
+    translate: -50% 0;
+}
+
+.AdventFlowPresent__box {
+    position: relative;
+}
+
+.AdventFlowPresent .AdventPresent__lid {
+    transform: translate(-5px, 31px) rotate(-16deg);
+    transform-origin: 0 100%;
+    transform-box: fill-box;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .AdventFlowPresent--opening {
+        animation: AdventFlowPresent__grow var(--advent-flow-opening) ease-in-out both;
+
+        .AdventFlowPresent__box {
+            animation: AdventFlowPresent__shake var(--advent-flow-opening) ease-in-out both;
+        }
+
+        .AdventPresent__lid {
+            animation: AdventFlowPresent__lid var(--advent-flow-opening) cubic-bezier(0.3, 0.7, 0.3, 1) both;
+        }
+
+        .AdventFlowPresent__hoggy {
+            animation: AdventFlowPresent__rise var(--advent-flow-opening) cubic-bezier(0.25, 0.8, 0.3, 1.2) both;
+        }
+    }
+}
+
+@keyframes AdventFlowPresent__shake {
+    0%,
+    20%,
+    100% {
+        transform: none;
+    }
+
+    6%,
+    14% {
+        transform: rotate(-6deg);
+    }
+
+    10%,
+    18% {
+        transform: rotate(6deg);
+    }
+}
+
+@keyframes AdventFlowPresent__lid {
+    0%,
+    22% {
+        transform: none;
+    }
+
+    40% {
+        transform: translateY(-14px);
+    }
+
+    52% {
+        transform: translate(-6px, -16px) rotate(-12deg);
+    }
+
+    64% {
+        transform: translate(-5px, 35px) rotate(-22deg);
+    }
+
+    72%,
+    100% {
+        transform: translate(-5px, 31px) rotate(-16deg);
+    }
+}
+
+@keyframes AdventFlowPresent__grow {
+    0%,
+    40% {
+        transform: none;
+    }
+
+    100% {
+        transform: scale(var(--advent-present-grow));
+    }
+}
+
+@keyframes AdventFlowPresent__rise {
+    0%,
+    40% {
+        transform: translateY(105%);
+    }
+
+    78% {
+        transform: translateY(-8%);
+    }
+
+    100% {
+        transform: none;
+    }
 }
 
 .AdventFlowStep__exitNote {

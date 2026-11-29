@@ -1,5 +1,6 @@
 import json
 import datetime
+from contextlib import ExitStack
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -804,6 +805,23 @@ class TestAnomalySearchAPI(ClickhouseTestMixin, APIBaseTest):
 
         assert (len(body["series"]), body["scored_days"], body["scored_history_ready"]) == (1, 5, False)
         assert "AnomalyScoresScoredDays" not in [call.kwargs["query_type"] for call in query.call_args_list]
+
+    @parameterized.expand([("cache_up", False, 1), ("cache_down", True, 2)])
+    def test_search_reads_watched_insights_from_a_short_lived_cache(
+        self, _name: str, cache_down: bool, expected: int
+    ) -> None:
+        query = trends_metric_query(series=[{"kind": "EventsNode", "event": "$pageview"}])
+        Insight.objects.create(team=self.team, name="Pageviews", saved=True, query=query)
+        assert self._get("search").json()["watched_insights"] == 1
+        Insight.objects.create(team=self.team, name="Signups", saved=True, query=query)
+
+        with ExitStack() as stack:
+            if cache_down:
+                down = stack.enter_context(patch("products.signals.backend.anomaly_scores.search.cache"))
+                down.get.side_effect = down.set.side_effect = ConnectionError
+            response = self._get("search")
+
+        assert (response.status_code, response.json()["watched_insights"]) == (200, expected)
 
     @parameterized.expand(
         [
