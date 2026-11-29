@@ -191,7 +191,9 @@ def _fetch_page(session: requests.Session, url: str, logger: FilteringBoundLogge
             raise SonatypeNexusRetryableError(f"Nexus API error (retryable): status={response.status_code}, url={url}")
 
         if not response.ok:
-            logger.error(f"Nexus API error: status={response.status_code}, body={_error_snippet(response)}, url={url}")
+            # Callers skip a 404 (a deleted repository or blob store, an unlicensed endpoint), so it is not an error.
+            log = logger.warning if response.status_code == 404 else logger.error
+            log(f"Nexus API error: status={response.status_code}, body={_error_snippet(response)}, url={url}")
             response.raise_for_status()
 
         body = json.loads(_read_bounded(response, MAX_RESPONSE_BYTES))

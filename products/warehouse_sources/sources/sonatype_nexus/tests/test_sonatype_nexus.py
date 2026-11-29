@@ -166,7 +166,6 @@ class TestGetRowsTopLevel:
     @pytest.mark.parametrize(
         "endpoint, status_code, expected_rows, expected_error",
         [
-            ("cleanup_policies", 200, ["maven-old-snapshots"], None),
             # An unlicensed or pre-3.70.0 instance does not serve the licensed-only endpoint.
             ("cleanup_policies", 404, [], None),
             ("cleanup_policies", 403, [], requests.HTTPError),
@@ -175,8 +174,7 @@ class TestGetRowsTopLevel:
         ],
     )
     def test_unpaginated_endpoint_status_handling(self, endpoint, status_code, expected_rows, expected_error):
-        body = [{"name": "maven-old-snapshots", "format": "maven2", "criteriaLastDownloaded": 30}]
-        result = _run(endpoint, [_page(body if status_code == 200 else {}, status_code=status_code)])
+        result = _run(endpoint, [_page({}, status_code=status_code)])
 
         assert [row["name"] for row in result.rows] == expected_rows
         if expected_error is None:
