@@ -51,7 +51,8 @@ from products.release.backend.facade import (
 )
 from products.signals.backend.models import SignalReport
 from products.slack_app.backend.api import ROUTE_HANDLED_LOCALLY, route_posthog_code_event_to_relevant_region
-from products.slack_app.backend.models import SlackChannel, SlackThreadTaskMapping
+from products.slack_app.backend.logic.feature_tips.features import SlackFeature
+from products.slack_app.backend.models import SlackChannel, SlackSettings, SlackThreadTaskMapping
 from products.slack_app.backend.services.slack_auth import write_auth_state_ok
 from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOPES
 from products.slack_app.backend.slack_link_unfurl import (
@@ -663,24 +664,23 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         task.refresh_from_db()
         assert "slack_thread_references" not in (task.state or {})
 
+    @parameterized.expand([("insight", False), ("page", True)])
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
     def test_skips_when_user_not_resolved(
-        self, mock_slack_integration_class: MagicMock, mock_resolve: MagicMock
+        self, _name: str, page_link: bool, mock_slack_integration_class: MagicMock, mock_resolve: MagicMock
     ) -> None:
         mock_resolve.return_value = None
         mock_client = MagicMock()
         mock_slack_integration_class.return_value.client = mock_client
-
-        handle_posthog_link_unfurl(
-            {
-                "channel": "C1",
-                "message_ts": "123.456",
-                "user": "U1",
-                "links": [{"url": f"http://testserver/project/{self.team.pk}/insights/{self.insight.short_id}"}],
-            },
-            self.integration,
+        url = (
+            "https://app.posthog.com/workflows/advent"
+            if page_link
+            else f"http://testserver/project/{self.team.pk}/insights/{self.insight.short_id}"
         )
+
+        with self._page_cards(on_for_team_id=self.team.pk):
+            self._unfurl_links([url])
 
         mock_client.chat_unfurl.assert_not_called()
 
@@ -861,19 +861,6 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
 
         mock_client.chat_unfurl.assert_not_called()
 
-    @patch("products.slack_app.backend.api.resolve_slack_user", return_value=None)
-    @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
-    def test_page_link_from_an_unresolved_sharer_posts_nothing(
-        self, mock_slack_integration_class: MagicMock, _mock_resolve: MagicMock
-    ) -> None:
-        mock_client = MagicMock()
-        mock_slack_integration_class.return_value.client = mock_client
-
-        with self._page_cards(on_for_team_id=self.team.pk):
-            self._unfurl_links(["https://app.posthog.com/workflows/advent"])
-
-        mock_client.chat_unfurl.assert_not_called()
-
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
     def test_page_link_beside_an_insight_link_keeps_both_cards(
@@ -916,21 +903,33 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         ]
         return [block for block in blocks if block["type"] == "context" and "@PostHog" in block["elements"][0]["text"]]
 
+    @staticmethod
+    def _urls_with_an_invite(mock_client: MagicMock) -> list[str]:
+        return [
+            url
+            for url, payload in mock_client.chat_unfurl.call_args.kwargs["unfurls"].items()
+            if any(
+                block["type"] == "context" and "@PostHog" in block["elements"][0]["text"] for block in payload["blocks"]
+            )
+        ]
+
     @parameterized.expand(
         [
-            ("ai_approved", True, False, 1),
-            ("ai_not_approved", False, False, 0),
-            ("page_link_only", True, True, 0),
+            ("ai_approved", True, ["insight"], ["insight"], True),
+            ("ai_not_approved", False, ["insight"], [], True),
+            ("page_link_only", True, ["page"], [], False),
+            ("page_before_insight", True, ["page", "insight"], ["insight"], True),
         ]
     )
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
-    def test_unfurl_invites_a_follow_up_only_when_the_org_approved_ai(
+    def test_unfurl_follow_ups_go_only_with_a_resource_card(
         self,
         _name: str,
         ai_approved: bool,
-        page_link: bool,
-        expected_invites: int,
+        links: list[str],
+        expected_invite_on: list[str],
+        expected_tip_used: bool,
         mock_slack_integration_class: MagicMock,
         mock_resolve: MagicMock,
     ) -> None:
@@ -940,21 +939,23 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         mock_resolve.return_value = MagicMock(user=self.user)
         mock_client = MagicMock()
         mock_slack_integration_class.return_value.client = mock_client
-        url = (
-            "https://app.posthog.com/workflows/advent"
-            if page_link
-            else f"http://testserver/project/{self.team.pk}/insights/{self.insight.short_id}"
-        )
+        urls = {
+            "page": "https://app.posthog.com/workflows/advent",
+            "insight": f"http://testserver/project/{self.team.pk}/insights/{self.insight.short_id}",
+        }
 
         with self._page_cards(on_for_team_id=self.team.pk):
-            self._unfurl_links([url])
+            self._unfurl_links([urls[link] for link in links])
 
-        assert mock_client.chat_unfurl.called
-
-        invites = self._invite_blocks(mock_client)
-        assert len(invites) == expected_invites
-        if expected_invites:
-            assert "dig into this insight" in invites[0]["elements"][0]["text"]
+        assert self._urls_with_an_invite(mock_client) == [urls[link] for link in expected_invite_on]
+        if expected_invite_on:
+            assert "dig into this insight" in self._invite_blocks(mock_client)[0]["elements"][0]["text"]
+        tip_used = SlackSettings.objects.filter(
+            slack_workspace_id=self.integration.integration_id,
+            slack_user_id="U1",
+            feature_tips__used__has_key=SlackFeature.INSIGHT_UNFURL,
+        ).exists()
+        assert tip_used == expected_tip_used
 
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")

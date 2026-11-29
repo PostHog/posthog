@@ -246,11 +246,15 @@ _PAGE_CARDS: dict[str, _PageCard] = {}
 _PROJECT_PREFIX = re.compile(r"^/project/\d+(?=/)")
 
 
+def _opted_out(url: str) -> bool:
+    return "false" in parse_qs(urlsplit(url).query).get(UNFURL_OPT_OUT_PARAM, [])
+
+
 def _page_path(url: str) -> str | None:
     parts = urlsplit(url)
     if parts.hostname not in _APP_HOST_REGIONS:
         return None
-    if "false" in parse_qs(parts.query).get(UNFURL_OPT_OUT_PARAM, []):
+    if _opted_out(url):
         return None
     path = _PROJECT_PREFIX.sub("", parts.path).removesuffix("/")
     return path if path in _PAGE_CARDS else None
@@ -303,7 +307,7 @@ def parse_posthog_resource_link(url: str) -> ObjectRef | None:
     If the path includes `/project/:id`, that segment is ignored — lookup is always scoped to the
     Slack-connected project and the resolved PostHog user, not to any project id in the URL.
     """
-    if "false" in parse_qs(urlparse(url).query).get(UNFURL_OPT_OUT_PARAM, []):
+    if _opted_out(url):
         return None
     if _is_adhoc_insight_url(url):
         return ObjectRef(kind=ADHOC_INSIGHT_KIND, id="new")
@@ -1306,7 +1310,8 @@ def _unfurls(cards: dict[str, tuple[str, _UnfurlCard]], *, compact: bool, invite
         url: {"blocks": _card_blocks(card, kind=kind, url=url, compact=compact)} for url, (kind, card) in cards.items()
     }
     if invite:
-        next(iter(unfurls.values()))["blocks"].append(invite)
+        invite_url = next(url for url, (kind, _) in cards.items() if kind != PAGE_KIND)
+        unfurls[invite_url]["blocks"].append(invite)
     return unfurls
 
 
@@ -1661,8 +1666,8 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
     if not cards:
         return
 
-    invite_kind = next((kind for kind, _ in cards.values() if kind != PAGE_KIND), None)
-    invite = _build_unfurl_invite(integration, invite_kind, channel) if invite_kind else None
+    resource_kind = next((kind for kind, _ in cards.values() if kind != PAGE_KIND), None)
+    invite = _build_unfurl_invite(integration, resource_kind, channel) if resource_kind else None
     kinds = sorted({kind for kind, _ in cards.values()})
     for compact in (True,) if len(cards) > 1 else (False, True):
         unfurls = _unfurls(cards, compact=compact, invite=invite)
@@ -1707,7 +1712,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             integration=integration, user=user, event=event, unfurls=unfurls, url=first_url, title=first_card.title
         )
     )
-    if shared_by_person:
+    if shared_by_person and resource_kind:
         record_feature_used(integration.integration_id, slack_user_id, SlackFeature.INSIGHT_UNFURL)
     capture_slack_event(
         integration,
