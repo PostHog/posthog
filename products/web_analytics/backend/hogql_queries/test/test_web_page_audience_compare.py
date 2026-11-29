@@ -10,6 +10,8 @@ from posthog.test.base import (
     snapshot_clickhouse_queries,
 )
 
+from parameterized import parameterized
+
 from posthog.schema import DateRange, WebAgentAnalyticsQuery, WebAgentAnalyticsQueryType
 
 from products.web_analytics.backend.hogql_queries.bot_ua_fixtures import BOT_USER_AGENTS
@@ -146,7 +148,8 @@ class TestWebAgentAnalyticsPageAudience(ClickhouseTestMixin, APIBaseTest):
             [("/docs/start.md", 1, 0), ("/docs/start/setup.md", 1, 1)],
         )
 
-    def test_trailing_slash_page_folds_in_its_md_twins(self) -> None:
+    @parameterized.expand([("trailing_slash", "/guides/intro/"), ("markdown_url", "/guides/intro.md")])
+    def test_page_key_folds_in_its_md_twins(self, _name: str, page_path: str) -> None:
         for distinct_id in ("reader", "assistant"):
             _create_person(team_id=self.team.pk, distinct_ids=[distinct_id], properties={})
         self._event("$pageview", "reader", HUMAN_UA, "/guides/intro/")
@@ -154,7 +157,7 @@ class TestWebAgentAnalyticsPageAudience(ClickhouseTestMixin, APIBaseTest):
         self._event("$http_log", "assistant", ASSISTANT_UA, "/guides/intro.md", status_code=404)
         self._event("$http_log", "assistant", ASSISTANT_UA, "/guides/intro/index.md", status_code=200)
         flush_persons_and_events()
-        page_key = f"{HOST}/guides/intro/"
+        page_key = f"{HOST}{page_path}"
 
         pages = self._run(page_keys=[page_key])
         not_found = self._run(WebAgentAnalyticsQueryType.PAGE_NOT_FOUND_PATHS, page_keys=[page_key])

@@ -1,3 +1,4 @@
+import re
 from typing import TYPE_CHECKING
 
 from posthog.schema import WebAgentAnalyticsQueryType
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 PAGE_AUDIENCE_QUERY_TYPES = (WebAgentAnalyticsQueryType.PAGE_AUDIENCE, WebAgentAnalyticsQueryType.PAGE_NOT_FOUND_PATHS)
 MAX_PAGE_KEYS = 100
 MAX_AGENT_NAMES = 5
+MARKDOWN_SUFFIX = re.compile(r"(?i)(/index)?\.md$")
 
 # Humans are counted from client-side pageviews and agents from server requests, because
 # agents almost never run the snippet and humans' $http_log rows would double-count them.
@@ -118,11 +120,12 @@ class PageAudienceQueryBuilder:
 
     def _key_variants(self) -> dict[str, str]:
         # Trailing-slash sites publish the `.md` twin without the slash, so each requested key
-        # also matches its slashed and unslashed spelling. Expanding the constants keeps the
-        # per-row work to the single regex in `_page_key`.
+        # also matches its slashed and unslashed spelling, and a key for the `.md` URL itself
+        # matches the page it folds into. Expanding the constants keeps the per-row work to
+        # the single regex in `_page_key`.
         variants: dict[str, str] = {}
         for key in self._page_keys() or []:
-            base = key.rstrip("/")
+            base = MARKDOWN_SUFFIX.sub("", key).rstrip("/")
             for variant in (base, base + "/", key):
                 variants.setdefault(variant, key)
         return variants
@@ -131,7 +134,10 @@ class PageAudienceQueryBuilder:
         # The `.md` twin of a page lands on the page's own row, so an agent fetching
         # /docs/start.md or /docs/start/index.md and a person viewing /docs/start are
         # compared on one page.
-        path = parse_expr(r"replaceRegexpAll(properties.$pathname, '(?i)(/index)?\\.md$', '')")
+        path = parse_expr(
+            "replaceRegexpAll(properties.$pathname, {suffix}, '')",
+            placeholders={"suffix": ast.Constant(value=MARKDOWN_SUFFIX.pattern)},
+        )
         return ast.Call(
             name="concat",
             args=[
@@ -171,7 +177,7 @@ class PageAudienceQueryBuilder:
             return ast.Constant(value=True)
         if not page_keys:
             return ast.Constant(value=False)
-        prefixes = dict.fromkeys(key.rstrip("/") + "/" for key in page_keys)
+        prefixes = dict.fromkeys(MARKDOWN_SUFFIX.sub("", key).rstrip("/") + "/" for key in page_keys)
         return ast.Or(
             exprs=[
                 self._page_scope(),
