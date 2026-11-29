@@ -3357,6 +3357,17 @@
                   "table": null,
                   "type": "float"
               },
+              "billed_searches": {
+                  "chain": null,
+                  "description": "Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+                  "fields": null,
+                  "hogql_value": "billed_searches",
+                  "id": null,
+                  "name": "billed_searches",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
+              },
               "gateway_trace_id": {
                   "chain": null,
                   "description": "Joins to the gateway's $ai_generation event, which carries token and web-search cost.",
@@ -20786,6 +20797,17 @@
                   "schema_valid": true,
                   "table": null,
                   "type": "float"
+              },
+              "billed_searches": {
+                  "chain": null,
+                  "description": "Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
+                  "fields": null,
+                  "hogql_value": "billed_searches",
+                  "id": null,
+                  "name": "billed_searches",
+                  "schema_valid": true,
+                  "table": null,
+                  "type": "integer"
               },
               "gateway_trace_id": {
                   "chain": null,
