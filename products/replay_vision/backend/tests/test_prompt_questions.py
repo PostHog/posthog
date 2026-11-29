@@ -48,7 +48,7 @@ class TestPromptQuestions(APIBaseTest):
         super().setUp()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
-        estimate = patch("products.replay_vision.backend.api.scanners.refresh_scanner_estimate")
+        estimate = patch("products.replay_vision.backend.api.scanners.scanner_serializer.refresh_scanner_estimate")
         estimate.start()
         self.addCleanup(estimate.stop)
         client = patch("products.replay_vision.backend.prompt_questions.gemini_text_models")

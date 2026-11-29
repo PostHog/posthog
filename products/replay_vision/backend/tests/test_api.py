@@ -40,7 +40,7 @@ from products.cohorts.backend.models.cohort import Cohort
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.activity_log_config import replay_scanner_machine_fields
-from products.replay_vision.backend.api.scanners import (
+from products.replay_vision.backend.api.scanners.scanner_serializer import (
     HighlightFeedQuerySerializer,
     ReplayScannerSerializer,
     ScannerScopeField,
@@ -111,7 +111,9 @@ class _VisionAPITestCase(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         # Scanner saves recompute the volume estimate against ClickHouse; keep CRUD tests off that path.
-        self.refresh_estimate_patcher = patch("products.replay_vision.backend.api.scanners.refresh_scanner_estimate")
+        self.refresh_estimate_patcher = patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.refresh_scanner_estimate"
+        )
         self.mock_refresh_estimate = self.refresh_estimate_patcher.start()
 
     def tearDown(self) -> None:
@@ -296,7 +298,7 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         scanner = self._create_scanner(enabled=False, created_by=creator)
 
         with patch(
-            "products.replay_vision.backend.api.scanners.recording_viewer_access",
+            "products.replay_vision.backend.api.scanners.scanner_serializer.recording_viewer_access",
             side_effect=(lambda *_: None) if taker == "no_recordings" else None,
             wraps=recording_viewer_access,
         ):
@@ -1445,7 +1447,7 @@ class TestReplayScannerTags(_VisionAPITestCase):
     ) -> None:
         scanner = self._create_scanner()
         set_tags_on_object(["a"], scanner)
-        with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
             resp = self.client.patch(f"{self.scanners_url}{scanner.id}/", data={"tags": tags}, format="json")
         self.assertEqual(resp.status_code, 200, resp.json())
         self.assertEqual([call.args[1] for call in report.call_args_list], expected_events)
@@ -1538,7 +1540,7 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         before = REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels) or 0.0
         self.refresh_estimate_patcher.stop()
         try:
-            with patch("products.replay_vision.backend.api.scanners.logger") as mock_logger:
+            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.logger") as mock_logger:
                 resp = self.client.post(
                     self.scanners_url,
                     data=self._create_payload("draft-target", experiment_targeting=self.targeting),
@@ -1551,6 +1553,7 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         self.assertEqual(resp.json()["experiment_targeting"], self.targeting)
         self.assertIsNone(resp.json()["estimated_monthly_observations"])
         mock_logger.exception.assert_not_called()
+        mock_logger.info.assert_called_once()
         # The save path records the skip, so the scanner is visible before the first hourly tick.
         self.assertEqual(REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels), before + 1)
 
@@ -1561,7 +1564,7 @@ class TestScannerExperimentTargeting(_VisionAPITestCase):
         labels = {"outcome": "experiment_linkage_unresolved"}
         before = REGISTRY.get_sample_value("replay_vision_estimate_outcomes_total", labels) or 0.0
 
-        with patch("products.replay_vision.backend.api.scanners.logger") as mock_logger:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.logger") as mock_logger:
             resp = self.client.post(self.scanners_url, data=self._create_payload("broken-query"), format="json")
 
         self.assertEqual(resp.status_code, 201, resp.json())
@@ -1728,7 +1731,10 @@ class TestScannerScope(_VisionAPITestCase):
         self.assertIn("variant", str(resp.json()).lower())
 
     def test_scope_rejects_an_experiment_the_caller_cannot_view(self) -> None:
-        with patch("products.replay_vision.backend.api.scanners.is_experiment_accessible", return_value=False):
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
+            return_value=False,
+        ):
             resp = self.client.post(self.scanners_url, data=self._payload("denied", scope=self.scope), format="json")
 
         self.assertEqual(resp.status_code, 400, resp.json())
@@ -1769,7 +1775,10 @@ class TestScannerScope(_VisionAPITestCase):
     def test_a_denied_caller_reads_no_scope_and_a_summary_without_the_variant_count(self) -> None:
         scanner = self._create_scanner(name="redacted", scope=self.scope)
 
-        with patch("products.replay_vision.backend.api.scanners.is_experiment_accessible", return_value=False):
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
+            return_value=False,
+        ):
             resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
 
         self.assertEqual(resp.status_code, 200, resp.json())
@@ -1787,7 +1796,10 @@ class TestScannerScope(_VisionAPITestCase):
     def test_a_denied_callers_save_does_not_clear_the_scope(self) -> None:
         scanner = self._create_scanner(name="keepme", scope=self.scope)
 
-        with patch("products.replay_vision.backend.api.scanners.is_experiment_accessible", return_value=False):
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
+            return_value=False,
+        ):
             resp = self.client.patch(
                 f"{self.scanners_url}{scanner.id}/", data={"name": "renamed", "scope": None}, format="json"
             )
@@ -2157,7 +2169,7 @@ class TestScannerLifecycleTelemetry(_VisionAPITestCase):
     def test_enabled_transition_reports_once(self, _name: str, before: bool, after: bool, event: str) -> None:
         # A pure enable/disable toggle fires the transition event only, not the config-edit event.
         scanner = self._create_scanner(enabled=before)
-        with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
             resp = self.client.patch(f"{self.scanners_url}{scanner.id}/", data={"enabled": after}, format="json")
 
         self.assertEqual(resp.status_code, 200, resp.json())
@@ -2237,7 +2249,7 @@ class TestScannerLifecycleTelemetry(_VisionAPITestCase):
             "enabled": scanner.enabled,
             **mutation,
         }
-        with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
             resp = self.client.patch(f"{self.scanners_url}{scanner.id}/", data=body, format="json")
 
         self.assertEqual(resp.status_code, 200, resp.json())
@@ -2274,11 +2286,11 @@ class TestScannerLifecycleTelemetry(_VisionAPITestCase):
         goal = "find users who get stuck in onboarding"
         with (
             patch(
-                "products.replay_vision.backend.api.scanners.draft_scanner_from_goal",
+                "products.replay_vision.backend.api.scanners.scanner_serializer.draft_scanner_from_goal",
                 side_effect=error,
                 return_value=drafted,
             ),
-            patch("products.replay_vision.backend.api.scanners.report_user_action") as report,
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report,
         ):
             resp = self.client.post(
                 f"{self.scanners_url}draft/", data={"goal": goal, "monthly_credit_budget": 5000}, format="json"
@@ -2343,7 +2355,7 @@ class TestScannerDuplicateAction(_VisionAPITestCase):
         # scanner with the targeting already nulled. Copying the stored row instead would hand them
         # a scanner that scans against an experiment the create path refuses to target.
         with patch(
-            "products.replay_vision.backend.api.scanners.is_experiment_accessible",
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_experiment_accessible",
             return_value=False,
         ):
             resp = self._duplicate(source.id)
@@ -2385,7 +2397,7 @@ class TestScannerDuplicateAction(_VisionAPITestCase):
 
     def test_duplicate_reports_a_distinct_event(self) -> None:
         source = self._create_scanner(name="my-scanner")
-        with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
             resp = self._duplicate(source.id)
         self.assertEqual(resp.status_code, 201, resp.json())
         copy_id = resp.json()["id"]
@@ -3543,7 +3555,7 @@ class TestObserveAction(_VisionAPITestCase):
 
         exhausted = MagicMock(credit_limit=500, period_end=timezone.now(), awaiting_billing_sync=False)
         with patch("products.replay_vision.backend.scan_trigger.quota_state", return_value=exhausted):
-            with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
                 resp = self.client.post(
                     self.observe_url(str(self.scanner.id)), data={"session_id": "sess-quota"}, format="json"
                 )
@@ -3585,7 +3597,7 @@ class TestObserveAction(_VisionAPITestCase):
         # "the org ran out of credits", not "this scanner hit the limit its owner chose".
         ReplayScanner.objects.filter(pk=self.scanner.pk).update(credit_limit=1)
 
-        with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
             resp = self.client.post(
                 self.observe_url(str(self.scanner.id)), data={"session_id": "sess-42"}, format="json"
             )
@@ -3679,7 +3691,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         # binding limit, so the skip reason must say quota, not in-flight.
         cost = observation_credits_for_model(self.scanner.model)
         with unsynced_allowance(credit_limit=cost):
-            with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
                 resp = self.client.post(
                     self.bulk_url(str(self.scanner.id)), data={"session_ids": ["p", "q"]}, format="json"
                 )
@@ -3763,7 +3775,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         seed_scanner_spend(self.scanner, cost)
         ReplayScanner.objects.filter(pk=self.scanner.pk).update(credit_limit=cost)
 
-        with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
             resp = self.client.post(self.bulk_url(str(self.scanner.id)), data={"session_ids": ["s-1"]}, format="json")
 
         self.assertEqual(resp.status_code, 202, resp.json())
@@ -3820,7 +3832,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         # already running, so no exhaustion should be reported.
         cost = observation_credits_for_model(self.scanner.model)
         with unsynced_allowance(credit_limit=2 * cost):
-            with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
                 resp = self.client.post(
                     self.bulk_url(str(self.scanner.id)), data={"session_ids": ["already", "b"]}, format="json"
                 )
@@ -4821,7 +4833,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         experiment = create_experiment(self.team, "estimate-flag", launched=True, variants=["control", "test"])
         scope = {"experiment_id": experiment.id, "variants": ["test"]}
         with patch(
-            "products.replay_vision.backend.api.scanners.estimate_scanner_session_volume",
+            "products.replay_vision.backend.api.scanners.scanner_serializer.estimate_scanner_session_volume",
             wraps=estimate_scanner_session_volume,
         ) as estimate:
             resp = self.client.post(self.estimate_url, data={"experiment": scope}, format="json")
@@ -5233,7 +5245,7 @@ class TestInlineScanAction(_VisionAPITestCase):
         mock_async_to_sync.return_value = MagicMock()
 
         with unsynced_allowance(credit_limit=0):
-            with patch("products.replay_vision.backend.api.scanners.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
                 resp = self._scan()
 
         self.assertEqual(resp.status_code, 202, resp.json())
@@ -5623,7 +5635,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
                 obs = self._succeeded_observation(scanner, f"{prefix}-{index}", index, self._monitor_result("yes"))
                 set_rank(obs, category="failure", contrast=top - index / 100, group=None)
 
-        with patch("products.replay_vision.backend.api.scanners.HIGHLIGHT_FEED_CANDIDATE_CAP", 2):
+        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.HIGHLIGHT_FEED_CANDIDATE_CAP", 2):
             items = self.client.get(self.feed_url).json()["results"]
         picked = {item["observation"]["session_id"] for item in items if item["reason"]["kind"] == "embedding_pick"}
         self.assertEqual(picked, {"busy-0", "quiet-0"})
@@ -5645,7 +5657,7 @@ class TestHighlightFeedAPI(_VisionAPITestCase):
             root_id = root_id or str(obs.id)
 
         with (
-            patch("products.replay_vision.backend.api.scanners.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
+            patch("products.replay_vision.backend.api.scanners.scanner_serializer.HIGHLIGHT_FEED_CANDIDATE_CAP", cap),
             patch("products.replay_vision.backend.watch_rank.HIGHLIGHT_PICK_GROUP_CANDIDATES", group_candidates),
         ):
             items = self.client.get(self.feed_url).json()["results"]
@@ -5996,7 +6008,7 @@ class TestScannerSelfDrivingStatsAPI(_VisionAPITestCase):
             pull_requests=[SignalSourceSlicePullRequest(url="https://github.com/example/app/pull/1", merged=True)],
         )
         with patch(
-            "products.replay_vision.backend.api.scanners.get_outcomes_for_signal_source_slice",
+            "products.replay_vision.backend.api.scanners.scanner_serializer.get_outcomes_for_signal_source_slice",
             return_value=outcomes,
         ) as mock_outcomes:
             response = self.client.get(f"{self.scanners_url}{scanner.id}/self_driving_stats/")
@@ -6256,7 +6268,9 @@ class TestReplayVisionProductIntent(_VisionAPITestCase):
         mock_sync_connect.return_value = MagicMock()
         mock_async_to_sync.return_value = MagicMock()
 
-        with patch("products.replay_vision.backend.api.scanners.is_impersonated_session", return_value=True):
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.is_impersonated_session", return_value=True
+        ):
             resp = self.client.post(
                 self.observe_url(str(self.scanner.id)), data={"session_id": "sess-impersonated"}, format="json"
             )
