@@ -209,10 +209,11 @@ describe('AdventRaffleFlowStage', () => {
     })
 
     it.each([
-        ['once the server confirms it', 200, [NOTICE, NOTICE, '']],
-        ['never when the server refuses it', 409, [null, '', '']],
-        ['never when the open fails', 500, [null, '', '']],
-    ])('announces a ticket that lands before the server answers %s', async (_, status, expected) => {
+        ['once the server confirms it', 200, null, [NOTICE, NOTICE, '']],
+        ['never when the server refuses it', 409, null, [null, '', '']],
+        ['never when the open fails', 500, null, [null, '', '']],
+        ['never once a preview of the day opens', 200, '3', [null, '', '']],
+    ])('announces a ticket that lands before the server answers %s', async (_, status, previewDay, expected) => {
         let answer: (status: number) => void = () => undefined
         useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve))))
         await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], DESKTOP)
@@ -220,6 +221,12 @@ describe('AdventRaffleFlowStage', () => {
         await openDoorThree(DESKTOP)
         landFlight()
         const beforeAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]
+        if (previewDay) {
+            act(() => {
+                userLogic.actions.loadUserSuccess({ ...userLogic.values.user, is_staff: true } as UserType)
+                router.actions.push('/workflows/advent', { day: previewDay })
+            })
+        }
         answer(status)
         await advance(100)
         const afterAnswer = [textOf('advent-ticket-notice'), textOf('advent-ticket-live')]

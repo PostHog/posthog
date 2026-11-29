@@ -26,17 +26,17 @@ function useAnnouncement(): [string, (day: number) => void] {
 }
 
 export function useAdventTicketNotice(): AdventTicketNotice {
-    const { earnedTicketDay } = useValues(adventCalendarLogic)
+    const { earnedTicketDay, isLive } = useValues(adventCalendarLogic)
     const [announcement, announce] = useAnnouncement()
     const [landedDay, setLandedDay] = useState<number | null>(null)
     const [shownDay, setShownDay] = useState<number | null>(null)
 
     useEffect(() => {
-        if (landedDay !== null && landedDay === earnedTicketDay) {
+        if (isLive && landedDay !== null && landedDay === earnedTicketDay) {
             setShownDay(landedDay)
             announce(landedDay)
         }
-    }, [landedDay, earnedTicketDay, announce])
+    }, [isLive, landedDay, earnedTicketDay, announce])
 
     const hide = useCallback(() => setShownDay(null), [])
     return { shownDay, announcement, onLanded: setLandedDay, hide }
