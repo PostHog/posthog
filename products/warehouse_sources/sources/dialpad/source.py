@@ -43,7 +43,7 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
     def get_non_retryable_errors(self) -> dict[str, str | None]:
         return {
             "401 Client Error: Unauthorized for url: https://dialpad.com/api/v2": "Dialpad rejected your API key. Create a new key in Dialpad, then update the source.",
-            "403 Client Error: Forbidden for url: https://dialpad.com/api/v2": "Your Dialpad API key can't read one of the tables you sync. Use a company API key, and give it the `calls:list` scope to import calls.",
+            "403 Client Error: Forbidden for url: https://dialpad.com/api/v2": "Your Dialpad API key can't read one of the tables you sync. Use a company API key. Give it the `calls:list` scope to import calls, and the `digital_sessions` scope to import digital sessions.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:
@@ -136,7 +136,8 @@ class DialpadSource(ResumableSource[DialpadSourceConfig, DialpadResumeConfig]):
                 "Enter a Dialpad API key to import your calls, users, offices and other company data.\n\n"
                 "A Dialpad company admin can create the key in the Dialpad admin settings, under **Authentication > API keys**. "
                 "Use a company API key, so the import includes the whole company and not only one user. "
-                "To import calls, give the key the `calls:list` scope."
+                "To import calls, give the key the `calls:list` scope. "
+                "To import digital sessions, give it the `digital_sessions` scope."
             ),
             iconPath="/static/warehouse-sources/dialpad/icon.png",
             docsUrl="https://posthog.com/docs/cdp/sources/dialpad",
