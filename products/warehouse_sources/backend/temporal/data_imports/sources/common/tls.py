@@ -39,6 +39,11 @@ _INVALID_CLIENT_KEY_ERROR = (
     "the BEGIN/END lines, or clear the client certificate."
 )
 
+_MISMATCHED_CLIENT_KEY_ERROR = (
+    "The client key you configured doesn't match the client certificate. Paste the key that belongs to "
+    "this certificate."
+)
+
 _CLIENT_CERTIFICATE_REJECTED_ERROR = (
     "Your database rejected the client certificate, or requires one. Add a client certificate and key that "
     "your database trusts."
@@ -69,6 +74,9 @@ CERTIFICATE_ERRORS: dict[str, str] = {
     # libpq words every unreadable CA file this way, whatever OpenSSL's reason is (a truncated
     # certificate reports "bad end line", not the reason above).
     "could not read root certificate file": _INVALID_CA_CERTIFICATE_ERROR,
+    # OpenSSL checks the key against the client certificate as it loads it. A valid key for another
+    # certificate fails with this reason, so it has to come before the generic key entry below.
+    "key values mismatch": _MISMATCHED_CLIENT_KEY_ERROR,
     # The same for the "Client key" field, for example a certificate pasted there instead of a key.
     "could not load private key file": _INVALID_CLIENT_KEY_ERROR,
 }

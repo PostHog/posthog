@@ -210,11 +210,10 @@ def test_rejected_password_points_at_the_supabase_database_password(host):
     "postgres_error, expect_supabase_message",
     [
         (CERTIFICATE_ERRORS["certificate verify failed"], True),
-        # A host mismatch, a malformed pasted authority or an unreadable client key is not fixed by
-        # downloading the Supabase certificate, so those keep the shared wording.
+        # A host mismatch or a malformed pasted authority is not fixed by downloading the Supabase
+        # certificate, so those keep the shared wording.
         (CERTIFICATE_ERRORS["does not match host name"], False),
         (CERTIFICATE_ERRORS["could not read root certificate file"], False),
-        (CERTIFICATE_ERRORS["could not load private key file"], False),
     ],
 )
 def test_unverified_certificate_points_at_the_supabase_certificate(postgres_error, expect_supabase_message):

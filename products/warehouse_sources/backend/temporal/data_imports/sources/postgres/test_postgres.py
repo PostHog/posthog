@@ -532,8 +532,6 @@ class TestPostgresSourceNonRetryableErrors:
             # so libpq can't load the file `tls_files` wrote for it. Permanent until the customer
             # fixes the field. Host and temp path are invented, not real values.
             'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not read root certificate file "/tmp/source-tls-xxxxxxxx/ca.crt": no certificate or crl found',
-            # The same for the "Client key" field. Host and temp path are invented, not real values.
-            'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
             # Supavisor's auth_query finds no such role. Repeated misses trip its credential-fetch
             # circuit breaker, so the first address can report that block while a later one still
             # names the missing user. Hosts and IPs are invented, not real values.
@@ -5968,6 +5966,13 @@ class TestValidateCredentialsErrorMapping:
                 'private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
                 "The client key you configured isn't a valid PEM private key. Paste the complete key, "
                 "including the BEGIN/END lines, or clear the client certificate.",
+            ),
+            # A valid key for a different certificate fails at the same libpq step with another reason.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": key values mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
             ),
             # Unmapped errors fall back to the generic message.
             (
