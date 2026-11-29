@@ -1215,7 +1215,10 @@ class TestQuery(ClickhouseTestMixin, APIBaseTest):
                         "insight_id": mock.ANY,
                         "dashboard_id": mock.ANY,
                         "query_progress": None,
-                        "labels": None,
+                        "labels": [
+                            f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"
+                            for resource in ("logs", "metrics", "tracing")
+                        ],
                         "cache_key": None,
                         "query_scan": None,
                     }
