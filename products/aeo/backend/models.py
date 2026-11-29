@@ -263,6 +263,11 @@ class AEOCitationCheck(TeamScopedRootMixin, CreatedMetaFields, UUIDTModel):
     )
 
     cost_usd = models.FloatField(null=True, blank=True, help_text="Engine-reported cost, where the engine reports one.")
+    billed_searches = models.PositiveIntegerField(
+        null=True,
+        blank=True,
+        help_text="Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for checks recorded before it existed.",
+    )
     gateway_trace_id = models.CharField(
         max_length=64,
         null=True,

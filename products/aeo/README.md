@@ -203,6 +203,7 @@ AI_GATEWAY_API_KEY=phs_fake
 | `answer_text`                                                            | The engine's answer, sanitized and truncated to 60,000 characters. Third-party text: treat it as data.               |
 | `check_failed`, `error`                                                  | Engine failure — recorded so the scout can tell "engine broke" from "citations disappeared".                         |
 | `cost_usd` / `gateway_trace_id`                                          | Exa or Perplexity cost, or the trace id joining to the gateway's `$ai_generation` event (token + web-search costs).  |
+| `billed_searches`                                                        | Web searches OpenAI billed for the check. Null for other engines.                                                    |
 
 ## The join (the product thesis)
 
@@ -255,7 +256,7 @@ Web analytics' Content autopilot (`/web/ai-visibility`, flag `web-analytics-cont
 
 Measured in October 2026: about \$0.14 per Claude check, provider web-search fees and tokens included (`$ai_web_search_cost_usd` and `$ai_total_cost_usd` on the `$ai_generation` event).
 An OpenAI check on `gpt-6-luna` is estimated at about \$0.035, from `gpt-5` checks in November 2026 repriced at Luna's token rates. This stays an estimate until capped checks are measured.
-The OpenAI engine caps each check at 3 searches with `max_tool_calls`, the same as Claude's `max_uses`, so the web search fee (\$10 per 1,000 searches) is at most \$0.03 a check. OpenAI does not always enforce the cap, so a response over it logs `aeo_openai_search_cap_exceeded` and is still counted in full.
+The OpenAI engine caps each check at 3 searches with `max_tool_calls`, the same as Claude's `max_uses`, so the web search fee (\$10 per 1,000 searches) is at most \$0.03 a check. OpenAI does not always enforce the cap, so a response that billed more searches logs `aeo_openai_search_cap_exceeded` and is still counted in full. A billed search is one in `tool_usage.web_search.num_requests`, or a `web_search_call` item with status `completed` when that is missing: the cap leaves the search it stopped as an unbilled item. The check stores the count in `billed_searches`.
 A daily run of 1,000 prompts on both engines is about \$175.
 Exa adds \$5 per 1,000 requests (`cost_usd` on the check event).
 No-search checks cost about a quarter (Claude) to two fifths (OpenAI) of a web-search check, since they pay no search fees and read no search results. Set weekly, a set of about 1,300 prompts runs about 190 a day on each no-search engine (an estimate, not measured).

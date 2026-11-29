@@ -99,6 +99,8 @@ class CitationCheck:
     # Engine-reported cost (Exa, and Perplexity when its response carries usage.cost). Gateway
     # engines also report cost on their $ai_generation event, which joins on trace_id.
     cost_usd: float | None = None
+    # Web searches the provider billed, where its response says (OpenAI only).
+    billed_searches: int | None = None
     trace_id: str | None = None
     error: str | None = None
 
@@ -116,6 +118,7 @@ class ParsedAnswer:
     retrieved_urls: list[str] = field(default_factory=list)
     search_queries: list[str] = field(default_factory=list)
     cost_usd: float | None = None
+    billed_searches: int | None = None
 
 
 class CitationEngine(Protocol):
@@ -325,7 +328,30 @@ def parse_openai_responses_citations(body: dict[str, Any]) -> ParsedAnswer:
                     if annotation.get("type") == "url_citation" and annotation.get("url"):
                         cited.append(str(annotation["url"]))
 
-    return ParsedAnswer(answer_text="".join(answer_parts), cited_urls=_dedupe_urls(cited), search_queries=queries)
+    return ParsedAnswer(
+        answer_text="".join(answer_parts),
+        cited_urls=_dedupe_urls(cited),
+        search_queries=queries,
+        billed_searches=openai_billed_searches(body),
+    )
+
+
+def openai_billed_searches(body: dict[str, Any]) -> int:
+    """How many web searches OpenAI billed for one response.
+
+    A response can hold a `web_search_call` item that never ran, left with status `searching` when
+    `max_tool_calls` stopped it, so the items alone overcount. `tool_usage.web_search.num_requests` is
+    the billed count; a body without it counts the completed items."""
+    tool_usage = body.get("tool_usage")
+    web_search = tool_usage.get("web_search") if isinstance(tool_usage, dict) else None
+    num_requests = web_search.get("num_requests") if isinstance(web_search, dict) else None
+    if isinstance(num_requests, int) and not isinstance(num_requests, bool):
+        return num_requests
+    return sum(
+        1
+        for item in body.get("output") or []
+        if item.get("type") == "web_search_call" and item.get("status") == "completed"
+    )
 
 
 def _has_answer_text(body: dict[str, Any]) -> bool:
@@ -561,6 +587,7 @@ def build_check_fields(
         "target_best_position": target_position(check.cited_urls, target_domains),
         "top_cited_domains": _safe_values(top_domains(check.cited_urls)),
         "cost_usd": check.cost_usd,
+        "billed_searches": check.billed_searches,
         "gateway_trace_id": check.trace_id,
     }
 
@@ -670,13 +697,13 @@ class OpenAIWebSearchEngine:
             return self._check(trace_id, error=_request_error(e))
         if (error := openai_response_error(body)) is not None:
             return self._check(trace_id, error=error)
-        self._warn_over_search_cap(body)
-        return _answered_check(self, trace_id, parse_openai_responses_citations(body))
+        parsed = parse_openai_responses_citations(body)
+        self._warn_over_search_cap(parsed.billed_searches)
+        return _answered_check(self, trace_id, parsed)
 
-    def _warn_over_search_cap(self, body: dict[str, Any]) -> None:
+    def _warn_over_search_cap(self, searches: int | None) -> None:
         # OpenAI does not always enforce max_tool_calls, and each search over the cap is billed.
-        searches = sum(1 for item in body.get("output") or [] if item.get("type") == "web_search_call")
-        if searches > MAX_WEB_SEARCHES_PER_PROMPT:
+        if searches is not None and searches > MAX_WEB_SEARCHES_PER_PROMPT:
             logger.warning(
                 "aeo_openai_search_cap_exceeded",
                 engine=self.name,
@@ -704,6 +731,7 @@ def _answered_check(engine: CitationEngine, trace_id: str, parsed: ParsedAnswer)
         retrieved_urls=parsed.retrieved_urls,
         search_queries=parsed.search_queries,
         answer_text=parsed.answer_text,
+        billed_searches=parsed.billed_searches,
     )
 
 
