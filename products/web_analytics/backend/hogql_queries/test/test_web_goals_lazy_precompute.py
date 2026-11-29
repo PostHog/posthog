@@ -30,7 +30,11 @@ from products.actions.backend.facade.contracts import Action
 from products.actions.backend.facade.testing import create_action, delete_action
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.web_analytics.backend.hogql_queries.web_goals import WebGoalsQueryRunner
-from products.web_analytics.backend.hogql_queries.web_goals_lazy_precompute import can_use_lazy_precompute
+from products.web_analytics.backend.hogql_queries.web_goals_lazy_precompute import (
+    _build_insert_query,
+    _insert_placeholders,
+    can_use_lazy_precompute,
+)
 
 
 @override_settings(IN_UNIT_TESTING=True)
@@ -269,8 +273,6 @@ class TestWebGoalsLazyPrecompute(ClickhouseTestMixin, APIBaseTest):
     @time_machine.travel("2024-01-15T12:00:00Z", tick=False)
     def test_insert_counts_a_goal_in_a_session_with_no_session_row(self):
         # The INSERT's SELECT runs directly, because the read-after-write round trip above is skipped.
-        from products.web_analytics.backend.hogql_queries import web_goals_lazy_precompute
-
         action = self._create_action("Generated with AI", event="$ai_generation")
         _create_person(team_id=self.team.pk, distinct_ids=["p1"], properties={"name": "p1"})
         _create_event(
@@ -280,25 +282,16 @@ class TestWebGoalsLazyPrecompute(ClickhouseTestMixin, APIBaseTest):
             timestamp="2024-01-02T10:00:00Z",
             properties={"$session_id": str(uuid7("2024-01-02")), "$host": "example.com"},
         )
-        with (
-            self._enable_lazy(),
-            patch.object(
-                web_goals_lazy_precompute,
-                "web_ensure_precomputed",
-                wraps=web_goals_lazy_precompute.web_ensure_precomputed,
-            ) as ensure,
-        ):
-            runner = self._runner(self._build_query())
-            runner.calculate()
-
+        runner = self._runner(self._build_query())
         insert_select = parse_select(
-            ensure.call_args.kwargs["insert_query"],
+            _build_insert_query([action]),
             placeholders={
-                **ensure.call_args.kwargs["placeholders"],
+                **_insert_placeholders(runner, [action]),
                 "time_window_min": ast.Constant(value=datetime(2024, 1, 1, tzinfo=UTC)),
                 "time_window_max": ast.Constant(value=datetime(2024, 1, 8, tzinfo=UTC)),
             },
         )
+
         counts = execute_hogql_query(
             parse_select(
                 "SELECT action_id, sumMerge(count_state) FROM {insert_select} GROUP BY action_id",
