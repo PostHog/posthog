@@ -137,6 +137,33 @@ class TestUrls(APIBaseTest):
 
     @parameterized.expand(
         [
+            ("share_link", "/workflows/advent", "US", True),
+            ("project_share_link", "/project/{team_id}/workflows/advent", "EU", True),
+            ("other_page", "/project/{team_id}/insights", "US", False),
+            ("self_hosted_share_link", "/workflows/advent", None, False),
+        ]
+    )
+    def test_signed_out_link_preview_shows_the_calendar_only_for_its_share_link(
+        self, _name, path, cloud_deployment, previews_the_calendar
+    ):
+        self.client.logout()
+        request_path = path.format(team_id=self.team.id)
+
+        with override_settings(SITE_URL="https://app.example.com", CLOUD_DEPLOYMENT=cloud_deployment):
+            response = self.client.get(request_path, follow=True)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.redirect_chain[-1][0], f"/login?next={request_path}")
+        html = response.content.decode()
+        for tag in [
+            '<meta property="og:title" content="A very merry PostHog">',
+            '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
+            '<meta property="og:image" content="https://app.example.com/static/workflows/advent-link-preview.png">',
+        ]:
+            self.assertEqual(tag in html, previews_the_calendar)
+
+    @parameterized.expand(
+        [
             ("app_route_redirect", "/project/1/settings", status.HTTP_302_FOUND, "noindex"),
             ("admin_redirect", "/admin/", status.HTTP_302_FOUND, "noindex"),
             ("invite_signup", f"/signup/{uuid.uuid4()}", status.HTTP_200_OK, "noindex"),
