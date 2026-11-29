@@ -1,6 +1,9 @@
 {
     "extends": ["//"],
     "tasks": {
+        "backend:test": {
+            "inputs": ["$TURBO_EXTENDS$", "merge_check/**/*.py"]
+        },
         "backend:contract-check": {
             "inputs": [
                 "backend/facade/**",
@@ -8,8 +11,6 @@
                 "backend/webhook_consumers.py",
                 "backend/tasks/**",
                 "backend/temporal/**",
-                "backend/feature_flags.py",
-                "backend/logic/intake.py",
                 "backend/receivers.py",
                 "backend/settings.py",
                 "backend/migrations/**",

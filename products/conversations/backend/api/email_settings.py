@@ -2,6 +2,7 @@
 
 import uuid
 import secrets
+import unicodedata
 from email.utils import formataddr, make_msgid
 from enum import StrEnum
 from hashlib import sha256
@@ -154,11 +155,15 @@ def _get_config_for_team(config_id: uuid.UUID, team: Team) -> EmailChannel | Non
 
 
 def _is_organization_admin(user: User, team: Team) -> bool:
-    return OrganizationMembership.objects.filter(
-        organization_id=team.organization_id,
-        user=user,
-        level__gte=OrganizationMembership.Level.ADMIN,
-    ).exists()
+    return (
+        OrganizationMembership.objects.with_effective_level()
+        .filter(
+            organization_id=team.organization_id,
+            user=user,
+            resolved_level__gte=OrganizationMembership.Level.ADMIN,
+        )
+        .exists()
+    )
 
 
 def _resolve_config(request: Request, config_id: uuid.UUID) -> ResolvedEmailConfig | Response:
@@ -353,6 +358,28 @@ def _try_reclaim_stranded_domain(team: Team, domain: str) -> MailgunDnsRecords |
     return dns_records
 
 
+def _reregister_expired_sibling_domain(team: Team, domain: str) -> MailgunDnsRecords | None:
+    """Register an unverified sibling's domain again when Mailgun no longer has it.
+
+    The Mailgun domain cleanup removes the registration of a setup that never verified, but keeps its
+    channels. A new registration gets new DNS records, so every channel on the domain gets them too.
+    Returns None when the sibling's records still apply. Raises when Mailgun fails, because the
+    sibling's records are no longer valid.
+    """
+    try:
+        if mailgun_get_domain(domain) is not None:
+            return None
+        dns_records = mailgun_add_domain(domain)
+    except MailgunNotConfigured:
+        return None
+
+    EmailChannel.objects.filter(
+        team__organization_id=team.organization_id, domain=domain, kind=EmailChannelKind.SUPPORT
+    ).update(dns_records=dns_records)
+    logger.info("email_connect_reregistered_expired_domain", team_id=team.id, domain=domain)
+    return dns_records
+
+
 class EmailChannelKindQuerySerializer(serializers.Serializer):
     kind = serializers.ChoiceField(
         choices=EmailChannelKind.choices,
@@ -360,6 +387,17 @@ class EmailChannelKindQuerySerializer(serializers.Serializer):
         required=False,
         help_text="Email channel kind to return. Defaults to support channels.",
     )
+
+
+def _clean_from_name(value: str) -> str:
+    value = value.strip()
+    if not value:
+        raise serializers.ValidationError("Display name cannot be blank.")
+    # The email header policy refuses any value that splitlines() breaks, which includes
+    # U+2028 and U+0085. A stored name like that makes every reply on the channel fail to build.
+    if len(value.splitlines()) > 1 or any(unicodedata.category(c) == "Cc" for c in value):
+        raise serializers.ValidationError("Display name cannot contain line breaks or control characters.")
+    return value
 
 
 class EmailConnectSerializer(serializers.Serializer):
@@ -381,10 +419,7 @@ class EmailConnectSerializer(serializers.Serializer):
         return value.lower()
 
     def validate_from_name(self, value: str) -> str:
-        value = value.strip()
-        if not value:
-            raise serializers.ValidationError("Display name cannot be blank.")
-        return value
+        return _clean_from_name(value)
 
     def validate(self, attrs: dict) -> dict:
         kind = attrs.get("kind", EmailChannelKind.SUPPORT)
@@ -409,6 +444,13 @@ class EmailSetTrustedRelaySerializer(ConfigIdSerializer):
 
     def validate_trusted_relay_sender(self, value: str) -> str:
         return value.strip().lower()
+
+
+class EmailSetDisplayNameSerializer(ConfigIdSerializer):
+    from_name = serializers.CharField(max_length=255, help_text="Display name used for outbound email.")
+
+    def validate_from_name(self, value: str) -> str:
+        return _clean_from_name(value)
 
 
 class EmailDnsRecordSerializer(serializers.Serializer):
@@ -621,6 +663,17 @@ class EmailConnectView(APIView):
             )
             if sibling:
                 dns_records = sibling.dns_records
+                if not sibling.domain_verified:
+                    try:
+                        dns_records = _reregister_expired_sibling_domain(team, domain) or dns_records
+                    except Exception:
+                        logger.exception(
+                            "email_connect_reregister_expired_domain_failed", team_id=team.id, domain=domain
+                        )
+                        return Response(
+                            {"error": "Failed to register domain for sending. Please try again later."},
+                            status=502,
+                        )
             else:
                 try:
                     dns_records = mailgun_add_domain(domain)
@@ -957,6 +1010,40 @@ class EmailSetTrustedRelayView(APIView):
         return Response({"ok": True})
 
 
+class EmailSetDisplayNameView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    @validated_request(
+        tags=["conversations"],
+        request_serializer=EmailSetDisplayNameSerializer,
+        responses={
+            200: EmailChannelOperationResponseSerializer,
+            403: OpenApiResponse(response=EmailChannelErrorSerializer),
+            404: OpenApiResponse(response=EmailChannelErrorSerializer),
+        },
+    )
+    def post(self, request: ValidatedRequest, *args, **kwargs) -> Response:
+        result = _get_team_from_request(request)
+        if isinstance(result, Response):
+            return result
+        user, team = result
+
+        config = _get_config_for_team(request.validated_data["config_id"], team)
+        is_admin = _is_organization_admin(user, team)
+        if not config:
+            return Response({"error": "Email config not found"}, status=404 if is_admin else 403)
+        if config.kind == EmailChannelKind.SUPPORT and not is_admin:
+            return Response({"error": "Only organization admins can manage support email channels."}, status=403)
+        if config.kind == EmailChannelKind.CUSTOMER_COMMUNICATION and config.owner_id != user.id and not is_admin:
+            return Response({"error": "Email config not found"}, status=403)
+
+        config.from_name = request.validated_data["from_name"]
+        config.save(update_fields=["from_name"])
+
+        logger.info("email_channel_display_name_updated", team_id=team.id, config_id=config.id, user_id=user.id)
+        return Response({"ok": True})
+
+
 class EmailVerifyForwardingView(APIView):
     permission_classes = [IsAuthenticated]
     throttle_classes = [EmailForwardingChallengeThrottle]
@@ -1121,7 +1208,7 @@ class EmailDisconnectView(APIView):
             if config.kind == EmailChannelKind.SUPPORT and not is_admin:
                 return Response({"error": "Only organization admins can manage support email channels."}, status=403)
             if config.kind == EmailChannelKind.CUSTOMER_COMMUNICATION and config.owner_id != user.id and not is_admin:
-                return Response({"error": "Email config not found"}, status=404)
+                return Response({"error": "Email config not found"}, status=403)
 
             domain_to_delete = config.domain
             was_default = config.is_default

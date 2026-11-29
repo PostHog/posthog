@@ -43,6 +43,7 @@ from ..dataset.labeling import (
 )
 from ..dataset.templates import TemplateKey as _TemplateKey
 from ..dataset.validation import (
+    AutoresearchValidationErrorCode as _AutoresearchValidationErrorCode,
     ValidationWarningCode as _ValidationWarningCode,
     validate_pipeline_definition as _validate_pipeline_definition,
 )
@@ -63,10 +64,12 @@ from ..limits import (
     LimitSource,
     TeamLimits,
     check_live_pipeline_cap,
+    check_training_budget,
     check_training_run_cap,
     limits_for_team,
     live_pipeline_count,
     training_run_usage,
+    training_spend,
 )
 from ..models import (
     RESEARCH_INTERVAL_DAYS_CHOICES as _RESEARCH_INTERVAL_DAYS_CHOICES,
@@ -95,6 +98,7 @@ from ..training.recipe_validation import RecipeValidationError, feature_sql_hint
 from ..training.schedule import ScheduleRun, research_schedule, schedule_runs_for
 from ..training.shadow_set import shadow_set_ids
 from .contracts import (
+    ActionTarget,
     AgentModelOption,
     AgentModelOptions,
     AgentReasoningEffortOption,
@@ -131,6 +135,7 @@ from .contracts import (
     Suggestion,
     SuggestionNotFound as SuggestionNotFound,
     TemplateInfo,
+    TrainingBudgetReached,
     TrainingRun,
     TrainingRunCapReached,
     TrainingRunHistory,
@@ -230,11 +235,18 @@ def _best_so_far_trend(scores: Iterable[tuple[int, float | None]]) -> list[Train
     return trend
 
 
+def _task_url(task_id: UUID | None) -> str | None:
+    return f"/tasks/{task_id}" if task_id else None
+
+
 def _live_training_run(run: AutoresearchTrainingRun, iterations: list[AutoresearchIteration]) -> LiveTrainingRun:
     # The run's own counters land only at completion, so progress comes from the live iteration rows.
     trend = _best_so_far_trend((i.iteration_number, i.holdout_score) for i in iterations)
     return LiveTrainingRun(
         id=run.id,
+        task_id=run.task_id,
+        task_run_id=run.task_run_id,
+        task_url=_task_url(run.task_id),
         iteration_budget=run.iteration_budget,
         experiment_count=len(iterations),
         best_holdout_score=trend[-1].best_holdout_score if trend else None,
@@ -540,7 +552,7 @@ def _training_run_to_contract(row: AutoresearchTrainingRun) -> TrainingRun:
         pipeline=row.pipeline_id,
         task_id=row.task_id,
         task_run_id=row.task_run_id,
-        task_url=f"/tasks/{row.task_id}" if row.task_id else None,
+        task_url=_task_url(row.task_id),
         status=row.status,
         kickoff_reason=row.kickoff_reason,
         agent_runtime_adapter=row.agent_runtime_adapter,
@@ -579,6 +591,7 @@ def _iteration_to_contract(row: AutoresearchIteration) -> Iteration:
         headline=row.headline,
         agent_confidence=row.agent_confidence,
         parent_suggestion=row.parent_suggestion_id,
+        baseline_of_model=row.baseline_of_model_id,
         created_at=row.created_at,
     )
 
@@ -880,6 +893,7 @@ def get_project_limits(team_id: int) -> ProjectLimits:
     """The project's limits and current usage, for display. Takes no lock, so it can be stale by one run."""
     limits = limits_for_team(team_id)
     training = training_run_usage(team_id, limits)
+    spend = training_spend(team_id, limits)
     return ProjectLimits(
         max_training_runs_per_day=limits.max_training_runs_per_day,
         training_runs_used=training.used,
@@ -887,9 +901,13 @@ def get_project_limits(team_id: int) -> ProjectLimits:
         max_iterations_per_run=limits.max_iterations_per_run,
         max_live_pipelines=limits.max_live_pipelines,
         live_pipelines=live_pipeline_count(team_id),
+        max_training_spend_usd_per_month=limits.max_training_spend_usd_per_month,
+        training_spend_usd=spend.spent_usd,
+        training_spend_resets_at=spend.resets_at,
         max_training_runs_per_day_source=limits.sources.max_training_runs_per_day,
         max_iterations_per_run_source=limits.sources.max_iterations_per_run,
         max_live_pipelines_source=limits.sources.max_live_pipelines,
+        max_training_spend_usd_per_month_source=limits.sources.max_training_spend_usd_per_month,
     )
 
 
@@ -1028,8 +1046,8 @@ def output_person_property_taken(team_id: int, value: str, *, exclude_pipeline_i
     return qs.exists()
 
 
-def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
-    """Resolve an action target to ``(action_name, action_id)``, scoped to the project.
+def resolve_action_target(project_id: int, action_id: Any) -> ActionTarget:
+    """Resolve an action target, scoped to the project.
 
     Actions live on the project's root team, so the lookup matches the labeler's
     (``team__project_id``) rather than the pipeline's own team, which would miss them from
@@ -1051,7 +1069,9 @@ def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
             f"Action {action_id} has a step that can match '{PREDICTION_EVENT_NAME}'. "
             "Every step of a target action must name an event other than the prediction event."
         )
-    return action.name or "", int(action_id)
+    return ActionTarget(
+        id=action.id, name=action.name or "", team_id=action.team_id, created_by_id=action.created_by_id
+    )
 
 
 # ── Training agent model ───────────────────────────────────────────────────
@@ -1175,6 +1195,7 @@ def validate_definition(
         inference_population_size=result.inference_population_size,
         warnings=[ValidationWarning(code=w.code, message=w.message, severity=w.severity) for w in result.warnings],
         error=result.error,
+        error_code=result.error_code.value if result.error_code else None,
     )
 
 
@@ -1550,8 +1571,9 @@ def start_training(
     reads the locked row, so a concurrent edit of the target cannot slip past it.
 
     Raises ``TrainingRunCapReached`` when the project has used its daily limit of sandbox training
-    runs, across all its pipelines, and ``LivePipelineCapReached`` when a draft's first
-    run would take the project over its live pipeline limit.
+    runs, across all its pipelines, ``TrainingBudgetReached`` when it has used its monthly training
+    budget, and ``LivePipelineCapReached`` when a draft's first run would take the project over its
+    live pipeline limit.
     """
     # The runner and the sandbox import pandas and pyarrow, so the router path loads them only here.
     from ..inference.sandbox import SandboxInferenceError  # noqa: PLC0415
@@ -1572,6 +1594,8 @@ def start_training(
             _require_live_pipeline_slot(team_id, limits)
         if cap := check_training_run_cap(team_id, limits):
             raise TrainingRunCapReached(used=cap.used, limit=cap.limit, next_slot_at=cap.next_slot_at)
+        if spent := check_training_budget(team_id, limits):
+            raise TrainingBudgetReached(spent_usd=spent.spent_usd, limit_usd=spent.limit_usd, resets_at=spent.resets_at)
         budget = iteration_budget or pipeline.iterations_per_run
         try:
             training_run = run_training(
@@ -1669,6 +1693,10 @@ def record_iteration(
         if "parent_suggestion" in fields:
             parent_suggestion = _parent_suggestion_row(team_id, training_run, fields["parent_suggestion"])
             defaults["parent_suggestion"] = parent_suggestion
+        if "baseline_of_model" in fields:
+            defaults["baseline_of_model"] = _baseline_champion_row(
+                team_id, training_run, fields["baseline_of_model"], iteration_number=iteration_number
+            )
 
         iteration, _ = AutoresearchIteration.objects.update_or_create(
             team_id=team_id,
@@ -1708,6 +1736,35 @@ def _parent_suggestion_row(
     if suggestion.status == AutoresearchSuggestion.Status.DISMISSED:
         raise AutoresearchConflict("parent_suggestion was dismissed, so an iteration cannot act on it.")
     return suggestion
+
+
+def _baseline_champion_row(
+    team_id: int, training_run: AutoresearchTrainingRun, model_id: Any, *, iteration_number: int
+) -> AutoresearchModel | None:
+    """The champion an iteration refits as the run's baseline. Promotion compares candidates with
+    the baseline's score, so only the current champion qualifies, and only once per run."""
+    if not model_id:
+        return None
+    model_uuid = _as_uuid(model_id)
+    champion = None
+    if model_uuid is not None:
+        champion = (
+            AutoresearchModel.objects.for_team(team_id)
+            .filter(id=model_uuid, pipeline=training_run.pipeline, role=AutoresearchModel.Role.CHAMPION)
+            .first()
+        )
+    if champion is None:
+        raise AutoresearchConflict("baseline_of_model must be the current champion of this pipeline.")
+    other_baseline = (
+        AutoresearchIteration.objects.filter(training_run=training_run, baseline_of_model__isnull=False)
+        .exclude(iteration_number=iteration_number)
+        .first()
+    )
+    if other_baseline is not None:
+        raise AutoresearchConflict(
+            f"Iteration {other_baseline.iteration_number} is already this run's baseline. A run has one baseline."
+        )
+    return champion
 
 
 def complete_run(
@@ -2232,6 +2289,7 @@ PIPELINE_STATUS_CHOICES = AutoresearchPipeline.Status.choices
 TEMPLATE_KEY_CHOICES = _TemplateKey.choices
 # A plain list, not choices: the serializer explains why `code` is not an enum.
 VALIDATION_WARNING_CODES = [code.value for code in _ValidationWarningCode]
+VALIDATION_ERROR_CODE_CHOICES = _AutoresearchValidationErrorCode.choices
 MODEL_ROLE_CHOICES = AutoresearchModel.Role.choices
 TRAINING_RUN_STATUS_CHOICES = AutoresearchTrainingRun.Status.choices
 KICKOFF_REASON_CHOICES = AutoresearchTrainingRun.KickoffReason.choices

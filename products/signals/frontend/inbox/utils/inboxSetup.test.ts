@@ -1,10 +1,16 @@
-import type { InboxOnboardingDraftApi, SelfDrivingTrialStatusApi } from '../../generated/api.schemas'
+import type { InboxOnboardingDraftApi } from '../../generated/api.schemas'
 import { mockScoutConfigs, mockScoutSuggestionSet } from '../__mocks__/scoutConfigs'
 import type { AgentRosterSource } from '../components/config/agentRosterMeta'
 import type { SourceProductStatus } from '../signalSourcesLogic'
 import type { SignalSourceConfig } from '../types'
-import { ONBOARDING_SOURCE_PRODUCTS, newInboxSetupDraft, reconcileInboxSetupDraft, setupSources } from './inboxSetup'
-import { inboxSetupDefaultScouts, inboxSetupScoutChoices, inboxSetupScoutLimit } from './inboxSetupScouts'
+import {
+    ONBOARDING_SOURCE_PRODUCTS,
+    newInboxSetupDraft,
+    reconcileInboxSetupDraft,
+    setupSources,
+    withGuidedSetupActivationMode,
+} from './inboxSetup'
+import { inboxSetupDefaultScouts, inboxSetupScoutChoices } from './inboxSetupScouts'
 
 describe('Inbox setup defaults', () => {
     it.each(['none', 'loading', 'error'] as const)(
@@ -158,6 +164,30 @@ describe('Inbox setup defaults', () => {
     })
 
     it.each([
+        {
+            name: 'a draft without GitHub takes github_optional',
+            saved: {},
+            githubIsOptional: true,
+            expected: { activation_mode: 'github_optional', setup_mode: 'guided' },
+        },
+        {
+            name: 'a draft drops its saved mode once GitHub is connected',
+            saved: { activation_mode: 'github_optional' },
+            githubIsOptional: false,
+            expected: { setup_mode: 'guided' },
+        },
+        {
+            name: 'a draft saved without a setup mode becomes guided when it takes github_optional',
+            saved: { setup_mode: undefined },
+            githubIsOptional: true,
+            expected: { activation_mode: 'github_optional', setup_mode: 'guided' },
+        },
+    ] as const)('in the guided steps, $name', ({ saved, githubIsOptional, expected }) => {
+        const draft = withGuidedSetupActivationMode({ ...newInboxSetupDraft([], []), ...saved }, githubIsOptional, true)
+        expect({ activation_mode: draft.activation_mode, setup_mode: draft.setup_mode }).toEqual(expected)
+    })
+
+    it.each([
         { enabled: true },
         { lifecycle_locked: true },
         { scout_origin: 'custom' as const },
@@ -170,29 +200,5 @@ describe('Inbox setup defaults', () => {
             ...overrides,
         }
         expect(inboxSetupDefaultScouts([config], [], true)).toEqual([])
-    })
-
-    const operational = {
-        enabled: true,
-        scout_role: 'operational' as const,
-        skill_name: 'signals-scout-inbox-validation',
-    }
-    const specialist = { enabled: true, scout_role: 'specialist' as const, skill_name: 'signals-scout-general' }
-    it.each([
-        ['no trial', null, [operational], 5],
-        ['eligible trial ignores the operational scout', { eligible: true }, [operational], 3],
-        ['active trial counts a scout that is already on', { grant_status: 'active' }, [operational, specialist], 2],
-        ['exhausted trial', { grant_status: 'exhausted' }, [operational, specialist], 5],
-    ])('limits scout selection to the free trial slots: %s', (_name, trialOverrides, configs, limit) => {
-        const trial =
-            trialOverrides &&
-            ({
-                enabled: true,
-                eligible: false,
-                grant_status: 'not_claimed',
-                scout_limit: 3,
-                ...trialOverrides,
-            } as SelfDrivingTrialStatusApi)
-        expect(inboxSetupScoutLimit(trial, configs, { suggestions: [] }).limit).toBe(limit)
     })
 })

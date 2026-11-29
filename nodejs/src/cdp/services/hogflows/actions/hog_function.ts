@@ -12,22 +12,57 @@ import { instrumentFn } from '~/common/tracing/tracing-utils'
 import {
     CyclotronJobInvocationHogFlow,
     CyclotronJobInvocationHogFunction,
+    CyclotronJobInvocationHogFunctionContext,
     CyclotronJobInvocationResult,
     HogFlowInvocationContext,
+    HogFunctionType,
     MessageOptOutRecord,
     MinimalLogEntry,
 } from '../../../types'
 import { HogExecutorExecuteAsyncOptions } from '../../hog-executor-async.service'
+import { isLiquidRenderTimeout } from '../../hog-inputs.service'
 import { EmailSkipReason, EmailStatusService } from '../../messaging/email-status.service'
 import { EmailValidationService } from '../../messaging/email-validation.service'
 import { FrequencyCapCheck, RecipientPreferencesService } from '../../messaging/recipient-preferences.service'
 import { CdpUsageReporterService } from '../../usage/cdp-usage-reporter.service'
 import { trackHogFlowBillableInvocation } from '../billing-utils'
 import { HogFlowFunctionsService } from '../hogflow-functions.service'
-import { isSensitiveMessage } from '../hogflow-sensitivity'
+import { loadMissingPersonProperties, personPropertiesInTemplates } from '../hogflow-person-property-usage'
+import { isClickTrackingEnabled, isSensitiveMessage } from '../hogflow-sensitivity'
 import { actionIdForLogging, aiTaskLogToken, findContinueAction } from '../hogflow-utils'
 import { observeMissingVariableReferences } from '../hogflow-variable-usage'
+import { QueuedSend, withSendCategory } from '../transactional-email'
 import { ActionHandler, ActionHandlerOptions, ActionHandlerResult } from './action.interface'
+
+const restoreSavedEmailGuards = (
+    hogFunction: HogFunctionType,
+    savedState: CyclotronJobInvocationHogFunctionContext | undefined,
+    send: QueuedSend | undefined
+): void => {
+    if (!savedState) {
+        return
+    }
+    const preDeploySensitiveEscalation =
+        savedState.sensitive === true &&
+        savedState.clickTrackingEnabled === undefined &&
+        hogFunction.metadata?.sensitive !== true &&
+        send?.tracking.clicks === undefined
+    if (
+        savedState.sensitive ||
+        savedState.trackingEnabled === false ||
+        savedState.clickTrackingEnabled === false ||
+        preDeploySensitiveEscalation
+    ) {
+        hogFunction.metadata = {
+            ...hogFunction.metadata,
+            ...(savedState.sensitive ? { sensitive: true } : {}),
+            ...(savedState.trackingEnabled === false ? { tracking_enabled: false } : {}),
+            ...(savedState.clickTrackingEnabled === false || preDeploySensitiveEscalation
+                ? { click_tracking_enabled: false }
+                : {}),
+        }
+    }
+}
 
 const OPT_OUT_OF_MESSAGES_TEMPLATE_ID = 'template-posthog-opt-out-of-messages'
 
@@ -107,6 +142,19 @@ const readWarnings = (resumeResult: unknown): string[] => {
 }
 
 // Unlabelled: how often a step degrades fleet-wide. Which flow and field goes to the warn log.
+export const RENDER_TIMEOUT_RETRY_DELAYS_SECONDS = [10, 60, 300]
+
+// Only 'failed' loses the message.
+const counterHogflowRenderTimeout = new Counter({
+    name: 'cdp_hogflow_render_timeout_total',
+    help: 'Workflow steps whose inputs ran out of render time, by outcome.',
+    labelNames: ['outcome'],
+})
+// Exported at 0 from startup, so a failure before the pod's first scrape still counts.
+for (const outcome of ['retried', 'failed']) {
+    counterHogflowRenderTimeout.inc({ outcome }, 0)
+}
+
 const counterAwaitedStepResumedWithWarnings = new Counter({
     name: 'cdp_hogflow_awaited_step_resumed_with_warnings',
     help: 'A parked step resumed and continued, but the product that ran the job reported a warning.',
@@ -173,10 +221,11 @@ export class HogFunctionHandler implements ActionHandler {
 
     async execute({
         invocation,
-        action,
+        action: step,
         result,
         hogExecutorOptions,
     }: ActionHandlerOptions<Action>): Promise<ActionHandlerResult> {
+        const action = withSendCategory(step, invocation.state.send)
         const awaitedStepsEnabled = this.options.awaitedStepsEnabled ?? false
         const awaiting = invocation.state.currentAction?.awaitingResume
         // Resume before anything else: the dispatch already ran and was billed.
@@ -188,18 +237,39 @@ export class HogFunctionHandler implements ActionHandler {
         // rendered state in hogFunctionState) - so this also fires at most once per step per run
         if (
             !invocation.state.currentAction?.hogFunctionState &&
-            !invocation.state.currentAction?.frequencyCapHoldDeadlineAt
+            !invocation.state.currentAction?.frequencyCapHoldDeadlineAt &&
+            !invocation.state.currentAction?.renderTimeoutAttempts
         ) {
             observeMissingVariableReferences(invocation, action, result)
+        }
+        // A hold wake and a render retry render the inputs again, so they need the property too.
+        if (!invocation.state.currentAction?.hogFunctionState) {
+            await loadMissingPersonProperties(invocation, result, () =>
+                personPropertiesInTemplates(action.config as { inputs?: unknown; mappings?: unknown })
+            )
         }
 
         const wokeFromHold =
             !!invocation.state.currentAction?.frequencyCapHoldDeadlineAt &&
             !invocation.state.currentAction?.hogFunctionState
-        const functionResult = await this.executeHogFunction(invocation, action, hogExecutorOptions)
+        let functionResult: Awaited<ReturnType<HogFunctionHandler['executeHogFunction']>>
+        try {
+            functionResult = await this.executeHogFunction(invocation, action, hogExecutorOptions)
+        } catch (error) {
+            if (isLiquidRenderTimeout(error) && !hogExecutorOptions?.isTest) {
+                return retryOrFailRenderTimeout(invocation, action, result, error)
+            }
+            throw error
+        }
+        if (invocation.state.currentAction) {
+            delete invocation.state.currentAction.renderTimeoutAttempts
+        }
 
         if (functionResult.emailSendResult) {
             result.emailSendResult = functionResult.emailSendResult
+        }
+        if (functionResult.parked) {
+            result.parked = true
         }
 
         // Add all logs
@@ -240,10 +310,21 @@ export class HogFunctionHandler implements ActionHandler {
         }
 
         if (!functionResult.finished) {
+            const sensitive = isSensitiveMessage(functionResult.invocation)
+            const masterTrackingOff = functionResult.invocation.hogFunction?.metadata?.tracking_enabled === false
+            const emailClickTrackingState =
+                action.type === 'function_email'
+                    ? {
+                          ...(sensitive && masterTrackingOff ? { trackingEnabled: false } : {}),
+                          clickTrackingEnabled:
+                              !(sensitive && masterTrackingOff) && isClickTrackingEnabled(functionResult.invocation),
+                      }
+                    : {}
             // Set the state of the function result on the substate of the flow for the next execution
             result.invocation.state.currentAction!.hogFunctionState = {
                 ...functionResult.invocation.state,
-                ...(isSensitiveMessage(functionResult.invocation) ? { sensitive: true } : {}),
+                ...(sensitive ? { sensitive: true } : {}),
+                ...emailClickTrackingState,
             }
             // Preserve queue routing and parameters from the function result
             result.invocation.queue = functionResult.invocation.queue
@@ -474,11 +555,7 @@ export class HogFunctionHandler implements ActionHandler {
             { key: 'hogFlow.action.hogFunction.buildHogFunction', sendException: false },
             () => this.hogFlowFunctionsService.buildHogFunction(invocation.hogFlow, action.config, action.name)
         )
-        // A send that started protected stays protected through its retries, even if protection is turned off
-        // before the retry runs: the queued message was rendered under protection.
-        if (invocation.state.currentAction?.hogFunctionState?.sensitive) {
-            hogFunction.metadata = { ...hogFunction.metadata, sensitive: true }
-        }
+        restoreSavedEmailGuards(hogFunction, invocation.state.currentAction?.hogFunctionState, invocation.state.send)
         const hogFunctionInvocation = await instrumentFn(
             { key: 'hogFlow.action.hogFunction.buildInvocation', sendException: false },
             () =>
@@ -648,6 +725,32 @@ export class HogFunctionHandler implements ActionHandler {
             this.hogFlowFunctionsService.executeWithAsyncFunctions(hogFunctionInvocation, hogExecutorOptions)
         )
     }
+}
+
+// Re-running is safe: nothing is sent or counted against a cap before the inputs render.
+function retryOrFailRenderTimeout(
+    invocation: CyclotronJobInvocationHogFlow,
+    action: Action,
+    result: CyclotronJobInvocationResult<CyclotronJobInvocationHogFlow>,
+    error: unknown
+): ActionHandlerResult {
+    const currentAction = invocation.state.currentAction
+    const failedAttempts = (currentAction?.renderTimeoutAttempts ?? 0) + 1
+    const retryDelaySeconds = RENDER_TIMEOUT_RETRY_DELAYS_SECONDS[failedAttempts - 1]
+
+    if (currentAction && retryDelaySeconds !== undefined) {
+        currentAction.renderTimeoutAttempts = failedAttempts
+        counterHogflowRenderTimeout.labels('retried').inc()
+        result.logs.push({
+            level: 'warn',
+            timestamp: DateTime.now(),
+            message: `${actionIdForLogging(action)} ${(error as Error).message}. Retrying in ${retryDelaySeconds}s`,
+        })
+        return { scheduledAt: DateTime.now().plus({ seconds: retryDelaySeconds }) }
+    }
+
+    counterHogflowRenderTimeout.labels('failed').inc()
+    throw error
 }
 
 type FrequencyCapHold = { until: DateTime; deadlineAt: string; firstHold: boolean }

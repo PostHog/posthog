@@ -15,6 +15,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { Breadcrumb } from '~/types'
+import type { TeamPublicType } from '~/types'
 
 import { cohortsCreate } from 'products/cohorts/frontend/generated/api'
 
@@ -32,6 +33,13 @@ import {
     scoredChallenger,
     statusBrief,
 } from './agentSearch'
+import {
+    confirmTrainingWithoutCheck,
+    firstRunCheckProblem,
+    needsFirstRunCheck,
+    runFirstRunCheck,
+    trainingStartRefusal,
+} from './firstRunCheck'
 import {
     autoresearchModelsList,
     autoresearchOnlinePerformanceRetrieve,
@@ -339,6 +347,7 @@ export interface autoresearchPipelineLogicValues {
     experimentLogFilter: ExperimentLogFilter
     experimentLogGroups: ExperimentLogGroup[]
     firstCheck: dayjs.Dayjs | null
+    firstRunCheckRunning: boolean
     hasChallengerPerformance: boolean
     hasLiveTrainingRun: boolean
     hideLowestBucket: boolean | null
@@ -421,10 +430,10 @@ export interface autoresearchPipelineLogicActions {
         variants: Record<string, boolean | string>
     } // featureFlagLogic
     loadCurrentTeamSuccess: (
-        currentTeam: null | import('~/types').TeamPublicType,
+        currentTeam: TeamPublicType | null,
         payload?: any
     ) => {
-        currentTeam: null | import('~/types').TeamPublicType
+        currentTeam: TeamPublicType | null
         payload?: any
     } // teamLogic
     closeArtifact: () => any
@@ -679,6 +688,9 @@ export interface autoresearchPipelineLogicActions {
     reportPredictionLinkClicked: (destination: PredictionLinkDestination) => {
         destination: PredictionLinkDestination
     }
+    requestTraining: () => {
+        value: true
+    }
     resumePipeline: () => any
     resumePipelineFailure: (
         error: string,
@@ -739,6 +751,9 @@ export interface autoresearchPipelineLogicActions {
     }
     setExperimentLogFilter: (filter: ExperimentLogFilter) => {
         filter: ExperimentLogFilter
+    }
+    setFirstRunCheckRunning: (running: boolean) => {
+        running: boolean
     }
     setHideLowestBucket: (hidden: boolean) => {
         hidden: boolean
@@ -1002,6 +1017,8 @@ export const autoresearchPipelineLogic = kea<autoresearchPipelineLogicType>([
         setHoveredSearchPoint: (point: SearchPoint | null) => ({ point }),
         steerOpened: true,
         fullNotesOpened: true,
+        requestTraining: true,
+        setFirstRunCheckRunning: (running: boolean) => ({ running }),
         saveSegmentCohort: (segment: PredictionSegmentKey) => ({ segment }),
         saveSegmentCohortFinished: true,
         setWritePersonProperty: (enabled: boolean, source: PersonPropertyToggleSource) => ({ enabled, source }),
@@ -1015,6 +1032,12 @@ export const autoresearchPipelineLogic = kea<autoresearchPipelineLogicType>([
             false,
             {
                 loadDetail: () => true,
+            },
+        ],
+        firstRunCheckRunning: [
+            false,
+            {
+                setFirstRunCheckRunning: (_, { running }) => running,
             },
         ],
         selectedTab: [
@@ -1800,13 +1823,15 @@ export const autoresearchPipelineLogic = kea<autoresearchPipelineLogicType>([
             lemonToast.success('Training run started')
         },
         startTrainingFailure: ({ errorObject }) => {
+            const refusal = trainingStartRefusal(errorObject)
             posthog.capture('autoresearch model action failed', {
                 action: 'train',
                 pipeline_id: props.id,
                 status: errorObject?.status,
+                ...(refusal.code ? { error_code: refusal.code } : {}),
             })
             // A project at its daily training limit explains when the next run can start in `detail`.
-            lemonToast.error(errorObject?.detail ?? errorObject?.data?.detail ?? 'Could not start training run')
+            lemonToast.error(refusal.reason ?? 'Could not start training run')
         },
         stopTraining: async () => {
             const run = values.liveTrainingRun
@@ -1989,6 +2014,35 @@ export const autoresearchPipelineLogic = kea<autoresearchPipelineLogicType>([
             if (!values.artifactsByRun[point.runId]) {
                 actions.loadRunArtifacts({ runId: point.runId })
             }
+        },
+        requestTraining: async () => {
+            const pipeline = values.pipeline
+            if (!pipeline || !values.currentTeamId || !needsFirstRunCheck(pipeline)) {
+                actions.startTraining()
+                return
+            }
+            actions.setFirstRunCheckRunning(true)
+            let problem: string | null
+            let errorCode: string | null = null
+            try {
+                const validation = await runFirstRunCheck(String(values.currentTeamId), pipeline)
+                problem = firstRunCheckProblem(validation)
+                errorCode = validation.error_code
+            } catch {
+                problem = "Couldn't check this model."
+            } finally {
+                actions.setFirstRunCheckRunning(false)
+            }
+            if (!problem) {
+                actions.startTraining()
+                return
+            }
+            const checkProperties = { pipeline_id: props.id, source: 'model', error_code: errorCode }
+            posthog.capture('autoresearch model training check failed', checkProperties)
+            confirmTrainingWithoutCheck(problem, () => {
+                posthog.capture('autoresearch model training check overridden', checkProperties)
+                actions.startTraining()
+            })
         },
         steerOpened: () => {
             // pinned: analytics event name and properties. Renaming breaks insights built on them.
