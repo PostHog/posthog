@@ -21,7 +21,13 @@ from products.warehouse_sources.sources.aws_waf.aws_waf import (
 )
 from products.warehouse_sources.sources.aws_waf.source import AwsWafSource
 from products.warehouse_sources.sources.sdk import ResumableSourceManager
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, scripted_network
+from products.warehouse_sources.sources.sdk.testing import (
+    RecordedRequest,
+    ScriptedResponse,
+    SourceDriver,
+    always,
+    scripted_network,
+)
 
 CREDENTIALS = Credentials("AKIAEXAMPLE", "example-secret", "example-token")
 
@@ -255,23 +261,25 @@ def test_repeated_marker_fails_without_advancing_checkpoint() -> None:
 
 
 @pytest.mark.parametrize(
-    "schema,expected_reason",
+    "schema,scope,expected_reason",
     [
-        (None, None),
-        ("ip_sets", "Grant wafv2:ListIPSets and wafv2:GetIPSet for this table."),
+        (None, "REGIONAL", None),
+        ("ip_sets", "REGIONAL", "Grant wafv2:ListIPSets and wafv2:GetIPSet for this table."),
         (
             "sampled_requests",
+            "REGIONAL",
             "Grant wafv2:ListWebACLs, wafv2:GetWebACL and wafv2:GetSampledRequests for this table.",
         ),
-        ("request_metrics", "Grant cloudwatch:ListMetrics and cloudwatch:GetMetricData for this table."),
+        ("request_metrics", "REGIONAL", "Grant cloudwatch:ListMetrics and cloudwatch:GetMetricData for this table."),
+        ("settlement_records", "CLOUDFRONT", "Grant wafv2:ListSettlementRecords for this table."),
     ],
 )
 @pytest.mark.parametrize("code", ["AccessDenied", "AccessDeniedException", "WAFUnauthorizedOperationException"])
 def test_missing_permissions_at_creation_or_schema_probe(
-    schema: str | None, expected_reason: str | None, code: str
+    schema: str | None, scope: str, expected_reason: str | None, code: str
 ) -> None:
     with scripted_network([ScriptedResponse(status=400, json={"__type": f"com.amazonaws.wafv2#{code}"})]) as network:
-        valid, reason = validate_credentials(config(), CREDENTIALS, schema)
+        valid, reason = validate_credentials(config(scope=scope), CREDENTIALS, schema)
     assert valid is (schema is None)
     assert reason == expected_reason
     assert len(network.requests_log) == 1
@@ -642,3 +650,472 @@ def test_request_metrics_fail_on_a_failed_series(session: MagicMock) -> None:
     ]
     with pytest.raises(AwsWafRetryableError, match="InternalError"):
         rows_for("request_metrics")
+
+
+WEB_ACL_ARN = "arn:aws:wafv2:eu-west-1:123456789012:regional/webacl/main/id"
+RULE_GROUP_ARN = "arn:aws:wafv2:eu-west-1:123456789012:regional/rulegroup/limits/group-id"
+SHARED_RULE_GROUP_ARN = "arn:aws:wafv2:eu-west-1:210987654321:regional/rulegroup/central/shared-id"
+DAY = NOW.replace(hour=0, minute=0)
+
+
+def operation(request: RecordedRequest) -> str:
+    target = next(value for name, value in request.headers.items() if name.lower() == "x-amz-target")
+    return target.split(".")[-1]
+
+
+def driver_run(table: str, script: Any, scope: str = "REGIONAL", **inputs: Any) -> Any:
+    with patch(f"{MODULE}.utc_now", return_value=NOW):
+        return SourceDriver(AwsWafSource(), config(scope=scope)).run(table, script, **inputs)
+
+
+def rate_rule(name: str, aggregate: str) -> dict[str, Any]:
+    return {"Name": name, "Statement": {"RateBasedStatement": {"Limit": 100, "AggregateKeyType": aggregate}}}
+
+
+def group_rule(name: str, arn: str = RULE_GROUP_ARN) -> dict[str, Any]:
+    return {"Name": name, "Statement": {"RuleGroupReferenceStatement": {"ARN": arn}}}
+
+
+def test_rate_based_managed_keys_cover_direct_and_rule_group_rules() -> None:
+    second_acl = {"ARN": WEB_ACL_ARN + "2", "Id": "id2", "Name": "second"}
+    denied = ScriptedResponse(status=400, json={"__type": "AccessDeniedException"})
+    answers = {
+        ("ListWebACLs", None): ScriptedResponse(
+            json={"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}, second_acl]}
+        ),
+        ("GetWebACL", "main"): ScriptedResponse(
+            json={
+                "WebACL": {
+                    "ARN": WEB_ACL_ARN,
+                    "Id": "id",
+                    "Name": "main",
+                    "Rules": [
+                        rate_rule("per-ip", "IP"),
+                        rate_rule("per-key", "CUSTOM_KEYS"),
+                        rate_rule("removed", "FORWARDED_IP"),
+                        group_rule("shared-limits"),
+                        group_rule("central", SHARED_RULE_GROUP_ARN),
+                        {"Name": "geo", "Statement": {"GeoMatchStatement": {"CountryCodes": ["DE"]}}},
+                    ],
+                }
+            }
+        ),
+        ("GetWebACL", "second"): ScriptedResponse(json={"WebACL": {**second_acl, "Rules": [group_rule("again")]}}),
+        ("GetRuleGroup", RULE_GROUP_ARN): ScriptedResponse(
+            json={"RuleGroup": {"Rules": [rate_rule("burst", "FORWARDED_IP"), rate_rule("global", "CONSTANT")]}}
+        ),
+        ("GetRuleGroup", SHARED_RULE_GROUP_ARN): denied,
+        ("GetRateBasedStatementManagedKeys", "per-ip"): ScriptedResponse(
+            json={
+                "ManagedKeysIPV4": {"IPAddressVersion": "IPV4", "Addresses": ["192.0.2.1/32", "198.51.100.7/32"]},
+                "ManagedKeysIPV6": {"IPAddressVersion": "IPV6", "Addresses": ["2001:db8::1/128"]},
+            }
+        ),
+        ("GetRateBasedStatementManagedKeys", "removed"): ScriptedResponse(
+            status=400, json={"__type": "WAFNonexistentItemException"}
+        ),
+        ("GetRateBasedStatementManagedKeys", "burst"): ScriptedResponse(
+            json={"ManagedKeysIPV4": {"IPAddressVersion": "IPV4", "Addresses": ["203.0.113.9/32"]}}
+        ),
+    }
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        payload = request.json()
+        name = payload.get("RuleName") or payload.get("ARN") or (payload["Name"] if "Id" in payload else None)
+        return answers[(operation(request), name)]
+
+    result = driver_run("rate_based_managed_keys", respond)
+    assert result.raised is None
+    assert [operation(request) for request in result.requests].count("GetRuleGroup") == 2
+    assert [request.json() for request in result.requests if "RuleName" in request.json()] == [
+        {"Scope": "REGIONAL", "WebACLName": "main", "WebACLId": "id", "RuleName": "per-ip"},
+        {"Scope": "REGIONAL", "WebACLName": "main", "WebACLId": "id", "RuleName": "removed"},
+        {
+            "Scope": "REGIONAL",
+            "WebACLName": "main",
+            "WebACLId": "id",
+            "RuleName": "burst",
+            "RuleGroupRuleName": "shared-limits",
+        },
+        {
+            "Scope": "REGIONAL",
+            "WebACLName": "second",
+            "WebACLId": "id2",
+            "RuleName": "burst",
+            "RuleGroupRuleName": "again",
+        },
+    ]
+    assert [
+        (row["web_acl_name"], row["rule_group_rule_name"], row["rule_name"], row["ip_address_version"], row["address"])
+        for row in result.rows
+    ] == [
+        ("main", None, "per-ip", "IPV4", "192.0.2.1/32"),
+        ("main", None, "per-ip", "IPV4", "198.51.100.7/32"),
+        ("main", None, "per-ip", "IPV6", "2001:db8::1/128"),
+        ("main", "shared-limits", "burst", "IPV4", "203.0.113.9/32"),
+        ("second", "again", "burst", "IPV4", "203.0.113.9/32"),
+    ]
+    assert len({row["id"] for row in result.rows}) == len(result.rows)
+    assert result.rows[3]["id"] == f"{WEB_ACL_ARN}|shared-limits|burst|203.0.113.9/32"
+    assert [options["capture"] for options in result.session_options] == [False]
+    assert [len(item) for item in result.items] == [4, 1]
+    assert result.committed_states == [
+        AwsWafResumeConfig(),
+        AwsWafResumeConfig(web_acl_offset=1),
+        AwsWafResumeConfig(web_acl_offset=2),
+    ]
+
+
+def single_web_acl_script(rules: list[dict[str, Any]], rule_group: ScriptedResponse) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        name = operation(request)
+        if name == "ListWebACLs":
+            return ScriptedResponse(
+                json={
+                    "WebACLs": [
+                        {"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"},
+                        {"ARN": WEB_ACL_ARN + "2", "Id": "id2", "Name": "second"},
+                    ]
+                }
+            )
+        if name == "GetWebACL":
+            payload = request.json()
+            arn = WEB_ACL_ARN if payload["Name"] == "main" else WEB_ACL_ARN + "2"
+            return ScriptedResponse(
+                json={"WebACL": {"ARN": arn, "Id": payload["Id"], "Name": payload["Name"], "Rules": rules}}
+            )
+        if name == "GetRuleGroup":
+            return rule_group
+        return ScriptedResponse(json={"ManagedKeysIPV4": {"IPAddressVersion": "IPV4", "Addresses": ["192.0.2.1/32"]}})
+
+    return respond
+
+
+def test_managed_keys_resume_skips_web_acls_already_yielded() -> None:
+    result = driver_run(
+        "rate_based_managed_keys",
+        single_web_acl_script([rate_rule("per-ip", "IP")], ScriptedResponse(json={})),
+        resume_state=AwsWafResumeConfig(web_acl_offset=1),
+    )
+    assert result.raised is None
+    assert [request.json()["Name"] for request in result.requests if operation(request) == "GetWebACL"] == ["second"]
+    assert [row["web_acl_name"] for row in result.rows] == ["second"]
+
+
+def test_managed_keys_fail_when_an_own_account_rule_group_is_denied() -> None:
+    result = driver_run(
+        "rate_based_managed_keys",
+        single_web_acl_script(
+            [group_rule("limits")], ScriptedResponse(status=400, json={"__type": "AccessDeniedException"})
+        ),
+    )
+    assert isinstance(result.raised, AwsWafError)
+    assert result.raised.code == "AccessDeniedException"
+    assert result.rows == []
+
+
+@pytest.mark.parametrize(
+    "rules,answers,expected",
+    [
+        (
+            [group_rule("limits"), rate_rule("per-ip", "IP")],
+            {"GetRuleGroup": ScriptedResponse(status=400, json={"__type": "AccessDeniedException"})},
+            "wafv2:GetRuleGroup",
+        ),
+        (
+            [group_rule("central", SHARED_RULE_GROUP_ARN)],
+            {
+                "GetRateBasedStatementManagedKeys": ScriptedResponse(
+                    status=400, json={"__type": "WAFNonexistentItemException"}
+                )
+            },
+            None,
+        ),
+        (
+            [],
+            {
+                "GetRateBasedStatementManagedKeys": ScriptedResponse(
+                    status=400, json={"__type": "AccessDeniedException"}
+                )
+            },
+            "wafv2:GetRateBasedStatementManagedKeys",
+        ),
+    ],
+)
+def test_managed_keys_probe_checks_rule_group_and_managed_key_permissions(
+    rules: list[dict[str, Any]], answers: dict[str, ScriptedResponse], expected: str | None
+) -> None:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        name = operation(request)
+        if name == "ListWebACLs":
+            return ScriptedResponse(json={"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}]})
+        if name == "GetWebACL":
+            return ScriptedResponse(json={"WebACL": {"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main", "Rules": rules}})
+        return answers.get(name, ScriptedResponse(json={}))
+
+    with scripted_network(respond) as network:
+        valid, reason = validate_credentials(config(), CREDENTIALS, "rate_based_managed_keys")
+    assert valid is (expected is None)
+    assert (reason is None) if expected is None else (reason is not None and expected in reason)
+    assert ("GetRuleGroup" in [operation(request) for request in network.requests_log]) is (
+        expected == "wafv2:GetRuleGroup"
+    )
+
+
+@pytest.mark.parametrize(
+    "last_value,expected_days",
+    [
+        (None, [DAY - timedelta(days=offset) for offset in range(13, 0, -1)]),
+        (NOW - timedelta(days=60), [DAY - timedelta(days=offset) for offset in range(13, 0, -1)]),
+        ((DAY - timedelta(days=3)).isoformat(), [DAY - timedelta(days=offset) for offset in (3, 2, 1)]),
+        (DAY, []),
+    ],
+)
+def test_bot_traffic_top_paths_read_complete_days_with_pagination(
+    last_value: Any, expected_days: list[datetime]
+) -> None:
+    edge_acl = {"ARN": WEB_ACL_ARN + "-edge", "Id": "edge", "Name": "edge"}
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        payload = request.json()
+        if "WebAclArn" not in payload:
+            return ScriptedResponse(json={"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}, edge_acl]})
+        if payload["WebAclArn"] == edge_acl["ARN"]:
+            return ScriptedResponse(status=400, json={"__type": "WAFFeatureNotIncludedInPricingPlanException"})
+        start = datetime.fromtimestamp(payload["TimeWindow"]["StartTime"], UTC)
+        if start == expected_days[0]:
+            return ScriptedResponse(status=400, json={"__type": "WAFInvalidParameterException"})
+        if start == expected_days[-1] and "NextMarker" not in payload:
+            return ScriptedResponse(
+                json={
+                    "PathStatistics": [
+                        {
+                            "Path": "/docs",
+                            "RequestCount": 30,
+                            "Percentage": 60.0,
+                            "TopBots": [{"BotName": "examplebot", "RequestCount": 30, "Percentage": 100.0}],
+                        }
+                    ],
+                    "TotalRequestCount": 50,
+                    "NextMarker": "paths-2",
+                }
+            )
+        if start == expected_days[-1]:
+            return ScriptedResponse(
+                json={
+                    "PathStatistics": [{"Path": "/blog", "RequestCount": 20, "Percentage": 40.0}],
+                    "TotalRequestCount": 50,
+                }
+            )
+        return ScriptedResponse(json={"PathStatistics": [], "TotalRequestCount": 0})
+
+    result = driver_run(
+        "bot_traffic_top_paths", respond, incremental_field="date", db_incremental_field_last_value=last_value
+    )
+    assert result.raised is None
+    if not expected_days:
+        assert result.rows == [] and result.requests == []
+        return
+    path_requests = [request.json() for request in result.requests if request.json().get("WebAclArn") == WEB_ACL_ARN]
+    assert [datetime.fromtimestamp(payload["TimeWindow"]["StartTime"], UTC) for payload in path_requests] == [
+        *expected_days,
+        expected_days[-1],
+    ]
+    assert all(
+        payload["TimeWindow"]["EndTime"] - payload["TimeWindow"]["StartTime"] == 86400 for payload in path_requests
+    )
+    assert path_requests[-1]["NextMarker"] == "paths-2"
+    assert [request.json().get("WebAclArn") for request in result.requests].count(edge_acl["ARN"]) == 1
+    assert [(row["date"], row["path"], row["request_count"], row["total_request_count"]) for row in result.rows] == [
+        (expected_days[-1], "/docs", 30, 50),
+        (expected_days[-1], "/blog", 20, 50),
+    ]
+    assert result.rows[0]["top_bots"] == [{"BotName": "examplebot", "RequestCount": 30, "Percentage": 100.0}]
+
+
+def top_paths_script(answers: dict[datetime, ScriptedResponse]) -> Any:
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        payload = request.json()
+        if "WebAclArn" not in payload:
+            return ScriptedResponse(json={"WebACLs": [{"ARN": WEB_ACL_ARN, "Id": "id", "Name": "main"}]})
+        return answers[datetime.fromtimestamp(payload["TimeWindow"]["StartTime"], UTC)]
+
+    return respond
+
+
+def test_bot_traffic_top_paths_fail_on_a_refused_day_after_a_day_with_data() -> None:
+    refused = ScriptedResponse(status=400, json={"__type": "WAFInvalidParameterException"})
+    empty = ScriptedResponse(json={"PathStatistics": [], "TotalRequestCount": 0})
+    result = driver_run(
+        "bot_traffic_top_paths",
+        top_paths_script({DAY - timedelta(days=3): empty, DAY - timedelta(days=2): refused}),
+        incremental_field="date",
+        db_incremental_field_last_value=(DAY - timedelta(days=3)).isoformat(),
+    )
+    assert isinstance(result.raised, AwsWafError)
+    assert result.raised.code == "WAFInvalidParameterException"
+
+
+@pytest.mark.parametrize(
+    "answer,expected",
+    [
+        (ScriptedResponse(status=400, json={"__type": "WAFInvalidParameterException"}), (True, None)),
+        (
+            ScriptedResponse(status=400, json={"__type": "AccessDeniedException"}),
+            (False, "Grant wafv2:ListWebACLs and wafv2:GetTopPathStatisticsByTraffic for this table."),
+        ),
+    ],
+)
+def test_bot_traffic_top_paths_probe_reads_the_last_complete_day(
+    answer: ScriptedResponse, expected: tuple[bool, str | None]
+) -> None:
+    with (
+        patch(f"{MODULE}.utc_now", return_value=NOW),
+        scripted_network(top_paths_script({DAY - timedelta(days=1): answer})) as network,
+    ):
+        assert validate_credentials(config(), CREDENTIALS, "bot_traffic_top_paths") == expected
+    assert network.requests_log[-1].json()["TimeWindow"] == {
+        "StartTime": (DAY - timedelta(days=1)).timestamp(),
+        "EndTime": DAY.timestamp(),
+    }
+
+
+SETTLEMENT: dict[str, Any] = {
+    "Timestamp": (NOW - timedelta(hours=1)).timestamp(),
+    "RequestTimestamp": (NOW - timedelta(hours=1, seconds=2)).timestamp(),
+    "PayerAddress": "0xpayer-example",
+    "WalletAddress": "0xwallet-example",
+    "Status": "PENDING",
+    "Amount": "0.01",
+    "Currency": "USDC",
+    "RequestId": "request-1",
+    "ContentPath": "/articles/one",
+    "WebAclArn": WEB_ACL_ARN,
+}
+
+
+@pytest.mark.parametrize(
+    "table,operation_name,key,item,extra_payload,hour_aligned",
+    [
+        (
+            "settlement_records",
+            "ListSettlementRecords",
+            "Settlements",
+            SETTLEMENT,
+            {"SortBy": "TIMESTAMP", "SortOrder": "ASC"},
+            False,
+        ),
+        (
+            "revenue_statistics",
+            "GetRevenueStatisticsTimeSeries",
+            "DataPoints",
+            {
+                "Date": (NOW - timedelta(hours=1)).timestamp(),
+                "MonetizeServedCount": 12,
+                "SettledCount": 3,
+                "TotalAmount": "0.03",
+            },
+            {"StatisticType": "DATE_HISTOGRAM", "Interval": "HOURLY"},
+            True,
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    "last_value,expected_start",
+    [
+        (None, NOW - timedelta(days=89)),
+        (NOW - timedelta(days=120), NOW - timedelta(days=89)),
+        (NOW - timedelta(days=2), NOW - timedelta(days=2)),
+    ],
+)
+def test_monetization_tables_window_and_pagination(
+    table: str,
+    operation_name: str,
+    key: str,
+    item: dict[str, Any],
+    extra_payload: dict[str, Any],
+    hour_aligned: bool,
+    last_value: Any,
+    expected_start: datetime,
+) -> None:
+    field = "timestamp" if table == "settlement_records" else "date"
+    result = driver_run(
+        table,
+        [ScriptedResponse(json={key: [], "NextMarker": "page-2"}), ScriptedResponse(json={key: [item]})],
+        scope="CLOUDFRONT",
+        incremental_field=field,
+        db_incremental_field_last_value=last_value,
+    )
+    assert result.raised is None
+    assert [operation(request) for request in result.requests] == [operation_name, operation_name]
+    first, second = (request.json() for request in result.requests)
+    start = expected_start.replace(minute=0) if hour_aligned else expected_start
+    assert {name: value for name, value in first.items() if name != "Limit"} == {
+        "Scope": "CLOUDFRONT",
+        "TimeWindow": {"StartTime": start.timestamp(), "EndTime": NOW.timestamp()},
+        "Currency": "USDC",
+        **extra_payload,
+    }
+    assert second == {**first, "NextMarker": "page-2"}
+    authorization = next(value for name, value in result.requests[0].headers.items() if name.lower() == "authorization")
+    assert "/us-east-1/wafv2/aws4_request" in authorization
+    [row] = result.rows
+    assert row["scope"] == "CLOUDFRONT" and row["region"] == "us-east-1"
+    if table == "settlement_records":
+        assert row["timestamp"] == NOW - timedelta(hours=1)
+        assert row["request_timestamp"] == NOW - timedelta(hours=1, seconds=2)
+        assert (row["status"], row["amount"], row["payer_address"]) == ("PENDING", "0.01", "0xpayer-example")
+        assert result.committed_states == [AwsWafResumeConfig(last_timestamp=SETTLEMENT["Timestamp"])]
+        assert [options["capture"] for options in result.session_options] == [False]
+    else:
+        assert row["date"] == NOW - timedelta(hours=1)
+        assert (row["monetize_served_count"], row["settled_count"], row["total_amount"]) == (12, 3, "0.03")
+        assert row["id"] == f"{(NOW - timedelta(hours=1)).isoformat()}|||"
+        assert result.saved_states == []
+
+
+def test_settlement_backfill_resumes_and_keeps_the_id_when_a_payment_settles() -> None:
+    resumed_from = (NOW - timedelta(days=30)).timestamp()
+    first = driver_run("settlement_records", [ScriptedResponse(json={"Settlements": [SETTLEMENT]})], scope="CLOUDFRONT")
+    settled = driver_run(
+        "settlement_records",
+        [
+            ScriptedResponse(
+                json={"Settlements": [{**SETTLEMENT, "Status": "SETTLED", "TransactionId": "0xtx-example"}]}
+            )
+        ],
+        scope="CLOUDFRONT",
+        resume_state=AwsWafResumeConfig(last_timestamp=resumed_from),
+    )
+    assert settled.requests[0].json()["TimeWindow"]["StartTime"] == resumed_from
+    assert settled.rows[0]["status"] == "SETTLED"
+    assert settled.rows[0]["id"] == first.rows[0]["id"]
+    assert settled.completed_state is None
+
+
+def test_settlements_without_a_request_id_keep_distinct_ids() -> None:
+    record = {"Status": "SETTLED", "Amount": "0.01", "Currency": "USDC"}
+    result = driver_run(
+        "settlement_records",
+        [
+            ScriptedResponse(
+                json={
+                    "Settlements": [
+                        {**record, "Timestamp": (NOW - timedelta(hours=2)).timestamp()},
+                        {**record, "Timestamp": (NOW - timedelta(hours=1)).timestamp()},
+                    ]
+                }
+            )
+        ],
+        scope="CLOUDFRONT",
+    )
+    assert result.raised is None
+    assert len({row["id"] for row in result.rows}) == 2
+
+
+def test_monetization_tables_skip_regional_scope() -> None:
+    result = driver_run("settlement_records", [])
+    assert result.raised is None and result.rows == [] and result.requests == []
+    with scripted_network([]) as network:
+        assert validate_credentials(config(), CREDENTIALS, "settlement_records") == (True, None)
+    assert network.requests_log == []
