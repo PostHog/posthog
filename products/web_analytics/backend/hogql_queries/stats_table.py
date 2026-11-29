@@ -955,12 +955,15 @@ WHERE and(
         )
 
         dimensional_job_ids = self.dimensional_query_builder.job_ids if self.dimensional_query_builder else None
+        # The two-phase read's HogQL lists every candidate path, including paths outside this page, and shared
+        # insights return the HogQL to their viewers.
+        hogql = None if builder is not None and builder.top_k_active else response.hogql
         return WebStatsTableQueryResponse(
             columns=columns,
             results=results_mapped,
             timings=response.timings,
             types=response.types,
-            hogql=response.hogql,
+            hogql=hogql,
             modifiers=self.modifiers,
             preComputeStrategy=strategy,
             preComputeIneligibleReason=lazy_precompute_ineligible_reason(strategy),

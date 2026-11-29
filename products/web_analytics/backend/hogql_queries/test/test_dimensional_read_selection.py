@@ -854,13 +854,16 @@ class TestTopKPathsFallbackWiring(BaseTest):
             ) as mock_candidates,
             patch(
                 "posthog.hogql_queries.paginators.execute_hogql_query",
-                return_value=HogQLQueryResponse(results=_page_rows(visitors), columns=_TOP_K_COLUMNS),
+                return_value=HogQLQueryResponse(
+                    results=_page_rows(visitors), columns=_TOP_K_COLUMNS, hogql="SELECT ... IN ['/c0', '/c1']"
+                ),
             ) as mock_read,
         ):
             response = runner.calculate()
 
         assert response.results is not None and len(response.results) == 3
         assert mock_read.call_count == reads
+        assert response.hogql == (None if reads == 1 else "SELECT ... IN ['/c0', '/c1']")
         assert (
             mock_candidates.call_args.kwargs["settings"].max_bytes_before_external_group_by
             == DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY
