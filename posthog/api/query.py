@@ -684,6 +684,10 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
             if not _result_belongs_to_share(query_status, sharing_configuration):
                 raise PermissionDenied("This query result can't be read through this share link.")
             return
+        # A run a share link computed is readable only through that share: it ran with the share's
+        # access, which can cover objects the reader can't see.
+        if any(label.startswith(SHARED_LINK_QUERY_STATUS_LABEL_PREFIX) for label in labels):
+            raise PermissionDenied("This query result can only be read through the share link that ran it.")
         user: Any = request.user
         if not isinstance(user, User):
             if user.is_anonymous:

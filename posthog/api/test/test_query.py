@@ -2247,6 +2247,14 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         )
         assert response.status_code == expected
 
+    def test_a_member_cannot_read_a_result_a_share_link_computed(self):
+        share = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        labels = [
+            f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{share.pk}",
+            *(f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}" for resource in ("logs", "metrics", "tracing")),
+        ]
+        assert self._retrieve(labels=labels).status_code == 403
+
     def test_a_member_with_no_product_access_reads_their_own_result(self):
         for resource in ("logs", "tracing", "metrics"):
             AccessControl.objects.create(resource=resource, team=self.team, access_level="none")
