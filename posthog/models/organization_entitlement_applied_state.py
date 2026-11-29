@@ -9,6 +9,7 @@ class OrganizationEntitlementAppliedState(models.Model):
     reactor_key = models.CharField(max_length=200)
     snapshot = models.JSONField(default=list)
     applied_at = models.DateTimeField()
+    applied_version = models.PositiveIntegerField(null=True)
 
     class Meta:
         constraints = [

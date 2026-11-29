@@ -74,6 +74,13 @@ class TestEntitlements(SimpleTestCase):
 
         assert current.restricted_to(keys).to_snapshot() == expected
 
+    def test_changed_keys_lists_added_removed_and_changed_entries(self) -> None:
+        before = Entitlements.from_features([{"key": "a"}, {"key": "b", "limit": 1}, {"key": "c", "unit": "day"}])
+        after = Entitlements.from_features([{"key": "b", "limit": 2}, {"key": "c", "unit": "day"}, {"key": "d"}])
+
+        assert before.changed_keys(after) == frozenset({"a", "b", "d"})
+        assert after.changed_keys(after) == frozenset()
+
     def test_inputs_and_exported_snapshots_cannot_mutate_entitlements(self) -> None:
         feature: FeatureEntry = {"key": "retention", "limit": 12}
         current = Entitlements.from_features([feature])

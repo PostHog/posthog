@@ -63,6 +63,9 @@ class Entitlements:
         selected = frozenset(keys)
         return Entitlements(features=tuple(feature for feature in self.features if feature.key in selected))
 
+    def changed_keys(self, other: "Entitlements") -> frozenset[str]:
+        return frozenset(feature.key for feature in set(self.features).symmetric_difference(other.features))
+
 
 @frozen
 class EntitlementChange:
