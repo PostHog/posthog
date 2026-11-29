@@ -23,6 +23,7 @@ from posthog.models.utils import generate_random_token_secret
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
+from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -42,7 +43,6 @@ from products.replay_vision.backend.observation_requests import (
     request_progress,
     start_waiting_requests,
 )
-from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
 
 

@@ -19,6 +19,11 @@ from posthog.models.team import Team
 from posthog.models.user import User
 
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.constants import (
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    build_apply_scanner_workflow_id,
+)
 from products.replay_vision.backend.enqueue_claims import (
     pending_enqueue_claims_for_scanner,
     pending_enqueue_claims_for_team,
@@ -29,11 +34,6 @@ from products.replay_vision.backend.models.replay_observation import TERMINAL_ST
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.quota import BillingSyncPending, compute_scanner_budget, quota_state
 from products.replay_vision.backend.scanner_config import scanner_config_error
-from products.replay_vision.backend.temporal.constants import (
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    build_apply_scanner_workflow_id,
-)
 
 # One page of recordings. Above this the in-flight caps bind long before the batch does.
 MAX_SESSIONS_PER_SCAN = 200

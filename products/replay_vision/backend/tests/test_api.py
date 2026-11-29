@@ -48,6 +48,11 @@ from products.replay_vision.backend.api.scanners import (
 from products.replay_vision.backend.api.trigger import WorkflowStartOutcome, start_apply_scanner_workflow
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.built_in_scans import BUILT_IN_SCANS, BuiltInScanKey
+from products.replay_vision.backend.core.constants import (
+    APPLY_SCANNER_EXECUTION_TIMEOUT,
+    APPLY_SCANNER_WORKFLOW_NAME,
+    build_apply_scanner_workflow_id,
+)
 from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, pending_enqueue_claims_for_team
 from products.replay_vision.backend.experiment_launch import start_scanners_of_launched_experiments
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
@@ -84,13 +89,7 @@ from products.replay_vision.backend.scanner_draft import DraftError, ScannerDraf
 from products.replay_vision.backend.search import ObservationMatch
 from products.replay_vision.backend.semantic_clusters import cluster_status
 from products.replay_vision.backend.semantic_space import SEMANTIC_DIMENSIONS, pack
-from products.replay_vision.backend.temporal.constants import (
-    APPLY_SCANNER_EXECUTION_TIMEOUT,
-    APPLY_SCANNER_WORKFLOW_NAME,
-    SWEEP_READ_BUDGET_BYTES_24H,
-    build_apply_scanner_workflow_id,
-    on_demand_priority,
-)
+from products.replay_vision.backend.temporal.constants import SWEEP_READ_BUDGET_BYTES_24H, on_demand_priority
 from products.replay_vision.backend.tests.helpers import (
     TEST_FREE_CREDITS,
     create_experiment,
