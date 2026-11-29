@@ -1350,6 +1350,8 @@ class Pipeline:
                 "breadth": self.classification.get("breadth", ""),
                 "commit_type": self.classification.get("commit_type"),
                 "deny_categories": self.classification.get("deny_categories", []),
+                # The paths that matched each category, so a Broadcast card can name the files a person must check.
+                "deny_files": self.classification.get("deny_files", {}),
                 "title_scrutiny_flags": self.classification.get("title_scrutiny_flags", []),
                 "lifted_files": self.classification.get("lifted_files", {}),
                 "attestations": self.classification.get("attestations", {}),

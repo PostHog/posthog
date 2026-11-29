@@ -31,7 +31,6 @@ from posthog.slack.channels import (
     SlackPostRefused,
     clip_text,
     context_block,
-    fields_block,
     post_message,
     post_with_join,
     section_block,
@@ -59,6 +58,8 @@ ALLOW_BROADCAST_HINT = (
 # Enough findings to say why stamphog did not approve. The full review is on the pull request.
 _MAX_FINDINGS = 5
 _MAX_FINDING_CHARS = 300
+_MAX_REFUSAL_FILES = 3
+_MAX_REQUESTED_CHARS = 300
 _MAX_TITLE_CHARS = 200
 # The length of BroadcastRequestDelivery.permalink.
 _MAX_PERMALINK_CHARS = 512
@@ -113,6 +114,15 @@ class CardLooker:
 
 
 @frozen
+class CardRefusal:
+    """Why stamphog's gates keep a pull request for a person, in words for the reviewer."""
+
+    reason: str
+    # File names without their folders, so the line fits the card.
+    files: tuple[str, ...] = ()
+
+
+@frozen
 class BroadcastRequestCard:
     """Everything the card shows. Strings are raw here and escaped when rendered."""
 
@@ -139,6 +149,8 @@ class BroadcastRequestCard:
     requester_card_count: int | None = None
     # A card that a pull request link opened, whose poster may not know the command that asks Stamphog first.
     from_link_post: bool = False
+    # Set for a gate refusal whose verdict GitHub already shows. The card shows it in place of the findings.
+    refusal: CardRefusal | None = None
 
 
 def _mention_or_name(slack_user_id: str, name: str) -> str:
@@ -147,7 +159,7 @@ def _mention_or_name(slack_user_id: str, name: str) -> str:
     return escape_slack_mrkdwn(name or slack_user_id)
 
 
-def _join_names(names: Sequence[str]) -> str:
+def join_names(names: Sequence[str]) -> str:
     if len(names) <= 1:
         return "".join(names)
     return f"{', '.join(names[:-1])} and {names[-1]}"
@@ -159,8 +171,13 @@ def _link(url: str, label: str) -> str:
 
 
 def _heading(card: BroadcastRequestCard) -> str:
+    """The ask and the title, then one line with the link, the size and who GitHub asked."""
     title = escape_slack_mrkdwn(clip_text(card.title, _MAX_TITLE_CHARS))
-    return clip_text(f"*{_link(card.pr_url, f'{card.repository}#{card.pr_number}')}* · {title}", MAX_SECTION_CHARS)
+    first_line = f"👀 *Review wanted:* {title}" if card.status in _STATUSES_WITH_BUTTONS else f"*{title}*"
+    meta = [_link(card.pr_url, f"{card.repository}#{card.pr_number}"), _size(card)]
+    if requested := _requested(card):
+        meta.append(requested)
+    return clip_text(f"{first_line}\n{' · '.join(meta)}", MAX_SECTION_CHARS)
 
 
 def _status_line(card: BroadcastRequestCard) -> str:
@@ -175,20 +192,46 @@ def _size(card: BroadcastRequestCard) -> str:
 
 
 def _requested(card: BroadcastRequestCard) -> str:
-    if not card.requested_on_github:
-        return "No one"
-    return clip_text(", ".join(escape_slack_mrkdwn(name) for name in card.requested_on_github), 1900)
+    names = [name for name in card.requested_on_github if name]
+    return clip_text(", ".join(escape_slack_mrkdwn(name) for name in names), _MAX_REQUESTED_CHARS)
 
 
-def _notes(card: BroadcastRequestCard) -> str:
+def _clip_at_sentence(text: str, limit: int) -> str:
+    """``text`` cut to the last full sentence that fits ``limit``, or to the last whole word when no sentence fits."""
+    text = text.strip()
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sentence_end = max(cut.rfind(f"{mark} ") for mark in ".!?")
+    if sentence_end > 0:
+        return cut[: sentence_end + 1]
+    word_end = cut[: limit - 1].rfind(" ")
+    return (cut[:word_end] if word_end > 0 else cut[: limit - 1]) + "…"
+
+
+def _refusal_line(refusal: CardRefusal) -> str:
+    line = f"*Needs a person:* {escape_slack_mrkdwn(refusal.reason)}"
+    if refusal.files:
+        names = [escape_slack_mrkdwn(name) for name in refusal.files[:_MAX_REFUSAL_FILES]]
+        if len(refusal.files) > _MAX_REFUSAL_FILES:
+            names.append(f"{len(refusal.files) - _MAX_REFUSAL_FILES} more")
+        line += f" ({join_names(names)})"
+    return clip_text(f"{line}.", MAX_SECTION_CHARS)
+
+
+def _reason(card: BroadcastRequestCard) -> str:
     if card.stamphog_failed:
-        return "*Stamphog's notes*\nStamphog couldn't finish its review."
+        return "*Needs a person:* Stamphog couldn't finish its review."
+    # A gate refusal's note speaks to the author, so the gate result says it for the reviewer instead.
+    if card.refusal is not None:
+        return _refusal_line(card.refusal)
     if not card.findings:
         return ""
     lines = [
-        f"• {escape_slack_mrkdwn(clip_text(finding, _MAX_FINDING_CHARS))}" for finding in card.findings[:_MAX_FINDINGS]
+        f"• {escape_slack_mrkdwn(_clip_at_sentence(finding, _MAX_FINDING_CHARS))}"
+        for finding in card.findings[:_MAX_FINDINGS]
     ]
-    return clip_text("*Stamphog's notes*\n" + "\n".join(lines), MAX_SECTION_CHARS)
+    return clip_text("*Stamphog flagged:*\n" + "\n".join(lines), MAX_SECTION_CHARS)
 
 
 def _asked_by(card: BroadcastRequestCard) -> str:
@@ -206,7 +249,7 @@ def _looking(card: BroadcastRequestCard) -> str:
         return ""
     names = [_mention_or_name(looker.slack_user_id, looker.display_name) for looker in card.lookers]
     verb = "is" if len(names) == 1 else "are"
-    return clip_text(f"👀 {_join_names(names)} {verb} looking", MAX_SECTION_CHARS)
+    return clip_text(f"👀 {join_names(names)} {verb} looking", MAX_SECTION_CHARS)
 
 
 def button_value(card: BroadcastRequestCard) -> str:
@@ -254,9 +297,8 @@ def card_blocks(card: BroadcastRequestCard) -> list[dict[str, Any]]:
     blocks: list[dict[str, Any]] = [section_block(_heading(card))]
     if status_line := _status_line(card):
         blocks.append(section_block(status_line))
-    blocks.append(fields_block([f"*Size*\n{_size(card)}", f"*Requested on GitHub*\n{_requested(card)}"]))
-    if notes := _notes(card):
-        blocks.append(section_block(notes))
+    if reason := _reason(card):
+        blocks.append(section_block(reason))
     if card.note:
         blocks.append(section_block(clip_text(f"*Note*\n{escape_slack_mrkdwn(card.note)}", MAX_SECTION_CHARS)))
     context = [line for line in (_asked_by(card), _looking(card)) if line]

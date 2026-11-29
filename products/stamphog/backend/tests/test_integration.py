@@ -4544,27 +4544,65 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
 
 
 @pytest.mark.parametrize(
-    "files, engine_output, reviewer_exit_code, permalinks_fail, expect_status, expect_card",
+    "files, engine_output, reviewer_exit_code, permalinks_fail, expect_status, expect_reason",
     [
-        pytest.param(_pr_files(), _refused_engine_output(), 0, False, BroadcastRequestStatus.OPEN, True, id="refused"),
         pytest.param(
-            _pr_files(), _escalated_engine_output(), 0, False, BroadcastRequestStatus.OPEN, True, id="escalate"
+            _pr_files(),
+            _refused_engine_output(),
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Stamphog flagged:*\\n• billing change",
+            id="refused",
         ),
         pytest.param(
-            [_big_api_file("lib/big.py", 1300)], None, 0, False, BroadcastRequestStatus.OPEN, True, id="gated"
+            _pr_files(),
+            _escalated_engine_output(),
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Stamphog flagged:*\\n• drops a column",
+            id="escalate",
         ),
-        pytest.param(_pr_files(), None, 1, False, BroadcastRequestStatus.OPEN, True, id="failed"),
+        # A gate refusal says why from the gate result, never the note stamphog wrote for the author.
+        pytest.param(
+            [_big_api_file("lib/big.py", 1300)],
+            None,
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Needs a person:* it is larger than Stamphog reviews on its own.",
+            id="gated_size",
+        ),
+        pytest.param(
+            [_api_file("terraform/main.tf")],
+            None,
+            0,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Needs a person:* it changes infrastructure or CI (main.tf).",
+            id="gated_deny_list",
+        ),
+        pytest.param(
+            _pr_files(),
+            None,
+            1,
+            False,
+            BroadcastRequestStatus.OPEN,
+            "*Needs a person:* Stamphog couldn't finish its review.",
+            id="failed",
+        ),
         pytest.param(
             _pr_files(),
             fakes.approved_engine_output(),
             0,
             False,
             BroadcastRequestStatus.STAMPHOG_APPROVED,
-            False,
+            None,
             id="approved",
         ),
         # A visible WAIT gets another review of the head, so nobody is asked yet.
-        pytest.param(_pr_files(), _waiting_engine_output(), 0, False, BroadcastRequestStatus.PENDING, False, id="wait"),
+        pytest.param(_pr_files(), _waiting_engine_output(), 0, False, BroadcastRequestStatus.PENDING, None, id="wait"),
         # The card is out once Slack takes it. A failed link lookup must not post it again on a retry.
         pytest.param(
             _pr_files(),
@@ -4572,7 +4610,7 @@ def _refresh(request: BroadcastRequest, *, decided_head_sha: str = "") -> Broadc
             0,
             True,
             BroadcastRequestStatus.OPEN,
-            True,
+            "*Stamphog flagged:*\\n• billing change",
             id="refused_without_a_link",
         ),
     ],
@@ -4586,7 +4624,7 @@ def test_a_broadcast_request_posts_one_card_when_stamphog_does_not_approve(
     reviewer_exit_code: int,
     permalinks_fail: bool,
     expect_status: BroadcastRequestStatus,
-    expect_card: bool,
+    expect_reason: str | None,
 ) -> None:
     _broadcast_repo_config(team.id)
     fakes.FakeSlackIntegration.fail_permalinks = permalinks_fail
@@ -4596,20 +4634,24 @@ def test_a_broadcast_request_posts_one_card_when_stamphog_does_not_approve(
     sandbox = fakes.make_fake_sandbox_class(engine_output or fakes.approved_engine_output())
     sandbox.reviewer_exit_code = reviewer_exit_code
 
-    request = _ask_people(team.id, 170, sandbox)
+    with patch("products.stamphog.backend.temporal.activities.summarize_refusal", return_value=FAST_REFUSAL_SUMMARY):
+        request = _ask_people(team.id, 170, sandbox)
     # A second refresh of the same state, as a verdict retry or a repeated ask queues, posts nothing new.
     request = _refresh(request)
 
     assert request.status == expect_status
     cards = _cards()
-    assert len(cards) == int(expect_card)
+    assert len(cards) == int(expect_reason is not None)
     links = [delivery.url for delivery in broadcast_request_to_dto(team.id, request.id).deliveries]
-    if expect_card:
+    if expect_reason is not None:
         blocks = _rendered(cards[0]["blocks"])
+        assert expect_reason in blocks
+        # The refusal note speaks to the author, so a card for reviewers never shows it.
+        assert FAST_REFUSAL_SUMMARY not in blocks
         assert "Touches billing." in blocks
         assert "<@U0ASKER>" in blocks
+        assert "👀 *Review wanted:*" in blocks
         assert "+12 −3" in blocks
-        assert ("couldn't finish its review" in blocks) is (reviewer_exit_code != 0)
         assert [m["ts"] for m in fakes.FakeSlackIntegration.updated_messages] == [cards[0]["ts"]]
         assert links == [None if permalinks_fail else fakes.slack_permalink(BROADCAST_CHANNEL, cards[0]["ts"])]
     else:

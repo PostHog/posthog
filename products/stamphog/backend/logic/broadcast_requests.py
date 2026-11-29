@@ -13,6 +13,7 @@ import dataclasses
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 from enum import StrEnum
+from pathlib import PurePosixPath
 from typing import Any
 from uuid import UUID
 
@@ -40,10 +41,12 @@ from .broadcast_request_slack import (
     BroadcastRequestCard,
     BroadcastRequestSlackError,
     CardLooker,
+    CardRefusal,
     LookClick,
     card_permalink,
     card_workspace,
     find_card_integration,
+    join_names,
     ping_lookers,
     post_card,
     set_reactions,
@@ -385,6 +388,39 @@ def human_approver(reviews: list[dict[str, Any]], head_sha: str, author_login: s
     return ""
 
 
+# Reviewer words for the deny categories the engine ships. A repository's own category shows by its name.
+_DENY_CATEGORY_WORDS = {
+    "auth": "authentication or permissions",
+    "billing": "billing",
+    "crypto_secrets": "cryptography or secrets",
+    "deps_toolchain": "dependencies or the build toolchain",
+    "infra_cicd": "infrastructure or CI",
+    "migrations": "database migrations",
+    "public_api": "a public API contract",
+    "stamphog_policy": "Stamphog's own policy",
+}
+
+
+def _refusal(run: ReviewRun | None) -> CardRefusal | None:
+    """Why the gates keep the head for a person, from the gate result alone, so no model text reaches the card."""
+    if run is None or run.status != ReviewRunStatus.GATED or run.verdict_posted_at is None:
+        return None
+    gate_result = run.gate_result or {}
+    classification = gate_result.get("classification") or {}
+    categories = [str(category) for category in classification.get("deny_categories") or []]
+    if categories:
+        words = [_DENY_CATEGORY_WORDS.get(category, category.replace("_", " ")) for category in categories]
+        deny_files = classification.get("deny_files") or {}
+        paths = [str(path) for category in categories for path in deny_files.get(category) or []]
+        names = tuple(dict.fromkeys(PurePosixPath(path).name for path in paths))
+        return CardRefusal(reason=f"it changes {join_names(words)}", files=names)
+    gates = [gate for gate in gate_result.get("gates") or [] if isinstance(gate, dict)]
+    failed = {gate.get("gate") for gate in gates if not gate.get("passed", True)}
+    if "size" in failed:
+        return CardRefusal(reason="it is larger than Stamphog reviews on its own")
+    return CardRefusal(reason="Stamphog's rules keep this pull request for a person")
+
+
 def _findings(run: ReviewRun | None) -> tuple[str, ...]:
     """Why stamphog did not approve, only from a run whose verdict GitHub already shows."""
     if run is None or run.verdict_posted_at is None or run.verdict == ReviewVerdict.APPROVED:
@@ -478,6 +514,7 @@ def _card(
     lookers: list[BroadcastRequestParticipant],
 ) -> BroadcastRequestCard:
     pull_request = request.pull_request
+    shows_reason = status in (BroadcastRequestStatus.OPEN, BroadcastRequestStatus.APPROVED)
     return BroadcastRequestCard(
         request_id=str(request.id),
         team_id=request.team_id,
@@ -494,7 +531,7 @@ def _card(
             *(reviewer.get("login") or "" for reviewer in pr.get("requested_reviewers") or []),
             *(team.get("slug") or "" for team in pr.get("requested_teams") or []),
         ),
-        findings=_findings(run) if status in (BroadcastRequestStatus.OPEN, BroadcastRequestStatus.APPROVED) else (),
+        findings=_findings(run) if shows_reason else (),
         stamphog_failed=run is not None
         and run.status == ReviewRunStatus.FAILED
         and status == BroadcastRequestStatus.OPEN,
@@ -505,6 +542,7 @@ def _card(
         approved_by_login=approved_by_login,
         requester_card_count=request.requester_card_count,
         from_link_post=request.requested_via == BroadcastRequestSource.SLACK_LINK,
+        refusal=_refusal(run) if shows_reason else None,
     )
 
 

@@ -714,6 +714,24 @@ class BroadcastRequestCardTests(SimpleTestCase):
         rendered = json.dumps(card_blocks(self._card(requester_card_count=count)), ensure_ascii=False)
         assert f'"Asked by <@U0ASKER>{suffix}"' in rendered
 
+    @parameterized.expand(
+        [
+            (
+                "ends_at_the_last_full_sentence",
+                "The retry loop never stops. " + "x" * 300,
+                "• The retry loop never stops.",
+            ),
+            ("one_long_sentence_ends_at_a_word", "word " * 80, "• " + ("word " * 58) + "word…"),
+        ]
+    )
+    def test_a_long_finding_is_cut_at_a_sentence_or_word_end(self, _name: str, finding: str, expected: str) -> None:
+        (reason,) = [
+            block["text"]["text"]
+            for block in card_blocks(self._card(findings=(finding,)))
+            if block["type"] == "section" and "Stamphog flagged" in block["text"]["text"]
+        ]
+        assert reason == f"*Stamphog flagged:*\n{expected}"
+
 
 class DigestConfigFetchTests(SimpleTestCase):
     def test_transient_fetch_errors_propagate(self) -> None:
