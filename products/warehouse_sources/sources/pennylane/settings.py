@@ -65,7 +65,8 @@ def _fanout_endpoint(
             include_from_parent=["id"],
             parent_field_renames={"id": parent_id_column},
             parent_params={"sort": "id"},
-            # Each child endpoint documents its own sort fields, and some don't offer `id`.
+            # Each child endpoint documents its own sort fields, and some don't offer `id`. The values for
+            # installments and comments come from the v2 API reference only, not from a call to a live account.
             child_params={"sort": child_sort},
             child_response_actions=_SKIP_DELETED_PARENT,
         ),
