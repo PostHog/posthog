@@ -966,18 +966,6 @@ const perVacuumStep =
 const vacuumPeak = (value: (read: Vacuumed) => number | null): MeasurementDefinition['measure'] =>
     perVacuumStep(({ taken }) => [measuredOf(maxOf(taken.map((read) => value(read) ?? 0)), false)])
 
-const seesEveryBackend = (settings?: VacuumSettingsRead): boolean =>
-    settings !== undefined && !('error' in settings) && !settings.statsHidden
-
-const backendPeak =
-    (value: (read: Vacuumed) => number | null): MeasurementDefinition['measure'] =>
-    (evidence) =>
-        vacuumPeak(value)(evidence).map((measured) =>
-            seesEveryBackend(evidence.vacuumSettings) || measured.unmeasured !== undefined
-                ? measured
-                : { ...measured, incomplete: true as const }
-        )
-
 const increaseAcross = ({ taken, opening, closing }: VacuumStep, value: (read: Vacuumed) => number): Measured => {
     const [from, to] = [opening ?? taken[0], closing ?? taken.at(-1)!]
     const series = [from, ...taken, to].map(value)
@@ -1362,13 +1350,13 @@ export const RECOVERY_MEASUREMENTS: MeasurementDefinition[] = [
         name: 'step_xmin_age_peak',
         params: z.object({}).strict(),
         unit: 'xids',
-        measure: backendPeak(({ oldestXminAge }) => oldestXminAge),
+        measure: vacuumPeak(({ oldestXminAge }) => oldestXminAge),
     },
     {
         name: 'step_idle_in_transaction_peak_seconds',
         params: z.object({}).strict(),
         unit: 's',
-        measure: backendPeak(({ idleInTransactionSeconds }) => idleInTransactionSeconds),
+        measure: vacuumPeak(({ idleInTransactionSeconds }) => idleInTransactionSeconds),
     },
     {
         name: 'step_dead_tuples_peak',

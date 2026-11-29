@@ -1581,7 +1581,6 @@ describe('measurements', () => {
                     },
                 })
             ),
-            vacuumSettings: { settings: {}, storage: {}, statsHidden: false },
             drive: { startedAt: atS(0), endedAt: atS(120) },
             steps: [
                 { scale: 1, fromMs: 0, toMs: 60_000 },
@@ -1589,14 +1588,6 @@ describe('measurements', () => {
             ],
         })
 
-        for (const vacuumSettings of [{ settings: {}, storage: {}, statsHidden: true }, { error: 'denied' }]) {
-            expect(measure(VACUUM_MEASUREMENTS.slice(0, 2), { ...recorded, vacuumSettings })).toEqual([
-                { name: 'step_xmin_age_peak', key: '1x', unit: 'xids', value: 40, incomplete: true },
-                { name: 'step_xmin_age_peak', key: '10x', unit: 'xids', value: 900, incomplete: true },
-                { name: 'step_idle_in_transaction_peak_seconds', key: '1x', unit: 's', value: 0, incomplete: true },
-                { name: 'step_idle_in_transaction_peak_seconds', key: '10x', unit: 's', value: 12.5, incomplete: true },
-            ])
-        }
         expect(measure(VACUUM_MEASUREMENTS, recorded)).toEqual([
             { name: 'step_xmin_age_peak', key: '1x', unit: 'xids', value: 40 },
             { name: 'step_xmin_age_peak', key: '10x', unit: 'xids', value: 900 },
@@ -1632,7 +1623,6 @@ describe('measurements', () => {
                           },
                       })
             ),
-            vacuumSettings: { settings: {}, storage: {}, statsHidden: false },
             drive: { startedAt: atS(0), endedAt: atS(180) },
             steps: [
                 { scale: 1, fromMs: 0, toMs: 60_000 },
