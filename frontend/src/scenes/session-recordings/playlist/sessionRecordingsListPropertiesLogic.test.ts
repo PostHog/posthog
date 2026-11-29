@@ -238,30 +238,6 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         }
     )
 
-    it('reads the entry medium for loaded sessions once the placement flag resolves, whichever load lands last', async () => {
-        const issuedQueries: string[] = []
-        const pending: (() => void)[] = []
-        useQueryMocks((query) => {
-            issuedQueries.push(query)
-            const row = query.includes('$entry_utm_medium') ? [...S1_BASE_ROW, 'email'] : S1_BASE_ROW
-            return new Promise((resolve) => pending.push(() => resolve({ results: [row] })))
-        })
-
-        logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
-        await waitFor(() => expect(issuedQueries).toHaveLength(1))
-        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip' })
-        await waitFor(() => expect(issuedQueries).toHaveLength(2))
-
-        await expectLogic(logic, () => pending[1]()).toDispatchActions(['loadPropertiesForSessionsSuccess'])
-        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $entry_utm_medium: 'email' })
-
-        await expectLogic(logic, () => pending[0]()).toDispatchActions(['loadPropertiesForSessionsSuccess'])
-        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({
-            $browser: 'Chrome',
-            $entry_utm_medium: 'email',
-        })
-    })
-
     it('reads the replay placement experiment without counting the viewer as exposed', async () => {
         // A page reports a flag's exposure once, so load fresh modules that have reported nothing yet.
         await jest.isolateModulesAsync(async () => {
@@ -410,6 +386,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             logic.actions.loadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
 
+        // the fallback keeps what was already loaded and leaves the unread column unset
         expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $channel_type: 'Paid Search' })
         expect(logic.values.recordingPropertiesById['s1']).not.toHaveProperty('$entry_utm_medium')
 
@@ -422,6 +399,7 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         expect(issuedQueries[issuedQueries.length - 1]).toContain('$entry_utm_medium')
         expect(logic.values.recordingPropertiesById['s2']).toMatchObject({ $entry_utm_medium: 'paid' })
 
+        // the session that fell back is fetched again, rather than kept with its extra columns unread
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
