@@ -288,6 +288,10 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
                 return False, unreadable_app_ids
         return True, None
 
+    def backfills_history_in_place(self, schema_name: str) -> bool:
+        endpoint = APP_STORE_CONNECT_ENDPOINTS.get(schema_name)
+        return endpoint is not None and endpoint.kind == "analytics_report"
+
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[AppStoreConnectResumeConfig]:
         return ResumableSourceManager[AppStoreConnectResumeConfig](inputs, AppStoreConnectResumeConfig)
 

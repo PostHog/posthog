@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 49 enabled ops
+ * PostHog API - MCP 50 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -182,6 +182,18 @@ export const ExternalDataSchemasPartialUpdateBody = () => zod
             ),
     })
     .describe('A schema of an external data source: its sync configuration and the warehouse table it syncs into.')
+
+/**
+ * Load the history the source can backfill into an incremental table, without deleting the rows it already holds. Clears the stored incremental cursor and starts a sync, so the next run reads from the start of what the source offers and merges it into the table on the primary key. Only tables with history_backfill_available can use it. To drop the table and import it again, use resync.
+ */
+export const ExternalDataSchemasBackfillHistoryCreateParams = () => zod.object({
+    id: zod.string().describe('A UUID string identifying this external data schema.'),
+    project_id: zod
+        .string()
+        .describe(
+            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
+        ),
+})
 
 export const ExternalDataSchemasCancelCreateParams = () => zod.object({
     id: zod.string().describe('A UUID string identifying this external data schema.'),

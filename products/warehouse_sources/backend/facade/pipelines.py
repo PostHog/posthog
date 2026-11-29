@@ -22,6 +22,8 @@ _LAZY = {
     "mark_job_failed_if_not_terminal": "pipelines.pipeline_v3.postgres_queue.consumer",
     "destination_named_in_failure": "pipelines.pipeline_v3.destinations_load.errors",
     "is_configuration_failure_of": "pipelines.pipeline_v3.destinations_load.errors",
+    "acquire_v3_pipeline_lock": "pipelines.pipeline_v3.sync_lock",
+    "get_v3_pipeline_lock_holder": "pipelines.pipeline_v3.sync_lock",
     "release_v3_pipeline_lock": "pipelines.pipeline_v3.sync_lock",
     "CDCExtractionInput": "cdc.workflows",
     "SyncNewSchemasActivityInputs": "workflow_activities.sync_new_schemas",

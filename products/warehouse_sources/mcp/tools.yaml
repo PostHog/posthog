@@ -109,6 +109,28 @@ tools:
             'external-data-sources-partial-update' with {"payload": {"credential_id": "<uuid>"}} to reconnect an
             existing source. Stored credentials are single-use — they are deleted as soon as a setup or update consumes
             them — and expire after 24 hours if never used.
+    external-data-schemas-backfill-history:
+        operation: external_data_schemas_backfill_history_create
+        enabled: true
+        scopes:
+            - external_data_source:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Backfill history for a table schema
+        description: >
+            Load the history the source can backfill into an existing incremental table, without deleting the rows
+            it already holds. Clears the stored incremental cursor and starts a sync; the next run merges the history
+            into the table on its primary key. Only works on schemas whose history_backfill_available is true, and
+            refuses while a sync of the table is running. For App Store Connect analytics tables, Apple can take 1-2
+            days to prepare the history, and the table gets no new rows until then. To delete the table and import it
+            again instead, use 'external-data-schemas-resync'.
+        param_overrides:
+            id:
+                aliases:
+                    - schema_id
+                    - schemaId
     external-data-schemas-cancel:
         operation: external_data_schemas_cancel_create
         enabled: true

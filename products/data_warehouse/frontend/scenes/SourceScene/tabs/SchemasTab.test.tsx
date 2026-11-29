@@ -1,6 +1,6 @@
 import '@testing-library/jest-dom'
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 
 import { initKeaTests } from '~/test/init'
 import { AccessControlLevel, ExternalDataSourceSchema } from '~/types'
@@ -24,16 +24,29 @@ const makeSchema = (overrides: Partial<ExternalDataSourceSchema> = {}): External
     ...overrides,
 })
 
-const rowMenu = (schema: ExternalDataSourceSchema): JSX.Element => (
+const rowMenu = (
+    schema: ExternalDataSourceSchema,
+    backfillSchemaHistory?: (schema: ExternalDataSourceSchema) => void
+): JSX.Element => (
     <SchemaRowMore
         source={null}
         schema={schema}
         reloadSchema={jest.fn()}
         resyncSchema={jest.fn()}
+        backfillSchemaHistory={backfillSchemaHistory}
         cancelSchema={jest.fn()}
         deleteTable={jest.fn()}
     />
 )
+
+const incrementalSchema = (historyBackfillAvailable: boolean): ExternalDataSourceSchema =>
+    makeSchema({
+        incremental: true,
+        sync_type: 'incremental',
+        incremental_field: 'processing_date',
+        incremental_field_type: 'date',
+        history_backfill_available: historyBackfillAvailable,
+    })
 
 describe('SchemaRowMore', () => {
     beforeEach(() => {
@@ -65,5 +78,36 @@ describe('SchemaRowMore', () => {
 
         expect(screen.queryByText('Sync now')).not.toBeInTheDocument()
         expect(screen.getByLabelText('more')).toHaveAttribute('aria-disabled', 'true')
+    })
+
+    it.each([
+        { historyBackfillAvailable: true, withAction: true, shown: true },
+        { historyBackfillAvailable: false, withAction: true, shown: false },
+        { historyBackfillAvailable: true, withAction: false, shown: false },
+    ])(
+        'shows backfill history: $shown when available is $historyBackfillAvailable and the action is wired: $withAction',
+        ({ historyBackfillAvailable, withAction, shown }) => {
+            render(rowMenu(incrementalSchema(historyBackfillAvailable), withAction ? jest.fn() : undefined))
+            fireEvent.click(screen.getByLabelText('more'))
+
+            expect(screen.queryByText('Backfill history') !== null).toBe(shown)
+        }
+    )
+
+    it('starts the history backfill once, only after the dialog is confirmed', async () => {
+        const backfillSchemaHistory = jest.fn(() => new Promise<void>(() => {}))
+        const schema = incrementalSchema(true)
+        render(rowMenu(schema, backfillSchemaHistory))
+        fireEvent.click(screen.getByLabelText('more'))
+        fireEvent.click(screen.getByText('Backfill history'))
+
+        expect(backfillSchemaHistory).not.toHaveBeenCalled()
+        const dialog = await screen.findByText(/No rows are deleted/)
+        const confirm = within(dialog.closest('.LemonModal') as HTMLElement).getByText('Backfill history')
+        fireEvent.click(confirm)
+        fireEvent.click(confirm)
+
+        expect(backfillSchemaHistory).toHaveBeenCalledTimes(1)
+        expect(backfillSchemaHistory).toHaveBeenCalledWith(schema)
     })
 })

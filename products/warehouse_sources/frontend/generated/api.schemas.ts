@@ -598,6 +598,8 @@ export interface ExternalDataSchemaApi {
      */
     readonly latest_error: string | null
     readonly incremental: boolean
+    /** Whether the backfill_history action can load this table's history without deleting its rows. */
+    readonly history_backfill_available: boolean
     /** @nullable */
     readonly status: string | null
     /** Whether this schema is linked to an existing self-managed table that its first sync will import. Until then the table keeps reading the original bucket. */
@@ -858,6 +860,8 @@ export interface PatchedExternalDataSchemaApi {
      */
     readonly latest_error?: string | null
     readonly incremental?: boolean
+    /** Whether the backfill_history action can load this table's history without deleting its rows. */
+    readonly history_backfill_available?: boolean
     /** @nullable */
     readonly status?: string | null
     /** Whether this schema is linked to an existing self-managed table that its first sync will import. Until then the table keeps reading the original bucket. */
@@ -3249,6 +3253,10 @@ export type ExternalDataSchemasListParams = {
      * A search term.
      */
     search?: string
+}
+
+export type ExternalDataSchemasBackfillHistoryCreate400 = {
+    detail?: string
 }
 
 export type ExternalDataSchemasCancelCreate200 = {

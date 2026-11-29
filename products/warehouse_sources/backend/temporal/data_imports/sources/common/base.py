@@ -395,6 +395,9 @@ class _BaseSource(ABC, Generic[ConfigType]):
         """
         return None
 
+    def backfills_history_in_place(self, schema_name: str) -> bool:
+        return False
+
     @property
     @abstractmethod
     def source_type(self) -> SourceKey:

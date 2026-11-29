@@ -99,6 +99,30 @@ const dataWarehouseStoredCredentialsList = (): ToolBase<
     },
 })
 
+const ExternalDataSchemasBackfillHistorySchema = () => {
+    const ExternalDataSchemasBackfillHistoryCreateParams = orvalSchemas.ExternalDataSchemasBackfillHistoryCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['schema_id', 'schemaId'] }),
+        ExternalDataSchemasBackfillHistoryCreateParams.omit({ project_id: true })
+    )
+}
+
+const externalDataSchemasBackfillHistory = (): ToolBase<
+    ReturnType<typeof ExternalDataSchemasBackfillHistorySchema>,
+    unknown
+> => ({
+    name: 'external-data-schemas-backfill-history',
+    schema: ExternalDataSchemasBackfillHistorySchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof ExternalDataSchemasBackfillHistorySchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<unknown>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_schemas/${encodeURIComponent(String(params.id))}/backfill_history/`,
+        })
+        return result
+    },
+})
+
 const ExternalDataSchemasCancelSchema = () => {
     const ExternalDataSchemasCancelCreateParams = orvalSchemas.ExternalDataSchemasCancelCreateParams()
     return z.preprocess(
@@ -1645,6 +1669,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'data-warehouse-source-connect-link': dataWarehouseSourceConnectLink,
     'data-warehouse-source-setup': dataWarehouseSourceSetup,
     'data-warehouse-stored-credentials-list': dataWarehouseStoredCredentialsList,
+    'external-data-schemas-backfill-history': externalDataSchemasBackfillHistory,
     'external-data-schemas-cancel': externalDataSchemasCancel,
     'external-data-schemas-delete-data': externalDataSchemasDeleteData,
     'external-data-schemas-delete-history-table': externalDataSchemasDeleteHistoryTable,

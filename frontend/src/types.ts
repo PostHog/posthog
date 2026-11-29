@@ -6812,6 +6812,7 @@ export interface ExternalDataSourceSchema extends SimpleExternalDataSourceSchema
     user_access_level?: AccessControlLevel
     live_query_enabled?: ExternalDataSchemaApi['live_query_enabled']
     live_query_unavailable_reason?: ExternalDataSchemaApi['live_query_unavailable_reason']
+    history_backfill_available?: ExternalDataSchemaApi['history_backfill_available']
 }
 
 /** Lightweight parent-source summary embedded in the single-schema retrieve endpoint. */

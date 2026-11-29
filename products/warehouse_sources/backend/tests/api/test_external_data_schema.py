@@ -56,6 +56,11 @@ from products.warehouse_sources.backend.facade.models import (
     WarehouseColumnStatistics,
     update_sync_type_config_keys,
 )
+from products.warehouse_sources.backend.facade.pipelines import (
+    acquire_v3_pipeline_lock,
+    get_v3_pipeline_lock_holder,
+    release_v3_pipeline_lock,
+)
 from products.warehouse_sources.backend.facade.source_management import CDC_RESET_PENDING_KEY
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 from products.warehouse_sources.backend.models.external_data_schema import (
@@ -63,6 +68,8 @@ from products.warehouse_sources.backend.models.external_data_schema import (
     SCHEMA_PINNED_METADATA_KEY,
 )
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
+    HISTORY_BACKFILL_RUNNING_ERROR,
+    HISTORY_BACKFILL_UNAVAILABLE_ERROR,
     UNREADABLE_SOURCE_CONFIG_ERROR,
     ExternalDataSchemaSerializer,
     ExternalDataSchemaViewset,
@@ -5044,6 +5051,114 @@ class TestTriggerFailureDoesNotPaintRunning(APIBaseTest):
         assert schema.status == ExternalDataSchema.Status.FAILED
 
 
+class TestBackfillSchemaHistory(APIBaseTest):
+    def _create_schema(
+        self,
+        source_type: str = ExternalDataSourceType.APPSTORECONNECT,
+        name: str = "analytics_app_sessions",
+        sync_type: str = ExternalDataSchema.SyncType.INCREMENTAL,
+    ) -> ExternalDataSchema:
+        source = ExternalDataSource.objects.create(team=self.team, source_type=source_type, job_inputs={})
+        return ExternalDataSchema.objects.create(
+            name=name,
+            team=self.team,
+            source=source,
+            should_sync=True,
+            status=ExternalDataSchema.Status.COMPLETED,
+            sync_type=sync_type,
+            sync_type_config={
+                "incremental_field": "processing_date",
+                "incremental_field_type": "date",
+                "incremental_field_last_value": "2026-11-20",
+            },
+            table=DataWarehouseTable.objects.create(team=self.team),
+        )
+
+    def _schema_url(self, schema: ExternalDataSchema) -> str:
+        return f"/api/projects/{self.team.pk}/external_data_schemas/{schema.id}/"
+
+    @parameterized.expand(
+        [
+            ("sync_started", None, 200, ExternalDataSchema.Status.RUNNING),
+            (
+                "trigger_failed",
+                RPCError("temporal unavailable", RPCStatusCode.UNAVAILABLE, b""),
+                400,
+                ExternalDataSchema.Status.COMPLETED,
+            ),
+        ]
+    )
+    @mock.patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+    )
+    def test_backfill_clears_the_cursor_and_keeps_the_table(
+        self,
+        _case: str,
+        trigger_error: RPCError | None,
+        expected_status_code: int,
+        expected_schema_status: str,
+        mock_trigger: mock.MagicMock,
+    ) -> None:
+        mock_trigger.side_effect = trigger_error
+        schema = self._create_schema()
+        table_id = schema.table_id
+        assert self.client.get(self._schema_url(schema)).json()["history_backfill_available"] is True
+
+        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
+
+        assert response.status_code == expected_status_code
+        schema.refresh_from_db()
+        assert "incremental_field_last_value" not in schema.sync_type_config
+        assert schema.sync_type_config["incremental_field"] == "processing_date"
+        assert "reset_pipeline" not in schema.sync_type_config
+        assert schema.table_id == table_id
+        assert schema.status == expected_schema_status
+        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) is None
+        mock_trigger.assert_called_once()
+
+    @parameterized.expand(
+        [
+            ("source_without_in_place_history", ExternalDataSourceType.STRIPE, "Charge", "incremental"),
+            ("report_stream_without_snapshot", ExternalDataSourceType.APPSTORECONNECT, "sales_reports", "incremental"),
+            ("full_refresh_table", ExternalDataSourceType.APPSTORECONNECT, "analytics_app_sessions", "full_refresh"),
+        ]
+    )
+    @mock.patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+    )
+    def test_backfill_is_refused_where_it_is_not_available(
+        self, _case: str, source_type: str, name: str, sync_type: str, mock_trigger: mock.MagicMock
+    ) -> None:
+        schema = self._create_schema(source_type=source_type, name=name, sync_type=sync_type)
+        assert self.client.get(self._schema_url(schema)).json()["history_backfill_available"] is False
+
+        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
+
+        assert response.status_code == 400
+        assert response.json()["detail"] == HISTORY_BACKFILL_UNAVAILABLE_ERROR
+        schema.refresh_from_db()
+        assert schema.sync_type_config["incremental_field_last_value"] == "2026-11-20"
+        mock_trigger.assert_not_called()
+
+    @mock.patch(
+        "products.warehouse_sources.backend.presentation.views.external_data_schema.trigger_external_data_workflow"
+    )
+    def test_backfill_waits_for_a_run_that_holds_the_pipeline_lock(self, mock_trigger: mock.MagicMock) -> None:
+        schema = self._create_schema()
+        run_token = str(uuid.uuid4())
+        assert acquire_v3_pipeline_lock(self.team.pk, str(schema.id), run_token)
+        self.addCleanup(release_v3_pipeline_lock, self.team.pk, str(schema.id), run_token)
+
+        response = self.client.post(f"{self._schema_url(schema)}backfill_history/")
+
+        assert get_v3_pipeline_lock_holder(self.team.pk, str(schema.id)) == run_token
+        assert response.status_code == 400
+        assert response.json()["detail"] == HISTORY_BACKFILL_RUNNING_ERROR
+        schema.refresh_from_db()
+        assert schema.sync_type_config["incremental_field_last_value"] == "2026-11-20"
+        mock_trigger.assert_not_called()
+
+
 class TestExternalDataSchemaAPIKeyScopes(APIBaseTest):
     def _make_api_key(self, scopes: list[str]) -> str:
         value = generate_random_token_personal()
@@ -5083,6 +5198,8 @@ class TestExternalDataSchemaAPIKeyScopes(APIBaseTest):
             ("external_data_source:read", "GET", "destinations", True),
             ("external_data_source:read", "PATCH", "destinations", False),
             ("external_data_source:write", "PATCH", "destinations", True),
+            ("external_data_source:read", "POST", "backfill_history", False),
+            ("external_data_source:write", "POST", "backfill_history", True),
         ]
     )
     def test_api_key_scope_gating(self, scope, method, action, should_have_access):
@@ -5104,6 +5221,9 @@ class TestExternalDataSchemaAPIKeyScopes(APIBaseTest):
                 response = self.client.get(url, headers=headers)
             else:
                 response = self.client.patch(url, {"destination_ids": None}, format="json", headers=headers)
+        elif action == "backfill_history":
+            url = f"/api/environments/{self.team.pk}/external_data_schemas/{self.schema.id}/backfill_history/"
+            response = self.client.post(url, headers=headers)
         else:
             self.fail(f"Unknown action: {action}")
 

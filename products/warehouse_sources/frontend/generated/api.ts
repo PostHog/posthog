@@ -525,6 +525,24 @@ export const externalDataSchemasDestroy = async (
     })
 }
 
+export const getExternalDataSchemasBackfillHistoryCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/external_data_schemas/${id}/backfill_history/`
+}
+
+/**
+ * Load the history the source can backfill into an incremental table, without deleting the rows it already holds. Clears the stored incremental cursor and starts a sync, so the next run reads from the start of what the source offers and merges it into the table on the primary key. Only tables with history_backfill_available can use it. To drop the table and import it again, use resync.
+ */
+export const externalDataSchemasBackfillHistoryCreate = async (
+    projectId: string,
+    id: string,
+    options?: RequestInit
+): Promise<void> => {
+    return apiMutator<void>(getExternalDataSchemasBackfillHistoryCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+    })
+}
+
 export const getExternalDataSchemasCancelCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/external_data_schemas/${id}/cancel/`
 }

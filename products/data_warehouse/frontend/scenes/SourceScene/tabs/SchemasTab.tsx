@@ -1,4 +1,4 @@
-import { BindLogic, useActions, useValues } from 'kea'
+import { BindLogic, useActions, useAsyncActions, useValues } from 'kea'
 import { combineUrl, router } from 'kea-router'
 import { useEffect, useState } from 'react'
 
@@ -558,6 +558,7 @@ function ManagedSchemaTable({
 }: ManagedSchemaTableProps): JSX.Element {
     const { schemaReloadingById } = useValues(sourceManagementLogic)
     const { inProgressRowsBySchema } = useValues(sourceSettingsLogic)
+    const { backfillSchemaHistory } = useAsyncActions(sourceSettingsLogic)
     const { setSelectedSchemas } = useActions(sourceSettingsLogic)
     const [initialLoad, setInitialLoad] = useState(true)
 
@@ -964,6 +965,7 @@ function ManagedSchemaTable({
                                     schema={schema}
                                     reloadSchema={reloadSchema}
                                     resyncSchema={resyncSchema}
+                                    backfillSchemaHistory={backfillSchemaHistory}
                                     cancelSchema={cancelSchema}
                                     deleteTable={deleteTable}
                                     onOpenAccessControl={openAccessControl}
@@ -1174,6 +1176,7 @@ export function SchemaRowMore({
     schema,
     reloadSchema,
     resyncSchema,
+    backfillSchemaHistory,
     cancelSchema,
     deleteTable,
     onOpenAccessControl,
@@ -1183,6 +1186,7 @@ export function SchemaRowMore({
     schema: ExternalDataSourceSchema
     reloadSchema: (schema: ExternalDataSourceSchema) => void
     resyncSchema: (schema: ExternalDataSourceSchema) => void
+    backfillSchemaHistory?: (schema: ExternalDataSourceSchema) => Promise<void> | void
     cancelSchema: (schema: ExternalDataSourceSchema) => void
     deleteTable: (schema: ExternalDataSourceSchema) => void
     onOpenAccessControl?: (schema: ExternalDataSourceSchema) => void
@@ -1294,6 +1298,42 @@ export function SchemaRowMore({
                                 }}
                             >
                                 Full resync
+                            </LemonButton>
+                        </Tooltip>
+                    )}
+                    {backfillSchemaHistory && schema.history_backfill_available && (
+                        <Tooltip title="Load the full history the source offers into this table, without deleting the rows already synced.">
+                            <LemonButton
+                                type="tertiary"
+                                size="xsmall"
+                                fullWidth
+                                data-attr="schema-row-backfill-history"
+                                disabledReason={schema.status === 'Running' ? 'A sync is already running' : undefined}
+                                onClick={() => {
+                                    LemonDialog.open({
+                                        title: `Backfill history for ${schema.table?.name ?? schema.name}?`,
+                                        content: (
+                                            <div className="text-sm text-secondary space-y-2">
+                                                <p>
+                                                    The next sync loads the full history the source offers and adds it
+                                                    to the rows already in this table. No rows are deleted.
+                                                </p>
+                                                <p>
+                                                    The source can take 1-2 days to prepare the history. Until it is
+                                                    ready, this table gets no new rows.
+                                                </p>
+                                            </div>
+                                        ),
+                                        primaryButton: {
+                                            children: 'Backfill history',
+                                            onClick: () => backfillSchemaHistory(schema),
+                                        },
+                                        secondaryButton: { children: 'Cancel', type: 'tertiary' },
+                                        shouldAwaitSubmit: true,
+                                    })
+                                }}
+                            >
+                                Backfill history
                             </LemonButton>
                         </Tooltip>
                     )}

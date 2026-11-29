@@ -7517,6 +7517,21 @@
         },
         "feature_flag": "warehouse-multi-destination"
     },
+    "external-data-schemas-backfill-history": {
+        "description": "Load the history the source can backfill into an existing incremental table, without deleting the rows it already holds. Clears the stored incremental cursor and starts a sync; the next run merges the history into the table on its primary key. Only works on schemas whose history_backfill_available is true, and refuses while a sync of the table is running. For App Store Connect analytics tables, Apple can take 1-2 days to prepare the history, and the table gets no new rows until then. To delete the table and import it again instead, use 'external-data-schemas-resync'.",
+        "category": "Warehouse sources",
+        "feature": "warehouse_sources",
+        "summary": "Backfill history for a table schema",
+        "title": "Backfill history for a table schema",
+        "required_scopes": ["external_data_source:write"],
+        "api_operations": ["POST /api/projects/{project_id}/external_data_schemas/{id}/backfill_history/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
     "external-data-schemas-cancel": {
         "description": "Cancel a currently running sync job for a specific table schema. If no sync is running, returns an error. Use 'external-data-schemas-list' to check which schemas have status 'Running' before calling this.",
         "category": "Warehouse sources",

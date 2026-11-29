@@ -20,7 +20,7 @@ import posthog from 'posthog-js'
 
 import { LemonDialog, lemonToast } from '@posthog/lemon-ui'
 
-import api from 'lib/api'
+import api, { ApiConfig } from 'lib/api'
 import { tryShowMCPHint } from 'lib/components/MCPHint/mcpHintLogic'
 import { objectsEqual } from 'lib/utils/objects'
 import { pluralize } from 'lib/utils/strings'
@@ -48,6 +48,7 @@ import {
 } from 'products/data_warehouse/frontend/shared/sourceFieldFiles'
 import type { SourceFieldConfig } from 'products/data_warehouse/frontend/types'
 import { SYNC_FREQUENCY_ORDER, SyncTypeLabelMap, clampSyncFrequency } from 'products/data_warehouse/frontend/utils'
+import { externalDataSchemasBackfillHistoryCreate } from 'products/warehouse_sources/frontend/generated/api'
 import { SourceConfigResponseApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { sourcesDataLogic } from '../../../shared/logics/sourcesDataLogic'
@@ -460,6 +461,9 @@ export interface sourceSettingsLogicActions {
         error: string
         errorObject?: any
     } // sourcesDataLogic
+    backfillSchemaHistory: (schema: ExternalDataSourceSchema) => {
+        schema: ExternalDataSourceSchema
+    }
     bulkDeleteData: (schemas: ExternalDataSourceSchema[]) => {
         schemas: ExternalDataSourceSchema[]
     }
@@ -745,6 +749,7 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
         setSourceId: (id: string) => ({ id }),
         reloadSchema: (schema: ExternalDataSourceSchema) => ({ schema }),
         resyncSchema: (schema: ExternalDataSourceSchema) => ({ schema }),
+        backfillSchemaHistory: (schema: ExternalDataSourceSchema) => ({ schema }),
         cancelSchema: (schema: ExternalDataSourceSchema) => ({ schema }),
         deleteTable: (schema: ExternalDataSourceSchema) => ({ schema }),
         bulkEnable: (
@@ -1601,6 +1606,24 @@ export const sourceSettingsLogic = kea<sourceSettingsLogicType>([
                     } else {
                         lemonToast.error('Cant refresh schema at this time')
                     }
+                }
+            },
+            backfillSchemaHistory: async ({ schema }) => {
+                const clonedSource = JSON.parse(JSON.stringify(values.source)) as ExternalDataSource
+                const schemaIndex = clonedSource.schemas.findIndex((n) => n.id === schema.id)
+                clonedSource.status = ExternalDataJobStatus.Running
+                clonedSource.schemas[schemaIndex].status = ExternalDataSchemaStatus.Running
+
+                actions.loadSourceSuccess(clonedSource)
+
+                try {
+                    await externalDataSchemasBackfillHistoryCreate(String(ApiConfig.getCurrentProjectId()), schema.id)
+
+                    posthog.capture('schema history backfill started', { sourceType: clonedSource.source_type })
+                    lemonToast.success(`History backfill started for ${schema.label ?? schema.name}`)
+                } catch (e: any) {
+                    actions.loadSource()
+                    lemonToast.error(e.message || "Can't start the history backfill right now")
                 }
             },
             cancelSchema: async ({ schema }) => {
