@@ -884,6 +884,7 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
             ("two_saved_insights", ["insight", "other_insight"], ["insight", "other_insight"], False),
             ("unsaved_insight", ["adhoc"], [], True),
             ("insight_of_another_project", ["foreign_insight"], [], False),
+            ("replay_with_no_card", ["replay"], [], False),
         ]
     )
     @patch("products.slack_app.backend.tasks.start_slack_unfurl_charts.delay")
@@ -908,6 +909,7 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
             "other_insight": f"{base}/insights/{other.short_id}",
             "adhoc": f"{base}/insights/new#q={quote(json.dumps(query))}",
             "foreign_insight": f"http://testserver/project/{foreign_team.pk}/insights/{foreign.short_id}",
+            "replay": f"{base}/replay/0192f0a0-0000-4000-8000-0000000000aa",
         }
         mock_delay.side_effect = lambda **kwargs: start_slack_unfurl_charts(**json.loads(json.dumps(kwargs)))
         chart_runs: dict[str, tuple[list[str], dict]] = {}

@@ -1361,12 +1361,16 @@ def start_unfurl_charts(
         logger.warning("slack_app_unfurl_charts_dispatch_failed", team_id=integration.team_id, exc_info=True)
 
 
+def _names_a_resource(url: str) -> bool:
+    return _page_ref(url) is None and (parse_posthog_resource_link(url) or object_ref_for_url(url)) is not None
+
+
 def _without_pages_beside_resources(
     cards: dict[str, tuple[str, _UnfurlCard]], links: list[dict], skipped: list[dict[str, str]]
 ) -> dict[str, tuple[str, _UnfurlCard]]:
     pages = [url for url, (kind, _) in cards.items() if kind == PAGE_KIND]
     urls = [url for link in links if (url := link.get("url"))]
-    if not pages or not any(_page_ref(url) is None and parse_posthog_resource_link(url) for url in urls):
+    if not pages or not any(_names_a_resource(url) for url in urls):
         return cards
     skipped.extend({"kind": PAGE_KIND, "ref": urlsplit(url).path, "reason": "multiple_links"} for url in pages)
     return {url: entry for url, entry in cards.items() if url not in pages}
