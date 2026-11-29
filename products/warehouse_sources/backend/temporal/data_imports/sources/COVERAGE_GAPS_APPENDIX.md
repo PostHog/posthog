@@ -8742,7 +8742,7 @@ Diffed against: <https://raw.githubusercontent.com/getlago/lago-openapi/main/ope
 
 ## LambdaLabs — gaps
 
-Today (9): `audit_events`, `filesystems`, `firewall_rulesets`, `images`, `instance_types`, `instances`, `regions`, `ssh_keys`, `tickets`
+Today (13): `audit_events`, `filesystems`, `firewall_rulesets`, `groups`, `identities`, `images`, `instance_types`, `instances`, `regions`, `roles`, `ssh_keys`, `tickets`, `workspaces`
 
 Diffed against: <https://cloud.lambda.ai/api/v1/openapi.json>
 
@@ -8752,10 +8752,10 @@ Note: The Lambda Cloud API v1.10.0 exposes 24 paths and every GET-able collectio
 
 Re-audited 2026-11-19 against: <https://cloud.lambda.ai/api/v1/openapi.json>
 
-- [ ] `Workspaces (GET /api/v1/workspaces)` — workspace inventory, the grouping scope for IAM and resources (medium)
-- [ ] `Groups (GET /api/v1/groups)` — IAM groups, with memberships and role assignments as fan-outs over group_id (medium)
-- [ ] `Identities (GET /api/v1/identities)` — users and service identities in the account, filterable by identity_type (medium)
-- [ ] `Roles (GET /api/v1/roles)` — builtin and custom roles with permissions, to resolve role assignments (medium)
+- [x] `Workspaces (GET /api/v1/workspaces)` — workspace inventory, the grouping scope for IAM and resources (medium)
+- [x] `Groups (GET /api/v1/groups)` — IAM groups, with memberships and role assignments as fan-outs over group_id (medium)
+- [x] `Identities (GET /api/v1/identities)` — users and service identities in the account, filterable by identity_type (medium)
+- [x] `Roles (GET /api/v1/roles)` — builtin and custom roles with permissions, to resolve role assignments (medium)
 - [ ] `Group memberships (GET /api/v1/groups/{group_id}/memberships)` — which identities belong to each group (low)
 - [ ] `Workspace memberships (GET /api/v1/workspaces/{workspace_id}/memberships)` — which identities have access to each workspace (low)
 - [ ] `Role assignments (GET /api/v1/groups/{group_id}/role-assignments; GET /api/v1/identities/{identity_id}/role-assignments)` — which roles are granted to groups and identities, for access audits (low)
