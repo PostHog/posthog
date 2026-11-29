@@ -33,6 +33,8 @@ from posthog.rate_limit import (
     AEOPromptSuggestionsSustainedRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOSearchDetailSustainedRateThrottle,
+    AEOTopicBrandPromptsBurstRateThrottle,
+    AEOTopicBrandPromptsSustainedRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
     AEOTopicRelabelSustainedRateThrottle,
 )
@@ -1203,18 +1205,6 @@ class AEOPromptSetOverviewQuerySerializer(AEOCheckScopeQuerySerializer):
     )
 
 
-class AEOPromptSetTopicBrandPromptsQuerySerializer(AEOPromptSetOverviewQuerySerializer):
-    brand = serializers.CharField(
-        max_length=BRAND_DOMAIN_MAX_LENGTH,
-        help_text="Registrable domain of a brand in the rankings' 'brands', for example 'example.com'.",
-    )
-    brand_topic = serializers.CharField(
-        allow_blank=True,
-        max_length=PROMPT_TOPIC_MAX_LENGTH,
-        help_text="The topic whose prompts to list, as in the rankings' 'topic_brands'. Empty for prompts with no topic.",
-    )
-
-
 class AEOPromptSetSearchDetailQuerySerializer(AEOPromptSetOverviewQuerySerializer):
     search = serializers.CharField(
         max_length=1000,
@@ -1230,6 +1220,18 @@ class AEOPromptSetReportQuerySerializer(AEOPromptSetOverviewQuerySerializer):
             "Count only the checks of prompts that aren't archived. Setup's first results use it, so the answers to "
             "prompts archived by a reset don't count."
         ),
+    )
+
+
+class AEOPromptSetTopicBrandPromptsQuerySerializer(AEOPromptSetReportQuerySerializer):
+    brand = serializers.CharField(
+        max_length=BRAND_DOMAIN_MAX_LENGTH,
+        help_text="Registrable domain of a brand in the rankings' 'brands', for example 'example.com'.",
+    )
+    brand_topic = serializers.CharField(
+        allow_blank=True,
+        max_length=PROMPT_TOPIC_MAX_LENGTH,
+        help_text="The topic whose prompts to list, as in the rankings' 'topic_brands'. Empty for prompts with no topic.",
     )
 
 
@@ -2137,8 +2139,8 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
             "Lists the prompts of one topic from 'date_from' to 'date_to' (default the last 30 days) in the project's "
             "timezone, each with the share of its answers that named the project and the share that named one ranked "
             "brand, and the average mention order of each. It is the detail behind one cell of the rankings' "
-            "'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine' and 'topic' values of those rankings, "
-            "so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'."
+            "'topic_brands'. Pass the 'date_from', 'date_to', 'branded', 'engine', 'topic' and 'current_prompts' values "
+            "of those rankings, so the same brands rank, with the cell's topic in 'brand_topic' and its brand in 'brand'."
         ),
         responses={
             200: OpenApiResponse(response=AEOPromptSetTopicBrandPromptsSerializer),
@@ -2146,7 +2148,12 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         },
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEOTopicBrandPromptsBurstRateThrottle, AEOTopicBrandPromptsSustainedRateThrottle],
+    )
     def topic_brand_prompts(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         query = request.validated_query_data
         with date_range_errors():
@@ -2161,6 +2168,7 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
                     branded=BrandedSegment(query["branded"]),
                     engine=query["engine"],
                     rankings_topic=query["topic"],
+                    current_prompts=query["current_prompts"],
                 )
             except BrandNotFoundError:
                 raise NotFound("That brand is not ranked for these filters.")

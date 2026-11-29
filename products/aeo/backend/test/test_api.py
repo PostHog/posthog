@@ -28,6 +28,7 @@ from posthog.rate_limit import (
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
+    AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
 )
 
@@ -35,6 +36,7 @@ from products.aeo.backend import brand, catalog, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
+from products.aeo.backend.facade import api as facade_api
 from products.aeo.backend.facade.api import (
     RECOMPUTE_DEBOUNCE_SECONDS,
     _window,
@@ -53,7 +55,7 @@ from products.aeo.backend.models import (
     AEOPromptVersion,
     AEORun,
 )
-from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
+from products.aeo.backend.stored_results import bump_data_version, bump_data_version_on_commit, stored_result
 from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
 
@@ -1649,6 +1651,65 @@ class TestAEOPromptAPI(APIBaseTest):
 
         unranked = self.client.get(f"{self.url}topic_brand_prompts/", {"brand": "rival.io", "brand_topic": "Pricing"})
         assert unranked.status_code == status.HTTP_404_NOT_FOUND
+
+    @parameterized.expand(
+        [
+            ("every_prompt", {}, ["pricing?", "cheapest?"]),
+            ("current_prompts", {"current_prompts": "true"}, ["pricing?"]),
+        ]
+    )
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_keep_the_rankings_current_prompts_filter(
+        self, _name: str, query: dict[str, str], expected: list[str]
+    ) -> None:
+        ids = self._record_topic_matrix_checks()
+        with team_scope(self.team.pk):
+            AEOPrompt.objects.filter(id=ids["cheapest?"]).update(archived_at=timezone.now())
+
+        body = self.client.get(
+            f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": "pricing", **query}
+        ).json()
+
+        assert [row["prompt"] for row in body["prompts"]] == expected
+
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_never_store_brands_read_before_a_version_bump(self) -> None:
+        self._record_topic_matrix_checks()
+        cache.clear()
+        self.addCleanup(cache.clear)
+        read_rankings = facade_api.get_prompt_set_rankings
+
+        def rankings_then_a_brand_edit(*args: Any, **kwargs: Any) -> Any:
+            ranked = read_rankings(*args, **kwargs)
+            with team_scope(self.team.pk):
+                AEOBrand.objects.filter(domain="acme.io").update(name="Acme Labs")
+            bump_data_version(self.team.id)
+            return ranked
+
+        query = {"brand": "acme.io", "brand_topic": "pricing"}
+        with patch.object(facade_api, "get_prompt_set_rankings", side_effect=rankings_then_a_brand_edit):
+            self.client.get(f"{self.url}topic_brand_prompts/", query)
+
+        assert self.client.get(f"{self.url}topic_brand_prompts/", query).json()["name"] == "Acme Labs"
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
+    def test_topic_brand_prompts_are_throttled_for_the_session_authenticated_ui(
+        self, _rate_limit_enabled: MagicMock
+    ) -> None:
+        self._record_topic_matrix_checks()
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEOTopicBrandPromptsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(
+                    f"{self.url}topic_brand_prompts/", {"brand": "acme.io", "brand_topic": f"nonce {index}"}
+                ).status_code
+                for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @parameterized.expand(
         [
