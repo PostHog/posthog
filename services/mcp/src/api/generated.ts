@@ -18710,6 +18710,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
       readonly created_at: string;
     }
 
@@ -19511,8 +19516,10 @@ export namespace Schemas {
          * @nullable
          */
       best_holdout_score: number | null;
-      /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+      /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
       champion_promoted: boolean;
+      /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+      champion_refreshed?: boolean;
       /** Model class of the run's best model. */
       champion_model_class: string;
       /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -24072,6 +24079,19 @@ export namespace Schemas {
       spec: BoardDetailSpec;
     }
 
+    export interface BoardRestore {
+      /**
+         * The saved version whose document to restore.
+         * @minimum 1
+         */
+      version: number;
+      /**
+         * The `version` this restore is based on. A board at another version answers 409.
+         * @minimum 1
+         */
+      base_version?: number;
+    }
+
     export interface BoardSummary {
       /** The board's row id. Object access rules on the `dashboard` resource use it. */
       id: string;
@@ -24126,10 +24146,29 @@ export namespace Schemas {
       /** The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept. */
       spec: BoardUpdateSpec;
       /**
+         * A note on what changed, kept in the history.
+         * @maxLength 1000
+         */
+      message?: string;
+      /**
          * The `version` this save is based on. When the board is at another version, nothing is saved and the response is a 409. Leave it out to save over any version.
          * @minimum 1
          */
       base_version?: number;
+    }
+
+    export interface BoardVersion {
+      /** The board's `version` after this save. */
+      version: number;
+      /** A note on what the save changed. Often empty. */
+      message: string;
+      /** When this version was saved. */
+      created_at: string;
+      /**
+         * ID of the user who saved this version.
+         * @nullable
+         */
+      created_by_id: number | null;
     }
 
     export interface BookActivityMatrixFirstUse {
@@ -25821,6 +25860,11 @@ export namespace Schemas {
       date_to: string | null;
       /** Whether the frame is the compared period. Its dates are that period's dates. */
       previous: boolean;
+      /**
+         * A Metric tile's number for the whole period, which summing the values can't always give. Null or absent for other displays.
+         * @nullable
+         */
+      total?: number | null;
     }
 
     /**
@@ -83236,6 +83280,15 @@ export namespace Schemas {
       results: BoardSummary[];
     }
 
+    export interface PaginatedBoardVersionList {
+      count: number;
+      /** @nullable */
+      next?: string | null;
+      /** @nullable */
+      previous?: string | null;
+      results: BoardVersion[];
+    }
+
     export interface PaginatedBriefConfigList {
       count: number;
       /** @nullable */
@@ -113351,6 +113404,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
     }
 
     /**
@@ -144420,6 +144478,18 @@ export namespace Schemas {
     } as const;
 
     export type DashboardV2BoardsListParams = {
+    /**
+     * Number of results to return per page.
+     * @maximum 1000
+     */
+    limit?: number;
+    /**
+     * The initial index from which to return the results.
+     */
+    offset?: number;
+    };
+
+    export type DashboardV2BoardsVersionsListParams = {
     /**
      * Number of results to return per page.
      * @maximum 1000
