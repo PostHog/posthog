@@ -46,6 +46,7 @@ from products.replay_vision.backend.observation_requests import (
     RequestSessionState,
     create_observation_request,
     request_progress,
+    start_scans,
 )
 from products.replay_vision.backend.queries.scanner_volume_estimate import (
     ESTIMATE_STALE_AFTER,
@@ -62,13 +63,7 @@ from products.replay_vision.backend.scanner_access import (
     scanner_for_reading_observations,
 )
 from products.replay_vision.backend.scanner_config import scanner_config_error
-from products.replay_vision.backend.scanning import (
-    MAX_SESSIONS_PER_SCAN,
-    RetryOutcome,
-    retry_observation,
-    run_inline_scan,
-    scan_existing_scanner,
-)
+from products.replay_vision.backend.scanning import MAX_SESSIONS_PER_SCAN, RetryOutcome, retry_observation
 from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.search import (
     DEFAULT_SEARCH_LIMIT,
@@ -922,7 +917,9 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
         try:
             if self._team.parent_team_id is not None:
                 # Requests live under the main environment, so a child environment's scans are read by scanner.
-                scanner, scanned = _scan_without_request(self._team, self._user, sessions, scanner, inline)
+                scanner, scanned = start_scans(
+                    team=self._team, user=self._user, session_ids=sessions, scanner=scanner, inline=inline
+                )
                 scan_id = scanner.id if scanner is not None else None
             else:
                 request, _ = create_observation_request(
@@ -938,36 +935,18 @@ class ScanReplayVisionSessionsTool(ReplayVisionGatesMixin, MaxTool):
                 scanner, scanned, scan_id = request.scanner, request.start_outcomes, request.id
         except BillingSyncPending:
             return _billing_sync_pending("Nothing started")
+        results = scanned + missing_results
         if scanner is None:
             # No scanner is minted when nothing fits, which the in-flight cap causes as well as the quota.
-            results = scanned + missing_results
             return _scan_summary(0, results, []), {"error": "nothing_started", "results": results}
         if any(result["scan_outcome"] == "skipped_scanner_limit" for result in scanned):
             record_scanner_limit_reached("max_tool")
         started = sum(result["scan_outcome"] == "started" for result in scanned)
-        results = scanned + missing_results
         summary = _scan_summary(started, results, _unanswered_reused(scanner, scanned))
         return f"scan_id={scan_id}\n{summary}", {
             "scan_id": str(scan_id),
             "results": results,
         }
-
-
-def _scan_without_request(
-    team: Team, user: User, sessions: list[str], scanner: ReplayScanner | None, inline: InlineScanSpec | None
-) -> tuple[ReplayScanner | None, list[dict[str, str]]]:
-    if scanner is not None:
-        return scanner, scan_existing_scanner(scanner=scanner, session_ids=sessions, user=user)[1]
-    assert inline is not None
-    scan = run_inline_scan(
-        team=team,
-        user=user,
-        session_ids=sessions,
-        scanner_type=inline.scanner_type,
-        scanner_config=inline.scanner_config,
-        model=inline.model,
-    )
-    return scan.scanner, scan.results
 
 
 SCAN_RESULTS_TOOL_DESCRIPTION = """

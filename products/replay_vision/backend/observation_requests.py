@@ -259,24 +259,37 @@ def _inline_config(inline: InlineScanSpec | None) -> dict[str, Any] | None:
 def _start_scans(
     request: ReplayObservationRequest, *, scanner: ReplayScanner | None, inline: InlineScanSpec | None
 ) -> None:
-    team, user = request.team, request.created_by
-    if scanner is not None:
-        _, results = scan_existing_scanner(scanner=scanner, session_ids=request.session_ids, user=user)
-    else:
-        assert inline is not None
-        scan = run_inline_scan(
-            team=team,
-            user=user,
-            session_ids=request.session_ids,
-            scanner_type=inline.scanner_type,
-            scanner_config=inline.scanner_config,
-            model=inline.model,
-        )
-        scanner, results = scan.scanner, scan.results
+    scanner, results = start_scans(
+        team=request.team, user=request.created_by, session_ids=request.session_ids, scanner=scanner, inline=inline
+    )
     request.scanner = scanner
     request.start_outcomes = results
     request.started_at = timezone.now()
     request.save(update_fields=["scanner", "start_outcomes", "started_at"])
+
+
+def start_scans(
+    *,
+    team: Team,
+    user: User | None,
+    session_ids: list[str],
+    scanner: ReplayScanner | None,
+    inline: InlineScanSpec | None,
+) -> tuple[ReplayScanner | None, list[dict[str, str]]]:
+    """Start the sessions' scans with a saved scanner or an inline question. Returns (scanner, outcomes)."""
+    if scanner is not None:
+        _, results = scan_existing_scanner(scanner=scanner, session_ids=session_ids, user=user)
+        return scanner, results
+    assert inline is not None
+    scan = run_inline_scan(
+        team=team,
+        user=user,
+        session_ids=session_ids,
+        scanner_type=inline.scanner_type,
+        scanner_config=inline.scanner_config,
+        model=inline.model,
+    )
+    return scan.scanner, scan.results
 
 
 def start_waiting_requests(*, now: datetime | None = None, budget_seconds: float = START_SWEEP_BUDGET_SECONDS) -> int:
