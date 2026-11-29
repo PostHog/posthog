@@ -98,7 +98,7 @@ describe('AdventRaffleFlowStage', () => {
         expect(goldDays).toHaveLength(tickets.length)
     })
 
-    it('opens the card on the present once its opening has played', async () => {
+    it('opens door 24 into the present with the heart hoggy, then its card once the opening has played', async () => {
         useMocks(calendarMocks([]))
         await renderOn(new Date(2026, 11, 24, 9, 0), DAYS.slice(0, 23), DESKTOP)
 
@@ -107,13 +107,14 @@ describe('AdventRaffleFlowStage', () => {
         const beforeTheEnd = screen.queryByRole('dialog')
         await advance(200, 100)
         const card = screen.getByLabelText('Heart')
+        const openDoor = screen.getByLabelText('Door 24, open: Heart')
 
         expect([
+            !!within(openDoor).queryByAltText('Heart'),
             beforeTheEnd,
             screen.queryByRole('dialog') === card,
-            card.getAttribute('data-open'),
             !!within(card).queryByText('Open each door on its day to enter the raffle.'),
-        ]).toEqual([null, true, 'true', true])
+        ]).toEqual([true, null, true, true])
     })
 
     it('holds the ticket flight while the door card covers the phone column', async () => {
