@@ -110,6 +110,7 @@ from products.surveys.backend.internal_targeting import (
 )
 from products.surveys.backend.llm import gemini_configured
 from products.surveys.backend.models import (
+    ITERATION_SCHEDULE_FIELDS,
     MAX_ITERATION_COUNT,
     MAX_ITERATION_FREQUENCY_DAYS,
     Survey,
@@ -2694,7 +2695,7 @@ class SurveyViewSet(ApprovalHandlingMixin, TeamAndOrgViewSetMixin, AccessControl
 
         previous_start = survey.start_date
         survey.start_date = now
-        survey.save(update_fields=["start_date"])
+        survey.save(update_fields=["start_date", *ITERATION_SCHEDULE_FIELDS])
         sync_survey_flags_active_state(survey)
 
         log_activity(

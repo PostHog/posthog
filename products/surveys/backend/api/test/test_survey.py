@@ -8245,6 +8245,18 @@ class TestSurveyLifecycleActions(APIBaseTest):
         # Verify the response includes the updated start_date
         self.assertIsNotNone(response.json()["start_date"])
 
+    def test_launch_persists_the_iteration_schedule_of_a_recurring_survey(self):
+        self.survey.iteration_count = 2
+        self.survey.iteration_frequency_days = 30
+        self.survey.save()
+
+        self.client.post(f"/api/projects/{self.team.id}/surveys/{self.survey.id}/launch/")
+
+        self.survey.refresh_from_db()
+        self.assertEqual(self.survey.current_iteration, 1)
+        self.assertEqual(self.survey.current_iteration_start_date, self.survey.start_date)
+        self.assertEqual(len(self.survey.iteration_start_dates), 2)
+
     def test_launch_is_idempotent_when_already_launched(self):
         original_start = datetime(2024, 1, 1, tzinfo=UTC)
         self.survey.start_date = original_start
