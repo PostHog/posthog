@@ -91,6 +91,18 @@ describe('replayScannerLogic', () => {
         scannerEditorSceneLogic.unmount()
     })
 
+    // A mounted wizard keeps the form logic alive through its connection, so only unmounting both forces a restore.
+    const remount = async (beforeMount?: () => void): Promise<void> => {
+        wizardLogic.unmount()
+        logic.unmount()
+        beforeMount?.()
+        logic = replayScannerLogic({ id: 'new' })
+        logic.mount()
+        wizardLogic = scannerWizardLogic({ id: 'new' })
+        wizardLogic.mount()
+        await expectLogic(wizardLogic).toFinishAllListeners()
+    }
+
     describe('form defaults', () => {
         it('new scanner starts as monitor with empty prompt and default sampling', () => {
             expect(logic.values.scanner).toMatchObject({
@@ -895,22 +907,16 @@ describe('replayScannerLogic', () => {
 
         it('restores drafted values when the wizard remounts, still diverging from the saved scanner', async () => {
             logic.actions.setScannerValues({ name: 'Half done', scanner_config: { prompt: 'Find rage clicks' } })
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount()
             expect(logic.values.scanner?.name).toBe('Half done')
             expect(logic.values.hasUnsavedChanges).toBe(true)
         })
 
         it('restores an on-but-empty credit limit across a remount, so the save stays blocked', async () => {
             logic.actions.setScannerValues({ credit_limit_enabled: true, credit_limit: null })
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
+            await remount()
             const estimateLogic = scannerEstimateLogic({ id: 'new' })
             estimateLogic.mount()
-            await expectLogic(logic).toFinishAllListeners()
             expect(estimateLogic.values.creditLimitState).toMatchObject({ limit: null, isOn: true })
             expect(logic.values.scannerValidationErrors).toMatchObject({
                 credit_limit: 'Enter a limit, or turn the limit off',
@@ -954,12 +960,8 @@ describe('replayScannerLogic', () => {
             const teamId = teamLogic.values.currentTeamId!
             logic.actions.setScannerValues({ name: 'Drafted' })
             expect(readScannerDraft(teamId)?.scanner.name).toBe('Drafted')
-            logic.unmount()
 
-            router.actions.push(urls.replayVisionScannerConfigure('new'), { experiment: '7' })
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount(() => router.actions.push(urls.replayVisionScannerConfigure('new'), { experiment: '7' }))
 
             expect(readScannerDraft(teamId)?.scanner.name).toBe('Drafted')
         })
@@ -975,13 +977,9 @@ describe('replayScannerLogic', () => {
             await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
             logic.actions.setScannerValues({ name: 'Checkout scan' })
             expect(logic.values.lockedToExperimentScanner).toBe(true)
-            logic.unmount()
 
             // A plain entry resumes the draft, so only the stored link can restore the lock.
-            router.actions.push(urls.replayVisionScannerDetails('new'))
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount(() => router.actions.push(urls.replayVisionScannerDetails('new')))
 
             expect(logic.values.scanner).toMatchObject({ name: 'Checkout scan', scanner_type: 'experiment' })
             expect(logic.values.lockedToExperimentScanner).toBe(true)
@@ -993,23 +991,18 @@ describe('replayScannerLogic', () => {
             const teamId = teamLogic.values.currentTeamId!
             logic.actions.setScannerValues({ name: 'Drafted' })
             expect(readScannerDraft(teamId)?.scanner.name).toBe('Drafted')
-            logic.unmount()
 
             const query = { kind: 'RecordingsQuery', events: [{ id: '$pageview', type: 'events' }] }
-            router.actions.push(urls.replayVisionScannerConfigure('new'), { filters: JSON.stringify(query) })
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount(() =>
+                router.actions.push(urls.replayVisionScannerConfigure('new'), { filters: JSON.stringify(query) })
+            )
 
             expect(readScannerDraft(teamId)?.scanner.name).toBe('Drafted')
         })
 
         it('discards back to the loaded baseline, so the leave guard stays disarmed', async () => {
             router.actions.push(urls.replayVisionScannerGoal('new'), { template: 'dead_end' })
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount()
             const baseline = logic.values.scanner!.name
 
             logic.actions.setScannerValues({ name: 'Drafted' })
@@ -1022,10 +1015,7 @@ describe('replayScannerLogic', () => {
             const teamId = teamLogic.values.currentTeamId!
             logic.actions.setScannerValues({ name: 'Half done' })
             const savedAt = readScannerDraft(teamId)!.savedAt
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount()
             expect(readScannerDraft(teamId)!.savedAt).toBe(savedAt)
         })
 
@@ -1077,10 +1067,7 @@ describe('replayScannerLogic', () => {
             const teamId = teamLogic.values.currentTeamId!
             const original = logic.values.scanner!.name
             logic.actions.setScannerValues({ name: 'Drafted' })
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic).toFinishAllListeners()
+            await remount()
             logic.actions.setScannerValues({ name: original })
             expect(readScannerDraft(teamId)).toBeNull()
         })
@@ -1679,10 +1666,7 @@ describe('replayScannerLogic', () => {
                 })
             ).toFinishAllListeners()
             logic.actions.setScannerValues({ scanner_config: { prompt: 'Did the visitor buy twice?' } })
-            logic.unmount()
-            logic = replayScannerLogic({ id: 'new' })
-            logic.mount()
-            await expectLogic(logic, () => logic.actions.loadScanner()).toFinishAllListeners()
+            await remount()
             scannerEditorSceneLogic.actions.setStep('overview')
             const captureSpy = jest.spyOn(posthog, 'capture')
 
