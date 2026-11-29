@@ -114,14 +114,12 @@ _EVENT_PROVENANCE = {
 }
 
 
-def alpha_gate_distinct_id(user: "Optional[User | SharedLinkUser]", team_id: int) -> str:
-    # The alpha flags target people, so the anonymous viewer of a share never matches them. The
-    # share then runs as the person who shared it, and a share by someone without the flag stays refused.
+def shared_link_creator(user: "Optional[User | SharedLinkUser]") -> "User | None":
+    # The alpha flags target people, so the anonymous viewer of a share never matches them. The share
+    # then runs with the access of the person who shared it, and a share by someone without it stays refused.
     if isinstance(user, SharedLinkUser):
-        creator = _share_creator(user.sharing_configuration)
-        if creator is not None:
-            return str(creator.distinct_id)
-    return str(getattr(user, "distinct_id", None) or f"shared-viewer-{team_id}")
+        return _share_creator(user.sharing_configuration)
+    return None
 
 
 def _share_creator(sharing_configuration: "SharingConfiguration") -> "User | None":
@@ -185,7 +183,12 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is not None and not user.is_anonymous:
             return
-        distinct_id = alpha_gate_distinct_id(user, self.team.pk)
+        creator = shared_link_creator(user)
+        if creator is not None:
+            # The creator's metrics RBAC and source access apply too, not only their flags.
+            self.validate_query_runner_access(creator)
+            return
+        distinct_id = str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}")
         # Userless runs pass the metrics gate: they only ever refresh insights of teams with the flag.
         if user is not None and not posthog_feature_flag_enabled(
             METRICS_FEATURE_FLAG,

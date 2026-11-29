@@ -32,7 +32,7 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.metrics.backend.date_range import metrics_query_date_range
 from products.metrics.backend.facade.contracts import METRICS_FEATURE_FLAG, MetricFilter
 from products.metrics.backend.facade.enums import AttributeScope, FilterOp
-from products.metrics.backend.hogql_queries.metrics_query_runner import alpha_gate_distinct_id
+from products.metrics.backend.hogql_queries.metrics_query_runner import shared_link_creator
 from products.metrics.backend.hogql_queries.tail_refresh import TailRefreshMixin, compare_grid, merge_grid
 from products.metrics.backend.metric_query_runner import (
     _INTERVAL_LADDER,
@@ -104,9 +104,13 @@ class MetricsHistogramQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[Metrics
         user = cast("Optional[User | SharedLinkUser]", self.user)
         if user is None or not user.is_anonymous:
             return
+        creator = shared_link_creator(user)
+        if creator is not None:
+            self.validate_query_runner_access(creator)
+            return
         if not posthog_feature_flag_enabled(
             METRICS_FEATURE_FLAG,
-            alpha_gate_distinct_id(user, self.team.pk),
+            str(getattr(user, "distinct_id", None) or f"shared-viewer-{self.team.pk}"),
             organization_id=self.team.organization_id,
             team_id=self.team.pk,
         ):

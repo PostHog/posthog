@@ -365,14 +365,21 @@ class TestMetricsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
     @parameterized.expand(
         [
-            ("no_creator_is_refused", None, False),
-            ("creator_with_the_flag_runs", "flagged", True),
-            ("creator_without_the_flag_is_refused", "unflagged", False),
+            ("no_creator_is_refused", None, False, False),
+            ("creator_with_the_flag_runs", "flagged", False, True),
+            ("creator_without_the_flag_is_refused", "unflagged", False, False),
+            ("creator_denied_metrics_access_is_refused", "flagged", True, False),
         ]
     )
-    def test_shared_dashboard_checks_alpha_flags_as_its_creator(
-        self, _name: str, creator: str | None, allowed: bool
+    def test_shared_dashboard_checks_access_as_its_creator(
+        self, _name: str, creator: str | None, metrics_restricted: bool, allowed: bool
     ) -> None:
+        if metrics_restricted:
+            AccessControl.objects.create(team=self.team, resource="metrics", access_level="none")
+            self.organization.available_product_features = [
+                {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+            ]
+            self.organization.save()
         # Shared-link renders execute with an anonymous SharedLinkUser, which skips
         # validate_query_runner_access — the flag gate must also hold at calculation time.
         unflagged = User.objects.create_and_join(self.organization, "unflagged@example.com", None)
