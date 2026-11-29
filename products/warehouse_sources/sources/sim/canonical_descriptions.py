@@ -96,7 +96,8 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "billing_logs": {
-        "description": "Credit-consuming usage events in the billing ledger for the workspace.",
+        "description": "Credit-consuming usage events in the billing ledger. A workspace API key reads every member's events in its "
+        "workspace. A personal API key reads only its own user's events.",
         "docs_url": "https://docs.sim.ai/api-reference/billing/listBillingLogs",
         "columns": {
             "id": "Unique usage-event identifier.",

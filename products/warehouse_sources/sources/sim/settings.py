@@ -100,6 +100,8 @@ ENDPOINTS: dict[str, SimEndpoint] = {
         primary_keys=("id",),
         partition_key="createdAt",
         sort_field=None,
+        # The API key sets the scope, and a workspace filter drops a personal key's account-level usage.
+        workspace_scoped=False,
         # The default period is the last 30 days.
         extra_params={"period": "all"},
     ),
