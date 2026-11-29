@@ -106,10 +106,10 @@ function formatReferenceHandle(ref: RoleExternalReferenceApi): { org: string; sl
     return { org, slug: fallbackSlug, handle: `@${org}/${fallbackSlug}` }
 }
 
-export function mergeCodeownersMappingRows(
-    scannedTeams: readonly CodeownersTeamApi[],
-    references: readonly RoleExternalReferenceApi[]
-): CodeownersRoleMappingRow[] {
+function partitionReferences(references: readonly RoleExternalReferenceApi[]): {
+    activeRefByKey: Map<string, RoleExternalReferenceApi>
+    orphanedRefs: RoleExternalReferenceApi[]
+} {
     const activeRefByKey = new Map<string, RoleExternalReferenceApi>()
     const orphanedRefs: RoleExternalReferenceApi[] = []
 
@@ -119,19 +119,50 @@ export function mergeCodeownersMappingRows(
             continue
         }
         const slug = (ref.provider_role_slug || ref.provider_role_id).trim().toLowerCase()
-        if (!slug) {
-            continue
+        if (slug) {
+            activeRefByKey.set(`${ref.provider_organization_id.trim().toLowerCase()}/${slug}`, ref)
         }
-        const key = `${ref.provider_organization_id.trim().toLowerCase()}/${slug}`
-        activeRefByKey.set(key, ref)
     }
+    return { activeRefByKey, orphanedRefs }
+}
 
+function buildRowFromReference(key: string, ref: RoleExternalReferenceApi): CodeownersRoleMappingRow {
+    const formatted = formatReferenceHandle(ref)
+    return {
+        key,
+        providerOrganizationId: formatted.org,
+        teamSlug: formatted.slug,
+        handle: formatted.handle,
+        repositories: [],
+        explicitReference: ref,
+        selectedRoleId: ref.role,
+        suggestedRoleId: null,
+        suggestedRoleName: null,
+    }
+}
+
+function compareMappingRows(a: CodeownersRoleMappingRow, b: CodeownersRoleMappingRow): number {
+    const aOrphaned = a.explicitReference?.orphaned_at != null ? 1 : 0
+    const bOrphaned = b.explicitReference?.orphaned_at != null ? 1 : 0
+    if (aOrphaned !== bOrphaned) {
+        return aOrphaned - bOrphaned
+    }
+    return a.handle.localeCompare(b.handle)
+}
+
+export function mergeCodeownersMappingRows(
+    scannedTeams: readonly CodeownersTeamApi[],
+    references: readonly RoleExternalReferenceApi[]
+): CodeownersRoleMappingRow[] {
+    const { activeRefByKey, orphanedRefs } = partitionReferences(references)
     const rowsByKey = new Map<string, CodeownersRoleMappingRow>()
+
     for (const scanned of scannedTeams) {
         const org = scanned.provider_organization_id.toLowerCase()
         const slug = scanned.team_slug.toLowerCase()
         const key = `${org}/${slug}`
         const explicitReference = activeRefByKey.get(key) ?? null
+        const isNameSuggestion = explicitReference === null && scanned.match_source === 'name_match'
         rowsByKey.set(key, {
             key,
             providerOrganizationId: org,
@@ -140,55 +171,23 @@ export function mergeCodeownersMappingRows(
             repositories: [...scanned.repositories],
             explicitReference,
             selectedRoleId: explicitReference?.role ?? null,
-            suggestedRoleId:
-                explicitReference === null && scanned.match_source === 'name_match' ? scanned.likely_role_id : null,
-            suggestedRoleName:
-                explicitReference === null && scanned.match_source === 'name_match' ? scanned.likely_role_name : null,
+            suggestedRoleId: isNameSuggestion ? scanned.likely_role_id : null,
+            suggestedRoleName: isNameSuggestion ? scanned.likely_role_name : null,
         })
     }
 
     for (const [key, ref] of activeRefByKey.entries()) {
-        if (rowsByKey.has(key)) {
-            continue
+        if (!rowsByKey.has(key)) {
+            rowsByKey.set(key, buildRowFromReference(key, ref))
         }
-        const formatted = formatReferenceHandle(ref)
-        rowsByKey.set(key, {
-            key,
-            providerOrganizationId: formatted.org,
-            teamSlug: formatted.slug,
-            handle: formatted.handle,
-            repositories: [],
-            explicitReference: ref,
-            selectedRoleId: ref.role,
-            suggestedRoleId: null,
-            suggestedRoleName: null,
-        })
     }
 
     for (const ref of orphanedRefs) {
-        const formatted = formatReferenceHandle(ref)
         const key = `orphaned:${ref.id}`
-        rowsByKey.set(key, {
-            key,
-            providerOrganizationId: formatted.org,
-            teamSlug: formatted.slug,
-            handle: formatted.handle,
-            repositories: [],
-            explicitReference: ref,
-            selectedRoleId: ref.role,
-            suggestedRoleId: null,
-            suggestedRoleName: null,
-        })
+        rowsByKey.set(key, buildRowFromReference(key, ref))
     }
 
-    return Array.from(rowsByKey.values()).sort((a, b) => {
-        const aOrphaned = a.explicitReference?.orphaned_at != null ? 1 : 0
-        const bOrphaned = b.explicitReference?.orphaned_at != null ? 1 : 0
-        if (aOrphaned !== bOrphaned) {
-            return aOrphaned - bOrphaned
-        }
-        return a.handle.localeCompare(b.handle)
-    })
+    return Array.from(rowsByKey.values()).sort(compareMappingRows)
 }
 
 function mergeScanResponses(
@@ -405,24 +404,30 @@ export interface codeownersRoleMappingsLogicActions {
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface codeownersRoleMappingsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
-        canManageMappings: (currentOrganization: any) => boolean
-        defaultGithubOrganization: (githubIntegrations: any) => string | null
+        canManageMappings: (currentOrganization: OrganizationType | null) => boolean
+        defaultGithubOrganization: (githubIntegrations: IntegrationType[]) => string | null
         initialLoading: (
-            roles: any,
-            references: any,
-            rolesLoading: any,
-            referencesLoading: any,
-            scanResult: any,
-            scanResultLoading: any
+            roles: RoleApi[] | null,
+            references: RoleExternalReferenceApi[] | null,
+            rolesLoading: boolean,
+            referencesLoading: boolean,
+            scanResult: CodeownersTeamsResponseApi | null,
+            scanResultLoading: boolean
         ) => boolean
-        rows: (scanResult: any, references: any) => CodeownersRoleMappingRow[]
-        parsedDraftTeam: (draftTeamHandle: any, defaultGithubOrganization: any) => ParsedCodeownersTeamInput | null
+        rows: (
+            scanResult: CodeownersTeamsResponseApi | null,
+            references: RoleExternalReferenceApi[] | null
+        ) => CodeownersRoleMappingRow[]
+        parsedDraftTeam: (
+            draftTeamHandle: string,
+            defaultGithubOrganization: string | null
+        ) => ParsedCodeownersTeamInput | null
         addMappingDisabledReason: (
-            canManageMappings: any,
-            roles: any,
-            draftTeamHandle: any,
-            parsedDraftTeam: any,
-            draftRoleId: any
+            canManageMappings: boolean,
+            roles: RoleApi[] | null,
+            draftTeamHandle: string,
+            parsedDraftTeam: ParsedCodeownersTeamInput | null,
+            draftRoleId: string | null
         ) => string | null
     }
 }

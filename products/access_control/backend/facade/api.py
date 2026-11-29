@@ -872,6 +872,10 @@ class ExternalRoleReferenceNotFoundError(LookupError):
     """Raised when an external role reference UUID is absent or belongs to another organization."""
 
 
+class ExternalRoleSyncUnavailableError(RuntimeError):
+    """Raised when the external provider roster cannot be read to execute a sync action."""
+
+
 def sync_organization_github_roles(
     *,
     organization_id: UUID | str,
@@ -946,6 +950,7 @@ def apply_role_external_reference_sync(
     """Apply a user-chosen sync mode (``once``, ``auto``, or ``manual``) to an external role reference."""
     from products.access_control.backend.github_role_sync_service import (  # noqa: PLC0415 - keep GitHub integration imports off facade module import path
         ExternalRoleReferenceNotFoundError as _ServiceNotFoundError,
+        ExternalRoleSyncUnavailableError as _ServiceUnavailableError,
         apply_role_external_reference_sync as _apply_sync,
     )
 
@@ -955,21 +960,8 @@ def apply_role_external_reference_sync(
         return _apply_sync(organization_id=org_id, reference_id=ref_id, mode=mode)
     except _ServiceNotFoundError as exc:
         raise ExternalRoleReferenceNotFoundError(str(ref_id)) from exc
-
-
-def compute_role_reference_drifts(
-    *,
-    organization_id: UUID | str,
-    reference_ids: Sequence[UUID | str],
-) -> dict[UUID, contracts.RoleMembershipDrift]:
-    """Compute membership drift against cached GitHub logins for a batch of references."""
-    from products.access_control.backend.github_role_sync_service import (  # noqa: PLC0415 - keep GitHub integration imports off facade module import path
-        compute_drift_by_reference_id,
-    )
-
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    normalized_ids = [item if isinstance(item, UUID) else UUID(str(item)) for item in reference_ids]
-    return compute_drift_by_reference_id(organization_id=org_id, reference_ids=normalized_ids)
+    except _ServiceUnavailableError as exc:
+        raise ExternalRoleSyncUnavailableError(str(exc)) from exc
 
 
 def list_organizations_with_github_team_sync_candidates() -> list[UUID]:
@@ -1472,15 +1464,16 @@ def connect_access_change_receivers(
 
 __all__ = [
     "ExternalRoleReferenceNotFoundError",
+    "ExternalRoleSyncUnavailableError",
     "InvalidPropertyAccessControlTargetError",
     "PropertyAccessControlRuleNotFoundError",
     "PropertyAccessLevel",
     "PropertyDefinitionNotFoundError",
     "apply_role_external_reference_sync",
     "available_access_levels",
-    "compute_role_reference_drifts",
     "connect_access_change_receivers",
     "delete_property_access_control",
+    "enqueue_github_team_role_webhook",
     "get_property_access_state",
     "likely_role",
     "likely_roles",

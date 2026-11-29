@@ -2,4 +2,5 @@
 
 from celery.schedules import crontab
 
-GITHUB_ROLE_SYNC_CRONTAB = crontab(minute="17", hour="*/6")
+# Daily backstop for GitHub team -> PostHog role reconciliation (webhooks handle real-time edits).
+GITHUB_ROLE_SYNC_CRONTAB = crontab(minute="23", hour="3")

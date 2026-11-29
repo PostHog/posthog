@@ -4,7 +4,7 @@ from typing import Any
 from django.db import IntegrityError
 from django.db.models import Q, QuerySet
 
-from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
+from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.request import Request
@@ -17,7 +17,7 @@ from posthog.models.utils import strict_fetch
 from posthog.permissions import OrganizationAdminWritePermissions, TimeSensitiveActionPermission
 
 from products.access_control.backend.facade import api as access_control_api
-from products.access_control.backend.facade.contracts import RoleMembershipDrift, RoleSyncActionMode
+from products.access_control.backend.facade.contracts import RoleSyncActionMode
 from products.access_control.backend.models.role import Role
 from products.access_control.backend.models.role_external_reference import RoleExternalReference
 
@@ -26,42 +26,11 @@ class OrganizationRoleScopedPrimaryKeyRelatedField(OrgScopedPrimaryKeyRelatedFie
     scope_field = "organization"
 
 
-class RoleExternalReferenceDriftSerializer(serializers.Serializer):
-    has_drift = serializers.BooleanField(
-        read_only=True,
-        help_text="Whether the PostHog role's current members differ from the external team's resolved PostHog members.",
-    )
-    to_add_count = serializers.IntegerField(
-        read_only=True,
-        help_text="Organization members on the external team who are not yet in the PostHog role.",
-    )
-    to_remove_count = serializers.IntegerField(
-        read_only=True,
-        help_text="Current PostHog role members who are not on the external team.",
-    )
-    provider_member_count = serializers.IntegerField(
-        allow_null=True,
-        read_only=True,
-        help_text="Total handles on the external team at last sync, or null when never synced.",
-    )
-    matched_posthog_member_count = serializers.IntegerField(
-        read_only=True,
-        help_text="External team handles matched to PostHog organization members.",
-    )
-    current_role_member_count = serializers.IntegerField(
-        read_only=True,
-        help_text="Current valid member count on the PostHog role.",
-    )
-
-
 class RoleExternalReferenceSerializer(serializers.ModelSerializer):
     created_by = UserBasicSerializer(read_only=True)
     role = OrganizationRoleScopedPrimaryKeyRelatedField(
         queryset=Role.objects.all(),
         help_text="PostHog role UUID this external role maps to.",
-    )
-    drift = serializers.SerializerMethodField(
-        help_text="Membership drift summary comparing the PostHog role against the last synced external team roster."
     )
 
     class Meta:
@@ -78,7 +47,6 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "role_created_by_sync",
             "orphaned_at",
             "last_synced_at",
-            "drift",
             "created_at",
             "created_by",
         ]
@@ -88,7 +56,6 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
             "role_created_by_sync",
             "orphaned_at",
             "last_synced_at",
-            "drift",
             "created_at",
             "created_by",
         ]
@@ -108,31 +75,6 @@ class RoleExternalReferenceSerializer(serializers.ModelSerializer):
                 "help_text": "Timestamp when the external team disappeared on the provider while keeping the PostHog role."
             },
             "last_synced_at": {"help_text": "Timestamp of the most recent external team sync."},
-        }
-
-    @extend_schema_field(RoleExternalReferenceDriftSerializer)
-    def get_drift(self, obj: RoleExternalReference) -> dict[str, Any]:
-        drifts_by_id = self.context.get("drifts_by_id")
-        if drifts_by_id is None:
-            drifts_by_id = access_control_api.compute_role_reference_drifts(
-                organization_id=obj.organization_id,
-                reference_ids=[obj.id],
-            )
-        drift = drifts_by_id.get(obj.id) or RoleMembershipDrift(
-            has_drift=False,
-            to_add_user_ids=frozenset(),
-            to_remove_user_ids=frozenset(),
-            provider_member_count=None,
-            matched_posthog_member_count=0,
-            current_role_member_count=0,
-        )
-        return {
-            "has_drift": drift.has_drift,
-            "to_add_count": len(drift.to_add_user_ids),
-            "to_remove_count": len(drift.to_remove_user_ids),
-            "provider_member_count": drift.provider_member_count,
-            "matched_posthog_member_count": drift.matched_posthog_member_count,
-            "current_role_member_count": drift.current_role_member_count,
         }
 
     def validate(self, data: dict[str, Any]) -> dict[str, Any]:
@@ -293,22 +235,6 @@ class RoleExternalReferenceViewSet(
 
         return queryset.order_by("provider", "provider_organization_id", "provider_role_slug", "provider_role_name")
 
-    def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:
-        queryset = self.filter_queryset(self.get_queryset())
-        page = self.paginate_queryset(queryset)
-        rows = list(page) if page is not None else list(queryset)
-        context = {
-            **self.get_serializer_context(),
-            "drifts_by_id": access_control_api.compute_role_reference_drifts(
-                organization_id=self.organization.id,
-                reference_ids=[row.id for row in rows],
-            ),
-        }
-        serializer = self.get_serializer(rows, many=True, context=context)
-        if page is not None:
-            return self.get_paginated_response(serializer.data)
-        return Response(serializer.data)
-
     @extend_schema(parameters=[RoleLookupQuerySerializer], responses={200: RoleLookupResponseSerializer})
     @action(detail=False, methods=["GET"], url_path="lookup")
     def lookup(self, request: Request, **kwargs: Any) -> Response:
@@ -341,11 +267,14 @@ class RoleExternalReferenceViewSet(
         instance = self.get_object()
         payload = RoleExternalReferenceApplySyncSerializer(data=request.data)
         payload.is_valid(raise_exception=True)
-        access_control_api.apply_role_external_reference_sync(
-            organization_id=self.organization.id,
-            reference_id=instance.id,
-            mode=RoleSyncActionMode(payload.validated_data["mode"]),
-        )
+        try:
+            access_control_api.apply_role_external_reference_sync(
+                organization_id=self.organization.id,
+                reference_id=instance.id,
+                mode=RoleSyncActionMode(payload.validated_data["mode"]),
+            )
+        except access_control_api.ExternalRoleSyncUnavailableError as exc:
+            raise serializers.ValidationError({"detail": str(exc)}) from exc
         refreshed = RoleExternalReference.objects.select_related("created_by", "role").get(
             id=instance.id,
             organization=self.organization,

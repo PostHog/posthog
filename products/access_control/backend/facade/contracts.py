@@ -231,16 +231,6 @@ class LikelyRole:
 
 
 @frozen
-class RoleMembershipDrift:
-    has_drift: bool
-    to_add_user_ids: frozenset[int]
-    to_remove_user_ids: frozenset[int]
-    provider_member_count: int | None
-    matched_posthog_member_count: int
-    current_role_member_count: int
-
-
-@frozen
 class ExternalRoleReference:
     id: UUID
     provider: str
@@ -252,7 +242,6 @@ class ExternalRoleReference:
     role_name: str
     sync_mode: RoleSyncMode = RoleSyncMode.MANUAL
     role_created_by_sync: bool = False
-    provider_member_logins: tuple[str, ...] | None = None
     orphaned_at: datetime | None = None
     last_synced_at: datetime | None = None
 

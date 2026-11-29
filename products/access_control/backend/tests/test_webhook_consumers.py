@@ -94,22 +94,27 @@ class TestAccessControlGitHubWebhookConsumer(SimpleTestCase):
         scope: str | None,
         should_enqueue: bool,
     ) -> None:
+        enqueued: list[dict[str, Any]] = []
         body = json.dumps(_team_payload(action, scope=scope)).encode("utf-8")
-        with patch(ENQUEUE_TARGET) as mock_delay:
+        with patch(ENQUEUE_TARGET, side_effect=lambda **kwargs: enqueued.append(kwargs)):
             response = self._post(body, event=event, signature=self._sign(body))
 
         assert response.status_code == 202
-        if should_enqueue:
-            mock_delay.assert_called_once_with(
-                installation_id="99844466",
-                action=action,
-                github_org_login="PostHog",
-                github_team_id=12345,
-                github_team_slug="team-cymbal",
-                github_team_name="Team Cymbal",
-            )
-        else:
-            mock_delay.assert_not_called()
+        expected = (
+            [
+                {
+                    "installation_id": "99844466",
+                    "action": action,
+                    "github_org_login": "PostHog",
+                    "github_team_id": 12345,
+                    "github_team_slug": "team-cymbal",
+                    "github_team_name": "Team Cymbal",
+                }
+            ]
+            if should_enqueue
+            else []
+        )
+        assert enqueued == expected
 
     @parameterized.expand(
         [
@@ -118,12 +123,13 @@ class TestAccessControlGitHubWebhookConsumer(SimpleTestCase):
         ]
     )
     def test_rejects_invalid_signature(self, _name: str, signature: str | None) -> None:
+        enqueued: list[dict[str, Any]] = []
         body = json.dumps(_team_payload("created")).encode("utf-8")
-        with patch(ENQUEUE_TARGET) as mock_delay:
+        with patch(ENQUEUE_TARGET, side_effect=lambda **kwargs: enqueued.append(kwargs)):
             response = self._post(body, signature=signature)
 
         assert response.status_code == 403
-        mock_delay.assert_not_called()
+        assert enqueued == []
 
     def test_rejects_non_post_and_malformed_json(self) -> None:
         get_request = RequestFactory().get("/webhooks/github/")

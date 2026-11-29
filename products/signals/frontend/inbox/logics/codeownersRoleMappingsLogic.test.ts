@@ -63,14 +63,6 @@ function makeReference(
         role_created_by_sync: false,
         orphaned_at: null,
         last_synced_at: '2026-01-01T00:00:00Z',
-        drift: {
-            has_drift: false,
-            to_add_count: 0,
-            to_remove_count: 0,
-            provider_member_count: 2,
-            matched_posthog_member_count: 2,
-            current_role_member_count: 2,
-        },
         created_at: '2026-01-01T00:00:00Z',
         created_by: CREATOR,
         ...overrides,
@@ -79,14 +71,6 @@ function makeReference(
 
 const EXISTING_REF = makeReference('ref-1', 'team-cymbal', ERROR_TRACKING_ROLE.id, {
     sync_mode: 'proposed',
-    drift: {
-        has_drift: true,
-        to_add_count: 1,
-        to_remove_count: 0,
-        provider_member_count: 3,
-        matched_posthog_member_count: 3,
-        current_role_member_count: 2,
-    },
 })
 const SYNCED_REF = makeReference('ref-1', 'team-cymbal', ERROR_TRACKING_ROLE.id, {
     sync_mode: 'auto',
@@ -122,10 +106,18 @@ const SCAN_RESPONSE: CodeownersTeamsResponseApi = {
 
 describe('codeownersRoleMappingsLogic', () => {
     let logic: ReturnType<typeof codeownersRoleMappingsLogic.build> | undefined
+    let capturedEvents: Array<{ event: string; props: Record<string, unknown> }>
+    let appliedModes: string[]
+    let syncRequests: number
 
     beforeEach(() => {
         initKeaTests()
-        ;(posthog.capture as jest.Mock).mockClear()
+        capturedEvents = []
+        appliedModes = []
+        syncRequests = 0
+        ;(posthog.capture as jest.Mock).mockImplementation((event: string, props: Record<string, unknown>) => {
+            capturedEvents.push({ event, props })
+        })
         useMocks({
             get: {
                 '/api/organizations/:organization_id/roles/': { count: 2, results: [DEVEX_ROLE, ERROR_TRACKING_ROLE] },
@@ -143,17 +135,24 @@ describe('codeownersRoleMappingsLogic', () => {
                     const body = (await request.json()) as { provider_role_slug?: string }
                     return [201, body.provider_role_slug === 'team-manual' ? MANUAL_REF : CREATED_REF]
                 },
-                '/api/organizations/:organization_id/role_external_references/sync_github/': [
-                    200,
-                    {
-                        created_roles: 2,
-                        updated_roles: 1,
-                        proposed_roles: 1,
-                        orphaned_references: 0,
-                        skipped_missing_members_permission: false,
-                    },
-                ],
-                '/api/organizations/:organization_id/role_external_references/:id/apply_sync/': [200, SYNCED_REF],
+                '/api/organizations/:organization_id/role_external_references/sync_github/': () => {
+                    syncRequests += 1
+                    return [
+                        200,
+                        {
+                            created_roles: 2,
+                            updated_roles: 1,
+                            proposed_roles: 1,
+                            orphaned_references: 0,
+                            skipped_missing_members_permission: false,
+                        },
+                    ]
+                },
+                '/api/organizations/:organization_id/role_external_references/:id/apply_sync/': async ({ request }) => {
+                    const body = (await request.json()) as { mode: string }
+                    appliedModes.push(body.mode)
+                    return [200, SYNCED_REF]
+                },
             },
             patch: {
                 '/api/organizations/:organization_id/role_external_references/:id/': [200, UPDATED_REF],
@@ -180,29 +179,33 @@ describe('codeownersRoleMappingsLogic', () => {
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
-        expect(posthog.capture).not.toHaveBeenCalledWith('Inbox settings changed', expect.anything(), expect.anything())
+        expect(capturedEvents.filter((item) => item.event === 'Inbox settings changed')).toEqual([])
 
         const proposedCymbal = logic.values.rows.find((row) => row.teamSlug === 'team-cymbal')!
         expect(proposedCymbal.explicitReference?.sync_mode).toEqual('proposed')
 
         logic.actions.applyReferenceSync(proposedCymbal, 'auto')
         await expectLogic(logic).toFinishAllListeners()
+        expect(appliedModes).toEqual(['auto'])
         expect(logic.values.rows.find((row) => row.teamSlug === 'team-cymbal')?.explicitReference?.sync_mode).toEqual(
             'auto'
         )
-        expect(posthog.capture).toHaveBeenCalledWith(
-            'Inbox settings changed',
-            expect.objectContaining({ setting: 'github_role_sync_mode_updated', new_value: 'auto', success: true }),
-            undefined
-        )
+        expect(capturedEvents).toContainEqual({
+            event: 'Inbox settings changed',
+            props: expect.objectContaining({
+                setting: 'github_role_sync_mode_updated',
+                new_value: 'auto',
+                success: true,
+            }),
+        })
 
         logic.actions.syncGithubTeams()
         await expectLogic(logic).toFinishAllListeners()
-        expect(posthog.capture).toHaveBeenCalledWith(
-            'Inbox settings changed',
-            expect.objectContaining({ setting: 'github_roles_synced', new_value: 4, success: true }),
-            undefined
-        )
+        expect(syncRequests).toBe(1)
+        expect(capturedEvents).toContainEqual({
+            event: 'Inbox settings changed',
+            props: expect.objectContaining({ setting: 'github_roles_synced', new_value: 4, success: true }),
+        })
 
         const devexRow = logic.values.rows.find((row) => row.teamSlug === 'team-devex')!
         logic.actions.setTeamRole(devexRow, DEVEX_ROLE.id)

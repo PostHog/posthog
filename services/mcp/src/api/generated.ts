@@ -85553,24 +85553,6 @@ export namespace Schemas {
       Auto: 'auto',
     } as const;
 
-    export interface RoleExternalReferenceDrift {
-      /** Whether the PostHog role's current members differ from the external team's resolved PostHog members. */
-      readonly has_drift: boolean;
-      /** Organization members on the external team who are not yet in the PostHog role. */
-      readonly to_add_count: number;
-      /** Current PostHog role members who are not on the external team. */
-      readonly to_remove_count: number;
-      /**
-         * Total handles on the external team at last sync, or null when never synced.
-         * @nullable
-         */
-      readonly provider_member_count: number | null;
-      /** External team handles matched to PostHog organization members. */
-      readonly matched_posthog_member_count: number;
-      /** Current valid member count on the PostHog role. */
-      readonly current_role_member_count: number;
-    }
-
     export interface RoleExternalReference {
       readonly id: string;
       /**
@@ -85619,8 +85601,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly last_synced_at: string | null;
-      /** Membership drift summary comparing the PostHog role against the last synced external team roster. */
-      readonly drift: RoleExternalReferenceDrift;
       readonly created_at: string;
       readonly created_by: UserBasic;
     }
@@ -100051,8 +100031,6 @@ export namespace Schemas {
          * @nullable
          */
       readonly last_synced_at?: string | null;
-      /** Membership drift summary comparing the PostHog role against the last synced external team roster. */
-      readonly drift?: RoleExternalReferenceDrift;
       readonly created_at?: string;
       readonly created_by?: UserBasic;
     }

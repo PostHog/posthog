@@ -6,7 +6,7 @@ from uuid import UUID
 
 from posthog.dataclasses import frozen
 
-from products.access_control.backend.facade.contracts import RoleMembershipDrift, RoleSyncMode
+from products.access_control.backend.facade.contracts import RoleSyncMode
 from products.access_control.backend.likely_role import RoleCandidate, RoleMatcher
 
 _MAX_ROLE_NAME_LENGTH = 200
@@ -38,7 +38,6 @@ class ExistingReferenceRecord:
     role_name: str
     sync_mode: RoleSyncMode
     role_created_by_sync: bool
-    provider_member_logins: tuple[str, ...] | None
     orphaned_at: datetime | None
     last_synced_at: datetime | None
 
@@ -50,7 +49,6 @@ class PlannedRoleCreation:
     provider_role_id: str
     provider_role_slug: str
     provider_role_name: str
-    provider_member_logins: tuple[str, ...]
     member_user_ids: frozenset[int]
 
 
@@ -61,7 +59,6 @@ class PlannedReferenceProposal:
     provider_role_id: str
     provider_role_slug: str
     provider_role_name: str
-    provider_member_logins: tuple[str, ...]
 
 
 @frozen
@@ -71,7 +68,7 @@ class PlannedReferenceUpdate:
     provider_role_id: str
     provider_role_slug: str
     provider_role_name: str
-    provider_member_logins: tuple[str, ...]
+    next_sync_mode: RoleSyncMode
     clear_orphaned: bool
     rename_role_to: str | None
     reconcile_members: bool
@@ -106,36 +103,6 @@ def desired_user_ids_for_logins(
         login_to_user_id[normalized]
         for login in member_logins
         if (normalized := login.strip().lower()) in login_to_user_id
-    )
-
-
-def compute_role_membership_drift(
-    *,
-    current_user_ids: frozenset[int],
-    provider_member_logins: Sequence[str] | None,
-    login_to_user_id: Mapping[str, int],
-) -> RoleMembershipDrift:
-    if provider_member_logins is None:
-        return RoleMembershipDrift(
-            has_drift=False,
-            to_add_user_ids=frozenset(),
-            to_remove_user_ids=frozenset(),
-            provider_member_count=None,
-            matched_posthog_member_count=0,
-            current_role_member_count=len(current_user_ids),
-        )
-
-    normalized_logins = normalize_member_logins(provider_member_logins)
-    desired_ids = desired_user_ids_for_logins(normalized_logins, login_to_user_id)
-    to_add = desired_ids - current_user_ids
-    to_remove = current_user_ids - desired_ids
-    return RoleMembershipDrift(
-        has_drift=bool(to_add or to_remove),
-        to_add_user_ids=to_add,
-        to_remove_user_ids=to_remove,
-        provider_member_count=len(normalized_logins),
-        matched_posthog_member_count=len(desired_ids),
-        current_role_member_count=len(current_user_ids),
     )
 
 
@@ -246,6 +213,19 @@ def _plan_orphan_updates(
     return tuple(planned)
 
 
+def _next_sync_mode_for_existing_reference(
+    ref: ExistingReferenceRecord,
+    current_role: ExistingRoleRecord | None,
+    desired_ids: frozenset[int],
+) -> RoleSyncMode:
+    if ref.sync_mode == RoleSyncMode.AUTO:
+        return RoleSyncMode.AUTO
+    if ref.sync_mode == RoleSyncMode.PROPOSED:
+        return RoleSyncMode.PROPOSED
+    current_ids = current_role.member_user_ids if current_role is not None else frozenset()
+    return RoleSyncMode.PROPOSED if desired_ids != current_ids else RoleSyncMode.MANUAL
+
+
 def plan_github_org_role_sync(
     *,
     github_organization: str,
@@ -258,8 +238,8 @@ def plan_github_org_role_sync(
     """Pure reconciliation plan between a GitHub organization's teams and PostHog roles.
 
     Roles created by GitHub sync stay in ``AUTO`` mode and mirror GitHub membership. Pre-existing
-    PostHog roles matched by name enter ``PROPOSED`` mode without mutating ``RoleMembership`` rows
-    so RBAC grants are never widened without admin confirmation.
+    PostHog roles matched by name (or manual links whose members drift) enter ``PROPOSED`` mode
+    without mutating ``RoleMembership`` rows so RBAC grants are never widened without confirmation.
     """
     normalized_org = github_organization.strip().lower()
     org_refs = [ref for ref in existing_references if ref.provider_organization_id.lower() == normalized_org]
@@ -291,6 +271,7 @@ def plan_github_org_role_sync(
             claimed_reference_ids.add(existing_ref.id)
             current_role = roles_by_id.get(existing_ref.role_id)
             rename_to = _maybe_rename_synced_role(existing_ref, current_role, team.name, reserved_names_lower)
+            next_mode = _next_sync_mode_for_existing_reference(existing_ref, current_role, desired_ids)
             update_references.append(
                 PlannedReferenceUpdate(
                     reference_id=existing_ref.id,
@@ -298,7 +279,7 @@ def plan_github_org_role_sync(
                     provider_role_id=team.provider_role_id,
                     provider_role_slug=slug,
                     provider_role_name=team.name,
-                    provider_member_logins=logins,
+                    next_sync_mode=next_mode,
                     clear_orphaned=existing_ref.orphaned_at is not None,
                     rename_role_to=rename_to,
                     reconcile_members=existing_ref.sync_mode == RoleSyncMode.AUTO,
@@ -316,7 +297,6 @@ def plan_github_org_role_sync(
                     provider_role_id=team.provider_role_id,
                     provider_role_slug=slug,
                     provider_role_name=team.name,
-                    provider_member_logins=logins,
                 )
             )
             continue
@@ -334,7 +314,6 @@ def plan_github_org_role_sync(
                 provider_role_id=team.provider_role_id,
                 provider_role_slug=slug,
                 provider_role_name=team.name,
-                provider_member_logins=logins,
                 member_user_ids=desired_ids,
             )
         )

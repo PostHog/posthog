@@ -27,7 +27,6 @@ from posthog.models.user_integration import UserIntegration
 from products.access_control.backend.facade.contracts import (
     ExternalRoleReference,
     GitHubRoleSyncOutcome,
-    RoleMembershipDrift,
     RoleSyncActionMode,
     RoleSyncMode,
 )
@@ -38,7 +37,6 @@ from products.access_control.backend.github_role_sync import (
     GitHubTeamSnapshot,
     PlannedOrphanUpdate,
     PlannedReferenceUpdate,
-    compute_role_membership_drift,
     desired_user_ids_for_logins,
     normalize_member_logins,
     plan_github_org_role_sync,
@@ -55,6 +53,10 @@ _IDENTITY_PAGE_SIZE = 500
 
 
 class ExternalRoleReferenceNotFoundError(LookupError):
+    pass
+
+
+class ExternalRoleSyncUnavailableError(RuntimeError):
     pass
 
 
@@ -77,12 +79,6 @@ class _FetchedGitHubSnapshots:
 
 
 def to_external_role_reference_dto(row: RoleExternalReference) -> ExternalRoleReference:
-    raw_logins = row.provider_member_logins
-    logins_tuple = (
-        tuple(str(item).lower() for item in raw_logins if isinstance(item, str))
-        if isinstance(raw_logins, list)
-        else None
-    )
     return ExternalRoleReference(
         id=row.id,
         provider=row.provider,
@@ -94,7 +90,6 @@ def to_external_role_reference_dto(row: RoleExternalReference) -> ExternalRoleRe
         role_name=row.role.name,
         sync_mode=RoleSyncMode(row.sync_mode),
         role_created_by_sync=row.role_created_by_sync,
-        provider_member_logins=logins_tuple,
         orphaned_at=row.orphaned_at,
         last_synced_at=row.last_synced_at,
     )
@@ -239,11 +234,6 @@ def _load_existing_org_state(
             role_name=row.role.name,
             sync_mode=RoleSyncMode(row.sync_mode),
             role_created_by_sync=row.role_created_by_sync,
-            provider_member_logins=(
-                tuple(str(item).lower() for item in row.provider_member_logins if isinstance(item, str))
-                if isinstance(row.provider_member_logins, list)
-                else None
-            ),
             orphaned_at=row.orphaned_at,
             last_synced_at=row.last_synced_at,
         )
@@ -315,7 +305,7 @@ def _apply_update_operations(
             "provider_role_id": update_op.provider_role_id,
             "provider_role_slug": update_op.provider_role_slug,
             "provider_role_name": update_op.provider_role_name,
-            "provider_member_logins": list(update_op.provider_member_logins),
+            "sync_mode": update_op.next_sync_mode.value,
             "last_synced_at": synced_at,
         }
         if update_op.clear_orphaned:
@@ -370,7 +360,6 @@ def _execute_sync_plan(
                 provider_role_name=proposal.provider_role_name,
                 sync_mode=RoleExternalReference.SyncMode.PROPOSED,
                 role_created_by_sync=False,
-                provider_member_logins=list(proposal.provider_member_logins),
                 last_synced_at=synced_at,
             )
 
@@ -386,7 +375,6 @@ def _execute_sync_plan(
                 provider_role_name=creation.provider_role_name,
                 sync_mode=RoleExternalReference.SyncMode.AUTO,
                 role_created_by_sync=True,
-                provider_member_logins=list(creation.provider_member_logins),
                 last_synced_at=synced_at,
             )
             _reconcile_role_members(
@@ -623,23 +611,26 @@ def sync_single_github_team_webhook(
         )
 
 
-def _refresh_reference_logins_if_missing(
+def _fetch_live_reference_member_logins(
     organization_id: UUID,
     ref: RoleExternalReference,
-) -> list[str] | None:
-    if isinstance(ref.provider_member_logins, list):
-        return [str(item).lower() for item in ref.provider_member_logins if isinstance(item, str)]
-    if ref.provider != GITHUB_PROVIDER or not ref.provider_role_slug:
-        return None
+) -> tuple[str, ...]:
+    if ref.provider != GITHUB_PROVIDER or ref.orphaned_at is not None or not ref.provider_role_slug:
+        raise ExternalRoleSyncUnavailableError("Only active GitHub team mappings can sync members automatically.")
     record = _org_github_integrations(organization_id).get(ref.provider_organization_id.lower())
     if record is None or _integration_lacks_members_permission(record):
-        return None
+        raise ExternalRoleSyncUnavailableError(
+            "Connect a GitHub App installation with organization Members: Read permission to sync team members."
+        )
     github = GitHubIntegration(record, source="github_role_sync_apply", priority=Priority.NORMAL)
     org_name = str(record.config["account"]["name"]).strip()
-    resp = github.list_team_members(org_name, ref.provider_role_slug)
+    try:
+        resp = github.list_team_members(org_name, ref.provider_role_slug)
+    except GitHubIntegrationError as exc:
+        raise ExternalRoleSyncUnavailableError("Could not fetch current team members from GitHub.") from exc
     if not resp.get("success"):
-        return None
-    return list(normalize_member_logins(resp.get("logins") or []))
+        raise ExternalRoleSyncUnavailableError("Could not fetch current team members from GitHub.")
+    return normalize_member_logins(resp.get("logins") or [])
 
 
 def apply_role_external_reference_sync(
@@ -661,8 +652,9 @@ def apply_role_external_reference_sync(
         ref.save(update_fields=["sync_mode", "updated_at"])
         return to_external_role_reference_dto(ref)
 
-    logins = _refresh_reference_logins_if_missing(organization_id, ref)
-    identities = _resolve_org_github_identities(organization_id, logins or ())
+    logins = _fetch_live_reference_member_logins(organization_id, ref)
+    identities = _resolve_org_github_identities(organization_id, logins)
+    desired_ids = desired_user_ids_for_logins(logins, identities.login_to_user_id)
     next_mode = (
         RoleExternalReference.SyncMode.AUTO
         if mode == RoleSyncActionMode.AUTO
@@ -671,65 +663,17 @@ def apply_role_external_reference_sync(
     now = timezone.now()
 
     with transaction.atomic():
-        if logins is not None:
-            desired_ids = desired_user_ids_for_logins(logins, identities.login_to_user_id)
-            _reconcile_role_members(
-                organization_id=organization_id,
-                role_id=ref.role_id,
-                desired_user_ids=desired_ids,
-                membership_id_by_user_id=identities.membership_id_by_user_id,
-            )
-            ref.provider_member_logins = logins
-            ref.last_synced_at = now
+        _reconcile_role_members(
+            organization_id=organization_id,
+            role_id=ref.role_id,
+            desired_user_ids=desired_ids,
+            membership_id_by_user_id=identities.membership_id_by_user_id,
+        )
         ref.sync_mode = next_mode
-        ref.save(update_fields=["sync_mode", "provider_member_logins", "last_synced_at", "updated_at"])
+        ref.last_synced_at = now
+        ref.save(update_fields=["sync_mode", "last_synced_at", "updated_at"])
 
     return to_external_role_reference_dto(ref)
-
-
-def compute_drift_by_reference_id(
-    *,
-    organization_id: UUID,
-    reference_ids: Sequence[UUID],
-) -> dict[UUID, RoleMembershipDrift]:
-    if not reference_ids:
-        return {}
-    ref_rows = list(
-        RoleExternalReference.objects.filter(
-            organization_id=organization_id,
-            id__in=list(reference_ids),
-        ).values("id", "role_id", "provider_member_logins")
-    )
-    if not ref_rows:
-        return {}
-    role_ids = {row["role_id"] for row in ref_rows}
-    members_by_role: dict[UUID, set[int]] = defaultdict(set)
-    for role_id, user_id in (
-        RoleMembership.objects.filter(role_id__in=role_ids, role__organization_id=organization_id)
-        .valid_for_authorization()
-        .values_list("role_id", "user_id")
-    ):
-        members_by_role[role_id].add(user_id)
-
-    all_logins: set[str] = set()
-    for row in ref_rows:
-        raw_logins = row["provider_member_logins"]
-        if isinstance(raw_logins, list):
-            all_logins.update(str(item).lower() for item in raw_logins if isinstance(item, str))
-
-    identities = _resolve_org_github_identities(organization_id, all_logins)
-    return {
-        row["id"]: compute_role_membership_drift(
-            current_user_ids=frozenset(members_by_role.get(row["role_id"], set())),
-            provider_member_logins=(
-                [str(item) for item in row["provider_member_logins"] if isinstance(item, str)]
-                if isinstance(row["provider_member_logins"], list)
-                else None
-            ),
-            login_to_user_id=identities.login_to_user_id,
-        )
-        for row in ref_rows
-    }
 
 
 def list_organizations_with_github_team_sync_candidates() -> list[UUID]:

@@ -17,25 +17,59 @@ import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { PaginationControl, usePagination } from 'lib/lemon-ui/PaginationControl'
 import { urls } from 'scenes/urls'
 
-import type { RoleExternalReferenceApi } from 'products/integrations/frontend/generated/api.schemas'
-
 import { CodeownersRoleMappingRow, codeownersRoleMappingsLogic } from '../../logics/codeownersRoleMappingsLogic'
 
 const MAPPINGS_PAGE_SIZE = 10
 
-function formatDriftDelta(ref: RoleExternalReferenceApi): string | null {
-    const { to_add_count, to_remove_count, has_drift } = ref.drift
-    if (!has_drift) {
+function AutoMatchedTag({ roleName }: { roleName: string | null }): JSX.Element | null {
+    if (!roleName) {
         return null
     }
-    const parts: string[] = []
-    if (to_add_count > 0) {
-        parts.push(`+${to_add_count}`)
-    }
-    if (to_remove_count > 0) {
-        parts.push(`-${to_remove_count}`)
-    }
-    return parts.length > 0 ? parts.join(', ') : null
+    return (
+        <Tooltip title="Matched automatically from the PostHog role name. Sync GitHub teams or select a role to pin an explicit mapping.">
+            <LemonTag size="small" type="muted">
+                <span>Auto-matched:&nbsp;</span>
+                <span translate="no">{roleName}</span>
+            </LemonTag>
+        </Tooltip>
+    )
+}
+
+function ProposedSyncActions({
+    row,
+    disabledReason,
+}: {
+    row: CodeownersRoleMappingRow
+    disabledReason: string | undefined
+}): JSX.Element {
+    const { applyReferenceSync } = useActions(codeownersRoleMappingsLogic)
+    return (
+        <div className="flex flex-wrap items-center gap-1">
+            <Tooltip title="Pre-existing PostHog role whose GitHub roster differs. Choose Sync once to update members now, or Keep in sync to follow future GitHub team changes.">
+                <LemonTag size="small" type="highlight">
+                    Proposed
+                </LemonTag>
+            </Tooltip>
+            <LemonButton
+                size="xsmall"
+                type="secondary"
+                disabledReason={disabledReason}
+                onClick={() => applyReferenceSync(row, 'once')}
+                data-attr="signals-codeowners-role-sync-once"
+            >
+                Sync once
+            </LemonButton>
+            <LemonButton
+                size="xsmall"
+                type="secondary"
+                disabledReason={disabledReason}
+                onClick={() => applyReferenceSync(row, 'auto')}
+                data-attr="signals-codeowners-role-keep-in-sync"
+            >
+                Keep in sync
+            </LemonButton>
+        </div>
+    )
 }
 
 function RowSyncStatus({
@@ -56,19 +90,8 @@ function RowSyncStatus({
           : undefined
 
     if (!ref) {
-        if (!row.suggestedRoleName) {
-            return null
-        }
-        return (
-            <Tooltip title="Matched automatically from the PostHog role name. Sync GitHub teams or select a role to pin an explicit mapping.">
-                <LemonTag size="small" type="muted">
-                    <span>Auto-matched:&nbsp;</span>
-                    <span translate="no">{row.suggestedRoleName}</span>
-                </LemonTag>
-            </Tooltip>
-        )
+        return <AutoMatchedTag roleName={row.suggestedRoleName} />
     }
-
     if (ref.orphaned_at !== null) {
         return (
             <Tooltip title="This team was deleted on GitHub. Its PostHog role and members were preserved.">
@@ -78,53 +101,18 @@ function RowSyncStatus({
             </Tooltip>
         )
     }
-
     if (ref.sync_mode === 'auto') {
-        const count = ref.drift.matched_posthog_member_count
         return (
-            <Tooltip
-                title={`Automatically synced with GitHub (${count} PostHog ${count === 1 ? 'member' : 'members'}).`}
-            >
+            <Tooltip title="Automatically synced with GitHub.">
                 <LemonTag size="small" type="success">
                     Synced
                 </LemonTag>
             </Tooltip>
         )
     }
-
-    const delta = formatDriftDelta(ref)
-    if (ref.sync_mode === 'proposed' || delta !== null) {
-        const label = ref.sync_mode === 'proposed' ? 'Proposed' : 'Drift'
-        return (
-            <div className="flex flex-wrap items-center gap-1">
-                <Tooltip title="Pre-existing PostHog role. Choose Sync once to update members now, or Keep in sync to follow future GitHub team changes.">
-                    <LemonTag size="small" type="highlight">
-                        <span>{label}</span>
-                        {delta && <span translate="no">&nbsp;({delta})</span>}
-                    </LemonTag>
-                </Tooltip>
-                <LemonButton
-                    size="xsmall"
-                    type="secondary"
-                    disabledReason={actionDisabledReason}
-                    onClick={() => applyReferenceSync(row, 'once')}
-                    data-attr="signals-codeowners-role-sync-once"
-                >
-                    Sync once
-                </LemonButton>
-                <LemonButton
-                    size="xsmall"
-                    type="secondary"
-                    disabledReason={actionDisabledReason}
-                    onClick={() => applyReferenceSync(row, 'auto')}
-                    data-attr="signals-codeowners-role-keep-in-sync"
-                >
-                    Keep in sync
-                </LemonButton>
-            </div>
-        )
+    if (ref.sync_mode === 'proposed') {
+        return <ProposedSyncActions row={row} disabledReason={actionDisabledReason} />
     }
-
     if (ref.last_synced_at !== null) {
         return (
             <LemonButton
@@ -138,8 +126,33 @@ function RowSyncStatus({
             </LemonButton>
         )
     }
-
     return null
+}
+
+function getRowTooltip(row: CodeownersRoleMappingRow): string {
+    if (row.explicitReference?.orphaned_at != null) {
+        return 'Deleted on GitHub (PostHog role preserved)'
+    }
+    if (row.repositories.length > 0) {
+        return `Found in CODEOWNERS: ${row.repositories.join(', ')}`
+    }
+    if (row.explicitReference?.last_synced_at != null) {
+        return `Synced from GitHub (${row.explicitReference.provider_role_name})`
+    }
+    return 'Added manually'
+}
+
+function getMappingDisabledReason(canManage: boolean, saving: boolean, hasRoles = true): string | undefined {
+    if (!canManage) {
+        return 'Only organization admins can change role mappings'
+    }
+    if (saving) {
+        return 'Saving mapping'
+    }
+    if (!hasRoles) {
+        return 'Create a PostHog role in organization settings first'
+    }
+    return undefined
 }
 
 function MappingRow({ row }: { row: CodeownersRoleMappingRow }): JSX.Element {
@@ -151,26 +164,10 @@ function MappingRow({ row }: { row: CodeownersRoleMappingRow }): JSX.Element {
         value: role.id,
         label: role.name,
     }))
-    const editDisabledReason = !canManageMappings
-        ? 'Only organization admins can change role mappings'
-        : saving
-          ? 'Saving mapping'
-          : roleOptions.length === 0
-            ? 'Create a PostHog role in organization settings first'
-            : undefined
-
-    const repoTooltip =
-        row.explicitReference?.orphaned_at != null
-            ? 'Deleted on GitHub (PostHog role preserved)'
-            : row.repositories.length > 0
-              ? `Found in CODEOWNERS: ${row.repositories.join(', ')}`
-              : row.explicitReference?.last_synced_at != null
-                ? `Synced from GitHub (${row.explicitReference.provider_role_name})`
-                : 'Added manually'
 
     return (
         <div className="flex flex-wrap items-center gap-2 py-0.5">
-            <Tooltip title={repoTooltip}>
+            <Tooltip title={getRowTooltip(row)}>
                 <span className="min-w-36 flex-1 truncate font-mono text-xs text-default" translate="no">
                     {row.handle}
                 </span>
@@ -182,7 +179,7 @@ function MappingRow({ row }: { row: CodeownersRoleMappingRow }): JSX.Element {
                 value={row.selectedRoleId}
                 options={roleOptions}
                 placeholder={row.suggestedRoleName ? 'Override role' : 'Select PostHog role'}
-                disabledReason={editDisabledReason}
+                disabledReason={getMappingDisabledReason(canManageMappings, saving, roleOptions.length > 0)}
                 loading={saving}
                 onChange={(roleId) => setTeamRole(row, roleId)}
                 data-attr="signals-codeowners-role-mapping-select"
@@ -194,13 +191,7 @@ function MappingRow({ row }: { row: CodeownersRoleMappingRow }): JSX.Element {
                             size="xsmall"
                             icon={<IconX />}
                             aria-label={`Remove mapping for ${row.handle}`}
-                            disabledReason={
-                                !canManageMappings
-                                    ? 'Only organization admins can change role mappings'
-                                    : saving
-                                      ? 'Saving mapping'
-                                      : undefined
-                            }
+                            disabledReason={getMappingDisabledReason(canManageMappings, saving)}
                             onClick={() => setTeamRole(row, null)}
                             data-attr="signals-codeowners-role-mapping-clear"
                         />
@@ -227,25 +218,18 @@ function AddMappingRow(): JSX.Element {
         value: role.id,
         label: role.name,
     }))
+    const placeholder = defaultGithubOrganization
+        ? `@${defaultGithubOrganization.toLowerCase()}/team-slug`
+        : '@organization/team-slug'
 
     return (
         <div className="flex flex-wrap items-center gap-1 pt-1">
             <LemonInput
                 size="small"
                 className="min-w-44 flex-1"
-                placeholder={
-                    defaultGithubOrganization
-                        ? `@${defaultGithubOrganization.toLowerCase()}/team-slug`
-                        : '@organization/team-slug'
-                }
+                placeholder={placeholder}
                 value={draftTeamHandle}
-                disabledReason={
-                    !canManageMappings
-                        ? 'Only organization admins can change role mappings'
-                        : addingMapping
-                          ? 'Saving mapping'
-                          : undefined
-                }
+                disabledReason={getMappingDisabledReason(canManageMappings, addingMapping)}
                 onChange={setDraftTeamHandle}
             />
             <LemonSelect
@@ -254,15 +238,7 @@ function AddMappingRow(): JSX.Element {
                 value={draftRoleId}
                 options={roleOptions}
                 placeholder="PostHog role"
-                disabledReason={
-                    !canManageMappings
-                        ? 'Only organization admins can change role mappings'
-                        : addingMapping
-                          ? 'Saving mapping'
-                          : roleOptions.length === 0
-                            ? 'Create a PostHog role first'
-                            : undefined
-                }
+                disabledReason={getMappingDisabledReason(canManageMappings, addingMapping, roleOptions.length > 0)}
                 onChange={(roleId) => setDraftRoleId(roleId)}
             />
             <LemonButton
@@ -280,68 +256,86 @@ function AddMappingRow(): JSX.Element {
     )
 }
 
+function UnscannedRepositoryPicker({ effectiveIntegrationId }: { effectiveIntegrationId: number }): JSX.Element {
+    const { githubIntegrations } = useValues(integrationsLogic)
+    const { scanResultLoading, scanRepository } = useValues(codeownersRoleMappingsLogic)
+    const { scanSingleRepository, setScanIntegrationId, setScanRepository } = useActions(codeownersRoleMappingsLogic)
+
+    return (
+        <>
+            {githubIntegrations.length > 1 && (
+                <LemonSelect
+                    size="xsmall"
+                    value={effectiveIntegrationId}
+                    disabledReason={scanResultLoading ? 'Scanning CODEOWNERS' : undefined}
+                    options={githubIntegrations.map((integration) => ({
+                        value: integration.id,
+                        label: integration.display_name,
+                    }))}
+                    onChange={(next) => setScanIntegrationId(next)}
+                />
+            )}
+            <GitHubRepositoryCombobox
+                integrationId={effectiveIntegrationId}
+                value={scanRepository}
+                disabled={scanResultLoading}
+                placeholder="Scan another repository"
+                onChange={(repo) => {
+                    const selected = repo ?? ''
+                    setScanRepository(selected)
+                    if (selected) {
+                        scanSingleRepository({ repository: selected })
+                    }
+                }}
+            />
+        </>
+    )
+}
+
+function ScanSummaryText(): JSX.Element | null {
+    const { scanResult } = useValues(codeownersRoleMappingsLogic)
+    if (scanResult === null || scanResult.total_repository_count === 0) {
+        return null
+    }
+    const hasUnscanned = scanResult.total_repository_count > scanResult.scanned_repository_count
+    return (
+        <span>
+            <span>Scanned CODEOWNERS in&nbsp;</span>
+            <span translate="no">{scanResult.scanned_repository_count}</span>
+            {hasUnscanned && (
+                <>
+                    <span>&nbsp;of&nbsp;</span>
+                    <span translate="no">{scanResult.total_repository_count}</span>
+                </>
+            )}
+            <span>{scanResult.total_repository_count === 1 ? ' repository.' : ' repositories.'}</span>
+        </span>
+    )
+}
+
 function ScanControls(): JSX.Element | null {
     const { githubIntegrations } = useValues(integrationsLogic)
-    const { scanResult, scanResultLoading, scanIntegrationId, scanRepository, syncOutcomeLoading, canManageMappings } =
+    const { scanResult, scanResultLoading, scanIntegrationId, syncOutcomeLoading, canManageMappings } =
         useValues(codeownersRoleMappingsLogic)
-    const { rescanCodeownersTeams, scanSingleRepository, setScanIntegrationId, setScanRepository, syncGithubTeams } =
-        useActions(codeownersRoleMappingsLogic)
+    const { rescanCodeownersTeams, syncGithubTeams } = useActions(codeownersRoleMappingsLogic)
 
     if (githubIntegrations.length === 0) {
         return null
     }
 
     const effectiveIntegrationId = scanIntegrationId ?? githubIntegrations[0]?.id ?? null
-    const hasUnscannedRepos =
-        scanResult !== null && scanResult.total_repository_count > scanResult.scanned_repository_count
+    const showRepoPicker =
+        effectiveIntegrationId !== null &&
+        scanResult !== null &&
+        scanResult.total_repository_count > scanResult.scanned_repository_count
 
     return (
         <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-2 text-[11px] text-tertiary">
-                {scanResult !== null && scanResult.total_repository_count > 0 && (
-                    <span>
-                        <span>Scanned CODEOWNERS in&nbsp;</span>
-                        <span translate="no">{scanResult.scanned_repository_count}</span>
-                        {hasUnscannedRepos && (
-                            <>
-                                <span>&nbsp;of&nbsp;</span>
-                                <span translate="no">{scanResult.total_repository_count}</span>
-                            </>
-                        )}
-                        <span>{scanResult.total_repository_count === 1 ? ' repository.' : ' repositories.'}</span>
-                    </span>
-                )}
+                <ScanSummaryText />
             </div>
             <div className="flex flex-wrap items-center gap-1">
-                {hasUnscannedRepos && effectiveIntegrationId !== null && (
-                    <>
-                        {githubIntegrations.length > 1 && (
-                            <LemonSelect
-                                size="xsmall"
-                                value={effectiveIntegrationId}
-                                disabledReason={scanResultLoading ? 'Scanning CODEOWNERS' : undefined}
-                                options={githubIntegrations.map((integration) => ({
-                                    value: integration.id,
-                                    label: integration.display_name,
-                                }))}
-                                onChange={(next) => setScanIntegrationId(next)}
-                            />
-                        )}
-                        <GitHubRepositoryCombobox
-                            integrationId={effectiveIntegrationId}
-                            value={scanRepository}
-                            disabled={scanResultLoading}
-                            placeholder="Scan another repository"
-                            onChange={(repo) => {
-                                const selected = repo ?? ''
-                                setScanRepository(selected)
-                                if (selected) {
-                                    scanSingleRepository({ repository: selected })
-                                }
-                            }}
-                        />
-                    </>
-                )}
+                {showRepoPicker && <UnscannedRepositoryPicker effectiveIntegrationId={effectiveIntegrationId} />}
                 <LemonButton
                     size="xsmall"
                     type="secondary"

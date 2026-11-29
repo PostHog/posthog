@@ -1,6 +1,10 @@
+from unittest.mock import patch
+
 from parameterized import parameterized
 from rest_framework import status
 
+from posthog.integrations import IntegrationManager
+from posthog.models.integration import GitHubIntegration
 from posthog.models.organization import Organization, OrganizationMembership
 
 from products.access_control.backend.models.role import Role
@@ -193,19 +197,34 @@ class TestRoleExternalReferenceCrossOrgIsolation(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_apply_sync_and_sync_github_endpoints_require_org_admin_and_update_sync_mode(self) -> None:
+        IntegrationManager.github.oauth.create(
+            self.team.id,
+            external_id="554433",
+            config={
+                "account": {"name": "PostHog", "type": "Organization"},
+                "installation_id": 554433,
+                "permissions": {"members": "read"},
+            },
+            created_by_id=self.user.id,
+        )
         self.ref_a.sync_mode = RoleExternalReference.SyncMode.PROPOSED
-        self.ref_a.provider_member_logins = []
         self.ref_a.save()
 
-        apply_resp = self.client.post(
-            f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_a.id}/apply_sync/",
-            {"mode": "auto"},
-        )
+        with patch.object(
+            GitHubIntegration,
+            "list_team_members",
+            return_value={"success": True, "logins": []},
+        ):
+            apply_resp = self.client.post(
+                f"/api/organizations/{self.org_a.id}/role_external_references/{self.ref_a.id}/apply_sync/",
+                {"mode": "auto"},
+            )
         self.assertEqual(apply_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(apply_resp.json()["sync_mode"], "auto")
-        self.assertIn("drift", apply_resp.json())
+        self.assertNotIn("drift", apply_resp.json())
 
-        sync_resp = self.client.post(f"/api/organizations/{self.org_a.id}/role_external_references/sync_github/")
+        with patch.object(GitHubIntegration, "list_teams", return_value=([], False)):
+            sync_resp = self.client.post(f"/api/organizations/{self.org_a.id}/role_external_references/sync_github/")
         self.assertEqual(sync_resp.status_code, status.HTTP_200_OK)
         self.assertEqual(sync_resp.json()["created_roles"], 0)
 

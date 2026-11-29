@@ -21,11 +21,6 @@ class Migration(migrations.Migration):
         ),
         migrations.AddField(
             model_name="roleexternalreference",
-            name="provider_member_logins",
-            field=models.JSONField(blank=True, null=True),
-        ),
-        migrations.AddField(
-            model_name="roleexternalreference",
             name="role_created_by_sync",
             field=models.BooleanField(db_default=False, default=False),
         ),

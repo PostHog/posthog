@@ -56,7 +56,6 @@ class RoleExternalReference(UUIDModel):
         db_default=SyncMode.MANUAL,
     )
     role_created_by_sync = models.BooleanField(default=False, db_default=False)
-    provider_member_logins = models.JSONField(null=True, blank=True)
     orphaned_at = models.DateTimeField(null=True, blank=True)
     last_synced_at = models.DateTimeField(null=True, blank=True)
 
