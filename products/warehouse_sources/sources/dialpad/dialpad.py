@@ -217,11 +217,12 @@ def _target_pages(
     path: str,
     targets: tuple[tuple[str, str], ...],
     param_sets: tuple[dict[str, str], ...],
+    ignore_missing_targets: bool = False,
 ) -> Iterator[list[dict[str, Any]]]:
     """Read `path` once for each target of each type and each param set, and tag each row with its target."""
     client = RESTClient(base_url=DIALPAD_BASE_URL, auth=create_auth({"type": "bearer", "token": api_key}))
     # A target deleted between the target list and its own request has nothing left to read.
-    ignore_missing_target = create_response_hooks([{"status_code": 404, "action": "ignore"}], path)
+    hooks = create_response_hooks([{"status_code": 404, "action": "ignore"}], path) if ignore_missing_targets else None
     for target_type, parent_name in targets:
         parent = DIALPAD_ENDPOINTS[parent_name]
         for target_page in client.paginate(
@@ -234,11 +235,13 @@ def _target_pages(
                         params={"target_type": target_type, "target_id": target["id"], **extra_params},
                         paginator=_cursor_paginator(),
                         data_selector="items",
-                        hooks=ignore_missing_target,
+                        hooks=hooks,
                     ):
                         if page:
                             yield [{**row, "target_type": target_type, "target_id": target["id"]} for row in page]
                         resumable_source_manager.safe_point()
+                    # An ignored 404 yields no page, so the loop above reaches no safe point for it.
+                    resumable_source_manager.safe_point()
             resumable_source_manager.safe_point()
 
 
@@ -268,7 +271,14 @@ def _dispositions_source(
 ) -> SourceResponse:
     return SourceResponse(
         name=config.name,
-        items=lambda: _target_pages(api_key, resumable_source_manager, DISPOSITIONS_PATH, DISPOSITION_TARGETS, ({},)),
+        items=lambda: _target_pages(
+            api_key,
+            resumable_source_manager,
+            DISPOSITIONS_PATH,
+            DISPOSITION_TARGETS,
+            ({},),
+            ignore_missing_targets=True,
+        ),
         primary_keys=config.primary_keys,
     )
 

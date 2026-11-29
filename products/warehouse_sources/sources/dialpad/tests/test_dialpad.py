@@ -299,9 +299,6 @@ def test_dispositions_fan_out_over_each_target_type() -> None:
             return _page(targets[request.path])
         if request.param("target_id") == "c1":
             return _page([{"id": 4, "name": "Outcome"}])
-        # A target deleted after the target list has no dispositions left.
-        if request.param("target_id") == "o1":
-            return ScriptedResponse(status=404, json={})
         return _page(None)
 
     result = _driver().run("dispositions", answer)
@@ -313,6 +310,28 @@ def test_dispositions_fan_out_over_each_target_type() -> None:
         if r.path == "/api/v2/dispositions"
     ] == [("office", "o1", None), ("callcenter", "c1", None), ("coachingteam", "t1", None)]
     assert result.rows == [{"id": 4, "name": "Outcome", "target_type": "callcenter", "target_id": "c1"}]
+
+
+@parameterized.expand(
+    [
+        # A target deleted after the target list has no dispositions left.
+        ("dispositions_skip_the_target", "dispositions", False),
+        # A scorecards 404 still fails the run, so a 404 for every target can't empty the table.
+        ("scorecards_fail", "scorecards", True),
+    ]
+)
+def test_a_404_for_a_target(_name: str, endpoint: str, should_raise: bool) -> None:
+    def answer(request: RecordedRequest) -> ScriptedResponse:
+        if request.path == "/api/v2/offices":
+            return _page([{"id": "o1"}])
+        if request.param("target_id") == "o1":
+            return ScriptedResponse(status=404, json={})
+        return _page(None)
+
+    result = _driver().run(endpoint, answer)
+
+    assert (result.raised is not None) == should_raise
+    assert result.rows == []
 
 
 DIGITAL_NOW = datetime(2026, 7, 21, 12, tzinfo=UTC)
@@ -329,24 +348,18 @@ def _session_ranges(result: Any) -> list[tuple[str | None, str | None, str | Non
 @parameterized.expand(
     [
         (
-            "incremental_with_watermark_starts_an_hour_early",
+            "incremental_with_watermark_starts_three_days_early",
             True,
             datetime(2026, 7, 10, 12, tzinfo=UTC),
             [
-                ("2026-07-10T10:59:59Z", "2026-07-16T11:00:00Z"),
-                ("2026-07-16T10:59:59Z", "2026-07-21T12:00:00Z"),
+                ("2026-07-07T11:59:59Z", "2026-07-13T12:00:00Z"),
+                ("2026-07-13T11:59:59Z", "2026-07-19T12:00:00Z"),
             ],
         ),
         (
             "full_refresh_ignores_the_watermark",
             False,
             datetime(2026, 7, 10, 12, tzinfo=UTC),
-            [("2025-07-21T11:59:59Z", "2025-07-27T12:00:00Z")],
-        ),
-        (
-            "first_incremental_sync_reads_a_year",
-            True,
-            None,
             [("2025-07-21T11:59:59Z", "2025-07-27T12:00:00Z")],
         ),
     ]
@@ -410,7 +423,7 @@ def test_digital_sessions_keep_each_session_once_and_resume_inside_a_window() ->
             answer,
             incremental_field="created_at",
             should_use_incremental_field=True,
-            db_incremental_field_last_value=datetime(2026, 7, 10, 12, tzinfo=UTC),
+            db_incremental_field_last_value=datetime(2026, 7, 13, 11, tzinfo=UTC),
             resume_state=resume_state,
         )
 

@@ -115,9 +115,10 @@ DIGITAL_SESSIONS_PATH = "/api/v2/digital/sessionsdata"
 DIGITAL_SESSIONS_WINDOW = timedelta(days=6)
 # How far back a full refresh, or the first incremental sync, reads.
 DIGITAL_SESSIONS_DEFAULT_HISTORY = timedelta(days=365)
-# A session can be written after a sync read its range, so each incremental read starts this far
-# before the watermark. Merge on `session_id` drops the repeats.
-DIGITAL_SESSIONS_LOOKBACK = timedelta(hours=1)
+# Wrap-up, dispositions and CSAT scores are set after a session ends, and a range returns a session
+# only when it started or ended there. So each incremental read starts this far before the watermark,
+# to read again the sessions that ended in that time. Merge on `session_id` drops the repeats.
+DIGITAL_SESSIONS_LOOKBACK = timedelta(days=3)
 DIGITAL_SESSION_TIMESTAMP_FIELDS = ("created_at", "ended_at")
 
 
