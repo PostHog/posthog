@@ -1,7 +1,7 @@
 import './AdventCalendar.scss'
 
 import { useValues } from 'kea'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_LAST_DAY } from './adventContent'
@@ -23,22 +23,31 @@ function presentAnchorOf(view: AdventFlowView, layout: AdventFlowLayout): Advent
     return view.toStage({ x: present.tile.x + present.tile.width / 2, y: present.tile.y })
 }
 
-function clearOfCard(stage: Element, stageTop: number, y: number, rise: number): number {
+function clearOfCard(stage: Element, box: DOMRect, at: AdventPoint, notice: HTMLElement): number {
     const card = stage.querySelector(':scope > [data-attr="advent-door-card"]')?.getBoundingClientRect()
-    if (!card || card.bottom - stageTop <= y - rise) {
-        return y
+    const reach = notice.offsetHeight + RISE
+    const half = notice.offsetWidth / 2
+    if (
+        !card ||
+        card.bottom - box.top <= at.y - reach ||
+        card.top - box.top >= at.y ||
+        card.right - box.left <= at.x - half ||
+        card.left - box.left >= at.x + half
+    ) {
+        return at.y
     }
-    const above = card.top - stageTop - EDGE_GAP
-    return above >= rise ? above : y
+    const above = card.top - box.top - EDGE_GAP
+    const below = card.bottom - box.top + EDGE_GAP + reach
+    return above >= reach ? above : below <= box.height ? below : at.y
 }
 
 function placementOf(anchor: AdventPoint | null, notice: HTMLElement, stage: Element): AdventPoint {
     const box = stage.getBoundingClientRect()
-    if (!anchor) {
-        return { x: box.width / 2, y: clearOfCard(stage, box.top, box.height - EDGE_GAP, notice.offsetHeight + RISE) }
-    }
     const half = notice.offsetWidth / 2 + EDGE_GAP
-    return { x: Math.max(half, Math.min(anchor.x, box.width - half)), y: anchor.y }
+    const at = anchor
+        ? { x: Math.max(half, Math.min(anchor.x, box.width - half)), y: anchor.y }
+        : { x: box.width / 2, y: box.height - EDGE_GAP }
+    return { x: at.x, y: clearOfCard(stage, box, at, notice) }
 }
 
 function AdventTicketNoticeTag({ anchor }: { anchor: AdventPoint | null }): JSX.Element {
@@ -47,18 +56,30 @@ function AdventTicketNoticeTag({ anchor }: { anchor: AdventPoint | null }): JSX.
     latest.current = anchor
     const [placement, setPlacement] = useState<AdventPoint | null>(null)
 
-    useLayoutEffect(() => {
+    const place = useCallback((): void => {
         const notice = ref.current
         const stage = notice?.closest('.AdventFlowStage')
-        if (!notice || !stage) {
+        if (notice && stage) {
+            setPlacement(placementOf(latest.current, notice, stage))
+        }
+    }, [])
+
+    useLayoutEffect(place, [place, anchor?.x, anchor?.y])
+
+    useLayoutEffect(() => {
+        const stage = ref.current?.closest('.AdventFlowStage')
+        if (!stage) {
             return
         }
-        const place = (): void => setPlacement(placementOf(latest.current, notice, stage))
-        place()
-        const observer = new MutationObserver(place)
-        observer.observe(stage, { childList: true })
-        return () => observer.disconnect()
-    }, [])
+        const cards = new MutationObserver(place)
+        cards.observe(stage, { childList: true })
+        const size = new ResizeObserver(place)
+        size.observe(stage)
+        return () => {
+            cards.disconnect()
+            size.disconnect()
+        }
+    }, [place])
 
     return (
         <span

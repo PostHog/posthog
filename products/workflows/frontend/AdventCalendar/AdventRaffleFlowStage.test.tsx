@@ -12,7 +12,6 @@ import { UserType } from '~/types'
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_QUESTION_DAYS, ADVENT_QUESTIONS } from './adventContent'
 import { AdventRaffleFlowStage } from './AdventRaffleFlowStage'
-import { ADVENT_TICKET_FLIGHT_MS } from './adventTickets'
 import { ADVENT_FLOW_OPENING_MS } from './flow/AdventFlowStage'
 
 const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
@@ -154,26 +153,36 @@ describe('AdventRaffleFlowStage', () => {
         }
     )
 
-    it('shows the ticket notice on the phone stage when the reply comes back after a long scroll', async () => {
-        let release: () => void = () => {}
-        useMocks(calendarMocks([1], new Promise<void>((resolve) => (release = resolve))))
+    it('shows the ticket notice on the phone stage only once the door card closed and the held flight landed', async () => {
+        useMocks(calendarMocks([1]))
         await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
+        const notice = (): HTMLElement | null => document.querySelector('[data-attr="advent-ticket-notice"]')
 
         act(() => fireEvent.click(door(3)))
+        await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
+        const withCardOpen = [
+            adventCalendarLogic.values.serverTicketDays,
+            !!screen.queryByLabelText('Scientist'),
+            !!notice(),
+        ]
         act(() => {
             track().scrollTop = 4000
             fireEvent.scroll(track())
         })
-        release()
-        await advance(ADVENT_TICKET_FLIGHT_MS + 100)
-        const notice = document.querySelector('[data-attr="advent-ticket-notice"]') as HTMLElement | null
-        const top = parseFloat(notice?.style.top ?? '')
+        await advance(300, 300, 100)
+        const inFlight = !!notice()
+        act(() => fireEvent.animationEnd(flight() as HTMLElement))
+        const top = parseFloat(notice()?.style.top ?? '')
 
         expect({
-            notice: notice?.textContent,
+            withCardOpen,
+            inFlight,
+            notice: notice()?.textContent,
             isOnStage: top > 0 && top <= PHONE.height,
             announced: document.querySelector('[data-attr="advent-ticket-live"]')?.textContent,
         }).toEqual({
+            withCardOpen: [[1, 3], true, false],
+            inFlight: false,
             notice: '1 ticket added to the raffle',
             isOnStage: true,
             announced: '1 ticket added to the raffle',

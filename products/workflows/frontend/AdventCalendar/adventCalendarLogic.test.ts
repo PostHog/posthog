@@ -16,7 +16,7 @@ import type { AdventCalendarDoorOpenRequestApi } from 'products/workflows/fronte
 import { workflowsSetupLogic } from '../emptyState/workflowsSetupLogic'
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_QUESTIONS } from './adventContent'
-import { ADVENT_TICKET_FLIGHT_MS, ADVENT_TICKET_NOTICE_MS } from './adventTickets'
+import { ADVENT_TICKET_NOTICE_MS } from './adventTickets'
 
 const KEY = 'workflows-advent-calendar-progress'
 const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
@@ -355,19 +355,35 @@ describe('adventCalendarLogic', () => {
         return seen
     }
 
-    it('shows the ticket notice once the flight lands, when the server confirms the ticket of the day', async () => {
-        useMocks(calendarApi().mocks)
-        await remount()
+    const landDoorThree = (): void => logic.actions.landTicket(3)
 
-        openThroughDoorThree()
+    it.each<[string, boolean, boolean, (number | null)[]]>([
+        ['the reply comes back before the flight lands', false, false, [null, 3, 3, 3, null, null]],
+        ['the flight lands before the reply comes back', true, false, [null, null, 3, 3, null, null]],
+        ['no flight runs because the user prefers reduced motion', false, true, [3, 3, 3, 3, null, null]],
+    ])(
+        'shows the ticket notice once the server confirmed the ticket of the day and its flight landed, when %s',
+        async (_, landsFirst, reducesMotion, seen) => {
+            let release: () => void = () => {}
+            const held = landsFirst ? new Promise<void>((resolve) => (release = resolve)) : undefined
+            useMocks(calendarApi({ openHeld: held }).mocks)
+            await remount()
+            const matchMedia = window.matchMedia
+            window.matchMedia = (() => ({ matches: reducesMotion })) as never
 
-        expect(await noticeOver(ADVENT_TICKET_FLIGHT_MS - 100, 200, ADVENT_TICKET_NOTICE_MS, 60_000)).toEqual([
-            null,
-            3,
-            null,
-            null,
-        ])
-    })
+            openThroughDoorThree()
+            const opened = await noticeOver(100)
+            if (!reducesMotion) {
+                landDoorThree()
+            }
+            const landed = await noticeOver(0)
+            release()
+            const settled = await noticeOver(100, ADVENT_TICKET_NOTICE_MS - 300, 400, 60_000)
+            window.matchMedia = matchMedia
+
+            expect([...opened, ...landed, ...settled]).toEqual(seen)
+        }
+    )
 
     it.each<[string, Parameters<typeof calendarApi>[0], boolean]>([
         ['the server puts the open on another day', { lateOpens: true }, false],
@@ -384,49 +400,41 @@ describe('adventCalendarLogic', () => {
         }
 
         openThroughDoorThree()
+        const replied = await noticeOver(25_000)
+        landDoorThree()
 
-        expect(await noticeOver(ADVENT_TICKET_FLIGHT_MS + 100, 25_000)).toEqual([null, null])
+        expect([...replied, ...(await noticeOver(0, 1000))]).toEqual([null, null, null])
     })
 
-    it.each([
-        ['while it shows', ADVENT_TICKET_FLIGHT_MS + 100, 3],
-        ['before the flight lands', 100, null],
+    it.each<[string, boolean]>([
+        ['while it shows', true],
+        ['while its flight is in the air', false],
     ])(
         'hides the ticket notice when a staff user switches to a preview %s, and keeps it hidden back on the live calendar',
-        async (_, previewAt, shown) => {
+        async (_, landsBefore) => {
             useMocks(calendarApi().mocks)
             await remount()
             openThroughDoorThree()
+            await noticeOver(100)
+            if (landsBefore) {
+                landDoorThree()
+            }
 
-            const before = await noticeOver(previewAt)
+            const before = await noticeOver(0)
             signIn({ is_staff: true })
             router.actions.push('/workflows/advent', { day: '4' })
-            const inPreview = await noticeOver(0, ADVENT_TICKET_FLIGHT_MS)
+            const inPreview = await noticeOver(0)
             router.actions.push('/workflows/advent')
+            landDoorThree()
             const backLive = await noticeOver(0, ADVENT_TICKET_NOTICE_MS)
 
             expect({ before, inPreview, backLive }).toEqual({
-                before: [shown],
-                inPreview: [null, null],
+                before: [landsBefore ? 3 : null],
+                inPreview: [null],
                 backLive: [null, null],
             })
         }
     )
-
-    it('shows the notice of each confirmed ticket when the replies come back out of order, and an older one never hides a newer one', async () => {
-        const release: Record<number, () => void> = {}
-        const held = (day: number): Promise<void> => new Promise<void>((resolve) => (release[day] = resolve))
-        useMocks(calendarApi({ earned: [2, 3], heldDays: { 2: held(2), 3: held(3) } }).mocks)
-        await remount()
-        openThroughDoorThree()
-        await jest.advanceTimersByTimeAsync(100)
-
-        release[3]()
-        const early = await noticeOver(500)
-        release[2]()
-
-        expect([...early, ...(await noticeOver(500, 400, 1300, 500))]).toEqual([null, 3, 2, 2, null])
-    })
 
     it.each<[string, () => ReturnType<typeof calendarApi>, number | null]>([
         ['no count while the first read is pending', () => calendarApi({}, undefined, new Promise(() => {})), null],

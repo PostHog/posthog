@@ -58,5 +58,5 @@ export function AdventRaffleOverlay({
         return null
     }
     const path = flightPathOf(view, isColumn, source, present)
-    return <AdventTicketFlight key={shownDay} from={path.from} to={path.to} onLand={landTicket} />
+    return <AdventTicketFlight key={shownDay} from={path.from} to={path.to} onLand={() => landTicket(shownDay)} />
 }
