@@ -1,10 +1,12 @@
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
+from uuid import UUID
 
 from django.db import transaction
 from django.db.models import Count, Q
 
 from posthog.models.user import User
+from posthog.permissions import posthog_feature_flag_enabled
 
 from products.workflows.backend.facade.contracts import (
     AdventCalendarDoorOpenResult,
@@ -16,6 +18,7 @@ from products.workflows.backend.models.advent_calendar_answer import AdventCalen
 from products.workflows.backend.models.advent_calendar_door_open import AdventCalendarDoorOpen
 
 ADVENT_CALENDAR_YEAR = 2026
+ADVENT_CALENDAR_FLAG = "workflows-advent-calendar"
 
 ADVENT_CALENDAR_QUESTIONS: Mapping[AdventCalendarDay, tuple[AdventCalendarOption, ...]] = {
     AdventCalendarDay.FAVORITE_FOUNDER: (AdventCalendarOption.JAMES, AdventCalendarOption.TIM),
@@ -25,6 +28,16 @@ ADVENT_CALENDAR_QUESTIONS: Mapping[AdventCalendarDay, tuple[AdventCalendarOption
     AdventCalendarDay.SHIP_ON_A_FRIDAY: (AdventCalendarOption.YES, AdventCalendarOption.NO),
     AdventCalendarDay.COFFEE_OR_TEA: (AdventCalendarOption.COFFEE, AdventCalendarOption.TEA),
 }
+
+
+def advent_calendar_enabled(*, team_id: int, organization_id: UUID, distinct_id: str) -> bool:
+    return posthog_feature_flag_enabled(
+        ADVENT_CALENDAR_FLAG,
+        distinct_id,
+        organization_id=organization_id,
+        team_id=team_id,
+        only_evaluate_locally=True,
+    )
 
 
 def answer_advent_calendar(

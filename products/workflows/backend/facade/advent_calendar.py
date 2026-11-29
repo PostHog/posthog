@@ -1,5 +1,6 @@
 from products.workflows.backend.services.advent_calendar import (
     ADVENT_CALENDAR_QUESTIONS,
+    advent_calendar_enabled,
     advent_calendar_results,
     advent_calendar_ticket_days,
     answer_advent_calendar,
@@ -8,6 +9,7 @@ from products.workflows.backend.services.advent_calendar import (
 
 __all__ = [
     "ADVENT_CALENDAR_QUESTIONS",
+    "advent_calendar_enabled",
     "advent_calendar_results",
     "advent_calendar_ticket_days",
     "answer_advent_calendar",
