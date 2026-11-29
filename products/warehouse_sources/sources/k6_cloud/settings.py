@@ -1,14 +1,8 @@
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Optional
 
-from products.warehouse_sources.sources.sdk import (
-    DependentEndpointConfig,
-    IncrementalField,
-    IncrementalFieldType,
-    ResponseAction,
-)
+from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
 
 # $top caps at 1000 rows per page (the documented maximum).
 PAGE_SIZE = 1000
@@ -58,15 +52,6 @@ def _created_incremental_field() -> list[IncrementalField]:
     ]
 
 
-# v5 answers a test run that was deleted after the `test_runs` listing with a 403 that carries this
-# message. The listing already proved the token can read the stack, so skip the run, not the sync.
-V5_MISSING_RUN_ACTION: ResponseAction = {
-    "status_code": 403,
-    "content": "could not find or access requested resource",
-    "action": "ignore",
-}
-
-
 def _test_run_created_incremental_field() -> list[IncrementalField]:
     return [
         {
@@ -78,7 +63,7 @@ def _test_run_created_incremental_field() -> list[IncrementalField]:
     ]
 
 
-def _test_run_fanout(extra_response_actions: Sequence[ResponseAction] = ()) -> DependentEndpointConfig:
+def _test_run_fanout() -> DependentEndpointConfig:
     # A run that has not started (or whose data has expired) answers 404; skip it, not the sync.
     return DependentEndpointConfig(
         parent_name="test_runs",
@@ -87,7 +72,7 @@ def _test_run_fanout(extra_response_actions: Sequence[ResponseAction] = ()) -> D
         include_from_parent=["id", "created"],
         parent_field_renames={"id": "test_run_id", "created": "test_run_created"},
         parent_params={"$top": str(PAGE_SIZE)},
-        child_response_actions=[{"status_code": 404, "action": "ignore"}, *extra_response_actions],
+        child_response_actions=[{"status_code": 404, "action": "ignore"}],
     )
 
 
@@ -177,7 +162,7 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         incremental_fields=_test_run_created_incremental_field(),
         default_incremental_field="test_run_created",
         should_sync_default=False,
-        fanout=_test_run_fanout([V5_MISSING_RUN_ACTION]),
+        fanout=_test_run_fanout(),
     ),
     # Label names on a test run's series (url, status, scenario, method, ...), one row per label. Synced
     # like `test_run_metrics`.
@@ -190,7 +175,7 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         default_incremental_field="test_run_created",
         paginated=False,
         should_sync_default=False,
-        fanout=_test_run_fanout([V5_MISSING_RUN_ACTION]),
+        fanout=_test_run_fanout(),
     ),
 }
 

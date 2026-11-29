@@ -37,7 +37,7 @@ def _page(
     return ScriptedResponse(status=status, json=body)
 
 
-_V5_MISSING_RUN_BODY = {
+_V5_FORBIDDEN_BODY = {
     "error": {"code": 6, "message": "Authentication error - could not find or access requested resource."}
 }
 
@@ -202,13 +202,6 @@ class TestDistributionFanOut:
                 "/cloud/v5/test_runs/7/metrics",
                 [],
             ),
-            (
-                "labels_run_deleted_after_listing",
-                "test_run_labels",
-                [ScriptedResponse(status=403, json=_V5_MISSING_RUN_BODY)],
-                "/cloud/v5/test_runs/7/labels",
-                [],
-            ),
         ]
     )
     def test_metrics_api_children_read_v5_per_test_run(
@@ -226,12 +219,13 @@ class TestDistributionFanOut:
         assert result.paths == ["/cloud/v6/test_runs", expected_child_path]
         assert result.rows == [{**row, "test_run_id": 7, "test_run_created": created} for row in expected_rows]
 
-    def test_metrics_api_child_fails_on_other_forbidden_response(self) -> None:
+    def test_metrics_api_child_fails_on_forbidden_response(self) -> None:
+        # k6 can send this 403 for a token without v5 access; ignoring it would empty the table.
         result = _driver().run(
             "test_run_metrics",
             [
                 _page([{"id": 7, "created": "2026-03-04T00:00:00Z"}]),
-                ScriptedResponse(status=403, json={"error": {"code": 4, "message": "Not allowed"}}),
+                ScriptedResponse(status=403, json=_V5_FORBIDDEN_BODY),
             ],
         )
 

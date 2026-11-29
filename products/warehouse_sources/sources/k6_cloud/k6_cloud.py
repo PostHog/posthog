@@ -24,7 +24,7 @@ from products.warehouse_sources.sources.sdk import (
     build_dependent_resource,
     frozen,
     make_tracked_session,
-    parse_datetime_or_epoch,
+    resolve_incremental_start,
     rest_api_resource,
     validate_via_probe,
 )
@@ -82,10 +82,8 @@ def _parent_window_start(last_value: Any) -> str:
     The lookback reads recent runs again, because a run that was still running at the last sync
     can have gained metrics and labels since.
     """
-    start = parse_datetime_or_epoch(last_value)
-    if start is None:
-        raise ValueError(f"k6 Cloud: cannot read incremental value {last_value!r} as a timestamp")
-    return _format_rfc3339(start - PER_RUN_LOOKBACK)
+    start = resolve_incremental_start(True, last_value, default=PER_RUN_LOOKBACK, lookback=PER_RUN_LOOKBACK)
+    return _format_rfc3339(start)
 
 
 def _require_k6_origin(url: str) -> str:
@@ -211,6 +209,7 @@ def _test_run_fanout_source(
     job_id: str,
     resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
     should_use_incremental_field: bool,
+    incremental_field: Optional[str],
     db_incremental_field_last_value: Optional[Any],
 ) -> SourceResponse:
     assert config.fanout is not None
@@ -246,7 +245,7 @@ def _test_run_fanout_source(
         job_id=job_id,
         db_incremental_field_last_value=None,
         should_use_incremental_field=should_use_incremental_field,
-        incremental_field=config.default_incremental_field,
+        incremental_field=incremental_field or config.default_incremental_field,
         # No child request takes a time filter; the child still merges on its primary key.
         incremental_config_factory=lambda _field: None,
         parent_endpoint_extra={
@@ -275,6 +274,7 @@ def k6_cloud_source(
     resumable_source_manager: ResumableSourceManager[K6CloudResumeConfig],
     db_incremental_field_last_value: Optional[Any] = None,
     should_use_incremental_field: bool = False,
+    incremental_field: Optional[str] = None,
 ) -> SourceResponse:
     config = K6_CLOUD_ENDPOINTS[endpoint]
     if config.fanout is not None:
@@ -287,6 +287,7 @@ def k6_cloud_source(
             job_id,
             resumable_source_manager,
             should_use_incremental_field,
+            incremental_field,
             db_incremental_field_last_value,
         )
 
