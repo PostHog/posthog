@@ -32,7 +32,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.can
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.registry import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import SourceInputs, SourceResponse
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import WebhookSourceManager
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import (
+    WEBHOOK_BATCH_BYTE_LIMIT,
+    WebhookSourceManager,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.customer_io import api_client
 from products.warehouse_sources.backend.temporal.data_imports.sources.customer_io.constants import (
     CIO_API_ENDPOINTS,
@@ -391,7 +394,9 @@ class CustomerIOSource(
         def items() -> Iterable[Any] | AsyncIterable[Any]:
             if webhook_enabled:
                 return webhook_source_manager.get_items(
-                    table_transformer=_webhook_table_transformer, row_wise_transformer=True
+                    table_transformer=_webhook_table_transformer,
+                    batch_byte_limit=WEBHOOK_BATCH_BYTE_LIMIT,
+                    row_wise_transformer=True,
                 )
             return iter([])
 

@@ -21,6 +21,7 @@ from posthog.sync import database_sync_to_async_pool
 from products.data_warehouse.backend.facade.api import aget_s3_client
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import table_from_py_list
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.batching import (
+    DEFAULT_BATCH_BYTE_LIMIT,
     DEFAULT_BATCH_ROW_LIMIT,
     TableBatcher,
 )
@@ -36,9 +37,10 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.web
 
 # A staged file holds one flush of the webhook consumer, up to its `max_batch_messages` events, so large payloads
 # (such as email events that carry the message body) make a large file. The reader parses each slice of this size
-# to Python objects, and the table transformer parses each batch of this size again. These caps bound that work.
-# They do not bound the file's raw table, which stays in memory while the reader parses its slices.
+# to Python objects. The file's raw table stays in memory while the reader parses its slices.
 WEBHOOK_SLICE_BYTE_LIMIT = 16 * 1024 * 1024
+# The table transformer parses each batch to Python objects again. A source whose files can span batches can pass
+# this smaller cap to bound that work. A file that must stay in one batch makes a batch at least the file's size.
 WEBHOOK_BATCH_BYTE_LIMIT = 64 * 1024 * 1024
 
 # Informational key on a job's `schema_snapshot`. The job keeps `sync_type: webhook`, because the next
@@ -276,7 +278,7 @@ class WebhookSourceManager:
         self,
         table_transformer: Optional[Callable[[pa.Table], pa.Table]] = None,
         batch_row_limit: int = DEFAULT_BATCH_ROW_LIMIT,
-        batch_byte_limit: int = WEBHOOK_BATCH_BYTE_LIMIT,
+        batch_byte_limit: int = DEFAULT_BATCH_BYTE_LIMIT,
         events: Optional[WebhookEvents] = None,
         row_wise_transformer: bool = False,
     ) -> AsyncGenerator[pa.Table]:
@@ -313,7 +315,11 @@ class WebhookSourceManager:
                 # one delivery and bare in another — string vs int64), which concat can't reconcile.
                 # Rebuild through the shared row-to-table path, which resolves a column's mixed types
                 # the same way a single multi-typed file already does.
-                rows = [row for table in tables for row in table.to_pylist()]
+                # Release each table once its rows are copied, so that the peak holds the rows and the rebuilt
+                # table, not every table of the batch as well. A batch can hold many slices of one file.
+                rows: list[dict[str, Any]] = []
+                while tables:
+                    rows.extend(tables.pop(0).to_pylist())
                 merged = table_from_py_list(rows)
             return transformer(merged) if transformer else merged
 
