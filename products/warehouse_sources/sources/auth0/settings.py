@@ -199,6 +199,9 @@ AUTH0_ENDPOINTS: dict[str, Auth0EndpointConfig] = {
         parent="organizations",
         parent_id_column="organization_id",
         offset_child=True,
+        # Auth0 lists invitations newest first by default, so an invitation sent mid-walk would shift
+        # every offset page and repeat a row.
+        extra_params={"sort": "created_at:1"},
     ),
     "role_permissions": Auth0EndpointConfig(
         name="role_permissions",

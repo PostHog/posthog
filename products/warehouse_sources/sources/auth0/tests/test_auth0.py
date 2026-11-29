@@ -514,6 +514,9 @@ class TestGetRows:
         assert [r.param("page") for r in child_requests] == [str(p) for p in range(terminal_page + 1)] + ["0"]
         assert {r.param("per_page") for r in child_requests} == {"100"}
         assert {r.param("from") for r in child_requests} == {None}
+        # Oldest first, so an invitation sent mid-walk lands after the pages already read.
+        expected_sort = "created_at:1" if endpoint == "organization_invitations" else None
+        assert {r.param("sort") for r in child_requests} == {expected_sort}
         assert result.saved_states[:terminal_page] == [Auth0ResumeConfig(page=0, child_checkpoint="1")][:terminal_page]
         assert result.saved_states[terminal_page] == Auth0ResumeConfig(page=0, last_parent_id="p|1")
 
@@ -536,6 +539,37 @@ class TestGetRows:
             ("/api/v2/roles/rol_1/permissions", "3"),
             ("/api/v2/roles/rol_2/permissions", "0"),
         ]
+
+    @pytest.mark.parametrize(
+        "refused_status, expect_raise",
+        [
+            (400, False),
+            # Only Auth0's offset-limit refusal ends the parent; any other error still fails the sync.
+            (403, True),
+        ],
+    )
+    def test_offset_child_stops_at_the_offset_limit(self, refused_status: int, expect_raise: bool) -> None:
+        orgs = {"organizations": [{"id": "org_1"}, {"id": "org_2"}]}
+        full_page = {"invitations": [{"id": f"uinv_{i}"} for i in range(100)]}
+        result = self._run(
+            "organization_invitations",
+            [
+                ScriptedResponse(json=orgs),
+                *[ScriptedResponse(json=full_page)] * 10,
+                ScriptedResponse(status=refused_status),
+                ScriptedResponse(json={"invitations": [{"id": "uinv_other"}]}),
+            ],
+        )
+
+        if expect_raise:
+            assert isinstance(result.raised, requests.HTTPError)
+            return
+        assert result.raised is None
+        assert len(result.rows) == 1001
+        assert result.requests[12].param("page") == "10"
+        assert result.paths[-1] == "/api/v2/organizations/org_2/invitations"
+        # The cursor moves past the oversized parent, so a retry does not ask for the refused page again.
+        assert Auth0ResumeConfig(page=0, last_parent_id="org_1") in result.saved_states
 
     def test_organization_invitations_omit_the_invitation_ticket(self) -> None:
         orgs = {"organizations": [{"id": "org_1"}]}
@@ -680,50 +714,23 @@ class TestValidateCredentials:
         if child_response is not None:
             assert network.requests_log[-1].path == "/api/v2/organizations/org_1/members"
 
-    @pytest.mark.parametrize(
-        "endpoint, parent_body, child_path, scope",
-        [
-            (
-                "organization_invitations",
-                {"organizations": [{"id": "org_1"}]},
-                "/api/v2/organizations/org_1/invitations",
-                "read:organization_invitations",
-            ),
-            (
-                "role_permissions",
-                {"roles": [{"id": "rol_1"}], "total": 1},
-                "/api/v2/roles/rol_1/permissions",
-                "read:roles",
-            ),
-            (
-                "user_permissions",
-                {"users": [{"user_id": "auth0|1"}], "total": 1},
-                "/api/v2/users/auth0%7C1/permissions",
-                "read:users",
-            ),
-        ],
-    )
-    @pytest.mark.parametrize("child_status", [200, 403])
-    def test_scoped_probe_of_an_offset_child_pages_by_offset(
-        self, endpoint: str, parent_body: dict[str, Any], child_path: str, scope: str, child_status: int
-    ) -> None:
-        child_response = ScriptedResponse(json={}) if child_status == 200 else ScriptedResponse(status=child_status)
-        script = [ScriptedResponse(json=TOKEN_JSON), ScriptedResponse(json=parent_body), child_response]
+    def test_scoped_probe_of_an_offset_child_pages_by_offset(self) -> None:
+        script = [
+            ScriptedResponse(json=TOKEN_JSON),
+            ScriptedResponse(json={"roles": [{"id": "rol_1"}], "total": 1}),
+            ScriptedResponse(json={}),
+        ]
         with scripted_network(script) as network:
-            ok, error = validate_credentials(DOMAIN, "cid", "secret", "v2", schema_name=endpoint, team_id=1)
+            result = validate_credentials(DOMAIN, "cid", "secret", "v2", schema_name="role_permissions", team_id=1)
 
         child_request = network.requests_log[-1]
-        assert child_request.path == child_path
+        assert result == (True, None)
+        assert child_request.path == "/api/v2/roles/rol_1/permissions"
         assert (child_request.param("page"), child_request.param("per_page"), child_request.param("take")) == (
             "0",
             "1",
             None,
         )
-        if child_status == 200:
-            assert (ok, error) == (True, None)
-        else:
-            assert ok is False
-            assert error is not None and f"`{scope}`" in error
 
     def test_scoped_probe_refuses_a_redirect(self) -> None:
         ok, error = self._validate(

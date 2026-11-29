@@ -1,6 +1,7 @@
 import re
 import json
 import time
+import functools
 import threading
 import dataclasses
 from collections.abc import Callable, Iterator
@@ -681,12 +682,31 @@ def _iter_offset_child_pages(
     api_version: str,
     start: Optional[str],
     parent_id: Optional[str] = None,
+    logger: Optional[FilteringBoundLogger] = None,
 ) -> Iterator[tuple[list[dict[str, Any]], Optional[str]]]:
     """The same contract as `_iter_checkpoint_pages`, with the next page index as the checkpoint."""
     page = int(start) if start else 0
     for _ in range(MAX_PAGES):
-        params: dict[str, Any] = {"page": page, "per_page": MAX_PAGE_SIZE, "include_totals": "true"}
-        data = fetch(_build_url(domain, config, api_version, params, parent_id=parent_id), not_found_ok=True)
+        params: dict[str, Any] = {
+            "page": page,
+            "per_page": MAX_PAGE_SIZE,
+            "include_totals": "true",
+            **config.extra_params,
+        }
+        try:
+            data = fetch(_build_url(domain, config, api_version, params, parent_id=parent_id), not_found_ok=True)
+        except requests.HTTPError as error:
+            # Auth0 refuses offset paging past its result cap on some collections, and these offer no
+            # checkpoint paging. Ending this parent keeps one oversized parent from failing every retry.
+            status_code = error.response.status_code if error.response is not None else None
+            if status_code != 400 or page * MAX_PAGE_SIZE < SEARCH_RESULT_CAP:
+                raise
+            if logger is not None:
+                logger.warning(
+                    f"Auth0: {config.name} for parent {parent_id} stopped at the {SEARCH_RESULT_CAP}-row offset limit"
+                )
+            yield [], None
+            return
         rows = _extract_rows(data, config)
         total = data.get("total") if isinstance(data, dict) else None
         # The invitations collection reports no `total`, so a short page also ends the walk.
@@ -738,7 +758,9 @@ def _iter_fan_out_rows(
 ) -> Iterator[list[dict[str, Any]]]:
     assert config.parent is not None
     parent_config = AUTH0_ENDPOINTS[config.parent]
-    iter_child_pages = _iter_offset_child_pages if config.offset_child else _iter_checkpoint_pages
+    iter_child_pages: Callable[..., Iterator[tuple[list[dict[str, Any]], Optional[str]]]] = (
+        functools.partial(_iter_offset_child_pages, logger=logger) if config.offset_child else _iter_checkpoint_pages
+    )
 
     resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     position = resume_config or Auth0ResumeConfig(page=0)
