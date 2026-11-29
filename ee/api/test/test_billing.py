@@ -16,6 +16,7 @@ from django.test import SimpleTestCase
 from django.utils.timezone import now
 
 import jwt
+import requests
 from asgiref.sync import async_to_sync
 from dateutil.relativedelta import relativedelta
 from parameterized import parameterized
@@ -69,6 +70,7 @@ from ee.billing.grants import (
 from ee.billing.quota_limiting import QuotaResource
 from ee.billing.test.test_billing_manager import create_default_products_response
 from ee.models.license import License
+from ee.settings import BILLING_SERVICE_URL
 
 VERCEL_BILLING_REFUSAL = {
     "error": "Billing for this organization is managed by Vercel",
@@ -1613,6 +1615,450 @@ class TestCouponClaimBillingAPI(APILicensedTest):
         self.assertEqual(response_json["detail"], "Customer has already claimed a coupon from this campaign.")
 
 
+def _billing_answer(status_code: int, body: dict[str, Any]) -> MagicMock:
+    answer = MagicMock(status_code=status_code)
+    answer.json.return_value = body
+    answer.text = json.dumps(body)
+    return answer
+
+
+AI_CREDIT_SETTINGS_ANSWER = {
+    "low_balance_threshold_usd": "20.00",
+    "automatic_reload": {
+        "enabled": False,
+        "target_usd": None,
+        "monthly_reload_limit_usd": None,
+        "disabled_reason": None,
+        "disabled_at": None,
+    },
+}
+
+AI_CREDIT_CHECKOUT = {
+    "payment_intent_id": "pi_1",
+    "status": "open",
+    "amount_usd": "50.00",
+    "tax_usd": "4.13",
+    "total_usd": "54.13",
+    "client_secret": "pi_1_secret",
+    "decline_message": None,
+    "credit_status": None,
+}
+
+AI_CREDIT_RELOAD_CHOICE = {
+    "enabled": True,
+    "low_balance_threshold_usd": "20.00",
+    "target_usd": "100.00",
+    "monthly_reload_limit_usd": None,
+    "consent_text": "You authorize PostHog to charge your card.",
+}
+
+AI_CREDIT_CALLS_THAT_NAME_THE_ORGANIZATION = [
+    (
+        "checkout",
+        "post",
+        "checkout",
+        {"amount_usd": "50"},
+        "open_ai_credit_checkout",
+        ("50.00",),
+        AI_CREDIT_CHECKOUT,
+    ),
+    (
+        "checkout_update",
+        "patch",
+        "checkout/pi_1",
+        {"amount_usd": "50", "total_usd": "54.13", "automatic_reload": None},
+        "update_ai_credit_checkout",
+        ("pi_1", {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": None}),
+        AI_CREDIT_CHECKOUT,
+    ),
+    (
+        "checkout_status",
+        "get",
+        "checkout/pi_1",
+        {},
+        "ai_credit_checkout",
+        ("pi_1",),
+        AI_CREDIT_CHECKOUT,
+    ),
+    (
+        "automatic_reload",
+        "patch",
+        "settings/automatic_reload",
+        {"low_balance_threshold_usd": "20", "target_usd": "100"},
+        "update_ai_automatic_reload",
+        ({"low_balance_threshold_usd": "20.00", "target_usd": "100.00"},),
+        AI_CREDIT_SETTINGS_ANSWER,
+    ),
+]
+
+
+class TestAICreditsBillingAPI(APILicensedTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    @parameterized.expand(
+        [
+            (
+                "open",
+                "post",
+                "checkout",
+                {"amount_usd": "50"},
+                201,
+                ("POST", f"{BILLING_SERVICE_URL}/api/ai-credits/checkout"),
+                {"amount_usd": "50.00"},
+            ),
+            (
+                "change_the_amount",
+                "patch",
+                "checkout/pi_1",
+                {"amount_usd": "60"},
+                200,
+                ("PATCH", f"{BILLING_SERVICE_URL}/api/ai-credits/checkout/pi_1"),
+                {"amount_usd": "60.00", "total_usd": None, "automatic_reload": None},
+            ),
+            (
+                "change_before_paying",
+                "patch",
+                "checkout/pi_1",
+                {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": AI_CREDIT_RELOAD_CHOICE},
+                200,
+                ("PATCH", f"{BILLING_SERVICE_URL}/api/ai-credits/checkout/pi_1"),
+                {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": AI_CREDIT_RELOAD_CHOICE},
+            ),
+            (
+                "read",
+                "get",
+                "checkout/pi_1",
+                {},
+                200,
+                ("GET", f"{BILLING_SERVICE_URL}/api/ai-credits/checkout/pi_1"),
+                None,
+            ),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_a_checkout_call_reaches_billing_and_passes_back_the_checkout(
+        self,
+        _name: str,
+        method: str,
+        path: str,
+        data: dict[str, Any],
+        expected_status: int,
+        billing_call: tuple[str, str],
+        forwarded: dict[str, Any] | None,
+        mock_request: MagicMock,
+    ) -> None:
+        mock_request.return_value = _billing_answer(
+            expected_status, {**AI_CREDIT_CHECKOUT, "customer_id": "billing's own words"}
+        )
+
+        response = getattr(self.client, method)(
+            f"/api/billing/ai_credits/{path}",
+            {**data, "organization_id": str(self.organization.id)},
+            content_type="application/json",
+        )
+
+        assert (response.status_code, response.json()) == (expected_status, AI_CREDIT_CHECKOUT)
+        assert mock_request.call_args.args == billing_call
+        assert mock_request.call_args.kwargs["json"] == forwarded
+
+    @parameterized.expand(
+        [
+            ("checkout_without_a_card", "post", "checkout", 400, {"code": "no_card"}, 400, "ai_credits_no_card"),
+            (
+                "checkout_tax_unsupported",
+                "post",
+                "checkout",
+                400,
+                {"code": "tax_unsupported"},
+                400,
+                "ai_credits_tax_unsupported",
+            ),
+            ("checkout_refused_without_a_code", "post", "checkout", 400, {}, 502, "billing_service_error"),
+            ("checkout_unavailable", "post", "checkout", 503, {}, 503, "ai_credits_checkout_unavailable"),
+            ("change_unavailable", "patch", "checkout/pi_1", 503, {}, 503, "ai_credits_checkout_unavailable"),
+            (
+                "change_total_changed",
+                "patch",
+                "checkout/pi_1",
+                409,
+                {"code": "total_changed", "checkout": {**AI_CREDIT_CHECKOUT, "note": "billing's own words"}},
+                409,
+                "ai_credits_total_changed",
+            ),
+            (
+                "change_checkout_closed",
+                "patch",
+                "checkout/pi_1",
+                409,
+                {"code": "checkout_closed", "checkout": {**AI_CREDIT_CHECKOUT, "note": "billing's own words"}},
+                409,
+                "ai_credits_checkout_closed",
+            ),
+            (
+                "conflict_without_a_checkout",
+                "patch",
+                "checkout/pi_1",
+                409,
+                {"code": "total_changed"},
+                502,
+                "billing_service_error",
+            ),
+            (
+                "change_reload_choice_refused",
+                "patch",
+                "checkout/pi_1",
+                400,
+                {"code": "invalid_automatic_reload"},
+                400,
+                "ai_credits_settings_rejected",
+            ),
+            ("change_unknown_checkout", "patch", "checkout/pi_1", 404, {}, 404, "ai_credits_checkout_not_found"),
+            ("read_unknown_checkout", "get", "checkout/pi_1", 404, {}, 404, "ai_credits_checkout_not_found"),
+            ("read_unanswered", "get", "checkout/pi_1", 503, {}, 502, "billing_service_error"),
+            ("settings_not_found", "get", "settings", 404, {}, 502, "billing_service_error"),
+            ("not_in_rollout", "get", "card", 403, {}, 403, "ai_credits_unavailable"),
+            ("settings_refused", "patch", "settings/automatic_reload", 400, {}, 400, "ai_credits_settings_rejected"),
+            (
+                "checkout_without_an_address",
+                "post",
+                "checkout",
+                400,
+                {"code": "no_address"},
+                400,
+                "ai_credits_no_address",
+            ),
+            (
+                "change_without_an_address",
+                "patch",
+                "checkout/pi_1",
+                400,
+                {"code": "no_address"},
+                400,
+                "ai_credits_no_address",
+            ),
+            (
+                "reload_without_an_address",
+                "patch",
+                "settings/automatic_reload",
+                400,
+                {"code": "no_address"},
+                400,
+                "ai_credits_no_address",
+            ),
+            ("billing_failed", "get", "settings", 500, {}, 502, "billing_service_error"),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_billing_refusals_become_named_errors_without_billing_words(
+        self,
+        _name: str,
+        method: str,
+        path: str,
+        billing_status: int,
+        billing_body: dict[str, Any],
+        expected_status: int,
+        expected_code: str,
+        mock_request: MagicMock,
+    ) -> None:
+        mock_request.return_value = _billing_answer(billing_status, {**billing_body, "detail": "billing's own words"})
+        bodies: dict[tuple[str, str], dict[str, Any]] = {
+            ("post", "checkout"): {"amount_usd": "50"},
+            ("patch", "checkout/pi_1"): {"amount_usd": "50.00", "total_usd": "54.13", "automatic_reload": None},
+            ("patch", "settings/automatic_reload"): {"low_balance_threshold_usd": "20.00"},
+        }
+
+        response = getattr(self.client, method)(
+            f"/api/billing/ai_credits/{path}",
+            {**bodies.get((method, path), {}), "organization_id": str(self.organization.id)},
+            content_type="application/json",
+        )
+
+        assert (response.status_code, response.json()["code"]) == (expected_status, expected_code)
+        assert "billing's own words" not in response.content.decode()
+
+    @parameterized.expand(
+        [("total_changed", "ai_credits_total_changed"), ("checkout_closed", "ai_credits_checkout_closed")]
+    )
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_a_refused_checkout_change_passes_back_the_checkout(
+        self, billing_code: str, expected_code: str, mock_request: MagicMock
+    ) -> None:
+        checkout = {**AI_CREDIT_CHECKOUT, "tax_usd": "4.50", "total_usd": "54.50"}
+        mock_request.return_value = _billing_answer(409, {"code": billing_code, "checkout": checkout})
+
+        response = self.client.patch(
+            "/api/billing/ai_credits/checkout/pi_1",
+            {
+                "organization_id": str(self.organization.id),
+                "amount_usd": "50.00",
+                "total_usd": "54.13",
+                "automatic_reload": None,
+            },
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_409_CONFLICT
+        assert (response.json()["code"], response.json()["checkout"]) == (expected_code, checkout)
+
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_history_passes_back_the_payment_of_each_entry(self, mock_request: MagicMock) -> None:
+        entry = {
+            "created_at": "2026-11-19T15:00:00Z",
+            "kind": "purchase",
+            "amount_usd": "50.00",
+            "tax_usd": "4.13",
+            "total_usd": "54.13",
+            "status": "pending",
+            "payment_id": "pi_1",
+            "receipt_url": None,
+        }
+        in_progress = {
+            "created_at": "2026-11-19T15:05:00Z",
+            "amount_usd": "20.00",
+            "tax_usd": "1.65",
+            "total_usd": "21.65",
+            "status": "requires_action",
+            "payment_intent_id": "pi_2",
+        }
+        mock_request.return_value = _billing_answer(
+            200, {"in_progress": [in_progress], "results": [entry], "has_more": False}
+        )
+
+        response = self.client.get("/api/billing/ai_credits/history", {"organization_id": str(self.organization.id)})
+
+        assert response.status_code == status.HTTP_200_OK
+        assert response.json()["results"][0]["payment_id"] == "pi_1"
+        assert response.json()["results"][0]["status"] == "pending"
+        assert response.json()["in_progress"] == [in_progress]
+
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_history_loads_when_billing_lists_no_purchases_in_progress(self, mock_request: MagicMock) -> None:
+        mock_request.return_value = _billing_answer(200, {"results": [], "has_more": False})
+
+        response = self.client.get("/api/billing/ai_credits/history", {"organization_id": str(self.organization.id)})
+
+        assert (response.status_code, response.json()["in_progress"]) == (status.HTTP_200_OK, [])
+
+    @patch("ee.billing.billing_manager.http_session.request", side_effect=requests.Timeout("read timed out"))
+    def test_a_checkout_billing_never_answered_is_a_named_error(self, mock_request: MagicMock) -> None:
+        response = self.client.post(
+            "/api/billing/ai_credits/checkout",
+            {"organization_id": str(self.organization.id), "amount_usd": "50.00"},
+            content_type="application/json",
+        )
+
+        assert (response.status_code, response.json()["code"]) == (503, "ai_credits_checkout_unavailable")
+
+    @parameterized.expand(
+        [
+            (
+                "without_consent",
+                "settings/automatic_reload",
+                {"enabled": True, "low_balance_threshold_usd": "20", "target_usd": "100"},
+                "consent_text",
+            ),
+            (
+                "target_too_close",
+                "settings/automatic_reload",
+                {"low_balance_threshold_usd": "20", "target_usd": "30"},
+                "target_usd",
+            ),
+            (
+                "target_over_one_charge",
+                "settings/automatic_reload",
+                {"low_balance_threshold_usd": "20", "target_usd": "25000.01"},
+                "target_usd",
+            ),
+            (
+                "amount_over_one_charge",
+                "checkout/pi_1",
+                {"amount_usd": "25000.01"},
+                "amount_usd",
+            ),
+            (
+                "checkout_change_without_consent",
+                "checkout/pi_1",
+                {
+                    "amount_usd": "50.00",
+                    "total_usd": "54.13",
+                    "automatic_reload": {"enabled": True, "low_balance_threshold_usd": "20", "target_usd": "100"},
+                },
+                "automatic_reload__consent_text",
+            ),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.request")
+    def test_reload_settings_billing_would_refuse_never_reach_it(
+        self, _name: str, path: str, body: dict[str, Any], field: str, mock_request: MagicMock
+    ) -> None:
+        response = self.client.patch(
+            f"/api/billing/ai_credits/{path}",
+            {**body, "organization_id": str(self.organization.id)},
+            content_type="application/json",
+        )
+
+        assert (response.status_code, response.json()["attr"]) == (400, field)
+        mock_request.assert_not_called()
+
+    @parameterized.expand(AI_CREDIT_CALLS_THAT_NAME_THE_ORGANIZATION)
+    @patch("ee.billing.grants.posthog_feature_flag_enabled", return_value=False)
+    def test_a_call_reaches_the_organization_it_names_after_the_current_team_changes(
+        self,
+        _name: str,
+        method: str,
+        path: str,
+        data: dict[str, str],
+        manager_method: str,
+        forwarded: tuple[Any, ...],
+        answer: dict[str, Any],
+        _flag: MagicMock,
+    ) -> None:
+        other_organization = Organization.objects.create(name="Another organization")
+        other_team = Team.objects.create(organization=other_organization, name="Another project")
+        OrganizationMembership.objects.create(
+            organization=other_organization, user=self.user, level=OrganizationMembership.Level.ADMIN
+        )
+        self.user.current_organization = other_organization
+        self.user.current_team = other_team
+        self.user.save()
+
+        with patch.object(BillingManager, manager_method, return_value=answer) as manager:
+            response = getattr(self.client, method)(
+                f"/api/billing/ai_credits/{path}",
+                {**data, "organization_id": str(self.organization.id)},
+                content_type="application/json",
+            )
+
+        assert status.is_success(response.status_code)
+        assert manager.call_args.args == (self.organization, *forwarded)
+
+    @parameterized.expand(AI_CREDIT_CALLS_THAT_NAME_THE_ORGANIZATION)
+    def test_a_call_that_names_an_organization_the_person_is_not_in_is_refused(
+        self,
+        _name: str,
+        method: str,
+        path: str,
+        data: dict[str, str],
+        manager_method: str,
+        _forwarded: tuple[Any, ...],
+        _answer: dict[str, Any],
+    ) -> None:
+        foreign_organization = Organization.objects.create(name="Foreign organization")
+
+        with patch.object(BillingManager, manager_method) as manager:
+            response = getattr(self.client, method)(
+                f"/api/billing/ai_credits/{path}",
+                {**data, "organization_id": str(foreign_organization.id)},
+                content_type="application/json",
+            )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        manager.assert_not_called()
+
+
 class TestPartnerManagedBillingAPI(APILicensedTest):
     def setUp(self) -> None:
         super().setUp()
@@ -1754,6 +2200,9 @@ class TestPartnerBillingLockCoverage(SimpleTestCase):
         "spend",
         "usage_export",
         "spend_export",
+        "ai_credit_settings",
+        "ai_credit_history",
+        "ai_credit_card",
     }
     UNLOCKED_WRITE_ACTIONS = {
         "deactivate",

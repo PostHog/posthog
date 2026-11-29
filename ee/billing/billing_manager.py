@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
 from http.cookiejar import DefaultCookiePolicy
 from typing import Any, Literal, Optional, cast
+from urllib.parse import quote
 from uuid import UUID
 
 from django.conf import settings
@@ -71,6 +72,10 @@ BILLING_INVOICES_REQUEST_TIMEOUT = (5, 15)
 # An export covers every project rather than the chart's top few, so it reads more and is
 # allowed longer. The person is waiting for a file, which tolerates a longer wait than a chart.
 BILLING_EXPORT_REQUEST_TIMEOUT = (5, 120)
+# Billing asks its tax provider for the tax, and creates or changes a PaymentIntent, when it opens or changes a
+# checkout, so both calls wait longer than a read.
+BILLING_AI_CREDITS_READ_TIMEOUT = (5, 30)
+BILLING_AI_CREDITS_CHECKOUT_TIMEOUT = (5, 60)
 
 # Marks tokens minted by the billing alerts evaluation job; billing recognizes this claim
 # on its read-only billing status path for tokens without a user role.
@@ -1221,6 +1226,64 @@ class BillingManager:
         handle_billing_service_error(res)
 
         return res.json()
+
+    def _ai_credits_request(
+        self,
+        organization: Organization,
+        method: Literal["GET", "PATCH", "POST"],
+        path: str,
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
+        timeout: tuple[int, int] = BILLING_AI_CREDITS_READ_TIMEOUT,
+        valid_codes: tuple[int, ...] = (200,),
+    ) -> dict[str, Any]:
+        res = http_session.request(
+            method,
+            f"{BILLING_SERVICE_URL}/api/ai-credits/{path}",
+            headers=self.get_auth_headers(organization),
+            params=params,
+            json=body,
+            timeout=timeout,
+        )
+        handle_billing_service_error(res, valid_codes=valid_codes)
+        return res.json()
+
+    def ai_credit_settings(self, organization: Organization) -> dict[str, Any]:
+        return self._ai_credits_request(organization, "GET", "settings")
+
+    def update_ai_automatic_reload(self, organization: Organization, data: dict[str, Any]) -> dict[str, Any]:
+        return self._ai_credits_request(organization, "PATCH", "settings/automatic-reload", body=data)
+
+    def ai_credit_history(self, organization: Organization, limit: int, offset: int) -> dict[str, Any]:
+        return self._ai_credits_request(organization, "GET", "history", params={"limit": limit, "offset": offset})
+
+    def ai_credit_card(self, organization: Organization) -> dict[str, Any]:
+        return self._ai_credits_request(organization, "GET", "card")
+
+    def open_ai_credit_checkout(self, organization: Organization, amount_usd: str) -> dict[str, Any]:
+        return self._ai_credits_request(
+            organization,
+            "POST",
+            "checkout",
+            body={"amount_usd": amount_usd},
+            timeout=BILLING_AI_CREDITS_CHECKOUT_TIMEOUT,
+            valid_codes=(201,),
+        )
+
+    def update_ai_credit_checkout(
+        self, organization: Organization, payment_intent_id: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self._ai_credits_request(
+            organization,
+            "PATCH",
+            f"checkout/{quote(payment_intent_id, safe='')}",
+            body=data,
+            timeout=BILLING_AI_CREDITS_CHECKOUT_TIMEOUT,
+        )
+
+    def ai_credit_checkout(self, organization: Organization, payment_intent_id: str) -> dict[str, Any]:
+        return self._ai_credits_request(organization, "GET", f"checkout/{quote(payment_intent_id, safe='')}")
 
     def purchase_credits(self, organization: Organization, data: dict[str, Any]):
         res = http_session.post(

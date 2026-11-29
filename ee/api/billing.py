@@ -3,11 +3,13 @@ import json
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from datetime import timedelta
+from decimal import Decimal
 from typing import Any, Literal, NoReturn, Optional, cast
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.conf import settings
+from django.db import models
 from django.http import HttpResponse, StreamingHttpResponse
 from django.shortcuts import redirect
 from django.utils import timezone
@@ -16,7 +18,8 @@ from django.utils.cache import patch_vary_headers
 import requests
 import structlog
 import posthoganalytics
-from drf_spectacular.utils import OpenApiResponse, extend_schema, extend_schema_serializer
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiParameter, OpenApiResponse, extend_schema, extend_schema_serializer
 from rest_framework import permissions, serializers, status, viewsets
 from rest_framework.exceptions import APIException, NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
@@ -687,6 +690,371 @@ class BillingAuthorizationStatusResponseSerializer(serializers.Serializer):
     )
 
 
+# One charge buys between these amounts of AI credit, before tax. Billing refuses anything else.
+MINIMUM_AI_CREDIT_USD = Decimal("20.00")
+MAXIMUM_AI_CREDIT_USD = Decimal("25000.00")
+
+
+class AICreditsUnavailable(APIException):
+    """Billing doesn't sell AI credits to the organization: it isn't in the rollout, or a partner bills it."""
+
+    status_code = status.HTTP_403_FORBIDDEN
+    default_code = "ai_credits_unavailable"
+    default_detail = "AI credits aren't available for this organization."
+
+
+class AICreditsNoCard(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_code = "ai_credits_no_card"
+    default_detail = "Add a card to your billing details, then try again."
+
+
+class AICreditsNoAddress(APIException):
+    """The card on file has no billing address that the tax provider can place, so billing charges nothing."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_code = "ai_credits_no_address"
+    default_detail = "Add a billing address to your card in your billing details, then try again."
+
+
+class AICreditsTaxUnsupported(APIException):
+    """Billing has no tax rule for the organization's tax status in Stripe, so a retry gets the same answer."""
+
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_code = "ai_credits_tax_unsupported"
+    default_detail = "We can't work out the tax on AI credits for your organization's tax status. Contact support."
+
+
+class AICreditsCheckoutUnavailable(APIException):
+    """Billing can't reach its payment provider or its tax provider."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    default_code = "ai_credits_checkout_unavailable"
+    default_detail = "We can't take payments right now. Try again in a minute."
+
+
+class AICreditsCardDeclined(APIException):
+    status_code = status.HTTP_402_PAYMENT_REQUIRED
+    default_code = "ai_credits_card_declined"
+    default_detail = "Your card issuer declined the payment. Update your card, then try again."
+
+
+class AICreditsCheckoutConflict(APIException):
+    """Billing refused a change to a checkout. The error body carries the checkout as billing has it now."""
+
+    status_code = status.HTTP_409_CONFLICT
+
+    def __init__(self, checkout: dict[str, Any]) -> None:
+        super().__init__()
+        self.checkout = checkout
+
+
+class AICreditsTotalChanged(AICreditsCheckoutConflict):
+    """Billing worked out another total. It already changed the PaymentIntent to that total and charged nothing."""
+
+    default_code = "ai_credits_total_changed"
+    default_detail = "The tax on this purchase changed. Check the new total, then pay again."
+
+
+class AICreditsCheckoutClosed(AICreditsCheckoutConflict):
+    """The checkout is no longer open, because its payment went ahead or ended. Billing changed nothing."""
+
+    default_code = "ai_credits_checkout_closed"
+    default_detail = "This payment can't change, because it already went ahead or ended."
+
+
+class AICreditsCheckoutNotFound(APIException):
+    """Billing has no checkout with this PaymentIntent for the organization, so it charged nothing for it."""
+
+    status_code = status.HTTP_404_NOT_FOUND
+    default_code = "ai_credits_checkout_not_found"
+    default_detail = "We can't find this payment. Look at your history before you pay again."
+
+
+class AICreditsSettingsRejected(APIException):
+    status_code = status.HTTP_400_BAD_REQUEST
+    default_code = "ai_credits_settings_rejected"
+    default_detail = "We couldn't save these settings. Check the amounts and the card on file, then try again."
+
+
+class AIReloadDisabledReason(models.TextChoices):
+    CARD_DECLINED = "card_declined", "Card declined"
+    AUTHENTICATION_REQUIRED = "authentication_required", "Card needs authentication"
+    NO_CARD = "no_card", "No card on file"
+    NO_ADDRESS = "no_address", "No billing address on the card"
+
+
+class AICreditCheckoutStatus(models.TextChoices):
+    OPEN = "open", "Open"
+    PROCESSING = "processing", "Processing"
+    REQUIRES_ACTION = "requires_action", "Requires action"
+    PAID = "paid", "Paid"
+    CANCELED = "canceled", "Canceled"
+
+
+class AICreditInProgressStatus(models.TextChoices):
+    PROCESSING = "processing", "Processing"
+    REQUIRES_ACTION = "requires_action", "Requires action"
+
+
+class AICreditHistoryKind(models.TextChoices):
+    PURCHASE = "purchase", "Purchase"
+    AUTOMATIC_RELOAD = "automatic_reload", "Automatic reload"
+
+
+class AICreditHistoryStatus(models.TextChoices):
+    ADDED = "added", "Added"
+    PENDING = "pending", "Pending"
+
+
+def _usd_field(help_text: str, **kwargs: Any) -> serializers.DecimalField:
+    return serializers.DecimalField(max_digits=12, decimal_places=2, help_text=help_text, **kwargs)
+
+
+class AIAutomaticReloadSettingsSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField(help_text="Whether automatic reload is on.")
+    target_usd = _usd_field("The AI balance in USD that a reload brings the organization up to.", allow_null=True)
+    monthly_reload_limit_usd = _usd_field(
+        "The most credit that automatic reloads buy in a billing period, in USD, before tax. Null means no limit.",
+        allow_null=True,
+    )
+    disabled_reason = serializers.ChoiceField(
+        choices=AIReloadDisabledReason.choices,
+        allow_null=True,
+        help_text="Why billing turned automatic reload off after a failed reload. Null otherwise.",
+    )
+    disabled_at = serializers.DateTimeField(
+        allow_null=True, help_text="When billing turned automatic reload off after a failed reload."
+    )
+
+
+class AICreditSettingsResponseSerializer(serializers.Serializer):
+    low_balance_threshold_usd = _usd_field(
+        "Automatic reload charges the card when the AI balance drops below this many USD.", allow_null=True
+    )
+    automatic_reload = AIAutomaticReloadSettingsSerializer(help_text="The automatic reload settings.")
+
+
+class AIAutomaticReloadChangesSerializer(serializers.Serializer):
+    enabled = serializers.BooleanField(required=False, help_text="Turn automatic reload on or off.")
+    low_balance_threshold_usd = _usd_field(
+        'Reload when the AI balance drops below this many USD, such as "20.00". Pass null for no threshold.',
+        min_value=Decimal("0"),
+        allow_null=True,
+        required=False,
+    )
+    target_usd = _usd_field(
+        f"The AI balance in USD that a reload brings the organization up to. "
+        f"At least ${MINIMUM_AI_CREDIT_USD} more than the low-balance amount, and at most ${MAXIMUM_AI_CREDIT_USD:,}.",
+        min_value=MINIMUM_AI_CREDIT_USD,
+        max_value=MAXIMUM_AI_CREDIT_USD,
+        allow_null=True,
+        required=False,
+    )
+    monthly_reload_limit_usd = _usd_field(
+        f"The most credit that automatic reloads buy in a billing period, in USD, before tax. "
+        f"At least ${MINIMUM_AI_CREDIT_USD}. Pass null for no limit.",
+        min_value=MINIMUM_AI_CREDIT_USD,
+        allow_null=True,
+        required=False,
+    )
+    consent_text = serializers.CharField(
+        required=False,
+        max_length=2000,
+        help_text="The exact words the person agreed to. Turning automatic reload on needs them.",
+    )
+
+    def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
+        if attrs.get("enabled") is True and not attrs.get("consent_text"):
+            raise ValidationError({"consent_text": "Agree to the automatic charges to turn automatic reload on."})
+        threshold, target = attrs.get("low_balance_threshold_usd"), attrs.get("target_usd")
+        if threshold is not None and target is not None and target - threshold < MINIMUM_AI_CREDIT_USD:
+            raise ValidationError(
+                {"target_usd": f"Reload to at least ${MINIMUM_AI_CREDIT_USD} more than the low-balance amount."}
+            )
+        return attrs
+
+
+class AIAutomaticReloadRequestSerializer(BillingPaymentOrganizationSerializer, AIAutomaticReloadChangesSerializer):
+    pass
+
+
+def ai_automatic_reload_changes(validated: dict[str, Any]) -> dict[str, Any]:
+    """The automatic reload changes as billing reads them, with each amount as a string."""
+    return {
+        field: str(value) if isinstance(value, Decimal) else value
+        for field, value in validated.items()
+        if field != "organization_id"
+    }
+
+
+class AICreditHistoryRequestSerializer(serializers.Serializer):
+    limit = serializers.IntegerField(
+        min_value=1, max_value=100, default=50, help_text="How many entries to return, from 1 to 100."
+    )
+    offset = serializers.IntegerField(min_value=0, default=0, help_text="How many of the newest entries to skip.")
+
+
+class AICreditHistoryEntrySerializer(serializers.Serializer):
+    created_at = serializers.DateTimeField(help_text="When the purchase or reload was made.")
+    kind = serializers.ChoiceField(
+        choices=AICreditHistoryKind.choices, help_text="A purchase by a person, or an automatic reload."
+    )
+    amount_usd = _usd_field("The AI credit bought, in USD.")
+    tax_usd = _usd_field("The tax charged on it, in USD.")
+    total_usd = _usd_field("The amount charged to the card, in USD.")
+    status = serializers.ChoiceField(
+        choices=AICreditHistoryStatus.choices,
+        help_text="Pending until billing sends the credit to the AI gateway.",
+    )
+    receipt_url = serializers.URLField(allow_null=True, help_text="Stripe's receipt for the payment.")
+    payment_id = serializers.CharField(
+        required=False, allow_null=True, help_text="Stripe's ID for the payment, as the purchase answer names it."
+    )
+
+
+class AICreditInProgressEntrySerializer(serializers.Serializer):
+    created_at = serializers.DateTimeField(help_text="When the person paid for the purchase.")
+    amount_usd = _usd_field("The AI credit to buy, in USD.")
+    tax_usd = _usd_field("The tax on it, in USD.")
+    total_usd = _usd_field("The amount to charge to the card, in USD.")
+    status = serializers.ChoiceField(
+        choices=AICreditInProgressStatus.choices,
+        help_text="Processing or requires_action until Stripe has a final answer for the confirmed payment.",
+    )
+    payment_intent_id = serializers.CharField(help_text="Stripe's ID for the PaymentIntent of the purchase.")
+
+
+class AICreditHistoryResponseSerializer(serializers.Serializer):
+    in_progress = AICreditInProgressEntrySerializer(
+        many=True, help_text="Confirmed purchases that are not paid and not finished yet, newest first."
+    )
+    results = AICreditHistoryEntrySerializer(many=True, help_text="Purchases and automatic reloads, newest first.")
+    has_more = serializers.BooleanField(help_text="Whether older entries follow.")
+
+
+class AICreditCardSerializer(serializers.Serializer):
+    brand = serializers.CharField(help_text='The card brand, such as "visa".')
+    last4 = serializers.CharField(help_text="The last four digits of the card number.")
+    exp_month = serializers.IntegerField(help_text="The month the card expires.")
+    exp_year = serializers.IntegerField(help_text="The year the card expires.")
+
+
+class AICreditCardResponseSerializer(serializers.Serializer):
+    card = AICreditCardSerializer(allow_null=True, help_text="The card that pays for AI credits. Null when none.")
+
+
+class AICreditCheckoutRequestSerializer(BillingPaymentOrganizationSerializer):
+    amount_usd = _usd_field(
+        f'The AI credit to buy, in USD, such as "50.00". '
+        f"At least ${MINIMUM_AI_CREDIT_USD} and at most ${MAXIMUM_AI_CREDIT_USD:,}.",
+        min_value=MINIMUM_AI_CREDIT_USD,
+        max_value=MAXIMUM_AI_CREDIT_USD,
+    )
+
+
+class AICreditCheckoutUpdateRequestSerializer(AICreditCheckoutRequestSerializer):
+    total_usd = _usd_field(
+        "The total, tax included, that the page shows. Send it right before you confirm the payment. When billing "
+        "works out another total, it changes the checkout and answers 409 with the new total. Leave it out while "
+        "the person changes the amount.",
+        min_value=Decimal("0"),
+        required=False,
+        allow_null=True,
+        default=None,
+    )
+    automatic_reload = AIAutomaticReloadChangesSerializer(
+        required=False,
+        allow_null=True,
+        default=None,
+        help_text="The automatic reload that billing turns on when this payment succeeds, with the words the person "
+        "agreed to. Send the person's current choice with each change. Null means no automatic reload with this "
+        "payment.",
+    )
+
+
+class AICreditCheckoutSerializer(serializers.Serializer):
+    payment_intent_id = serializers.CharField(
+        help_text="Stripe's ID for the PaymentIntent of this checkout. Each later call on the checkout names it."
+    )
+    status = serializers.ChoiceField(
+        choices=AICreditCheckoutStatus.choices,
+        help_text="Open until the person confirms the payment, also after a declined attempt, which can try again "
+        "on the same checkout. Processing or requires_action while Stripe finishes a confirmed payment. Paid when "
+        "the payment succeeded. Canceled when the checkout ended without a charge.",
+    )
+    amount_usd = _usd_field("The AI credit to buy, in USD.")
+    tax_usd = _usd_field("The tax on it, in USD.")
+    total_usd = _usd_field("What the card is charged, in USD.")
+    client_secret = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Confirm the PaymentIntent with Stripe.js with this secret. Present only while the checkout is "
+        "open or requires action.",
+    )
+    decline_message = serializers.CharField(
+        required=False,
+        allow_null=True,
+        help_text="Stripe's message for the last failed attempt, while the checkout is open after it. Null otherwise.",
+    )
+    credit_status = serializers.ChoiceField(
+        choices=AICreditHistoryStatus.choices,
+        required=False,
+        allow_null=True,
+        help_text="For a paid checkout, pending until billing adds the credit to the AI balance. Null otherwise.",
+    )
+
+
+class AICreditCheckoutConflictSerializer(serializers.Serializer):
+    code = serializers.CharField(
+        help_text="ai_credits_total_changed when billing worked out another total, or ai_credits_checkout_closed "
+        "when the checkout is no longer open."
+    )
+    detail = serializers.CharField(help_text="What happened, in words for the person.")
+    checkout = AICreditCheckoutSerializer(help_text="The checkout as billing has it now.")
+
+
+# Billing names each of these refusals with a `code` in its 400 answer.
+AI_CREDITS_REFUSALS: dict[str, type[APIException]] = {
+    "no_card": AICreditsNoCard,
+    "no_address": AICreditsNoAddress,
+    "tax_unsupported": AICreditsTaxUnsupported,
+    "invalid_automatic_reload": AICreditsSettingsRejected,
+}
+
+
+def _ai_credits_error(
+    error: BillingServiceResponseError,
+    organization: Organization,
+    bad_request: type[APIException],
+    unavailable: type[APIException],
+    not_found: type[APIException],
+) -> APIException:
+    """The named error for billing's answer to an AI credits call. Billing's own words never reach the page."""
+    logger.warning("ai_credits_billing_error", organization_id=str(organization.id), status=error.status_code)
+    body = error.body if isinstance(error.body, dict) else {}
+    code = str(body.get("code") or "")
+    if error.status_code == status.HTTP_400_BAD_REQUEST:
+        return AI_CREDITS_REFUSALS.get(code, bad_request)()
+    if error.status_code == status.HTTP_402_PAYMENT_REQUIRED:
+        return AICreditsCardDeclined()
+    if error.status_code == status.HTTP_403_FORBIDDEN:
+        return AICreditsUnavailable()
+    if error.status_code == status.HTTP_404_NOT_FOUND:
+        return not_found()
+    if error.status_code == status.HTTP_409_CONFLICT:
+        conflicts = {"total_changed": AICreditsTotalChanged, "checkout_closed": AICreditsCheckoutClosed}
+        conflict = conflicts.get(code)
+        checkout = body.get("checkout")
+        if conflict is None or not isinstance(checkout, dict):
+            return BillingServiceError()
+        # The serializer passes on only the checkout's own fields, so nothing else in billing's body reaches the page.
+        return conflict(AICreditCheckoutSerializer(checkout).data)
+    if error.status_code == status.HTTP_503_SERVICE_UNAVAILABLE:
+        return unavailable()
+    return BillingServiceError()
+
+
 @extend_schema(tags=["billing"])
 class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     serializer_class = BillingSerializer
@@ -700,7 +1068,21 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     # Billing opts in so generated clients and MCP scaffolding include these read actions.
     force_include_in_api_docs = True
 
-    payment_actions = {"activate", "authorize", "authorize_status"}
+    payment_actions = {
+        "activate",
+        "authorize",
+        "authorize_status",
+        "ai_credit_checkout",
+        "ai_credit_checkout_update",
+        "ai_automatic_reload",
+    }
+    # A GET has no body, so these actions name the organization in the query string.
+    payment_query_actions = {"ai_credit_checkout_status"}
+
+    def _organization_in_query(self, request: Request) -> bool:
+        return self.action in self.payment_query_actions or (
+            self.action == "list" and "organization_id" in request.query_params
+        )
 
     @classmethod
     def as_view(cls, actions=None, **initkwargs):
@@ -715,13 +1097,13 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             # The router passes an action's permission_classes only to that action's own route, so the list route
             # takes them here.
             self.permission_classes = self.update_limits.kwargs["permission_classes"]
-        scoped_billing_read = self.action == "list" and "organization_id" in request.query_params
+        organization_in_query = self._organization_in_query(request)
         scoped_startup_application = self.action == "apply_startup_program" and bool(
             request.data.get("organization_id")
         )
-        if self.action in self.payment_actions or scoped_startup_application or scoped_billing_read:
+        if self.action in self.payment_actions or scoped_startup_application or organization_in_query:
             serializer = BillingPaymentOrganizationSerializer(
-                data=request.query_params if scoped_billing_read else request.data
+                data=request.query_params if organization_in_query else request.data
             )
             serializer.is_valid(raise_exception=True)
             # Configure normal organization scope before shared permissions resolve any cached
@@ -731,6 +1113,13 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                 serializer.validated_data["organization_id"]
             )
         super().initial(request, *args, **kwargs)
+
+    def handle_exception(self, exc: Exception) -> Response:
+        response = super().handle_exception(exc)
+        # The page shows the new total, or follows the payment, from the checkout in the refusal.
+        if isinstance(exc, AICreditsCheckoutConflict):
+            response.data["checkout"] = exc.checkout
+        return response
 
     def get_billing_manager(self) -> BillingManager:
         license = get_cached_instance_license()
@@ -1262,6 +1651,173 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         res = billing_manager.coupons_overview(organization)
         return Response(res, status=status.HTTP_200_OK)
 
+    def _ai_credits(
+        self,
+        call: Callable[[BillingManager, Organization], dict[str, Any]],
+        *,
+        bad_request: type[APIException] = AICreditsSettingsRejected,
+        unavailable: type[APIException] = BillingServiceError,
+        not_found: type[APIException] = BillingServiceError,
+    ) -> dict[str, Any]:
+        if not get_cached_instance_license():
+            raise NotFound("AI credits need PostHog Cloud.")
+        organization = self._get_org_required()
+        try:
+            return call(self.get_billing_manager(), organization)
+        except BillingServiceResponseError as error:
+            raise _ai_credits_error(error, organization, bad_request, unavailable, not_found) from error
+        except requests.RequestException as error:
+            logger.warning("ai_credits_billing_unreachable", organization_id=str(organization.id))
+            raise unavailable() from error
+
+    @validated_request(responses={200: OpenApiResponse(response=AICreditSettingsResponseSerializer)})
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="ai_credits/settings",
+        permission_classes=[permissions.IsAuthenticated, HasBillingAccess],
+    )
+    def ai_credit_settings(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        answer = self._ai_credits(lambda manager, organization: manager.ai_credit_settings(organization))
+        return Response(AICreditSettingsResponseSerializer(answer).data)
+
+    @validated_request(
+        request_serializer=AIAutomaticReloadRequestSerializer,
+        responses={200: OpenApiResponse(response=AICreditSettingsResponseSerializer)},
+    )
+    @action(
+        methods=["PATCH"],
+        detail=False,
+        url_path="ai_credits/settings/automatic_reload",
+        permission_classes=[permissions.IsAuthenticated, HasBillingAccess, BillingNotManagedByPartner],
+    )
+    def ai_automatic_reload(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        changes = ai_automatic_reload_changes(request.validated_data)
+        answer = self._ai_credits(
+            lambda manager, organization: manager.update_ai_automatic_reload(organization, changes)
+        )
+        return Response(AICreditSettingsResponseSerializer(answer).data)
+
+    @validated_request(
+        query_serializer=AICreditHistoryRequestSerializer,
+        responses={200: OpenApiResponse(response=AICreditHistoryResponseSerializer)},
+    )
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="ai_credits/history",
+        permission_classes=[permissions.IsAuthenticated, HasBillingAccess],
+    )
+    def ai_credit_history(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        query = request.validated_query_data
+        answer = self._ai_credits(
+            lambda manager, organization: manager.ai_credit_history(organization, query["limit"], query["offset"])
+        )
+        # The history still loads when billing's answer has no `in_progress`.
+        answer = {**answer, "in_progress": answer.get("in_progress") or []}
+        return Response(AICreditHistoryResponseSerializer(answer).data)
+
+    @validated_request(responses={200: OpenApiResponse(response=AICreditCardResponseSerializer)})
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path="ai_credits/card",
+        permission_classes=[permissions.IsAuthenticated, HasBillingAccess],
+    )
+    def ai_credit_card(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        answer = self._ai_credits(lambda manager, organization: manager.ai_credit_card(organization))
+        return Response(AICreditCardResponseSerializer(answer).data)
+
+    @validated_request(
+        request_serializer=AICreditCheckoutRequestSerializer,
+        responses={201: OpenApiResponse(response=AICreditCheckoutSerializer)},
+        description="Open a checkout for AI credit. Billing creates one PaymentIntent on the card on file for the "
+        "amount plus tax, and leaves it unconfirmed. Stripe charges the card only when the page confirms it with Stripe.js.",
+    )
+    @action(
+        methods=["POST"],
+        detail=False,
+        url_path="ai_credits/checkout",
+        permission_classes=[permissions.IsAuthenticated, HasBillingAccess, BillingNotManagedByPartner],
+    )
+    def ai_credit_checkout(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
+        amount_usd = str(request.validated_data["amount_usd"])
+        answer = self._ai_credits(
+            lambda manager, organization: manager.open_ai_credit_checkout(organization, amount_usd),
+            bad_request=BillingServiceError,
+            unavailable=AICreditsCheckoutUnavailable,
+        )
+        return Response(AICreditCheckoutSerializer(answer).data, status=status.HTTP_201_CREATED)
+
+    @validated_request(
+        query_serializer=BillingPaymentOrganizationSerializer,
+        parameters=[
+            OpenApiParameter(
+                "payment_intent_id",
+                OpenApiTypes.STR,
+                OpenApiParameter.PATH,
+                description="Stripe's ID for the PaymentIntent of the checkout.",
+            )
+        ],
+        responses={200: OpenApiResponse(response=AICreditCheckoutSerializer)},
+        description="Read a checkout as it stands now. Reading it changes nothing and charges nothing.",
+    )
+    @action(
+        methods=["GET"],
+        detail=False,
+        url_path=r"ai_credits/checkout/(?P<payment_intent_id>[^/.]+)",
+        permission_classes=[permissions.IsAuthenticated, HasBillingAccess, BillingNotManagedByPartner],
+    )
+    def ai_credit_checkout_status(
+        self, request: ValidatedRequest, payment_intent_id: str, *args: Any, **kwargs: Any
+    ) -> Response:
+        answer = self._ai_credits(
+            lambda manager, organization: manager.ai_credit_checkout(organization, payment_intent_id),
+            not_found=AICreditsCheckoutNotFound,
+        )
+        return Response(AICreditCheckoutSerializer(answer).data)
+
+    @validated_request(
+        request_serializer=AICreditCheckoutUpdateRequestSerializer,
+        parameters=[
+            OpenApiParameter(
+                "payment_intent_id",
+                OpenApiTypes.STR,
+                OpenApiParameter.PATH,
+                description="Stripe's ID for the PaymentIntent of the checkout.",
+            )
+        ],
+        responses={
+            200: OpenApiResponse(response=AICreditCheckoutSerializer),
+            409: OpenApiResponse(
+                response=AICreditCheckoutConflictSerializer,
+                description="Billing worked out another total, or the checkout is no longer open. "
+                "The body carries the checkout as billing has it now.",
+            ),
+        },
+        description="Change the amount of an open checkout, and save the automatic reload choice that billing turns "
+        "on when the payment succeeds. The page calls this when the amount changes, and again with `total_usd` right "
+        "before it confirms the payment.",
+    )
+    @ai_credit_checkout_status.mapping.patch
+    def ai_credit_checkout_update(
+        self, request: ValidatedRequest, payment_intent_id: str, *args: Any, **kwargs: Any
+    ) -> Response:
+        data = request.validated_data
+        total, reload = data["total_usd"], data["automatic_reload"]
+        changes = {
+            "amount_usd": str(data["amount_usd"]),
+            "total_usd": None if total is None else str(total),
+            "automatic_reload": None if reload is None else ai_automatic_reload_changes(reload),
+        }
+        answer = self._ai_credits(
+            lambda manager, organization: manager.update_ai_credit_checkout(organization, payment_intent_id, changes),
+            bad_request=BillingServiceError,
+            unavailable=AICreditsCheckoutUnavailable,
+            not_found=AICreditsCheckoutNotFound,
+        )
+        return Response(AICreditCheckoutSerializer(answer).data)
+
     @extend_schema(parameters=[BillingUsageRequestSerializer])
     @action(
         methods=["GET"],
@@ -1573,9 +2129,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             return None
 
         try:
-            if self.action in self.payment_actions or (
-                self.action == "list" and "organization_id" in self.request.query_params
-            ):
+            if self.action in self.payment_actions or self._organization_in_query(self.request):
                 return self.organization
             return self.team.organization
         except Exception:
