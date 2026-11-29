@@ -25,6 +25,7 @@ import { freeCreditsCoverage } from '../../utils/quotaProjection'
 import { scannerExperimentScope, scopeVariantsLabel } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
 import { ScannerEditorStep, scannerEditorSceneLogic, scannerStepUrlWithParams } from '../scannerEditorSceneLogic'
+import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import {
     OBSERVATION_CREDITS_BY_MODEL,
     SCANNER_TYPE_TAG_TYPE,
@@ -308,23 +309,17 @@ export function eligibleFilterGroups(
  * with each section deep-linking into the wizard step that edits it. */
 export function ScannerGoalOverview({ scannerId }: { scannerId: string }): JSX.Element {
     const logic = replayScannerLogic({ id: scannerId })
-    const {
-        scanner,
-        goalDraft,
-        goalDraftLoading,
-        goalBudgetInput,
-        scannerEstimate,
-        scannerEstimateLoading,
-        isScannerSubmitting,
-        experimentContext,
-    } = useValues(logic)
+    const { scanner, goalDraft, goalDraftLoading, goalBudgetInput, isScannerSubmitting, experimentContext } =
+        useValues(logic)
+    const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { freeCreditsAllowance } = useValues(visionQuotaLogic)
     const { recordingsFirst, stepLabels } = useValues(scannerEditorSceneLogic)
     const { fieldLabel, naming } = useModelNaming()
     const sectionLabels = goalOverviewSectionTitles(recordingsFirst)
     // Names the drafted cohort, which the query carries only by id.
     const { cohortsById } = useValues(cohortsModel)
-    const { submitScanner, loadScannerEstimate } = useActions(logic)
+    const { submitScanner } = useActions(logic)
+    const { loadScannerEstimate } = useActions(scannerEstimateLogic({ id: scannerId }))
 
     useEffect(() => {
         // On a reload the in-memory draft is gone but the form was restored, so count what it holds.

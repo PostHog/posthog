@@ -59,6 +59,7 @@ import {
     scannerEditorStepOrder,
     scannerStepUrlWithParams,
 } from './scannerEditorSceneLogic'
+import { scannerEstimateLogic } from './scannerEstimateLogic'
 import { scannerSelfDrivingStatsLogic } from './scannerSelfDrivingStatsLogic'
 import { isUnusableScannerTag } from './scannerTags'
 import { type ModelNaming, SCANNER_TYPE_OPTIONS, modelOptions, scannerTypeOptions } from './types'
@@ -124,6 +125,8 @@ export function ScannerEditorSceneComponent(): JSX.Element {
 
     const scannerLogic = replayScannerLogic({ id: scannerId })
     useAttachedLogic(scannerLogic, scannerEditorSceneLogic)
+    // Held for the whole editor, so moving between the steps that show the estimate does not refetch it.
+    useAttachedLogic(scannerEstimateLogic({ id: scannerId }), scannerEditorSceneLogic)
 
     const {
         scanner,

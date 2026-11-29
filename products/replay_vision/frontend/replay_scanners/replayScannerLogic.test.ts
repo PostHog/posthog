@@ -28,6 +28,7 @@ import {
 } from './replayScannerLogic'
 import { readScannerDraft, writeScannerDraft } from './scannerDraft'
 import { scannerEditorSceneLogic } from './scannerEditorSceneLogic'
+import { scannerEstimateLogic } from './scannerEstimateLogic'
 import type { ScannerHandoffFromFilters } from './scannerHandoffFromFilters'
 import {
     consumeScannerHandoffIntent,
@@ -904,8 +905,10 @@ describe('replayScannerLogic', () => {
             logic.unmount()
             logic = replayScannerLogic({ id: 'new' })
             logic.mount()
+            const estimateLogic = scannerEstimateLogic({ id: 'new' })
+            estimateLogic.mount()
             await expectLogic(logic).toFinishAllListeners()
-            expect(logic.values.creditLimitState).toMatchObject({ limit: null, isOn: true })
+            expect(estimateLogic.values.creditLimitState).toMatchObject({ limit: null, isOn: true })
             expect(logic.values.scannerValidationErrors).toMatchObject({
                 credit_limit: 'Enter a limit, or turn the limit off',
             })
@@ -1225,105 +1228,6 @@ describe('replayScannerLogic', () => {
         )
     })
 
-    describe('creditLimitState', () => {
-        const estimate = (perMonth: number | null, perObservation = 15): void => {
-            logic.actions.loadScannerEstimateSuccess({
-                estimated_credits_per_month: perMonth,
-                credits_per_observation: perObservation,
-            } as any)
-        }
-
-        it('decodes null as limit off', async () => {
-            logic.actions.setScannerValues({ credit_limit: null })
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ limit: null, isOn: false }),
-            })
-        })
-
-        it('keeps the toggle on while the amount is still empty, which blocks the save', async () => {
-            logic.actions.setScannerValues({ credit_limit_enabled: true, credit_limit: null })
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ limit: null, isOn: true }),
-            })
-        })
-
-        it('derives the toggle for scanners that never carried the form-only field', async () => {
-            // API-loaded scanners have no credit_limit_enabled; a set limit must still present as on.
-            logic.actions.setScannerValues({ credit_limit_enabled: undefined, credit_limit: 250 })
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ limit: 250, isOn: true }),
-            })
-        })
-
-        it('seeds the field with double the forecast when one exists', async () => {
-            estimate(100)
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ seedValue: 200 }),
-            })
-        })
-
-        it('seeds at least one scan for a tiny but non-zero forecast', async () => {
-            estimate(0.3)
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ seedValue: 15 }),
-            })
-        })
-
-        it.each([
-            ['no estimate', null],
-            ['a zero estimate, which must not seed a 1-credit cap', 0],
-        ])('leaves the field empty with %s', async (_name, perMonth) => {
-            estimate(perMonth as number | null)
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ seedValue: null }),
-            })
-        })
-
-        it('flags a limit below the forecast and one below a single scan', async () => {
-            estimate(100, 15)
-            logic.actions.setScannerValues({
-                model: ScannerModelEnumApi.Gemini38Flash,
-                credit_limit_enabled: true,
-                credit_limit: 10,
-            })
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({
-                    limit: 10,
-                    isOn: true,
-                    isBelowEstimate: true,
-                    cannotAffordOneScan: true,
-                }),
-            })
-        })
-
-        it.each([
-            ['the loaded estimate, which is authoritative', false, 7],
-            ['the model table while the estimate reloads for a new model', true, 5],
-        ])('prices an observation from %s', async (_name, reloading, expectedPrice) => {
-            logic.actions.setScannerValues({ model: ScannerModelEnumApi.Gemini3FlashPreview })
-            estimate(100, 7)
-            if (reloading) {
-                logic.actions.requestScannerEstimate()
-            }
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ creditsPerObservation: expectedPrice }),
-            })
-        })
-
-        it('keeps the credits and recounts the observations when the model changes', async () => {
-            logic.actions.setScannerValues({
-                model: ScannerModelEnumApi.Gemini3FlashPreview,
-                credit_limit_enabled: true,
-                credit_limit: 40,
-            })
-            logic.actions.setCreditLimitUnit('observations')
-            logic.actions.setScannerValue('model', ScannerModelEnumApi.Gemini38Flash)
-            await expectLogic(logic).toMatchValues({
-                creditLimitState: expect.objectContaining({ limit: 40, observationLimit: 2 }),
-            })
-        })
-    })
-
     describe('credit limit on a loaded scanner', () => {
         // API scanners never carry the form-only credit_limit_enabled field.
         const loadedScanner = {
@@ -1354,8 +1258,12 @@ describe('replayScannerLogic', () => {
             expect(editLogic.values.scanner.credit_limit_enabled).toBe(true)
             // A bare amount clear, without the toggle write the editor card sends alongside it.
             editLogic.actions.setScannerValues({ credit_limit: null })
-            await expectLogic(editLogic).toMatchValues({
+            const estimateLogic = scannerEstimateLogic({ id: 'limited-1' })
+            estimateLogic.mount()
+            await expectLogic(estimateLogic).toMatchValues({
                 creditLimitState: expect.objectContaining({ limit: null, isOn: true }),
+            })
+            await expectLogic(editLogic).toMatchValues({
                 scannerValidationErrors: expect.objectContaining({
                     credit_limit: 'Enter a limit, or turn the limit off',
                 }),
@@ -1817,34 +1725,6 @@ describe('replayScannerLogic', () => {
 
             expect(logic.values.scanner?.experiment_targeting).toBeFalsy()
             expect(logic.values.experimentContext).toBeNull()
-        })
-
-        it('an experiment scanner loads its experiment from the config and estimates its scope', async () => {
-            const estimateSpy = jest.fn(() => [200, {}])
-            useMocks({
-                get: {
-                    '/api/projects/:team/experiments/:id/': () => [
-                        200,
-                        { id: 7, name: 'Checkout redesign', start_date: '2026-09-20T00:00:00Z' },
-                    ],
-                },
-                post: { '/api/projects/:team/vision/scanners/estimate/': estimateSpy },
-            })
-            logic.actions.setScannerType('experiment')
-
-            await expectLogic(logic, () => logic.actions.loadScannerEstimate()).toFinishAllListeners()
-            expect(estimateSpy).not.toHaveBeenCalled()
-
-            await expectLogic(logic, () => logic.actions.setScannerExperiment(7)).toFinishAllListeners()
-            expect(logic.values.experimentContext).toMatchObject({ experiment: { id: 7 }, variantKey: null })
-
-            logic.actions.setScannerValue(['scanner_config', 'variants'], ['test'])
-            await expectLogic(logic, () => logic.actions.loadScannerEstimate()).toFinishAllListeners()
-            const body = await (estimateSpy.mock.calls.at(-1) as any)[0].request.json()
-            expect(body).toMatchObject({
-                experiment: { experiment_id: 7, variants: ['test'] },
-                experiment_targeting: null,
-            })
         })
 
         it('switching experiments drops the old context when the new one fails to load', async () => {
