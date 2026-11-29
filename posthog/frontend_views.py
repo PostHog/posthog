@@ -81,9 +81,9 @@ def _login_link_preview_context(request: HttpRequest) -> dict[str, str]:
         if login_link_preview.next_pattern.fullmatch(next_path):
             link_preview = login_link_preview.build()
             return {
-                "preview_title": link_preview.title,
-                "preview_description": link_preview.description,
-                "preview_url": link_preview.url,
+                "og_title": link_preview.title,
+                "og_description": link_preview.description,
+                "og_url": link_preview.url,
                 "preview_image_url": link_preview.image_url,
                 "preview_image_alt": link_preview.image_alt,
                 "preview_image_width": str(link_preview.image_width),
@@ -145,11 +145,17 @@ def public_page_metadata_context(request: HttpRequest) -> dict[str, str]:
             "page_title": metadata.title,
             "page_description": metadata.self_hosted_description,
             "canonical_url": canonical_url,
+            "og_title": metadata.title,
+            "og_description": metadata.self_hosted_description,
+            "og_url": canonical_url,
         }
     return {
         "page_title": metadata.title,
         "page_description": metadata.description,
         "canonical_url": canonical_url,
+        "og_title": metadata.title,
+        "og_description": metadata.description,
+        "og_url": canonical_url,
         "preview_image_url": _PREVIEW_IMAGE_URL,
         "twitter_site": "@PostHog",
         "structured_data_json": _structured_data_json(metadata, canonical_url),
