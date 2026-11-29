@@ -1461,14 +1461,14 @@ Note (2026-11-19): Parsed all List/Get/Describe/Select operations in the botocor
 
 ## AWS Cost and Usage Report — **thin**
 
-Today (1): `cost_and_usage`
+Today (3): `carbon_emissions`, `cost_and_usage`, `cost_optimization_recommendations`
 
 Diffed against: <https://docs.aws.amazon.com/cur/latest/userguide/dataexports-table-dictionary.html>
 
-- [ ] `Cost optimization recommendations export table (AWS Data Exports table, from Cost Optimization Hub, delivered to S3)` — rightsizing and savings recommendations with estimated savings per resource, next to the cost line items we sync (medium)
-- [ ] `Carbon emissions export table (AWS Data Exports table CARBON_EMISSIONS, delivered to S3 like CUR 2.0)` — estimated carbon emissions by account and region, next to the cost line items we sync (low)
+- [x] `COST_OPTIMIZATION_RECOMMENDATIONS` — recommendations from Cost Optimization Hub, with estimated savings per resource (medium)
+- [x] `CARBON_EMISSIONS` — estimated monthly carbon emissions by account, region, and service (low)
 
-Note: This source reads AWS Data Exports files from S3, so there is no endpoint list to diff. The Data Exports table dictionary documents a carbon emissions table that is delivered to S3 in the same layout. Cost and usage and FOCUS are already read through the single cost_and_usage table. The bcm-data-exports botocore model only has ListExports, GetTable and similar management calls, no data rows. An implementer would add a second table pointing at a separate export name. The table dictionary index also lists cost optimization recommendations (from Cost Optimization Hub), FOCUS 1.0 and 1.2, and a cost and usage dashboard table; I did not check their column layout.
+Note: This source reads AWS Data Exports files from S3. The `bcm-data-exports` API manages exports but does not return data rows. The `cost_and_usage` table reads CUR 2.0 or FOCUS. Each optional table reads a separate export. Carbon emissions retains all delivered months. Cost optimization recommendations retains the latest complete daily snapshot.
 
 ## AWS Cost Anomaly Detection — adequate
 
