@@ -116,19 +116,12 @@ ENDPOINTS: dict[str, SimEndpoint] = {
     ),
     "workspace_members": SimEndpoint(
         name="workspace_members",
+        # Only the configured workspace, because an admin key can read every workspace in the organization.
         path="workspaces/{workspace_id}/members",
-        primary_keys=("workspaceId", "userId"),
+        primary_keys=("userId",),
         partition_key="joinedAt",
         sort_field=None,
         workspace_scoped=False,
-        fanout=DependentEndpointConfig(
-            parent_name="workspaces",
-            resolve_param="workspace_id",
-            resolve_field="id",
-            include_from_parent=["id"],
-            parent_field_renames={"id": "workspaceId"},
-            child_response_actions=[{"status_code": 404, "action": "ignore"}],
-        ),
     ),
 }
 

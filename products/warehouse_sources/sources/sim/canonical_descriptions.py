@@ -110,7 +110,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "audit_logs": {
-        "description": "Organization audit trail of actions on workflows and workspace resources.",
+        "description": "Organization audit trail of actions on workflows and workspace resources, including actions by departed members.",
         "docs_url": "https://docs.sim.ai/api-reference/audit-logs/listAuditLogs",
         "columns": {
             "id": "Unique audit-log entry identifier.",
@@ -127,10 +127,9 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "workspace_members": {
-        "description": "Effective members of each workspace, including inherited organization admin access.",
+        "description": "Effective members of the configured workspace, including inherited organization admin access.",
         "docs_url": "https://docs.sim.ai/api-reference/workspaces/listWorkspaceMembers",
         "columns": {
-            "workspaceId": "Workspace the member can access.",
             "userId": "User identifier.",
             "email": "Member email address.",
             "name": "Member display name.",

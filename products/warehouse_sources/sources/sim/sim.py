@@ -2,6 +2,7 @@ import dataclasses
 from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
+from urllib.parse import quote
 
 from requests.exceptions import HTTPError
 
@@ -81,7 +82,7 @@ def endpoint_filters(config: SimSourceConfig, endpoint: SimEndpoint) -> dict[str
 def get_endpoint(config: SimSourceConfig, name: str, page_size: int | None = None) -> Endpoint:
     endpoint = schema_for_resource(ALL_ENDPOINTS, name)
     return {
-        "path": endpoint.path,
+        "path": endpoint.path.replace("{workspace_id}", quote(config.workspace_id, safe="")),
         "params": {"limit": page_size or endpoint.page_size, **endpoint_filters(config, endpoint)},
         **PAGE_EXTRA,
     }

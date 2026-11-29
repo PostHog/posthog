@@ -220,14 +220,17 @@ def test_invalid_request_is_not_reported_as_invalid_credentials(config: SimSourc
 
 
 @pytest.mark.parametrize(
-    "table,expected_qs",
+    "table,path,expected_qs",
     [
-        ("workspaces", {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"]}),
+        ("workspaces", "workspaces", {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"]}),
         (
+            "tables",
             "tables",
             {"limit": ["100"], "sortby": ["createdat"], "sortorder": ["asc"], "workspaceid": ["workspace-example"]},
         ),
-        ("billing/logs", {"limit": ["100"], "period": ["all"]}),
+        ("billing_logs", "billing/logs", {"limit": ["100"], "period": ["all"]}),
+        ("audit_logs", "audit-logs", {"limit": ["100"], "includedeparted": ["true"]}),
+        ("workspace_members", "workspaces/workspace-example/members", {"limit": ["100"]}),
     ],
 )
 def test_top_level_tables_send_only_supported_filters(
@@ -236,10 +239,11 @@ def test_top_level_tables_send_only_supported_filters(
     manager: ResumableSourceManager[SimResumeConfig],
     http: Mocker,
     table: str,
+    path: str,
     expected_qs: dict[str, list[str]],
 ) -> None:
-    inputs.schema_name = table.replace("/", "_").replace("-", "_")
-    http.get(f"https://www.sim.ai/api/v2/{table}", json={"data": [{"id": "row-1"}], "nextCursor": None})
+    inputs.schema_name = table
+    http.get(f"https://www.sim.ai/api/v2/{path}", json={"data": [{"id": "row-1"}], "nextCursor": None})
     assert list(cast(Iterable[Any], sim_source(config, inputs, manager, "v2").items())) == [[{"id": "row-1"}]]
     assert http.last_request is not None
     assert http.last_request.qs == expected_qs
