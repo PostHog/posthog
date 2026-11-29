@@ -1071,6 +1071,7 @@ Retently,api_key,,,,,retently
 Retreaver,,,,,,retreaver
 RevenueCat,secret_api_key project_id,,,,,revenue-cat
 Reverb,api_token,,,,,reverb
+RevolutBusiness,api_key environment,,,,,revolut-business
 RevolutMerchant,api_key environment,,,,,revolut-merchant
 Rewardful,api_secret,,,,,rewardful
 RingCentral,,,,,,ring-central
