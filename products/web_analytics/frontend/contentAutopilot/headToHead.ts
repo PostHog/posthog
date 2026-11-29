@@ -10,7 +10,7 @@ export interface HeadToHeadTopicRow extends AEOHeadToHeadTopicApi {
 }
 
 export interface HeadToHeadTopics {
-    /** Your strongest topics first and the competitor's strongest last. */
+    /** Your strongest topics first and the competitor's strongest last, then the answers with no topic. */
     rows: HeadToHeadTopicRow[]
     hidden: number
 }
@@ -23,7 +23,13 @@ export const headToHeadTopics = (headToHead: AEOHeadToHeadApi): HeadToHeadTopics
     return {
         rows: shown
             .map((topic) => ({ ...topic, leader: headToHeadLeader(topic.own_first_share) }))
-            .sort((a, b) => b.own_first_share - a.own_first_share || b.shared_answers - a.shared_answers),
+            // Answers with no topic stay last whatever their share, as the backend orders them.
+            .sort(
+                (a, b) =>
+                    Number(a.topic === '') - Number(b.topic === '') ||
+                    b.own_first_share - a.own_first_share ||
+                    b.shared_answers - a.shared_answers
+            ),
         hidden: headToHead.topics.length - shown.length,
     }
 }
