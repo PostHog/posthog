@@ -14519,6 +14519,12 @@ export namespace Schemas {
       day: number;
       /** When the server stored the person's first open of this door. Opening it again keeps this time. */
       opened_at: string;
+      /**
+         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+         * @items.minimum 1
+         * @items.maximum 24
+         */
+      ticket_days: number[];
     }
 
     export interface AdventCalendarDoorOpenRequest {
@@ -14540,6 +14546,8 @@ export namespace Schemas {
          * @maximum 840
          */
       utc_offset_minutes: number;
+      /** The UUID of the person the browser opened the door as. When it is not the signed-in person, the server stores nothing and answers 409. */
+      user_uuid?: string;
     }
 
     export interface AdventCalendarShare {
@@ -14590,6 +14598,12 @@ export namespace Schemas {
     export interface AdventCalendarResults {
       /** Every advent calendar question, by day. Shares count the answers of every user of this PostHog instance, not only this project's members. Each cloud region counts its own users. */
       questions: AdventCalendarQuestionResult[];
+      /**
+         * The days whose door the signed-in person first opened on that day in their own time zone, using the offset stored with the first open. Each day is one raffle ticket. Sorted ascending.
+         * @items.minimum 1
+         * @items.maximum 24
+         */
+      ticket_days: number[];
     }
 
     /**
@@ -18696,6 +18710,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
       readonly created_at: string;
     }
 
@@ -19497,8 +19516,10 @@ export namespace Schemas {
          * @nullable
          */
       best_holdout_score: number | null;
-      /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+      /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
       champion_promoted: boolean;
+      /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+      champion_refreshed?: boolean;
       /** Model class of the run's best model. */
       champion_model_class: string;
       /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -50161,6 +50182,30 @@ export namespace Schemas {
     export interface EventDefinitionBasic {
       id: string;
       name: string;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenItem {
+      /** UUID of the event definition whose hidden state changed. */
+      id: string;
+      /** The event's hidden state after the update. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenRequest {
+      /**
+         * List of event definition UUIDs to update.
+         * @maxItems 500
+         */
+      ids: string[];
+      /** Target hidden state to apply to every matched event. `true` hides the events (and unverifies them, since an event cannot be both hidden and verified); `false` unhides them. */
+      hidden: boolean;
+    }
+
+    export interface EventDefinitionBulkUpdateHiddenResponse {
+      /** Events whose hidden state was changed. Events already in the target state are omitted. */
+      updated: EventDefinitionBulkUpdateHiddenItem[];
+      /** Events that were skipped (e.g. not found in this project), with a reason each. */
+      skipped: BulkUpdateTagsUUIDError[];
     }
 
     export interface EventDefinitionBulkUpdateVerifiedItem {
@@ -100964,6 +101009,13 @@ export namespace Schemas {
          */
       max_report_actions_per_day?: number;
       /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
+      /**
          * Optional HogQL `SELECT` a scheduled run evaluates before it starts. When it returns no rows, or one row with one false value (`false`, `0`, null or empty), the run is skipped: no sandbox, no model call, and no run row. Any other result starts the run, and the scout reads the rows. A query error also starts the run. Use `{since}` (the start of the last run that ran, or when the scout was created) and `{now}` to look only at what is new, e.g. `SELECT count() FROM events WHERE event = '$exception' AND timestamp > {since}`. To run at least once a week however quiet it is, add `OR {since} < {now} - INTERVAL 7 DAY` to the condition. Only scheduled runs evaluate it: a manual or workflow run always starts. `{interval_minutes}` is the gap between two scheduled runs, so a backstop can follow the schedule: `{since} < {now} - toIntervalMinute(greatest(1440, 2 * {interval_minutes}))` runs at least daily and never more often than every two intervals. The query stops after 10 seconds and reads at most 50 rows. Try a query with `scout-config-precheck-test` before you save it. Null or blank uses the default pre-check the scout's skill ships, if any. To turn every pre-check off, set `precheck_disabled`.
          * @maxLength 10000
          * @nullable
@@ -113306,6 +113358,11 @@ export namespace Schemas {
          * @nullable
          */
       parent_suggestion?: string | null;
+      /**
+         * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+         * @nullable
+         */
+      baseline_of_model?: string | null;
     }
 
     /**
@@ -118456,6 +118513,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -118809,6 +118873,13 @@ export namespace Schemas {
          * @maximum 20
          */
       readonly max_report_actions_per_day: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @nullable
+         */
+      readonly max_messages_per_day: number | null;
+      /** The message limit this scout's runs apply in any 24 hours: `max_messages_per_day`, or the project default when it is null, capped at the project's ceiling. */
+      readonly message_cap: number;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       readonly lifecycle_locked: boolean;
       /**
@@ -123612,6 +123683,13 @@ export namespace Schemas {
          * @maximum 20
          */
       max_report_actions_per_day?: number;
+      /**
+         * Messages this scout may send in any 24 hours. Null uses the project default, 0 stops sending. At most the project ceiling. Changing it needs skill editor access.
+         * @minimum 0
+         * @maximum 32767
+         * @nullable
+         */
+      max_messages_per_day?: number | null;
       /** Opt-in guard on this scout's lifecycle. Off by default, so anyone with scout write access may pause, resume, switch the scout to dry run, or delete it. On, only the person the scout's runs act as or a project admin may do any of those, or change this flag. Use it on a scout whose output people depend on: `signal_scout:write` is a project-wide scope held by people and by unattended agents alike, and a resume has to pass the project's enabled-scout maximum that a pause does not, so a bulk pause is not undone in one step. The lock never stops an automatic pause, such as the inactivity sweep or the repeated-failure breaker. */
       lifecycle_locked?: boolean;
       /**
@@ -131703,12 +131781,33 @@ export namespace Schemas {
       /** Delivered sends nobody clicked and how many converted. Null without an event. */
       without_click: TransactionalEmailConversions | null;
       /**
-         * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
+         * Sessions with a pageview from a link in this email: the pageview URL carries the ph_workflow_run tag of one of its clicked sends, up to window_days after the period. Reads the newest 10,000 clicked sends at most, see sessions_capped_at. Sends that went out while link tagging was off carry no tag. Null when link_tagging_enabled is false, when the user has no access to querying events, or when the count could not be computed.
          * @nullable
          */
       sessions: number | null;
+      /**
+         * Set when the period has more clicked sends than sessions reads: sessions then counts only the newest this many clicked sends. Null when sessions covers every clicked send, or when sessions is null.
+         * @nullable
+         */
+      sessions_capped_at: number | null;
       /** Whether the project setting that tags tracked links on the sender's own domain with ph_workflow_run is on now. The tag connects a click to its session. When false, sessions is null. Set it with workflows_config.email_workflow_run_link_tag_enabled in the project settings. */
       link_tagging_enabled: boolean;
+    }
+
+    export interface TransactionalEmailImpactSession {
+      /** The session ID, the same one session recordings use. */
+      session_id: string;
+      /** The send in the ph_workflow_run tag of the session's earliest pageview from the sends read. */
+      message_id: string;
+      /** The session's earliest pageview from a link in the sends read. */
+      first_pageview_at: string;
+    }
+
+    export interface TransactionalEmailImpactSessions {
+      /** Sessions with a pageview whose URL carries the ph_workflow_run tag of a clicked send read, up to 7 days after the period, newest first pageview first, 200 at most. Empty while link tagging is off, when `impact` returns no session count. */
+      sessions: TransactionalEmailImpactSession[];
+      /** True when sessions may be left out: there are more than 200, or only the newest clicked sends were read, because they reach 10,000 or more than one query holds. */
+      has_more: boolean;
     }
 
     export interface TransactionalEmailLogEvent {
@@ -156165,6 +156264,25 @@ export namespace Schemas {
     workflow_id: string;
     };
 
+    export type TransactionalEmailLogImpactSessionsRetrieveParams = {
+    /**
+     * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
+     */
+    date_from?: string;
+    /**
+     * Only sends queued before this time. Defaults to now.
+     */
+    date_to?: string;
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string;
+    /**
+     * The workflow behind the transactional email.
+     */
+    workflow_id: string;
+    };
+
     export type TransactionalEmailLogResultsRetrieveParams = {
     /**
      * Only sends queued at or after this time. Defaults to 7 days ago. The log keeps sends for 30 days.
@@ -156608,6 +156726,15 @@ export namespace Schemas {
      * Scope to a single scanner's observations. Defaults to every scanner you can read.
      */
     scanner_id?: string;
+    };
+
+    export type VisionRequestsListParams = {
+    /**
+     * Only requests made with this `reference`. Returns the newest 20 of the last 30 days at most.
+     * @minLength 1
+     * @maxLength 200
+     */
+    reference: string;
     };
 
     export type VisionScannersListParams = {

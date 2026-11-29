@@ -18,6 +18,8 @@ const MAX_QUERIES_PER_BATCH = 500
 const COALESCE_MS = 30
 // Each stream holds one of the person's batch slots on the server, so this stays at or below `MAX_BATCHES_PER_USER`.
 export const MAX_STREAMS = 3
+// A stream costs a request and a server slot, so a few queries share one rather than each opening its own.
+const MIN_QUERIES_PER_STREAM = 2
 // `_BUSY` in `products/dashboards/backend/v2/query_batch.py`.
 export const BUSY_ERROR = 'Too many dashboards are loading at once. Try again shortly.'
 
@@ -29,15 +31,23 @@ type Pending = {
     context: Record<string, unknown>
     signal?: AbortSignal
     retriedBusy?: boolean
-    answered?: boolean
 }
 
-type Running = { batch: Pending[]; controller: AbortController }
+// `unanswered` belongs to the stream, so a query answered busy and sent again counts as answered on its first stream.
+type Running = { batch: Pending[]; controller: AbortController; unanswered: Map<number, Pending> }
 
 export interface QueryBatchRunnerOptions {
     /** Read when a query is asked, and added to its batch's timing event, such as the tab on screen. */
     context?: () => Record<string, unknown>
+    /**
+     * Whether a query may read this project. Left out, a query may read only the runner's own project. A saved board
+     * names its projects, so without this check a board could run queries as its viewer in a project the viewer never
+     * chose, such as one in another organization.
+     */
+    allowsProject?: (project: number) => boolean
 }
+
+export const PROJECT_NOT_ALLOWED_ERROR = 'This chart queries a project outside your organization, so it was not run.'
 
 // TODO(2026-11-25): Send no time when the request has none, once the query batch endpoint accepts that.
 // The endpoint requires a time range on every query, so a query with no range of its own here gets this one.
@@ -116,7 +126,7 @@ function abortError(): Error {
 }
 
 async function postBatch(
-    teamId: number,
+    project: number,
     body: QueryBatchRequestApi,
     timer: QueryBatchTimer,
     signal: AbortSignal
@@ -126,7 +136,7 @@ async function postBatch(
             throw abortError()
         }
         timer.attempt()
-        const response = await fetch(getDashboardV2QueryBatchCreateUrl(String(teamId)), {
+        const response = await fetch(getDashboardV2QueryBatchCreateUrl(String(project)), {
             method: 'POST',
             credentials: 'same-origin',
             signal,
@@ -148,16 +158,15 @@ async function postBatch(
 }
 
 async function runBatch(
-    teamId: number,
-    { batch, controller }: Running,
+    project: number,
+    { batch, controller, unanswered }: Running,
     timer: QueryBatchTimer,
     retry: (pending: Pending) => void
 ): Promise<void> {
-    const unanswered = new Map(batch.map((pending, index) => [index, pending]))
     let error = new Error(NO_ANSWER)
     try {
         const response = await postBatch(
-            teamId,
+            project,
             {
                 format: 'frames',
                 queries: batch.map((pending, index) => batchTarget(pending.request, index)),
@@ -176,12 +185,10 @@ async function runBatch(
                         return
                     }
                     unanswered.delete(line.i)
-                    pending.answered = true
                     // Another tab, or a slot not yet freed, held this person's running batches.
                     const busy = line.error === BUSY_ERROR && !pending.retriedBusy && !pending.signal?.aborted
                     timer.line(line, busy)
                     if (busy) {
-                        pending.answered = false
                         pending.retriedBusy = true
                         pending.queuedAt = performance.now()
                         retry(pending)
@@ -213,12 +220,62 @@ async function runBatch(
     unanswered.forEach((pending) => pending.reject(error))
 }
 
+// The server runs a query once per batch however many panels repeat it, whatever their legends.
+function dedupKey(request: QueryRequest): string {
+    return JSON.stringify([request.query, request.time ?? null])
+}
+
+// The server runs PromQL and LogQL first, so these answer early.
+function answersEarly(request: QueryRequest): boolean {
+    return request.query.language === 'promql' || request.query.language === 'logql'
+}
+
+/**
+ * Takes the queued queries for up to `free` streams. Repeats of a query stay in one stream, up to a batch of them, so
+ * the server runs them once. Queries that answer early are dealt out first, so each stream draws some charts soon, then
+ * the rest go to the stream holding fewest. Each stream keeps the board's order. What doesn't fit is left for the
+ * caller to keep queued.
+ */
+function splitIntoStreams<T extends { request: QueryRequest }>(queued: T[], free: number): T[][] {
+    const groups = new Map<string, number[]>()
+    queued.forEach((pending, index) => {
+        const key = dedupKey(pending.request)
+        groups.set(key, [...(groups.get(key) ?? []), index])
+    })
+    // A group bigger than a batch goes out in batch-sized parts, since the server refuses a larger batch.
+    const parts = [...groups.values()].flatMap((group) =>
+        Array.from({ length: Math.ceil(group.length / MAX_QUERIES_PER_BATCH) }, (_, part) =>
+            group.slice(part * MAX_QUERIES_PER_BATCH, (part + 1) * MAX_QUERIES_PER_BATCH)
+        )
+    )
+    const count = Math.max(1, Math.min(free, parts.length, Math.floor(queued.length / MIN_QUERIES_PER_STREAM)))
+    const ordered = parts.sort(
+        (a, b) =>
+            Number(answersEarly(queued[b[0]].request)) - Number(answersEarly(queued[a[0]].request)) ||
+            b.length - a.length ||
+            a[0] - b[0]
+    )
+    const streams: number[][] = Array.from({ length: count }, () => [])
+    for (const group of ordered) {
+        let target: number[] | null = null
+        for (const stream of streams) {
+            if (stream.length + group.length <= MAX_QUERIES_PER_BATCH && (!target || stream.length < target.length)) {
+                target = stream
+            }
+        }
+        target?.push(...group)
+    }
+    return streams
+        .filter((stream) => stream.length > 0)
+        .map((indexes) => indexes.sort((a, b) => a - b).map((index) => queued[index]))
+}
+
 /**
  * Runs chart queries through `POST dashboard_v2/query_batch/`. The charts that ask within a short window, such as
- * every tile a dashboard mounts, share one stream, and each chart's promise settles as soon as its own line arrives.
- * Up to `MAX_STREAMS` streams run at once, which stays inside the server's per-person shares
- * (`MAX_BATCHES_PER_USER` and `MAX_OPEN_BATCHES_PER_USER`). Charts that ask while every stream is open are sent
- * together once one ends. A query whose signal aborts leaves the queue, and a stream stops once every query still
+ * every tile a dashboard mounts, are split across the free streams, and each chart's promise settles as soon as its
+ * own line arrives. Up to `MAX_STREAMS` streams run at once, across every project, which stays inside the server's
+ * per-person shares (`MAX_BATCHES_PER_USER` and `MAX_OPEN_BATCHES_PER_USER`). Charts that ask while every stream is
+ * open are sent together once one ends. A query whose signal aborts leaves the queue, and a stream stops once every query still
  * waiting on it has aborted, so a closed dashboard or an old time range frees the slot.
  */
 export function createQueryBatchRunner(teamId: number, options: QueryBatchRunnerOptions = {}): RunQuery {
@@ -233,6 +290,7 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
     // running queries on the server.
     let held: { busy: Pending[]; waitingOn: Set<number>; due: boolean }[] = []
     const running = new Set<Running>()
+    const projectOf = (pending: Pending): number => pending.request.project ?? teamId
 
     const abandon = (pending: Pending): void => {
         pending.reject(abortError())
@@ -242,7 +300,7 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
             return
         }
         for (const stream of running) {
-            if (stream.batch.includes(pending) && stream.batch.every((one) => one.answered || one.signal?.aborted)) {
+            if (stream.batch.includes(pending) && [...stream.unanswered.values()].every((one) => one.signal?.aborted)) {
                 stream.controller.abort()
             }
         }
@@ -261,37 +319,54 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
             return !ready
         })
         while (streams < MAX_STREAMS && queued.length > 0) {
-            const batch = queued.slice(0, MAX_QUERIES_PER_BATCH)
-            queued = queued.slice(MAX_QUERIES_PER_BATCH)
-            streams++
-            const id = nextStream++
-            open.add(id)
-            const busy: Pending[] = []
-            const current: Running = { batch, controller: new AbortController() }
-            running.add(current)
-            const batchTimer = new QueryBatchTimer(board, batch)
-            void runBatch(teamId, current, batchTimer, (pending) => busy.push(pending)).finally(() => {
-                running.delete(current)
-                try {
-                    batchTimer.capture(batch[0].context)
-                } catch {
-                    // Timing must never hold up the next batch.
+            // TODO(2026-11-26): Run each query in its own project on the server too, once subscriptions are reworked.
+            // Only this client runner reads `project`, so a board rendered on the server would read one project.
+            // The endpoint belongs to one project and checks this person's access to it, so a stream carries one
+            // project's queries.
+            const project = projectOf(queued[0])
+            // Each other queued project keeps a stream for itself, so its charts don't wait behind this one's.
+            const otherProjects = new Set(queued.map(projectOf)).size - 1
+            const batches = splitIntoStreams(
+                queued.filter((pending) => projectOf(pending) === project),
+                Math.max(1, MAX_STREAMS - streams - otherProjects)
+            )
+            const sent = new Set(batches.flat())
+            queued = queued.filter((pending) => !sent.has(pending))
+            for (const batch of batches) {
+                streams++
+                const id = nextStream++
+                open.add(id)
+                const busy: Pending[] = []
+                const current: Running = {
+                    batch,
+                    controller: new AbortController(),
+                    unanswered: new Map(batch.map((pending, index) => [index, pending])),
                 }
-                open.delete(id)
-                held.forEach((entry) => entry.waitingOn.delete(id))
-                const entry = { busy, waitingOn: new Set(open), due: false }
-                if (busy.length > 0) {
-                    held.push(entry)
-                }
-                setTimeout(
-                    () => {
-                        entry.due = true
-                        streams--
-                        flush()
-                    },
-                    busy.length > 0 ? BUSY_RETRY_DELAY_MS : 0
-                )
-            })
+                running.add(current)
+                const batchTimer = new QueryBatchTimer(board, batch)
+                void runBatch(project, current, batchTimer, (pending) => busy.push(pending)).finally(() => {
+                    running.delete(current)
+                    try {
+                        batchTimer.capture(batch[0].context)
+                    } catch {
+                        // Timing must never hold up the next batch.
+                    }
+                    open.delete(id)
+                    held.forEach((entry) => entry.waitingOn.delete(id))
+                    const entry = { busy, waitingOn: new Set(open), due: false }
+                    if (busy.length > 0) {
+                        held.push(entry)
+                    }
+                    setTimeout(
+                        () => {
+                            entry.due = true
+                            streams--
+                            flush()
+                        },
+                        busy.length > 0 ? BUSY_RETRY_DELAY_MS : 0
+                    )
+                })
+            }
         }
     }
 
@@ -299,6 +374,11 @@ export function createQueryBatchRunner(teamId: number, options: QueryBatchRunner
         new Promise<QueryResult>((resolve, reject) => {
             if (signal?.aborted) {
                 reject(abortError())
+                return
+            }
+            const project = request.project ?? teamId
+            if (project !== teamId && !options.allowsProject?.(project)) {
+                reject(new Error(PROJECT_NOT_ALLOWED_ERROR))
                 return
             }
             const pending: Pending = {

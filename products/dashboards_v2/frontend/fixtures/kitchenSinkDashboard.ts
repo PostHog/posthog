@@ -299,6 +299,33 @@ export const kitchenSinkDashboard: Dashboard = {
             ],
         },
         {
+            id: 'custom-panels',
+            title: 'Custom panels',
+            tiles: [
+                tile(
+                    'cp-intro',
+                    0,
+                    0,
+                    24,
+                    4,
+                    text(
+                        "**Custom panels** draw a product's own components in a tile. They have no menu or customizations unless the product opts in, and the browser list, period switcher and active hours change this dashboard's filters."
+                    )
+                ),
+                tile('cp-setup', 0, 4, 24, 5, { type: 'custom', config: { content: 'kitchen-sink/setup-prompt' }, parts: { header: false } }),
+                tile('cp-time', 0, 9, 24, 3, { type: 'custom', config: { content: 'kitchen-sink/time-range-shortcuts' }, parts: { header: false } }),
+                tile('cp-browsers', 0, 12, 8, 8, { type: 'custom', title: 'Browsers', config: { content: 'kitchen-sink/browser-filter' } }),
+                tile('cp-health', 8, 12, 8, 8, { type: 'custom', config: { content: 'kitchen-sink/health-checklist' }, parts: { header: false } }),
+                tile('cp-line', 16, 12, 8, 8, line('Pageviews by browser', SQL.pageviewsOverTime)),
+                tile('cp-issues', 0, 20, 12, 10, { type: 'custom', title: 'Top issues', config: { content: 'kitchen-sink/top-issues' } }),
+                tile('cp-deck', 12, 20, 12, 5, { type: 'custom', config: { content: 'kitchen-sink/recommendation-deck' }, parts: { header: false } }),
+                tile('cp-breakdown', 0, 30, 12, 14, { type: 'custom', title: 'Breakdown', config: { content: 'kitchen-sink/tabbed-breakdown' } }),
+                tile('cp-heatmap', 12, 30, 12, 14, { type: 'custom', title: 'Active hours', config: { content: 'kitchen-sink/activity-heatmap' } }),
+                tile('cp-live', 0, 44, 8, 8, { type: 'custom', title: 'Live', config: { content: 'kitchen-sink/live-visitors' } }),
+                tile('cp-instrumentation', 8, 44, 16, 8, { type: 'custom', config: { content: 'kitchen-sink/instrumentation-checklist' }, parts: { header: false } }),
+            ],
+        },
+        {
             id: 'tile-states',
             title: 'Tile states',
             tiles: [
@@ -324,6 +351,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-good-bar', 8, METRIC_ROWS, 8, 14, bar('Bars by breakdown', SQL.sources)),
                     tile('ts-good-stacked', 16, METRIC_ROWS, 8, 14, chart('Stacked bars', SQL.eventsByType, { type: 'bar', options: { stack: true } })),
                     tile('ts-good-markdown', 0, METRIC_ROWS + 14, 24, 12, text(RICH_MARKDOWN)),
+                    tile('ts-good-custom', 0, METRIC_ROWS + 26, 24, 4, { type: 'custom', config: { content: 'kitchen-sink/setup-prompt' }, parts: { header: false } }),
                 ]),
                 section('ts-loading', 0, 40, 24, 'Loading and refreshing', [
                     tile('ts-slow-line', 0, 0, 12, 12, { ...line('Slow query', SAMPLE.slow), description: 'The sample runner answers after 4 seconds' }),
@@ -354,6 +382,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     tile('ts-bad-options', 0, 10, 8, 10, { type: 'chart', title: 'Invalid chart options', config: { query: { language: 'hogql', query: SQL.signups }, viz: { type: 'metric', options: { format: 'banana' } } } }),
                     tile('ts-bad-markdown', 8, 10, 8, 10, { type: 'markdown', title: 'Invalid text config', config: { text: 42 } }),
                     tile('ts-bad-chart', 16, 10, 8, 10, { type: 'chart', title: 'Chart with no query', config: { viz: { type: 'line' } } }),
+                    tile('ts-bad-custom', 0, 20, 8, 10, { type: 'custom', title: 'Unknown custom content', config: { content: 'kitchen-sink/missing' } }),
                 ]),
                 section('ts-appearance', 0, 104, 24, 'Tile appearance', [
                     tile('ts-headerless', 0, 0, 6, 8, { ...text('A tile with its header hidden.'), title: 'Hidden title', parts: { header: false } }),
@@ -455,9 +484,9 @@ export const kitchenSinkDashboard: Dashboard = {
                     metric('Error rate', SQL.aiErrorRate, 'percentage'),
                 ]),
                 tile('apm-p95', 20, 0, 4, METRIC_ROWS, chart('p95 latency', SQL.p95, { type: 'gauge', options: { max: 3000 } })),
-                tile('apm-requests', 0, 8, 12, 16, metrics('Requests and errors', 'sum by (status) (rate(http_server_requests_total[5m]))', { type: 'combo' })),
-                tile('apm-latency', 12, 8, 12, 16, metrics('Latency', 'histogram_quantile(0.95, sum by (le) (rate(http_server_duration_bucket[5m])))', { type: 'line' })),
-                tile('apm-latency-heatmap', 0, 24, 24, 14, metrics('Latency distribution', 'sum by (le) (rate(http_server_duration_bucket[5m]))', { type: 'heatmap' })),
+                tile('apm-requests', 0, 8, 12, 16, metrics('Requests and errors', 'sum by (status_class) (label_replace(rate(http_requests_total[5m]), "status_class", "${1}xx", "status", "([0-9]).*"))', { type: 'combo' })),
+                tile('apm-latency', 12, 8, 12, 16, metrics('Latency', 'histogram_quantile(0.95, sum by (le) (rate(http_request_duration_seconds_bucket[5m])))', { type: 'line' })),
+                tile('apm-latency-heatmap', 0, 24, 24, 14, metrics('Latency distribution', 'sum by (le) (rate(http_request_duration_seconds_bucket[5m]))', { type: 'heatmap' })),
                 section('apm-endpoints', 0, 38, 24, 'Endpoints', [
                     tile('apm-slowest', 0, 0, 12, 14, traces('Slowest operations', 'posthog-web-django', { type: 'bar-list' })),
                     tile('apm-busiest', 12, 0, 12, 14, traces('Busiest operations', 'posthog-web-django', { type: 'bar', options: { stack: true } })),
