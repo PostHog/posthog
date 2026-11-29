@@ -2,14 +2,15 @@ import { TodayPaneSkeleton } from './TodayPaneSkeleton'
 import { TODAY_SKELETON, useTodaySkeletonPhase } from './todaySkeleton'
 
 export function TodaySidebarSkeleton({ width, className = '' }: { width: number; className?: string }): JSX.Element {
-    const phase = useTodaySkeletonPhase()
+    const phaseRef = useTodaySkeletonPhase()
     return (
         <div
+            ref={phaseRef}
             data-quill
             aria-hidden
             className={`relative flex min-w-0 flex-col overflow-hidden rounded-tl-[var(--today-frame-radius,var(--radius))] bg-surface-primary ${className}`}
             // eslint-disable-next-line react/forbid-dom-props
-            style={{ ...phase, width }}
+            style={{ width }}
         >
             <div className="pointer-events-none absolute inset-0 rounded-[inherit] border border-b-0 border-[var(--border)]" />
             <div className="flex h-10.5 shrink-0 items-center justify-between px-4">

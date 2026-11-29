@@ -6,10 +6,9 @@ const SECTIONS = [
 ]
 
 export function TodayPaneSkeleton(): JSX.Element {
-    const phase = useTodaySkeletonPhase()
+    const phaseRef = useTodaySkeletonPhase()
     return (
-        // eslint-disable-next-line react/forbid-dom-props
-        <div data-quill aria-hidden className="flex flex-col gap-3 px-2 pt-2" style={phase}>
+        <div ref={phaseRef} data-quill aria-hidden className="flex flex-col gap-3 px-2 pt-2">
             {SECTIONS.map((section, sectionIndex) => (
                 <div key={sectionIndex} className="flex flex-col">
                     <div className="flex h-7 items-center px-2">

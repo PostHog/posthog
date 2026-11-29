@@ -9,10 +9,9 @@ export interface TodaySceneSkeletonProps {
 }
 
 export function TodaySceneSkeleton({ header = true, padded = true }: TodaySceneSkeletonProps): JSX.Element {
-    const phase = useTodaySkeletonPhase()
+    const phaseRef = useTodaySkeletonPhase()
     return (
-        // eslint-disable-next-line react/forbid-dom-props
-        <div data-quill aria-hidden className="flex flex-col" style={phase}>
+        <div ref={phaseRef} data-quill aria-hidden className="flex flex-col">
             {header && (
                 <div
                     className={`flex h-10.5 shrink-0 items-center gap-2 border-b border-[var(--border)] px-4 ${

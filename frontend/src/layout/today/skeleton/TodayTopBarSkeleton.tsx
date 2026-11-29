@@ -2,14 +2,15 @@ import { TODAY_RAIL_WIDTH } from '../todayShellSizes'
 import { TODAY_SKELETON, useTodaySkeletonPhase } from './todaySkeleton'
 
 export function TodayTopBarSkeleton({ className = '' }: { className?: string }): JSX.Element {
-    const phase = useTodaySkeletonPhase()
+    const phaseRef = useTodaySkeletonPhase()
     return (
         <div
+            ref={phaseRef}
             data-quill
             aria-hidden
             className={`grid h-10 grid-cols-[var(--today-rail-width)_minmax(max-content,1fr)_minmax(10rem,36rem)_minmax(max-content,1fr)] items-center bg-[var(--chrome)] pe-2 ${className}`}
             // eslint-disable-next-line react/forbid-dom-props
-            style={{ ...phase, '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
+            style={{ '--today-rail-width': `${TODAY_RAIL_WIDTH}px` } as React.CSSProperties}
         >
             <div className="flex translate-y-1 justify-center">
                 <div className={`${TODAY_SKELETON} size-7`} />
