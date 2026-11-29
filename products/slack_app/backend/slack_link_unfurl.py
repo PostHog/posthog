@@ -1358,8 +1358,8 @@ def start_unfurl_charts(
         logger.warning("slack_app_unfurl_charts_dispatch_failed", team_id=integration.team_id, exc_info=True)
 
 
-# A card shows a chart only when it is the only resource link. An ad hoc card has no card without its
-# chart, because the flag check is a network call this webhook cannot afford before it acks.
+# An ad hoc card shows its chart only as the sole resource link, and has no card without its chart,
+# because the flag check is a network call this webhook cannot afford before it acks.
 @frozen
 class _ChartSplit:
     with_chart: dict[str, tuple[str, _UnfurlCard]]
