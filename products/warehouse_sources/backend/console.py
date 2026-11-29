@@ -13,21 +13,6 @@ from posthog.admin.console.panels import Owner, ReasonForm, Tone
 from posthog.admin.console.records import RecordLink
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import (
-    Cell,
-    ConsoleTool,
-    FieldGroup,
-    Filters,
-    Notice,
-    Page,
-    Paging,
-    Row,
-    Stat,
-    Stats,
-    Table,
-    ToolOperation,
-    ToolPlace,
-)
-from posthog.admin.console.tools import (
     PAGE_PARAM,
     Cell,
     ConsoleTool,
@@ -41,6 +26,7 @@ from posthog.admin.console.tools import (
     Stats,
     Table,
     ToolOperation,
+    ToolPlace,
 )
 from posthog.utils import pluralize
 
@@ -496,7 +482,7 @@ class WarehouseSourcesTool(ConsoleTool):
         )
 
     def page(self, request: HttpRequest) -> Page:
-        
+
         schema_id = _uuid_param(request, "schema")
         schema = _schema(request, schema_id) if schema_id is not None else None
         if schema is not None:
