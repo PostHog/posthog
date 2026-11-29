@@ -174,17 +174,26 @@ describe('adventFlowLayout', () => {
             )
         )
     )(
-        'keeps every tile 70 × 74 and moves nothing when doors open and questions get answered in %s with %s',
+        'keeps every tile 70 × 74 and moves only the caption of an answered question beside its door on desktop when doors open and questions get answered in %s with %s',
         (orientation, state) => {
             const before = layoutOf('nothing open', orientation)
             const after = layoutOf(state, orientation)
-            const placeOf = new Map(before.nodes.map((node) => [node.id, { tile: node.tile, caption: node.caption }]))
+            const tileOf = new Map(before.nodes.map((node) => [node.id, node.tile]))
+            const captionOf = new Map(before.nodes.map((node) => [node.id, node.caption]))
             const routeOf = new Map(
                 before.edges.map((edge) => [edge.id, { points: edge.points, labelAt: edge.labelAt }])
             )
+            const moved = after.nodes.filter((node) =>
+                (['x', 'y', 'width', 'height'] as const).some(
+                    (field) => node.caption[field] !== captionOf.get(node.id)?.[field]
+                )
+            )
 
-            expect(after.nodes.map((node) => [node.id, { tile: node.tile, caption: node.caption }])).toEqual(
-                after.nodes.map((node) => [node.id, placeOf.get(node.id)])
+            expect(after.nodes.map((node) => [node.id, node.tile])).toEqual(
+                after.nodes.map((node) => [node.id, tileOf.get(node.id)])
+            )
+            expect(moved.map((node) => [node.id, node.caption.x >= node.tile.x + node.tile.width])).toEqual(
+                orientation === 'rows' ? ADVENT_QUESTION_DAYS.map((day) => [`door-${day}`, true]) : []
             )
             expect(after.edges.map((edge) => [edge.id, { points: edge.points, labelAt: edge.labelAt }])).toEqual(
                 after.edges.map((edge) => [edge.id, routeOf.get(edge.id)])

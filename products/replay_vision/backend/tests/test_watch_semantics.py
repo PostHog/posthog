@@ -14,7 +14,6 @@ from parameterized import parameterized
 
 from products.replay_vision.backend.highlight_feed_groups import feed_group_cache
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger, ReplayObservation
-from products.replay_vision.backend.models.replay_observation_anchor_similarity import ReplayObservationAnchorSimilarity
 from products.replay_vision.backend.models.replay_observation_rank import ReplayObservationRank
 from products.replay_vision.backend.models.replay_scanner import (
     PromptValence,
@@ -38,8 +37,7 @@ from products.replay_vision.backend.semantic_space import (
     semantic_vector,
     unit,
 )
-from products.replay_vision.backend.tests.helpers import axis_anchors, set_rank, snapshot_for
-from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
+from products.replay_vision.backend.tests.helpers import set_rank, snapshot_for
 from products.replay_vision.backend.watch_semantics import SemanticItem, assign_semantics, assign_semantics_batch
 from products.replay_vision.backend.watch_semantics_backfill import backfill_team_semantics
 from products.replay_vision.backend.watch_themes import belongs_in_theme, finalize_label, name_theme, naming_candidates
@@ -286,24 +284,18 @@ class TestAssignSemantics(BaseTest):
         grouped = self._observation()
         kept = uuid.uuid4()
         set_rank(grouped, group=kept)
-        vector = np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        ungrouped = self._observation()
+        vector = np.array(_vector(1.0), dtype=np.float32)
 
         def stored(_team_id: int, ids: list[str], _since: Any, until: Any) -> dict[str, np.ndarray]:
             return {} if late and until is not None else dict.fromkeys(ids, vector)
 
-        with (
-            patch(f"{_BACKFILL}.stored_vectors_between", side_effect=stored),
-            patch(f"{_BACKFILL}.anchor_vectors", AsyncMock(return_value=axis_anchors())),
-        ):
+        with patch(f"{_BACKFILL}.stored_vectors_between", side_effect=stored):
             backfill_team_semantics(self.team.id, timezone.now() - timedelta(days=1))
 
         assert self._clusters(grouped)[0] == kept
-        assert (
-            ReplayObservationAnchorSimilarity.objects.for_team(self.team.id)
-            .filter(observation_id=grouped.id, anchor_version=ANCHOR_VERSION)
-            .exists()
-        )
-        assert self._counts(ReplayScannerFeedGroup) == []
+        assert self._clusters(ungrouped)[0] is not None
+        assert self._counts(ReplayScannerFeedGroup) == [1]
 
     def test_clusters_without_a_member_for_the_retention_window_are_pruned(self) -> None:
         stale = timezone.now() - timedelta(days=91)

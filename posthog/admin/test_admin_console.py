@@ -5,7 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from importlib import import_module
 from types import FunctionType, SimpleNamespace
-from urllib.parse import urlencode
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 import time_machine
 from posthog.test.base import BaseTest
@@ -58,7 +58,7 @@ from posthog.admin.console.panels import (
     ReasonForm,
     Tone,
 )
-from posthog.admin.console.records import RECORD_TYPES
+from posthog.admin.console.records import RECORD_TYPES, RecordLink
 from posthog.admin.console.registry import ConsoleRegistry, console
 from posthog.admin.console.related import RELATED_PREVIEW_SIZE, RelatedRecords
 from posthog.admin.console.results import (
@@ -90,6 +90,7 @@ from posthog.admin.console.tools import (
     Table,
     TableSelect,
     ToolOperation,
+    ToolPlace,
 )
 from posthog.admin.console.urls import moved_url_patterns
 from posthog.admin.console.user_panels import is_acting_as
@@ -341,6 +342,11 @@ class TestAdminConsoleContract(SimpleTestCase):
                 "needs a title",
             ),
             (
+                "header_operation_without_a_form",
+                lambda: Operation(key="log-in", label="Log in", handler=lambda request, obj, form: None, header=True),
+                "needs a form",
+            ),
+            (
                 "panel_key_that_would_shadow_related_lists",
                 lambda: ConsoleRegistry().register_panel(type("P", (_DuplicatePanel,), {"key": "related"})),
                 "URL segment of related lists",
@@ -487,6 +493,13 @@ class TestAdminConsoleContract(SimpleTestCase):
                 "decision_value_that_a_button_also_posts",
                 lambda: replace(DECISION, values={"verdict": "good"}),
                 "must not set",
+            ),
+            (
+                "tool_place_step_off_site",
+                lambda: ToolPlace(
+                    record_type="team", record=Team(), steps=(RecordLink(label="Docs", href="//example.com/phish"),)
+                ),
+                "starts with /",
             ),
             (
                 "decision_skip_link_off_site",
@@ -732,10 +745,11 @@ class TestAdminConsoleMovedUrls(SimpleTestCase):
     @parameterized.expand([(moved.old_path, moved) for moved in console.moved() if isinstance(moved, MovedPage)])
     def test_an_old_page_url_lands_on_its_registered_tool(self, _name: str, moved: MovedPage) -> None:
         old_path, values = _sample_path(moved.old_path)
-
-        response = self._get(f"{old_path}?from=ticket")
-
         target = moved.url.format(**values)
+        overrides = "".join(f"&{name}=other" for name, _value in parse_qsl(urlsplit(target).query))
+
+        response = self._get(f"{old_path}?from=ticket{overrides}")
+
         assert response.status_code == 302
         assert response["Location"] == target + ("&" if "?" in target else "?") + "from=ticket"
         if target == CONSOLE_HOME:
@@ -1059,6 +1073,30 @@ class TestAdminConsoleViews(BaseTest):
 
     @parameterized.expand(
         [
+            ("record_type_without_a_list", "/admin/console/teams/?q=hedgebox", "/admin/console/?q=hedgebox"),
+            ("record_type_with_a_list", "/admin/console/deletion-requests/", "/admin/console/tools/deletion-requests/"),
+            ("related_lists", "/admin/console/teams/{team}/related/", "/admin/console/teams/{team}/"),
+            (
+                "panel_with_a_ticket",
+                "/admin/console/teams/{team}/{panel}/?ticket=t-1",
+                "/admin/console/teams/{team}/?ticket=t-1#panel-{panel}",
+            ),
+            ("results", "/admin/console/results/", "/admin/console/"),
+        ]
+    )
+    def test_a_console_url_cut_short_leads_to_its_nearest_page(self, _name: str, path: str, expected: str) -> None:
+        names = {"team": self.team.pk, "panel": console.panels_for("team")[0].key}
+
+        response = self.client.get(path.format(**names), follow=True)
+
+        assert response.redirect_chain[-1][0] == expected.format(**names)
+        assert response.status_code == 200
+
+    def test_a_url_cut_after_an_unknown_panel_stays_missing(self) -> None:
+        assert self.client.get(f"/admin/console/teams/{self.team.pk}/no-such-panel/").status_code == 404
+
+    @parameterized.expand(
+        [
             ("team_name", "team", None),
             ("organization_name", "organization_name", None),
             ("team_uuid", "team_uuid", None),
@@ -1153,23 +1191,33 @@ class TestAdminConsoleViews(BaseTest):
         assert 'value="2026-10-22"' in content and "Preview" in content
         assert re.search(r'<input type="hidden" name="step" value="details"', content)
 
-    @parameterized.expand([("for_its_record", True), ("without_a_record", False)])
-    def test_a_tool_about_one_record_leads_back_through_that_record(self, _name: str, with_record: bool) -> None:
-        tool = type("TeamReport", (_Tool,), {"subject": "team", "page": lambda self, request: Page(blocks=())})()
-        url = tool.url_for(self.team) if with_record else f"/admin/console/tools/{tool.key}/"
+    @parameterized.expand([("for_its_record", "subject"), ("inside_its_record", "place"), ("without_a_record", None)])
+    def test_a_tool_about_one_record_leads_back_through_that_record(self, _name: str, scope: str | None) -> None:
+        step = RecordLink(label="Checkout test", href="/admin/console/tools/team-report/?item=1")
+        team_pk = self.team.pk
+        attributes: dict[str, object] = {"subject": "team", "page": lambda self, request: Page(blocks=())}
+        if scope == "place":
+            attributes = {
+                **attributes,
+                "subject": None,
+                "place": lambda self, request: ToolPlace.under("team", team_pk, (step,)),
+            }
+        tool = type("TeamReport", (_Tool,), attributes)()
+        url = tool.url_for(self.team) if scope == "subject" else f"/admin/console/tools/{tool.key}/"
 
         with patch.object(console, "get_tool", return_value=tool):
             response = self.client.get(url)
 
-        crumbs = [crumb.href for crumb in response.context["subject_crumbs"]]
-        if with_record:
-            assert crumbs == [
-                f"/admin/console/organizations/{self.organization.pk}/",
-                f"/admin/console/projects/{self.project.pk}/",
-                f"/admin/console/teams/{self.team.pk}/",
-            ]
-        else:
+        crumbs = [crumb.href for crumb in response.context["place_crumbs"]]
+        if scope is None:
             assert crumbs == [] and "/admin/console/tools/#tools-infrastructure" in response.content.decode()
+            return
+        assert crumbs == [
+            f"/admin/console/organizations/{self.organization.pk}/",
+            f"/admin/console/projects/{self.project.pk}/",
+            f"/admin/console/teams/{self.team.pk}/",
+            *([step.href] if scope == "place" else []),
+        ]
 
     def test_a_tool_looks_its_record_up_once_per_request(self) -> None:
         tool = type("TeamReport", (_Tool,), {"subject": "team"})()
@@ -2073,7 +2121,8 @@ class TestAdminConsoleLogInAsUser(BaseTest):
     def test_a_support_ticket_fills_in_the_reason(self) -> None:
         record_page = self.client.get(f"/admin/console/users/{self.target.pk}/", {"ticket": self.ticket})
         operation_url = f"{self.url}?{urlencode({'ticket': self.ticket})}"
-        assert f'href="{escape(operation_url)}"' in record_page.content.decode()
+        assert record_page.content.decode().count(f'href="{escape(operation_url)}"') == 1
+        assert 'id="panel-log-in-as"' in record_page.content.decode()
         assert operation_url in [link.href for link in record_page.context["record_links"]]
 
         form = self.client.get(operation_url).context["form"]

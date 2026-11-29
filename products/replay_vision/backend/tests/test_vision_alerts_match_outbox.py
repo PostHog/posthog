@@ -27,7 +27,7 @@ from products.replay_vision.backend.models.vision_alert import (
 from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
-    mark_observation_succeeded_activity,
+    mark_observation_succeeded,
 )
 from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.temporal.types import (
@@ -102,7 +102,7 @@ class TestVisionAlertMatchOutbox(BaseTest):
             )
         )
         with patch("products.replay_vision.backend.temporal.activities.observation_state.posthoganalytics"):
-            mark_observation_succeeded_activity(
+            mark_observation_succeeded(
                 MarkObservationSucceededInputs(
                     observation_id=observation.id, scanner_type=ScannerType.MONITOR, scanner_result=result
                 )
