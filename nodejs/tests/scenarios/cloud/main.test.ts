@@ -1338,6 +1338,25 @@ describe('cloud controller', () => {
 
     it.each<[string, string, (fake: FakeCloud) => void, (fake: FakeCloud) => void]>([
         ['AWS::EC2::Volume', '', () => undefined, () => undefined],
+        [
+            'AWS::EC2::Volume',
+            ', even when its first teardown saved no receipt',
+            (fake) => fake.failWhen('put-object', (args) => args.some((arg) => arg.includes('/receipts/'))),
+            (fake) => fake.heal(),
+        ],
+        [
+            'AWS::EC2::Volume',
+            ', even when the run could not record its host volumes when the stack was created',
+            (fake) => {
+                let failed = false
+                fake.failWhen('put-object', (args) => {
+                    const recording = !failed && args.some((arg) => arg.includes('/host-volumes.json'))
+                    failed ||= recording
+                    return recording
+                })
+            },
+            () => undefined,
+        ],
         ['AWS::SecretsManager::Secret', '', () => undefined, () => undefined],
         [
             'AWS::SecretsManager::Secret',
