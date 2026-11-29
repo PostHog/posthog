@@ -85,6 +85,11 @@
     border-radius: calc(var(--advent-share-door) * 0.17);
 }
 
+.AdventShare__present {
+    width: 68%;
+    height: 68%;
+}
+
 .AdventShare__hog {
     position: relative;
     display: flex;

@@ -17267,7 +17267,7 @@ export namespace Schemas {
     export interface AnomalySearchResponse {
       /** Whether anomaly scoring scores this project now. False when scoring does not cover the project, or when the project turned it off in its Product analytics source. Scores written before scoring was turned off are still returned. */
       scoring_enabled: boolean;
-      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. */
+      /** Active insights that scoring checks: saved trends insights that a person viewed, that sit on a dashboard someone opened, or that were edited in the active window (90 days by default), or that have an enabled alert or subscription. The count can be up to 5 minutes old. */
       watched_insights: number;
       /** Insights with at least one scored bucket in the range. Results cover only these insights. */
       insights_scored_in_range: number;
@@ -119616,6 +119616,136 @@ export namespace Schemas {
     }
 
     /**
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     */
+    export type SignalScoutMessageStatusEnum = typeof SignalScoutMessageStatusEnum[keyof typeof SignalScoutMessageStatusEnum];
+
+
+    export const SignalScoutMessageStatusEnum = {
+      Queued: 'queued',
+      Sent: 'sent',
+      DryRun: 'dry_run',
+      Dropped: 'dropped',
+    } as const;
+
+    /**
+     * * `flag_off` - Feature off
+     * * `emit_off` - Emit off
+     * * `route_removed` - Route removed
+     * * `report_missing` - Report missing
+     * * `report_hidden` - Report hidden
+     * * `no_slack_integration` - No Slack integration
+     * * `duplicate` - Duplicate
+     * * `expired` - Expired
+     * * `over_cap` - Over cap
+     */
+    export type SignalScoutMessageDropReasonEnum = typeof SignalScoutMessageDropReasonEnum[keyof typeof SignalScoutMessageDropReasonEnum];
+
+
+    export const SignalScoutMessageDropReasonEnum = {
+      FlagOff: 'flag_off',
+      EmitOff: 'emit_off',
+      RouteRemoved: 'route_removed',
+      ReportMissing: 'report_missing',
+      ReportHidden: 'report_hidden',
+      NoSlackIntegration: 'no_slack_integration',
+      Duplicate: 'duplicate',
+      Expired: 'expired',
+      OverCap: 'over_cap',
+    } as const;
+
+    /**
+     * One Slack recipient of a sent scout message.
+     */
+    export interface ScoutMessageDelivery {
+      /** `slack_dm` for a direct message to a member, `slack_channel` for a channel post.
+       *
+       * * `slack_dm` - Slack direct message
+       * * `slack_channel` - Slack channel */
+      target_type: SignalScoutMessageDeliveryTargetTypeEnum;
+      /** The Slack member or channel id the message was sent to. */
+      target_id: string;
+      /** `pending`: waiting for the delivery task. `sent`: posted. `failed`: the post failed for good.
+       *
+       * * `pending` - Pending
+       * * `sent` - Sent
+       * * `failed` - Failed */
+      status: AnnouncementDeliveryStatusEnum;
+      /**
+         * Why the post failed, for example a Slack error code. Null unless `failed`.
+         * @nullable
+         */
+      error_code: string | null;
+      /** When the delivery last changed status. */
+      updated_at: string;
+    }
+
+    /**
+     * A `SignalScoutMessage` with its deliveries, as `scout-messages-list` returns it.
+     */
+    export interface ScoutMessage {
+      /** Id of the message. */
+      message_id: string;
+      /** Id of the scout run that asked to send it. */
+      run_id: string;
+      /** Skill name of the scout that asked to send it. */
+      skill_name: string;
+      /**
+         * Id of the report the message is about. Null on a dry run, which writes no report.
+         * @nullable
+         */
+      report_id: string | null;
+      /** Key of the route the message was sent on. */
+      route: string;
+      /**
+         * The scout's stable id for the subject of the message. Null when the caller cannot read inbox reports, since the scout writes it and it can name the report's subject.
+         * @nullable
+         */
+      dedupe_key: string | null;
+      /**
+         * Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.
+         * @nullable
+         */
+      title: string | null;
+      /**
+         * Markdown body. Null when the caller cannot read inbox reports, since it describes a report.
+         * @nullable
+         */
+      body: string | null;
+      /** `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+       *
+       * * `queued` - Queued
+       * * `sent` - Sent
+       * * `dry_run` - Dry run
+       * * `dropped` - Dropped */
+      status: SignalScoutMessageStatusEnum;
+      /** Why a `dropped` message was not sent. `flag_off`: messaging was turned off. `emit_off`: the owner turned `emit` off after it was queued. `route_removed`: the route is gone. `report_missing` / `report_hidden`: the report is gone or not shown in the inbox. `no_slack_integration`: the Slack integration is gone. `duplicate`: another run sent the same route and key. `expired`: left queued too long. `over_cap`: the scout's cap was spent at send time. Null otherwise.
+       *
+       * * `flag_off` - Feature off
+       * * `emit_off` - Emit off
+       * * `route_removed` - Route removed
+       * * `report_missing` - Report missing
+       * * `report_hidden` - Report hidden
+       * * `no_slack_integration` - No Slack integration
+       * * `duplicate` - Duplicate
+       * * `expired` - Expired
+       * * `over_cap` - Over cap */
+      drop_reason: SignalScoutMessageDropReasonEnum | null;
+      /** When the scout asked to send the message. */
+      created_at: string;
+      /**
+         * When the message was sent. Null unless `sent`.
+         * @nullable
+         */
+      sent_at: string | null;
+      /** One entry per Slack recipient of a sent message. Empty for any other status. */
+      deliveries: ScoutMessageDelivery[];
+    }
+
+    /**
      * Team-scoped scout metadata for the inbox / Code-app UIs: enrollment, the alpha banner, and
      * the enforced limits. Sourced from the `signals-scout` flag payload so the banner and caps can
      * change without a deploy to either app.
@@ -154728,6 +154858,69 @@ export namespace Schemas {
     team?: string;
     };
 
+    export type SignalsScoutMessagesListParams = {
+    /**
+     * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
+     */
+    date_from?: string;
+    /**
+     * ISO-8601 exclusive upper bound on `created_at`. Pass the `created_at` of the oldest message from the prior page to walk back past the result cap.
+     */
+    date_to?: string;
+    /**
+     * Max messages to return (default 50, hard cap 200).
+     * @minimum 1
+     * @maximum 200
+     */
+    limit?: number;
+    /**
+     * Return only the messages about this report.
+     */
+    report_id?: string;
+    /**
+     * Return only the messages on this route key, from the scout config's `output_destinations.messages`.
+     * @minLength 1
+     * @maxLength 64
+     */
+    route?: string;
+    /**
+     * Return only the messages of this scout run.
+     */
+    run_id?: string;
+    /**
+     * Return only the messages of this scout, by its skill name.
+     * @minLength 1
+     * @maxLength 200
+     */
+    skill_name?: string;
+    /**
+     * Return only the messages with this status. `queued`: waiting for its run to end. `sent`: posted. `dry_run`: recorded by a scout with `emit` off and never posted. `dropped`: not sent; see `drop_reason`.
+     *
+     * * `queued` - Queued
+     * * `sent` - Sent
+     * * `dry_run` - Dry run
+     * * `dropped` - Dropped
+     * @minLength 1
+     */
+    status?: SignalsScoutMessagesListStatus;
+    /**
+     * Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.
+     * @minLength 1
+     * @maxLength 200
+     */
+    text?: string;
+    };
+
+    export type SignalsScoutMessagesListStatus = typeof SignalsScoutMessagesListStatus[keyof typeof SignalsScoutMessagesListStatus];
+
+
+    export const SignalsScoutMessagesListStatus = {
+      Queued: 'queued',
+      Sent: 'sent',
+      DryRun: 'dry_run',
+      Dropped: 'dropped',
+    } as const;
+
     export type SignalsScoutNotesListParams = {
     /**
      * Truncate each note's `content` to the first N characters (a preview). Omit for the full body — use this on wide scans so stacked notes can't dominate your context.
@@ -154808,15 +155001,19 @@ export namespace Schemas {
 
     export type SignalsScoutRunsListParams = {
     /**
+     * The `run_id` of the oldest run from the prior page. Requires `date_to`. With it, runs created at exactly `date_to` are kept when their id sorts below this one, so runs that share a timestamp at a page boundary are not skipped.
+     */
+    before_id?: string;
+    /**
      * ISO-8601 inclusive lower bound on `created_at`. Omit to skip the lower bound.
      */
     date_from?: string;
     /**
-     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page).
+     * ISO-8601 exclusive upper bound on `created_at`. Pass to walk back past the result cap on subsequent calls (cursor-style: set to the `created_at` of the oldest run from the prior page, and `before_id` to its `run_id`).
      */
     date_to?: string;
     /**
-     * Filter by emit outcome. `true` returns only runs that emitted at least one finding (`emitted_count > 0`); `false` returns only runs that emitted nothing. Omit for both.
+     * Filter by output. `true` returns only runs that emitted at least one finding, authored a report, or edited a report; `false` returns only runs that did none of those. Omit for both.
      * @nullable
      */
     emitted?: boolean | null;
@@ -154842,11 +155039,36 @@ export namespace Schemas {
      */
     skill_version?: number;
     /**
+     * Keep runs in one state: `completed`, `failed` (failed or cancelled), `running`, or `queued` (queued or not started). Omit for every state.
+     *
+     * * `completed` - Completed
+     * * `failed` - Failed or cancelled
+     * * `running` - Running
+     * * `queued` - Queued or not started
+     * @minLength 1
+     */
+    status?: SignalsScoutRunsListStatus;
+    /**
      * Case-insensitive substring match on the scout's end-of-run `summary`. Omit to skip the filter.
      * @minLength 1
      */
     text?: string;
+    /**
+     * `true` returns only runs that authored or edited an inbox report; `false` returns only runs that did neither. Omit for both.
+     * @nullable
+     */
+    touched_report?: boolean | null;
     };
+
+    export type SignalsScoutRunsListStatus = typeof SignalsScoutRunsListStatus[keyof typeof SignalsScoutRunsListStatus];
+
+
+    export const SignalsScoutRunsListStatus = {
+      Completed: 'completed',
+      Failed: 'failed',
+      Running: 'running',
+      Queued: 'queued',
+    } as const;
 
     export type SignalsScoutReportChecksListParams = {
     /**
@@ -154894,7 +155116,7 @@ export namespace Schemas {
      */
     max_age_days?: number;
     /**
-     * How many of each scout's most recent runs to return (default 25, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
+     * How many of each scout's most recent runs to return (default 100, hard cap 100). The count is per scout, so a scout's history depth does not depend on how often the rest of the fleet runs.
      * @minimum 1
      * @maximum 100
      */

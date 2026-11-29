@@ -50,6 +50,7 @@ from products.replay_vision.backend.queries import excluded_sessions
 from products.replay_vision.backend.queries.scanner_candidate_query import CandidateSession
 from products.replay_vision.backend.quota import QuotaState, compute_quota_snapshot, spend_projection
 from products.replay_vision.backend.temporal.activities.backfill import (
+    _active_backfills_by_id,
     advance_backfill_cursor_activity,
     delete_backfill_schedule_activity,
     find_backfill_candidates_activity,
@@ -344,6 +345,21 @@ class TestBackfillTickActivities:
         scanner.save()
         running = _make_backfill(scanner)
         assert prepare_backfill_tick_activity(self._tick_inputs(running)).action == BackfillTickAction.SKIP
+
+    def test_a_child_environment_backfill_runs_under_the_scanners_team(self) -> None:
+        parent = _make_scanner().team
+        child = Team.objects.create(organization=parent.organization, project=parent.project, parent_team=parent)
+        scanner = _make_scanner(team=child)
+        backfill = _make_backfill(scanner)
+        assert _active_backfills_by_id()[backfill.id] == (child.id, scanner.id, BackfillStatus.RUNNING)
+
+        with patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls:
+            query_cls.return_value.run.return_value = []
+            result = find_backfill_candidates_activity(
+                FindBackfillCandidatesInputs(backfill_id=backfill.id, team_id=parent.id, candidate_limit=50)
+            )
+        assert query_cls.call_args.kwargs["team"].id == child.id
+        assert result.scanner_team_id == child.id
 
     def test_prepare_repauses_a_quota_paused_row(self) -> None:
         # The reaper can recreate a paused backfill's schedule unpaused; a SKIP here would tick forever.
@@ -865,6 +881,39 @@ class TestBackfillsApi(APIBaseTest):
         mock_upsert.assert_not_awaited()
         mock_resume.assert_not_awaited()
 
+    @patch("products.replay_vision.backend.temporal.schedule.a_resume_backfill_schedule", new_callable=AsyncMock)
+    @patch("products.replay_vision.backend.temporal.schedule.a_upsert_backfill_schedule", new_callable=AsyncMock)
+    @patch("products.replay_vision.backend.api.backfills.WindowedCandidateQuery")
+    def test_child_environment_reads_back_and_resumes_its_own_backfill(
+        self, mock_query: MagicMock, mock_upsert: AsyncMock, mock_resume: AsyncMock
+    ) -> None:
+        mock_query.return_value.count.return_value = 1
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        scanner = ReplayScanner.objects.create(
+            team=child,
+            name="child-scanner",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "p"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+        base_url = f"/api/environments/{child.id}/vision/scanners/{scanner.id}/backfills"
+
+        created = self.client.post(f"{base_url}/", {**self._window_body(), "max_total_credits": 10**6}, format="json")
+        assert created.status_code == 201, created.json()
+        backfill_id = created.json()["id"]
+
+        assert [row["id"] for row in self.client.get(f"{base_url}/").json()["results"]] == [backfill_id]
+        assert self.client.get(f"{base_url}/{backfill_id}/").status_code == 200
+
+        ReplayScannerBackfill.objects.for_team(child.id).filter(pk=backfill_id).update(
+            status=BackfillStatus.PAUSED_QUOTA
+        )
+        resumed = self.client.post(f"{base_url}/{backfill_id}/resume/")
+        assert resumed.status_code == 200, resumed.json()
+        resume_call, upsert_call = mock_resume.await_args, mock_upsert.await_args
+        assert resume_call is not None and upsert_call is not None
+        assert resume_call.args[1] == upsert_call.args[1] == child.id
+
     def test_enumerating_actions_are_throttled_and_cheap_ones_are_not(self) -> None:
         # The global burst/sustained throttles extend PersonalApiKeyRateThrottle, which gates on
         # personal-API-key auth, so a UI session skips them and could resubmit wide windows until the
@@ -1040,15 +1089,16 @@ async def test_dispatch_starts_a_child_per_candidate_and_threads_the_walk_into_t
                 started_from_cursor_end_time=None,
                 started_from_cursor_session_id="",
                 more_work_below_cursor=True,
+                scanner_team_id=inputs.team_id + 1,
             ),
         }
     )
 
     await _run_backfill_tick(mocks, inputs)
 
-    assert [c["id"] for c in mocks.child_calls] == [
-        build_apply_scanner_workflow_id(inputs.scanner_id, "sess-a"),
-        build_apply_scanner_workflow_id(inputs.scanner_id, "sess-b"),
+    assert [(c["id"], c["inputs"].team_id) for c in mocks.child_calls] == [
+        (build_apply_scanner_workflow_id(inputs.scanner_id, "sess-a"), inputs.team_id + 1),
+        (build_apply_scanner_workflow_id(inputs.scanner_id, "sess-b"), inputs.team_id + 1),
     ]
     advance = next(call for fn, call in mocks.activity_calls if fn is advance_backfill_cursor_activity)
     # The activity owns how far the walk got; the workflow must not recompute it from the batch.

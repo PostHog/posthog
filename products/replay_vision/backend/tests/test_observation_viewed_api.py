@@ -2,7 +2,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
-from posthog.models import User
+from posthog.models import Team, User
 
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
@@ -49,3 +49,19 @@ class TestObservationViewed(_VisionAPITestCase):
         other = User.objects.create_and_join(self.organization, "other@posthog.com", None)
         self.client.force_login(other)
         assert self.client.get(url).json()["viewed"] is False
+
+    @parameterized.expand([("viewed",), ("feed_dismissal",)])
+    def test_repeated_per_user_mark_in_child_environment(self, action: str) -> None:
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        scanner = self._create_scanner(team=child)
+        observation = ReplayObservation.objects.create(
+            scanner=scanner,
+            team=child,
+            session_id="child-sess",
+            status=ObservationStatus.SUCCEEDED,
+            completed_at=timezone.now(),
+            triggered_by=ObservationTrigger.ON_DEMAND,
+        )
+        url = f"/api/environments/{child.id}/vision/observations/{observation.id}/{action}/"
+
+        assert [self.client.post(url).status_code for _ in range(2)] == [204, 204]

@@ -8,6 +8,7 @@ import { cn } from 'lib/utils/css-classes'
 import { ADVENT_LAST_DAY } from './adventContent'
 import { AdventDoor, AdventGraph, adventDayColor, openDoors } from './adventGraph'
 import { adventPaletteStyle } from './adventPalette'
+import { AdventPresent } from './AdventPresent'
 import { AdventRewardArt } from './AdventRewardArt'
 import { AdventShareAnswer } from './AdventShareAnswer'
 
@@ -37,7 +38,14 @@ function ShareDoor({ door }: { door: AdventDoor }): JSX.Element {
                 style={{ borderColor: color, color: SHARE_DOOR_INK[color] ?? color }}
                 data-attr={`advent-door-${door.day}`}
             >
-                {door.day}
+                {door.day === ADVENT_LAST_DAY ? (
+                    <>
+                        <AdventPresent className="AdventShare__present" />
+                        <span className="sr-only">{door.day}</span>
+                    </>
+                ) : (
+                    door.day
+                )}
             </li>
         )
     }

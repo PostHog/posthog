@@ -1,6 +1,7 @@
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import time_machine
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
@@ -8,6 +9,7 @@ from django.utils import timezone
 
 from parameterized import parameterized
 
+from posthog.models import Team
 from posthog.models.utils import uuid7
 
 from products.replay_vision.backend.alert_utils import observation_url
@@ -58,6 +60,16 @@ class TestVisionAlertMatchOutbox(BaseTest):
             model=ScannerModel.GEMINI_3_8_FLASH,
         )
 
+    def _child_environment_scanner(self) -> ReplayScanner:
+        child = Team.objects.create(organization=self.organization, project=self.team.project, parent_team=self.team)
+        return ReplayScanner.objects.create(
+            team=child,
+            name="Child monitor",
+            scanner_type=ScannerType.MONITOR,
+            scanner_config={"prompt": "did the user check out?"},
+            model=ScannerModel.GEMINI_3_8_FLASH,
+        )
+
     def _make_match_alert(self, **overrides: Any) -> VisionAlertConfiguration:
         fields: dict[str, Any] = {
             "team": self.team,
@@ -73,7 +85,7 @@ class TestVisionAlertMatchOutbox(BaseTest):
     def _make_pending_observation(self) -> ReplayObservation:
         return ReplayObservation.objects.create(
             scanner=self.scanner,
-            team=self.team,
+            team=self.scanner.team,
             session_id=f"s-{uuid7()}",
             status=ObservationStatus.RUNNING,
             scanner_snapshot=snapshot_for(self.scanner),
@@ -159,7 +171,10 @@ class TestVisionAlertMatchOutbox(BaseTest):
             output = _drain_matches(DrainMatchesInput())
         return output, produce
 
-    def test_drain_bundles_and_stamps_only_after_ack(self) -> None:
+    @parameterized.expand([("main_environment", False), ("child_environment", True)])
+    def test_drain_bundles_and_stamps_only_after_ack(self, _name: str, in_child: bool) -> None:
+        if in_child:
+            self.scanner = self._child_environment_scanner()
         alert = self._make_match_alert(selection={})
         for _ in range(3):
             self._succeed(self._make_pending_observation())
@@ -175,7 +190,7 @@ class TestVisionAlertMatchOutbox(BaseTest):
         assert props["summary"].count("verdict=yes: checkout broke &amp; stalled") == 3
         assert props["summary_text"].count("verdict=yes: checkout broke & stalled") == 3
         for observation_id in props["observation_ids"]:
-            assert f"<{observation_url(self.team.id, observation_id)}|View>" in props["summary"]
+            assert f"<{observation_url(self.scanner.team_id, observation_id)}|View>" in props["summary"]
         assert "/replay-vision/observations/" not in props["summary_text"]
         assert produce.call_args.kwargs["uuid"] is not None
         assert not VisionAlertMatch.all_teams.filter(alert_id=alert.id, delivered_at__isnull=True).exists()
@@ -315,6 +330,41 @@ class TestVisionAlertMatchOutbox(BaseTest):
         assert produce.call_count == 2
         assert VisionAlertMatch.all_teams.filter(alert_id=loud.id, delivered_at__isnull=True).count() == 1
         assert not VisionAlertMatch.all_teams.filter(alert_id=quiet.id, delivered_at__isnull=True).exists()
+
+    def test_quiet_hours_alerts_do_not_fill_the_drain_budget(self) -> None:
+        all_day = {"blocked_windows": [{"start": "00:00", "end": "12:00"}, {"start": "12:00", "end": "00:00"}]}
+        held = [
+            self._make_match_alert(name=f"held-{i}", selection={"verdict": ["no"]}, schedule_restriction=all_day)
+            for i in range(12)
+        ]
+        drainable = self._make_match_alert(name="drainable", selection={"verdict": ["yes"]})
+        self._succeed(self._make_pending_observation(), verdict="no")
+        self._succeed(self._make_pending_observation(), verdict="yes")
+
+        with patch(f"{_ACTIVITIES}.MAX_DRAIN_ALERTS_PER_TICK", 1):
+            output, produce = self._drain(delivered=True)
+
+        assert output.alerts_notified == 1
+        assert produce.call_count == 1
+        assert not VisionAlertMatch.all_teams.filter(alert_id=drainable.id, delivered_at__isnull=True).exists()
+        assert (
+            VisionAlertMatch.all_teams.filter(alert_id__in=[a.id for a in held], delivered_at__isnull=True).count()
+            == 12
+        )
+
+    def test_quiet_hours_follow_the_child_environments_timezone(self) -> None:
+        self.scanner = self._child_environment_scanner()
+        Team.objects.filter(id=self.team.id).update(timezone="UTC")
+        Team.objects.filter(id=self.scanner.team_id).update(timezone="Asia/Tokyo")
+        tokyo_evening = {"blocked_windows": [{"start": "20:00", "end": "22:00"}]}
+        alert = self._make_match_alert(selection={}, schedule_restriction=tokyo_evening)
+
+        with time_machine.travel(datetime(2026, 1, 15, 12, 0, tzinfo=UTC), tick=False):
+            self._succeed(self._make_pending_observation())
+            output, _ = self._drain(delivered=True)
+
+        assert output.alerts_notified == 0
+        assert VisionAlertMatch.all_teams.filter(alert_id=alert.id, delivered_at__isnull=True).count() == 1
 
     def test_cleanup_reaps_delivered_and_stale_rows(self) -> None:
         self._make_match_alert(selection={})
