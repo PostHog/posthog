@@ -92,6 +92,62 @@ class CleverPaginator(BasePaginator):
             self._has_next_page = True
 
 
+def _client_config(bearer_token: str, api_version: str) -> ClientConfig:
+    return {
+        "base_url": clever_base_url(api_version),
+        "auth": {"type": "bearer", "token": bearer_token},
+        "paginator": CleverPaginator(),
+        # Clever responses carry student, guardian, and staff PII (names, DOBs, contact
+        # info, addresses) that the name-based sample scrubbers aren't guaranteed to catch,
+        # so keep raw bodies out of HTTP sample capture even where an operator enables it.
+        "capture": False,
+    }
+
+
+def _fan_out_resource(
+    endpoint: str,
+    client_config: ClientConfig,
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[CleverResumeConfig],
+) -> Resource:
+    config = CLEVER_ENDPOINTS[endpoint]
+    assert config.fanout is not None
+    parent = CLEVER_ENDPOINTS[config.fanout.parent_name]
+    fanout = dataclasses.replace(
+        config.fanout, parent_params={**parent.extra_params, "limit": CLEVER_FANOUT_PARENT_PAGE_SIZE}
+    )
+
+    initial_paginator_state: Optional[dict[str, Any]] = None
+    if resumable_source_manager.can_resume():
+        resume = resumable_source_manager.load_state()
+        if resume is not None and resume.fan_out:
+            initial_paginator_state = resume.fan_out
+
+    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
+        resumable_source_manager.save_state(CleverResumeConfig(fan_out=state))
+
+    selector: Endpoint = {"data_selector": _DATA_SELECTOR}
+    return cast(
+        Resource,
+        build_dependent_resource(
+            endpoint_configs=CLEVER_ENDPOINTS,
+            child_endpoint=endpoint,
+            fanout=fanout,
+            client_config=client_config,
+            path_format_values={},
+            team_id=team_id,
+            job_id=job_id,
+            db_incremental_field_last_value=None,
+            parent_endpoint_extra=selector,
+            child_endpoint_extra=selector,
+            resume_hook=save_checkpoint,
+            initial_paginator_state=initial_paginator_state,
+            resume_parent_pagination=True,
+        ),
+    )
+
+
 def clever_source(
     bearer_token: str,
     api_version: str,
@@ -158,62 +214,6 @@ def clever_source(
         None,
         resume_hook=save_checkpoint,
         initial_paginator_state=initial_paginator_state,
-    )
-
-
-def _client_config(bearer_token: str, api_version: str) -> ClientConfig:
-    return {
-        "base_url": clever_base_url(api_version),
-        "auth": {"type": "bearer", "token": bearer_token},
-        "paginator": CleverPaginator(),
-        # Clever responses carry student, guardian, and staff PII (names, DOBs, contact
-        # info, addresses) that the name-based sample scrubbers aren't guaranteed to catch,
-        # so keep raw bodies out of HTTP sample capture even where an operator enables it.
-        "capture": False,
-    }
-
-
-def _fan_out_resource(
-    endpoint: str,
-    client_config: ClientConfig,
-    team_id: int,
-    job_id: str,
-    resumable_source_manager: ResumableSourceManager[CleverResumeConfig],
-) -> Resource:
-    config = CLEVER_ENDPOINTS[endpoint]
-    assert config.fanout is not None
-    parent = CLEVER_ENDPOINTS[config.fanout.parent_name]
-    fanout = dataclasses.replace(
-        config.fanout, parent_params={**parent.extra_params, "limit": CLEVER_FANOUT_PARENT_PAGE_SIZE}
-    )
-
-    initial_paginator_state: Optional[dict[str, Any]] = None
-    if resumable_source_manager.can_resume():
-        resume = resumable_source_manager.load_state()
-        if resume is not None and resume.fan_out:
-            initial_paginator_state = resume.fan_out
-
-    def save_checkpoint(state: Optional[dict[str, Any]]) -> None:
-        resumable_source_manager.save_state(CleverResumeConfig(fan_out=state))
-
-    selector: Endpoint = {"data_selector": _DATA_SELECTOR}
-    return cast(
-        Resource,
-        build_dependent_resource(
-            endpoint_configs=CLEVER_ENDPOINTS,
-            child_endpoint=endpoint,
-            fanout=fanout,
-            client_config=client_config,
-            path_format_values={},
-            team_id=team_id,
-            job_id=job_id,
-            db_incremental_field_last_value=None,
-            parent_endpoint_extra=selector,
-            child_endpoint_extra=selector,
-            resume_hook=save_checkpoint,
-            initial_paginator_state=initial_paginator_state,
-            resume_parent_pagination=True,
-        ),
     )
 
 

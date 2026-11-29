@@ -3418,7 +3418,7 @@ Diffed against: <https://raw.githubusercontent.com/Clever/swagger-api/master/v3.
 - [x] `Resources (GET /v3.1/resources)` — identify learning resources and compare their distribution across the district (medium)
 - [x] `Resource users (GET /v3.1/resources/{id}/users)` — connect learning resources to students and teachers for access and allocation analysis (medium)
 - [x] `Course resources (GET /v3.1/courses/{id}/resources)` — compare learning resource allocation across courses (medium)
-- [x] `Section resources (GET /v3.1/sections/{id}/resources)` — connect classroom sections to assigned learning resources (medium)
+- [ ] `Section resources (GET /v3.1/sections/{id}/resources)` — connect classroom sections to assigned learning resources (medium) Skipped: Clever assigns resources only to courses, so this is Sections.course joined to course resources, at one request per section.
 
 Note: The official Swagger specification was parsed for all GET operations, including nested resource relationships. Section student and teacher IDs, school memberships, and contact relationships already occur in synced objects. The missing LMS resource relationships need requests for each parent. Availability depends on API version and district access.
 

@@ -71,8 +71,8 @@ app dashboard, under that district's **Data Sources** tab in the **API Token** s
 
 Each token is scoped to a single district — connect a separate source per district you want to sync.
 Rostering data beyond districts requires the district's Clever Secure Sync (Clever Complete) subscription.
-The resource tables (`Resources`, `ResourceUsers`, `CourseResources` and `SectionResources`) also need extra
-scopes on your Clever app. Ask Clever support to add them.""",
+The resource tables (`Resources`, `ResourceUsers` and `CourseResources`) also need extra scopes on your
+Clever app. Ask Clever support to add them.""",
             iconPath="/static/services/clever.png",
             docsUrl="https://posthog.com/docs/cdp/sources/clever",
             fields=cast(

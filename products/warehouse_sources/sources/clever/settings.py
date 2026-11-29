@@ -112,21 +112,6 @@ CLEVER_ENDPOINTS: dict[str, CleverEndpointConfig] = {
         ),
         parent_key="course",
     ),
-    "SectionResources": CleverEndpointConfig(
-        name="SectionResources",
-        path="/sections/{id}/resources",
-        partition_key="created",
-        fanout=DependentEndpointConfig(
-            parent_name="Sections",
-            resolve_param="id",
-            resolve_field="id",
-            include_from_parent=["id"],
-            parent_field_renames={"id": "section"},
-            # A parent deleted after the parent page was listed answers 404. Read it as an empty child.
-            child_response_actions=[{"status_code": 404, "action": "ignore"}],
-        ),
-        parent_key="section",
-    ),
 }
 
 

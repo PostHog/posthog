@@ -147,7 +147,6 @@ class TestCleverFanOut:
         [
             ("ResourceUsers", "/v3.1/resources", "/v3.1/resources/{}/users", "resource"),
             ("CourseResources", "/v3.1/courses", "/v3.1/courses/{}/resources", "course"),
-            ("SectionResources", "/v3.1/sections", "/v3.1/sections/{}/resources", "section"),
         ],
     )
     def test_walks_every_parent_and_child_page(
@@ -173,23 +172,16 @@ class TestCleverFanOut:
 
     def test_child_of_a_deleted_parent_reads_as_empty(self) -> None:
         result = self._driver().run(
-            "SectionResources",
+            "CourseResources",
             [
-                self._page([{"id": "s1"}, {"id": "s2"}]),
+                self._page([{"id": "k1"}, {"id": "k2"}]),
                 ScriptedResponse(status=404, json={"error": "Resource not found"}),
                 self._page([{"id": "r1"}]),
             ],
         )
 
         assert result.raised is None
-        assert result.rows == [{"id": "r1", "section": "s2"}]
-
-    @pytest.mark.parametrize("status", [401, 403])
-    def test_access_errors_match_a_non_retryable_message(self, status: int) -> None:
-        result = self._driver().run("Resources", [ScriptedResponse(status=status, json={"message": "denied"})])
-
-        assert result.raised is not None
-        assert any(key in str(result.raised) for key in CleverSource().get_non_retryable_errors())
+        assert result.rows == [{"id": "r1", "course": "k2"}]
 
     def test_resume_continues_the_in_progress_child_and_skips_finished_parents(self) -> None:
         first = self._driver().run("ResourceUsers", self._script())

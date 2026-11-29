@@ -173,18 +173,4 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updated": "Time the resource was last updated in Clever.",
         },
     },
-    "SectionResources": {
-        "description": "A learning resource available to a section through the section's course. One row per section and resource.",
-        "docs_url": "https://dev.clever.com/docs/resources",
-        "columns": {
-            "section": "Id of the section the resource is available to.",
-            "id": "Globally unique and stable id for the resource, assigned by Clever.",
-            "district": "Id of the resource's district.",
-            "resource_id": "Internal identifier of the resource, as defined by the application.",
-            "title": "Title of the resource, as defined by the application.",
-            "roles": "Roles the resource can be assigned to (teacher, student).",
-            "created": "Time the resource was created in Clever.",
-            "updated": "Time the resource was last updated in Clever.",
-        },
-    },
 }

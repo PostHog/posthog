@@ -127,7 +127,6 @@ class TestCleverSource:
             # One child row can belong to many parents, so the parent id is part of the key.
             ("ResourceUsers", "created", ["resource", "id"], None),
             ("CourseResources", "created", ["course", "id"], None),
-            ("SectionResources", "created", ["section", "id"], None),
         ]
     )
     def test_source_for_pipeline_partitions_on_the_stable_created_field(
