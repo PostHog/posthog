@@ -1,3 +1,4 @@
+import json
 import uuid
 import datetime
 from typing import Any, cast
@@ -15,6 +16,7 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.exceptions import Throttled
 from rest_framework.test import APIRequestFactory
+from temporalio.converter import JSONPlainPayloadConverter
 
 from posthog.schema import (
     AgentMode,
@@ -173,6 +175,52 @@ class TestConversation(APIBaseTest):
                 self.assertEqual(workflow_inputs.conversation_id, conversation.id)
                 self.assertEqual(str(workflow_inputs.trace_id), trace_id)
                 self.assertEqual(workflow_inputs.message["content"], "test query")
+
+    @parameterized.expand([("chat", AgentMode.PRODUCT_ANALYTICS), ("research", AgentMode.RESEARCH)])
+    def test_create_conversation_with_action_step_context(self, _name, agent_mode):
+        with patch("ee.hogai.core.executor.AgentExecutor.astream", return_value=_async_generator()) as mock_stream:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/conversations/",
+                {
+                    "conversation": str(uuid.uuid4()),
+                    "content": "Explain this action preview",
+                    "trace_id": str(uuid.uuid4()),
+                    "agent_mode": agent_mode.value,
+                    "ui_context": {
+                        "insights": [
+                            {
+                                "id": "action-preview",
+                                "query": {
+                                    "kind": "EventsQuery",
+                                    "select": ["*"],
+                                    "actionSteps": [
+                                        {
+                                            "event": "$autocapture",
+                                            "href": "/example",
+                                            "href_matching": "contains",
+                                            "text": "Example",
+                                            "text_matching": "exact",
+                                            "url": "https://example.com/.*",
+                                            "url_matching": "regex",
+                                        }
+                                    ],
+                                },
+                            }
+                        ]
+                    },
+                },
+            )
+
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(self._get_streaming_content(response), _generator_serialized_value)
+            workflow_inputs = mock_stream.call_args.args[1]
+            payload = JSONPlainPayloadConverter().to_payload(workflow_inputs)
+            assert payload is not None
+            message = json.loads(payload.data)["message"]
+            step = message["ui_context"]["insights"][0]["query"]["actionSteps"][0]
+            self.assertEqual(step["href_matching"], "contains")
+            self.assertEqual(step["text_matching"], "exact")
+            self.assertEqual(step["url_matching"], "regex")
 
     def test_create_conversation_with_agent_mode(self):
         conversation_id = str(uuid.uuid4())
