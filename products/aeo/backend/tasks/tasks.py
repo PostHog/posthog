@@ -439,6 +439,6 @@ def shadow_aeo_competitors_task(team_id: int, payload: dict) -> None:
 
 
 @shared_task(ignore_result=True)
-@skip_team_scope_audit  # The brand is read via AEOBrand.objects.for_team
-def capture_aeo_brand_reviewed_task(team_id: int, brand_id: str, previous_kind: str, previous_status: str) -> None:
-    shadow.capture_brand_reviewed(team_id, brand_id, previous_kind=previous_kind, previous_status=previous_status)
+@skip_team_scope_audit  # The payload carries the review; nothing is read from team tables
+def capture_aeo_brand_reviewed_task(team_id: int, review: dict) -> None:
+    shadow.capture_brand_reviewed(team_id, review)

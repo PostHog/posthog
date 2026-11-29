@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 import uuid
+import hashlib
 import datetime as dt
 from typing import Any
 from urllib.parse import urlparse
@@ -403,6 +404,7 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
 MAX_BRANDS_TO_CONFIRM = 48
 LIVE_DEADLINE_SECONDS = 8
 LIVE_VERDICT_TTL_SECONDS = 24 * 60 * 60
+LIVE_FAILURE_COOLDOWN_SECONDS = 5 * 60
 
 
 def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBrand]], *, live: bool) -> list[Any]:
@@ -430,16 +432,33 @@ def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBra
 
 def _live_probabilities(team_id: int, site: dict[str, str], brands: list[jev.BrandInput]) -> dict[str, float]:
     """Jev's probability per domain. A verdict is reused for a day and the read gives the model a few seconds, so
-    the page never waits long on it."""
+    the page never waits long on it. One read per team asks at a time, and a failed ask holds the others off for a
+    while; a read that does not ask shows the heuristic list."""
     cache = caches[shadow.SUGGESTION_CACHE_ALIAS]
-    keys = {brand.domain: f"aeo_jev_competitor:{team_id}:{brand.domain}" for brand in brands}
+    # A verdict is about this site: a project that changes its own brand is asked again.
+    site_key = hashlib.sha256(f"{site['site']}\n{site['brand']}".encode()).hexdigest()[:16]
+    keys = {brand.domain: f"aeo_jev_competitor:{team_id}:{site_key}:{brand.domain}" for brand in brands}
     cached = cache.get_many(list(keys.values()))
     known = {domain: cached[key] for domain, key in keys.items() if key in cached}
     asked = [brand for brand in brands if brand.domain not in known]
-    if asked:
+    if not asked:
+        return known
+    in_flight_key, cooldown_key = f"aeo_jev_live_asking:{team_id}", f"aeo_jev_live_cooldown:{team_id}"
+    if cache.get(cooldown_key) or not cache.add(in_flight_key, 1, timeout=LIVE_DEADLINE_SECONDS + 5):
+        raise LiveDecisionBusy
+    try:
         deadline = time.monotonic() + LIVE_DEADLINE_SECONDS
         found = jev.competitor_probabilities(team_id, site, asked, role="live", deadline=deadline)
-        fresh = {brand.domain: probability for brand, probability in zip(asked, found)}
-        cache.set_many({keys[domain]: p for domain, p in fresh.items()}, timeout=LIVE_VERDICT_TTL_SECONDS)
-        known.update(fresh)
+    except Exception:
+        cache.set(cooldown_key, 1, timeout=LIVE_FAILURE_COOLDOWN_SECONDS)
+        raise
+    finally:
+        cache.delete(in_flight_key)
+    fresh = {brand.domain: probability for brand, probability in zip(asked, found)}
+    cache.set_many({keys[domain]: p for domain, p in fresh.items()}, timeout=LIVE_VERDICT_TTL_SECONDS)
+    known.update(fresh)
     return known
+
+
+class LiveDecisionBusy(Exception):
+    """Another read of the team is asking the model, or a recent ask failed."""

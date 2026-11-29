@@ -48,11 +48,13 @@ def test_shadow_captures_one_generation_per_model_with_the_decision_per_brand() 
             "products.ml_inference.backend.facade.api.decide_when_available",
             side_effect=fake_jev(lambda text: 0.9 if text.startswith("Lantern") else 0.2),
         ),
-        patch("products.aeo.backend.shadow.build_anthropic_client", return_value=claude),
+        patch("products.aeo.backend.shadow.build_anthropic_client", return_value=claude) as build,
         patch("products.aeo.backend.shadow.capture_ai_internal_for_team") as capture,
     ):
         shadow.run(1, PAYLOAD)
 
+    # The prompt holds the team's site and brands, which the gateway must not record.
+    assert build.call_args.kwargs["privacy_mode"] is True
     events = [call.kwargs["properties"] for call in capture.call_args_list]
     assert [(e["aeo_role"], e["$ai_model"], e["aeo_decisions"]) for e in events] == [
         ("live", "heuristic", {"lantern.example.org": True, "dev.to": True}),

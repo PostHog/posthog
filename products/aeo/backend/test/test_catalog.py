@@ -471,7 +471,8 @@ class TestCompetitorCandidates(BaseTest):
 
     @parameterized.expand(
         [
-            # The second read reuses the live verdicts, so the model is asked once.
+            # The second read reuses the live verdicts, or, after a failed ask, waits out the cooldown, so the model
+            # is asked once.
             (
                 "live_jev_drops_the_brands_it_rejects",
                 "live",
@@ -488,7 +489,7 @@ class TestCompetitorCandidates(BaseTest):
                 DecisionGatewayError(429, "busy"),
                 BOTH,
                 "heuristic",
-                2,
+                1,
             ),
             ("shadow_keeps_every_brand", "shadow", True, None, BOTH, "heuristic", 0),
             ("no_ai_approval_turns_it_off", "live", False, None, BOTH, None, 0),
@@ -531,6 +532,37 @@ class TestCompetitorCandidates(BaseTest):
             assert payload["site"]["site"] == "example.com"
             assert [b["domain"] for b in payload["brands"]] == list(BOTH)
             assert payload["live"] == {domain: domain in shown for domain in BOTH}
+
+    @parameterized.expand(
+        [
+            # Verdicts were about the old site, so the new one is asked again.
+            ("a_new_own_brand_asks_again", "renamed", 2),
+            # Another read is asking, so this one shows the heuristic list rather than ask too.
+            ("a_read_already_asking_holds_the_others_off", "asking", 0),
+        ]
+    )
+    def test_live_decision_reuse(self, _name: str, change: str, jev_requests: int) -> None:
+        cache = caches[SUGGESTION_CACHE_ALIAS]
+        cache.clear()
+        self.organization.is_ai_data_processing_approved = True
+        self.organization.save()
+        self._brand("Lantern", "lantern.example.org")
+        self._answer("Lantern.", ["lantern.example.org"])
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="live"),
+            patch(
+                "products.ml_inference.backend.facade.api.decide_when_available", side_effect=fake_jev(lambda _: 0.9)
+            ) as decide,
+            patch("products.aeo.backend.tasks.tasks.shadow_aeo_competitors_task.delay"),
+        ):
+            if change == "renamed":
+                competitor_candidates(self.team.id, limit=20)
+                AEOBrand.objects.for_team(self.team.id).filter(kind="own").update(name="Renamed")
+            else:
+                cache.add(f"aeo_jev_live_asking:{self.team.id}", 1)
+            assert [c.domain for c in competitor_candidates(self.team.id, limit=20)] == ["lantern.example.org"]
+
+        assert decide.call_count == jev_requests
 
 
 class TestListDomainsAcrossTeams(BaseTest):

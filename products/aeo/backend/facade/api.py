@@ -55,6 +55,7 @@ from products.aeo.backend import (
     rankings,
     run_stop,
     search_details,
+    shadow,
     suggestions,
     topics,
 )
@@ -1204,11 +1205,7 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person:
         bump_data_version_on_commit(brand.team_id)
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
         if by_person and jev.mode(brand.team_id) is not None:
-            transaction.on_commit(
-                lambda: capture_aeo_brand_reviewed_task.delay(
-                    brand.team_id, str(brand.id), previous_kind, previous_status
-                )
-            )
+            _capture_brand_reviewed_on_commit(brand, previous_kind=previous_kind, previous_status=previous_status)
     # Kind and status only label the brand rows, which reads join to the catalog. A new name or alias
     # changes which answers name the brand.
     if "name" in changed or "aliases" in changed:
@@ -1231,6 +1228,22 @@ def _recompute_own_citations_on_commit(team_id: int) -> None:
                 recompute_aeo_own_citations_task.apply_async((team_id,), countdown=RECOMPUTE_DEBOUNCE_SECONDS)
         except Exception as error:
             capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
+
+
+def _capture_brand_reviewed_on_commit(brand: AEOBrand, *, previous_kind: str, previous_status: str) -> None:
+    """The review travels in the task, read from the row as this edit saved it, so a later edit cannot relabel it.
+    When the enqueue fails, the brand change stands and only this review goes unscored."""
+
+    def enqueue() -> None:
+        try:
+            review = shadow.brand_review(
+                brand.team_id, brand, previous_kind=previous_kind, previous_status=previous_status
+            )
+            capture_aeo_brand_reviewed_task.delay(brand.team_id, review)
+        except Exception as error:
+            capture_exception(error, {"team_id": brand.team_id})
 
     transaction.on_commit(enqueue)
 

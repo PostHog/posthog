@@ -2151,6 +2151,28 @@ class TestAEOPromptAPI(APIBaseTest):
         searched = self.client.get(f"{url}?search=STAT").json()["results"]
         assert [brand["domain"] for brand in searched] == ["statsig.com"]
 
+    def test_brand_reviews_carry_each_edit_as_saved_and_a_failed_enqueue_keeps_the_edit(self) -> None:
+        url = f"/api/projects/{self.team.id}/aeo_brands/{self._brand(self.team, 'amplitude.com')}/"
+        with (
+            patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
+            patch("products.aeo.backend.tasks.tasks.capture_aeo_brand_reviewed_task.delay") as delay,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            # Both edits land before any worker runs, so the confirmation must not be read back as ignored.
+            self.client.patch(url, {"kind": "competitor", "status": "confirmed"}, format="json")
+            self.client.patch(url, {"status": "ignored"}, format="json")
+            delay.side_effect = ConnectionError
+            failed = self.client.patch(url, {"status": "confirmed"}, format="json")
+
+        reviews = [call.args[1] for call in delay.call_args_list]
+        assert [(r["aeo_previous_status"], r["aeo_is_competitor"]) for r in reviews] == [
+            ("suggested", True),
+            ("confirmed", False),
+            ("ignored", True),
+        ]
+        assert failed.status_code == status.HTTP_200_OK
+        assert AEOBrand.objects.for_team(self.team.id).get(domain="amplitude.com").status == "confirmed"
+
     @parameterized.expand(
         [
             (

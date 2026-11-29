@@ -47,6 +47,7 @@ Answer with only a JSON array, one object per company, with the keys "domain" (s
 
 # A model's yes/no per domain, its probability per domain, and the token counts to put on the event.
 type Picks = tuple[Mapping[str, bool], Mapping[str, float], Mapping[str, int]]
+type BrandReview = dict[str, str | bool | None]
 
 
 def queue(
@@ -89,7 +90,10 @@ def run(team_id: int, payload: dict[str, Any]) -> None:
         return {domain: value >= jev.COMPETITOR_PROBABILITY for domain, value in p.items()}, p, {}
 
     def claude_picks() -> Picks:
-        client = build_anthropic_client(ai_product=jev.AI_PRODUCT, trace_id=trace_id, team_id=team_id)
+        # The prompt holds the team's site and brands; the shadow events carry what analysis needs.
+        client = build_anthropic_client(
+            ai_product=jev.AI_PRODUCT, trace_id=trace_id, team_id=team_id, privacy_mode=True
+        )
         listed = "\n".join(f"- {b.name} ({b.domain})" for b in brands)
         message = client.messages.create(
             model=settings.AEO_ANTHROPIC_MODEL,
@@ -151,28 +155,29 @@ def run(team_id: int, payload: dict[str, Any]) -> None:
             logger.warning("aeo_shadow_capture_failed", team_id=team_id, model=model, exc_info=True)
 
 
-def capture_brand_reviewed(team_id: int, brand_id: str, *, previous_kind: str, previous_status: str) -> None:
-    """A person's verdict on a brand, with the shadow trace that asked about it, so each model's call can be scored."""
-    brand = AEOBrand.objects.for_team(team_id).filter(id=brand_id).first()
-    if brand is None:
-        return
+def brand_review(team_id: int, brand: AEOBrand, *, previous_kind: str, previous_status: str) -> BrandReview:
+    """The person's verdict on `brand` as saved, with the shadow trace that asked about it."""
+    return {
+        "aeo_brand_domain": brand.domain,
+        "aeo_brand_name": brand.name,
+        "aeo_brand_kind": brand.kind,
+        "aeo_brand_status": brand.status,
+        "aeo_is_competitor": brand.kind == "competitor" and brand.status != "ignored",
+        "aeo_previous_kind": previous_kind,
+        "aeo_previous_status": previous_status,
+        "aeo_shadow_trace_id": caches[SUGGESTION_CACHE_ALIAS].get(_trace_key(team_id, brand.domain)),
+    }
+
+
+def capture_brand_reviewed(team_id: int, review: BrandReview) -> None:
+    """A person's verdict on a brand, so each model's call on that trace can be scored. Never raises."""
     try:
         capture_internal(
-            token=get_team_api_token(brand.team_id),
+            token=get_team_api_token(team_id),
             event_name="aeo brand reviewed",
             event_source=EVENT_SOURCE,
-            distinct_id=team_distinct_id(brand.team_id),
-            properties={
-                "aeo_brand_domain": brand.domain,
-                "aeo_brand_name": brand.name,
-                "aeo_brand_kind": brand.kind,
-                "aeo_brand_status": brand.status,
-                "aeo_is_competitor": brand.kind == "competitor" and brand.status != "ignored",
-                "aeo_previous_kind": previous_kind,
-                "aeo_previous_status": previous_status,
-                "aeo_shadow_trace_id": caches[SUGGESTION_CACHE_ALIAS].get(_trace_key(brand.team_id, brand.domain)),
-                "$process_person_profile": False,
-            },
+            distinct_id=team_distinct_id(team_id),
+            properties={**review, "$process_person_profile": False},
         ).raise_for_status()
     except Exception:
-        logger.warning("aeo_brand_reviewed_capture_failed", team_id=brand.team_id, exc_info=True)
+        logger.warning("aeo_brand_reviewed_capture_failed", team_id=team_id, exc_info=True)
