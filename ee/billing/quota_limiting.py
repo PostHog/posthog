@@ -507,26 +507,60 @@ def is_team_over_ai_credit_budget(team_api_token: str) -> bool:
     return is_team_over_credit_budget(team_api_token, QuotaResource.AI_CREDITS)
 
 
-def get_teams_limited_until(
-    team_api_tokens: Iterable[str], resources: Iterable[str], *, timeout_seconds: float | None = None
-) -> dict[str, dict[str, float]]:
-    """`timeout_seconds` bounds the connect and the read, for a caller that can do without the answer."""
-    tokens = list(team_api_tokens)
-    names = list(resources)
-    now_ts = timezone.now().timestamp()
-    pipe = get_client(socket_timeout=timeout_seconds, socket_connect_timeout=timeout_seconds).pipeline()
+def _read_limited_until_scores(
+    client: QuotaRedisClient, tokens: Sequence[str], names: Sequence[str], *, transaction: bool
+) -> list[float | None]:
+    pipe = client.pipeline(transaction=transaction)
     for token in tokens:
         for name in names:
             pipe.zscore(f"{QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY.value}{name}", token)
-    scores = iter(pipe.execute())
+    return pipe.execute()
+
+
+def _limited_until(
+    scores: Sequence[float | None], tokens: Sequence[str], names: Sequence[str], now_ts: float
+) -> dict[str, dict[str, float]]:
+    remaining = iter(scores)
     return {
         token: {
             name: float(score)
-            for name, score in ((name, next(scores)) for name in names)
+            for name, score in ((name, next(remaining)) for name in names)
             if score is not None and score >= now_ts
         }
         for token in tokens
     }
+
+
+def get_teams_limited_until(
+    team_api_tokens: Iterable[str], resources: Iterable[str], *, timeout_seconds: float | None = None
+) -> dict[str, dict[str, float]]:
+    """`timeout_seconds` bounds the connect and the read on shared Redis, for a caller that can do without the
+    answer. The copy read keeps the copy client's own fixed bounds. A failed copy read raises
+    `SecondaryQuotaStoreUnavailable`, because the AI gateway projection stores this answer and "not limited" would
+    delete its stored blocks."""
+    tokens = list(team_api_tokens)
+    names = list(resources)
+    now_ts = timezone.now().timestamp()
+    # Cluster clients reject transactional pipelines, and these keys hash to different slots.
+    read_copy = partial(_read_limited_until_scores, tokens=tokens, names=names, transaction=False)
+    if quota_reads_use_secondary():
+        scores = read_secondary_quota_store(
+            "read_score", read_copy, resource=QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY.value
+        )
+    else:
+        shared = get_client(socket_timeout=timeout_seconds, socket_connect_timeout=timeout_seconds)
+        scores = _read_limited_until_scores(shared, tokens, names, transaction=True)
+    limited_until = _limited_until(scores, tokens, names, now_ts)
+    if quota_shadow_read_sampled():
+        shadow_read_secondary_quota_store(
+            "read_score",
+            read_copy,
+            lambda copy_scores: _limited_until(copy_scores, tokens, names, now_ts) != limited_until,
+            function="get_teams_limited_until",
+            resource=",".join(names),
+            key=QuotaLimitingCaches.QUOTA_LIMITER_CACHE_KEY.value,
+        )
+    return limited_until
 
 
 def get_team_limited_until(

@@ -26,6 +26,7 @@ from posthog import quota_redis
 from posthog.quota_migration import (
     QUOTA_COMPARE_LAST_SUCCESS,
     QUOTA_COMPARE_MISMATCHES,
+    SecondaryQuotaStoreUnavailable,
     _read_retry_after,
     _retry_after,
     compare_quota_stores,
@@ -41,6 +42,7 @@ from ee.billing.quota_limiting import (
     _last_copy_limited_team_attributes,
     add_limited_team_tokens,
     get_fresh_team_limited_resources,
+    get_teams_limited_until,
     is_team_limited,
     list_limited_team_attributes,
     reconcile_limited_team_tokens,
@@ -48,7 +50,12 @@ from ee.billing.quota_limiting import (
 )
 
 COPY_URL = "redis://quota-secondary.test:6379/0"
-READERS = ["is_team_limited", "get_fresh_team_limited_resources", "list_limited_team_attributes"]
+READERS = [
+    "is_team_limited",
+    "get_fresh_team_limited_resources",
+    "list_limited_team_attributes",
+    "get_teams_limited_until",
+]
 
 
 def _is_limited(reader: str, token: str) -> bool:
@@ -57,7 +64,16 @@ def _is_limited(reader: str, token: str) -> bool:
         return is_team_limited(token, resource, cache)
     if reader == "get_fresh_team_limited_resources":
         return get_fresh_team_limited_resources(token)[resource]
+    if reader == "get_teams_limited_until":
+        return resource.value in get_teams_limited_until([token], [resource.value])[token]
     return token in list_limited_team_attributes(resource, cache, use_cache=False)
+
+
+def _answer(reader: str, token: str) -> bool | type[Exception]:
+    try:
+        return _is_limited(reader, token)
+    except SecondaryQuotaStoreUnavailable as error:
+        return type(error)
 
 
 def _read_counts(reader: str) -> dict[str, float]:
@@ -661,22 +677,23 @@ class TestQuotaMigration(SimpleTestCase):
     @parameterized.expand(
         [
             (f"{reader}_{mode}", reader, operation, resource, mode, answer, comparisons)
-            for reader, operation, resource in [
-                ("is_team_limited", "read_score", "@posthog/quota-limits/events"),
-                ("get_fresh_team_limited_resources", "read_score", "@posthog/quota-limits/"),
-                ("list_limited_team_attributes", "read_set", "@posthog/quota-limits/events"),
+            for reader, operation, resource, live_answer in [
+                ("is_team_limited", "read_score", "@posthog/quota-limits/events", False),
+                ("get_fresh_team_limited_resources", "read_score", "@posthog/quota-limits/", False),
+                ("list_limited_team_attributes", "read_set", "@posthog/quota-limits/events", False),
+                ("get_teams_limited_until", "read_score", "@posthog/quota-limits/", SecondaryQuotaStoreUnavailable),
             ]
-            for mode, answer, comparisons in [("live", False, {}), ("shadow", True, {"error": 2})]
+            for mode, answer, comparisons in [("live", live_answer, {}), ("shadow", True, {"error": 2})]
         ]
     )
-    def test_failed_copy_read_never_raises_and_leaves_writes_running(
+    def test_failed_copy_read_cools_down_and_leaves_writes_running(
         self,
         _name: str,
         reader: str,
         operation: str,
         resource: str,
         mode: str,
-        answer: bool,
+        answer: bool | type[Exception],
         comparisons: dict[str, float],
     ) -> None:
         for client in (self.shared, self.secondary):
@@ -692,7 +709,7 @@ class TestQuotaMigration(SimpleTestCase):
             patch.object(self.secondary, "zrangebyscore", side_effect=timeout),
             patch.object(self.secondary, "pipeline", side_effect=timeout),
         ):
-            assert [_is_limited(reader, "limited") for _ in range(2)] == [answer, answer]
+            assert [_answer(reader, "limited") for _ in range(2)] == [answer, answer]
         assert _changes(before, _read_counts(reader)) == {"copy_failure": 1, "copy_cooldown": 1, **comparisons}
         assert logs == [
             {
@@ -710,7 +727,7 @@ class TestQuotaMigration(SimpleTestCase):
         for now, limited, copy_read in [(104.9, answer, "copy_cooldown"), (105, True, "copy_success")]:
             before = _read_counts(reader)
             with self.settings(**mode_settings), patch("posthog.quota_migration.monotonic", return_value=now):
-                assert _is_limited(reader, "limited") == limited
+                assert _answer(reader, "limited") == limited
             assert _changes(before, _read_counts(reader)).get(copy_read) == 1
 
     @parameterized.expand(
