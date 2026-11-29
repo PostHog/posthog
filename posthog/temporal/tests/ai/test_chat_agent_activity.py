@@ -4,7 +4,9 @@ from uuid import uuid4
 import pytest
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
-from posthog.schema import AgentMode
+from temporalio.converter import JSONPlainPayloadConverter
+
+from posthog.schema import AgentMode, HumanMessage
 
 from posthog.temporal.ai.chat_agent import (
     ChatAgentWorkflowInputs,
@@ -246,14 +248,41 @@ class TestProcessChatAgentActivity:
             assert len(callback_invocations) == 20
 
     @pytest.mark.asyncio
-    async def test_starts_queued_workflow(self, conversation_inputs, mock_redis_stream, mock_assistant):
+    @pytest.mark.parametrize(
+        "ui_context",
+        [
+            None,
+            {
+                "insights": [
+                    {
+                        "id": "action-preview",
+                        "query": {
+                            "kind": "EventsQuery",
+                            "select": ["*"],
+                            "actionSteps": [{"href": "/example", "href_matching": "contains"}],
+                        },
+                    }
+                ]
+            },
+        ],
+    )
+    async def test_starts_queued_workflow(self, conversation_inputs, mock_redis_stream, mock_assistant, ui_context):
         queue_store = Mock()
-        queue_store.pop_next_async = AsyncMock(return_value={"id": "queue-1", "content": "Next up"})
+        queue_store.pop_next_async = AsyncMock(
+            return_value={"id": "queue-1", "content": "Next up", "ui_context": ui_context}
+        )
         queue_store.clear_async = AsyncMock()
         queue_store.requeue_front_async = AsyncMock()
 
+        payloads = []
+
+        async def start_workflow(workflow, inputs, **kwargs):
+            payload = JSONPlainPayloadConverter().to_payload(inputs)
+            assert payload is not None
+            payloads.append(payload)
+
         mock_client = AsyncMock()
-        mock_client.start_workflow = AsyncMock()
+        mock_client.start_workflow = AsyncMock(side_effect=start_workflow)
 
         with (
             patch("posthog.temporal.ai.chat_agent.ConversationQueueStore", return_value=queue_store),
@@ -263,6 +292,11 @@ class TestProcessChatAgentActivity:
         ):
             await process_chat_agent_activity(conversation_inputs)
 
+        decoded_inputs = JSONPlainPayloadConverter().from_payload(payloads[0], ChatAgentWorkflowInputs)
+        message = HumanMessage.model_validate(decoded_inputs.message)
+        expected_message = HumanMessage.model_validate({"content": "Next up", "ui_context": ui_context})
+        assert message.content == expected_message.content
+        assert message.ui_context == expected_message.ui_context
         mock_client.start_workflow.assert_called_once()
         assert not mock_redis_stream.mark_complete.called
         queue_store.requeue_front_async.assert_not_called()
