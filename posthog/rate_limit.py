@@ -1012,6 +1012,19 @@ class AEOLastRunSustainedRateThrottle(_TeamBucketRateThrottle):
     rate = "600/hour"
 
 
+# AEO rankings aggregate the window's checks and brand rows, its topic matrix included, and each distinct set of
+# filters is a new cache entry. A filter change on the Rankings tab is one request, so it gets the search detail's
+# rates in a bucket of its own.
+class AEORankingsBurstRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_burst"
+    rate = "60/minute"
+
+
+class AEORankingsSustainedRateThrottle(_TeamBucketRateThrottle):
+    scope = "aeo_rankings_sustained"
+    rate = "600/hour"
+
+
 # An AEO topic brand drill-down aggregates the window's checks and brand rows of one topic, and each distinct
 # topic and brand is a new cache entry. Opening a matrix cell is a click per request, so it gets the search
 # detail's rates in a bucket of its own.

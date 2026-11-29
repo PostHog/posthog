@@ -31,6 +31,8 @@ from posthog.rate_limit import (
     AEOLastRunSustainedRateThrottle,
     AEOPromptSuggestionsBurstRateThrottle,
     AEOPromptSuggestionsSustainedRateThrottle,
+    AEORankingsBurstRateThrottle,
+    AEORankingsSustainedRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOSearchDetailSustainedRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
@@ -2126,7 +2128,12 @@ class AEOPromptViewSet(_AEOFlagGateMixin, viewsets.GenericViewSet):
         responses={200: OpenApiResponse(response=AEOPromptSetRankingsSerializer)},
         tags=["web_analytics"],
     )
-    @action(detail=False, methods=["get"], pagination_class=None)
+    @action(
+        detail=False,
+        methods=["get"],
+        pagination_class=None,
+        throttle_classes=[AEORankingsBurstRateThrottle, AEORankingsSustainedRateThrottle],
+    )
     def rankings(self, request: ValidatedRequest, **kwargs: Any) -> Response:
         rankings = self._prompt_set_report(request, get_prompt_set_rankings)
         return Response(AEOPromptSetRankingsSerializer(rankings).data)

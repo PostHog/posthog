@@ -27,6 +27,7 @@ from posthog.rate_limit import (
     AEOBrandDetailBurstRateThrottle,
     AEOKeywordReportBurstRateThrottle,
     AEOLastRunBurstRateThrottle,
+    AEORankingsBurstRateThrottle,
     AEOSearchDetailBurstRateThrottle,
     AEOTopicBrandPromptsBurstRateThrottle,
     AEOTopicRelabelBurstRateThrottle,
@@ -1691,6 +1692,18 @@ class TestAEOPromptAPI(APIBaseTest):
             self.client.get(f"{self.url}topic_brand_prompts/", query)
 
         assert self.client.get(f"{self.url}topic_brand_prompts/", query).json()["name"] == "Acme Labs"
+
+    @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
+    def test_rankings_are_throttled_for_the_session_authenticated_ui(self, _rate_limit_enabled: MagicMock) -> None:
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        with patch.object(AEORankingsBurstRateThrottle, "rate", "2/minute"):
+            statuses = [
+                self.client.get(f"{self.url}rankings/", {"topic": f"nonce {index}"}).status_code for index in range(3)
+            ]
+
+        assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
     @patch("posthog.rate_limit.is_rate_limit_enabled", return_value=True)
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
