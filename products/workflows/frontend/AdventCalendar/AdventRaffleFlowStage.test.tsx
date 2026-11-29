@@ -18,9 +18,10 @@ const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
 const DAYS = Array.from({ length: 24 }, (_, index) => index + 1)
 const DESKTOP = { width: 1200, height: 830 }
 const PHONE = { width: 375, height: 700 }
+const LANDSCAPE = { width: 700, height: 375 }
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
-function calendarMocks(tickets: number[], held: Promise<void> = Promise.resolve()): Mocks {
+function calendarMocks(tickets: number[], replied: number[] = []): Mocks {
     return {
         get: {
             '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: tickets },
@@ -28,7 +29,7 @@ function calendarMocks(tickets: number[], held: Promise<void> = Promise.resolve(
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                 const { day } = (await request.json()) as { day: number }
-                await held
+                replied.push(day)
                 return [
                     200,
                     { day, opened_at: new Date().toISOString(), ticket_days: [...tickets, day], ticket_earned: true },
@@ -153,18 +154,24 @@ describe('AdventRaffleFlowStage', () => {
         }
     )
 
+    const notice = (): HTMLElement | null => document.querySelector('[data-attr="advent-ticket-notice"]')
+    const landAfterAScrollClosesTheCard = async (): Promise<void> => {
+        act(() => {
+            track().scrollTop = 4000
+            fireEvent.scroll(track())
+        })
+        await advance(300, 300, 100)
+        act(() => fireEvent.animationEnd(flight() as HTMLElement))
+    }
+
     it('shows the ticket notice on the phone stage only once the door card closed and the held flight landed', async () => {
-        useMocks(calendarMocks([1]))
+        const replied: number[] = []
+        useMocks(calendarMocks([1], replied))
         await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
-        const notice = (): HTMLElement | null => document.querySelector('[data-attr="advent-ticket-notice"]')
 
         act(() => fireEvent.click(door(3)))
         await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
-        const withCardOpen = [
-            adventCalendarLogic.values.serverTicketDays,
-            !!screen.queryByLabelText('Scientist'),
-            !!notice(),
-        ]
+        const withCardOpen = [[...replied], !!screen.queryByLabelText('Scientist'), !!notice()]
         act(() => {
             track().scrollTop = 4000
             fireEvent.scroll(track())
@@ -181,11 +188,44 @@ describe('AdventRaffleFlowStage', () => {
             isOnStage: top > 0 && top <= PHONE.height,
             announced: document.querySelector('[data-attr="advent-ticket-live"]')?.textContent,
         }).toEqual({
-            withCardOpen: [[1, 3], true, false],
+            withCardOpen: [[3], true, false],
             inFlight: false,
             notice: '1 ticket added to the raffle',
             isOnStage: true,
             announced: '1 ticket added to the raffle',
         })
+    })
+
+    it.each([
+        ['widens to desktop, at the present', DESKTOP, (left: number) => left > DESKTOP.width / 2],
+        ['rotates to landscape, at the stage bottom', LANDSCAPE, (left: number) => left === LANDSCAPE.width / 2],
+    ])('keeps the ticket notice on the stage when a scrolled phone stage %s', async (_, size, isPlaced) => {
+        const observers = (window.ResizeObserver as unknown as jest.Mock).mock.calls.length
+        useMocks(calendarMocks([1]))
+        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
+        act(() => fireEvent.click(door(3)))
+        await advance(ADVENT_FLOW_OPENING_MS, 200, 100)
+        await landAfterAScrollClosesTheCard()
+        const column = track()
+        Object.defineProperty(column, 'scrollTop', {
+            configurable: true,
+            get: () => (column.classList.contains('AdventFlowStage__track--column') ? 4000 : 0),
+            set: () => {},
+        })
+
+        measure.mockReturnValue(size as DOMRect)
+        act(() => {
+            for (const [resized] of (window.ResizeObserver as unknown as jest.Mock).mock.calls.slice(observers)) {
+                resized([], {})
+            }
+        })
+        const top = parseFloat(notice()?.style.top ?? '')
+        const left = parseFloat(notice()?.style.left ?? '')
+
+        expect({
+            notice: notice()?.textContent,
+            isOnStage: top > 0 && top <= size.height,
+            isPlaced: isPlaced(left),
+        }).toEqual({ notice: '1 ticket added to the raffle', isOnStage: true, isPlaced: true })
     })
 })
