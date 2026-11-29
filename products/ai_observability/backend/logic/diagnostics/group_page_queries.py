@@ -87,17 +87,16 @@ def rows_in_periods(
 
 
 def bucket_seconds(size: BucketSize, window: TraceWindow) -> ast.Expr:
-    """The Unix seconds of the bucket a row's `timestamp` falls in, within the period its `in_current` names."""
+    """The Unix seconds of the range's bucket a row's `timestamp` falls in. A row of the previous period, which its
+    `in_current` names, moves forward by the period's length first."""
+    # So the previous series pairs with the range's bucket by bucket, partial buckets included, and adds up to the
+    # previous count.
     previous = window if has_no_previous_window(window) else previous_window(window)
-    period_start = parse_expr(
-        "if(in_current, {current}, {previous})",
-        placeholders={"current": ast.Constant(value=window.start), "previous": ast.Constant(value=previous.start)},
+    moment = parse_expr(
+        "if(in_current, timestamp, timestamp + toIntervalSecond({offset}))",
+        placeholders={"offset": ast.Constant(value=round((window.start - previous.start).total_seconds()))},
     )
-    period_last_moment = parse_expr(
-        "if(in_current, {current}, {previous})",
-        placeholders={"current": last_moment(window), "previous": last_moment(previous)},
-    )
-    bucket = period_bucket(size, ast.Field(chain=["timestamp"]), period_start, period_last_moment)
+    bucket = period_bucket(size, moment, ast.Constant(value=window.start), last_moment(window))
     return ast.Call(name="toUnixTimestamp", args=[bucket])
 
 

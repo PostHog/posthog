@@ -24,8 +24,37 @@ export function redactMetricVariableUrl(text: string): string {
     return ''
 }
 
-/** Every string at any depth, such as `$current_url`, an autocaptured `href`, or a request in a replay snapshot.
- * A value with nothing to redact is returned as it is, so a large snapshot is not copied. */
+function redactArray(value: unknown[], redact: (text: string) => string, seen: WeakSet<object>): unknown[] {
+    let copy: unknown[] | null = null
+    value.forEach((item, index) => {
+        const redacted = redactStrings(item, redact, seen)
+        if (redacted !== item) {
+            copy ??= [...value]
+            copy[index] = redacted
+        }
+    })
+    return copy ?? value
+}
+
+function redactEntries(value: object, redact: (text: string) => string, seen: WeakSet<object>): object {
+    let copy: Record<string, unknown> | null = null
+    for (const [key, item] of Object.entries(value)) {
+        const redactedKey = redact(key)
+        const redacted = redactStrings(item, redact, seen)
+        if (redacted !== item || redactedKey !== key) {
+            copy ??= { ...value }
+            delete copy[key]
+            // Two keys can redact to one, such as two pages that differ only in a redacted param, so lists merge.
+            const merged = copy[redactedKey]
+            copy[redactedKey] = Array.isArray(merged) && Array.isArray(redacted) ? [...merged, ...redacted] : redacted
+        }
+    }
+    return copy ?? value
+}
+
+/** Every string at any depth, keys included, such as `$current_url`, an autocaptured `href`, a request in a replay
+ * snapshot, or a page URL keying `$heatmap_data`. A value with nothing to redact is returned as it is, so a large
+ * snapshot is not copied. */
 export function redactStrings<T>(value: T, redact: (text: string) => string, seen?: WeakSet<object>): T
 export function redactStrings(value: unknown, redact: (text: string) => string, seen = new WeakSet<object>()): unknown {
     if (typeof value === 'string') {
@@ -35,26 +64,7 @@ export function redactStrings(value: unknown, redact: (text: string) => string, 
         return value
     }
     seen.add(value)
-    if (Array.isArray(value)) {
-        let copy: unknown[] | null = null
-        value.forEach((item, index) => {
-            const redacted = redactStrings(item, redact, seen)
-            if (redacted !== item) {
-                copy ??= [...value]
-                copy[index] = redacted
-            }
-        })
-        return copy ?? value
-    }
-    let copy: Record<string, unknown> | null = null
-    for (const [key, item] of Object.entries(value)) {
-        const redacted = redactStrings(item, redact, seen)
-        if (redacted !== item) {
-            copy ??= { ...value }
-            copy[key] = redacted
-        }
-    }
-    return copy ?? value
+    return Array.isArray(value) ? redactArray(value, redact, seen) : redactEntries(value, redact, seen)
 }
 
 function holdsVariableData(request: unknown): boolean {
