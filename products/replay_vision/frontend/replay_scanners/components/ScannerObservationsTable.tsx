@@ -35,13 +35,8 @@ import { markSimilarSearchIntent, searchTabUrl, similarSearchUrl } from '../../s
 import { shortBackfillId } from '../../utils/backfills'
 import { citedTextToPlainText } from '../../utils/citations'
 import { readModelOutput, readReasoning } from '../../utils/observation'
-import {
-    OBSERVATIONS_PAGE_SIZE,
-    ObservationStatusValue,
-    ObservationTriggeredByValue,
-    ObservationVerdictValue,
-    replayScannerLogic,
-} from '../replayScannerLogic'
+import { ObservationStatusValue, ObservationTriggeredByValue } from '../observationListParams'
+import { OBSERVATIONS_PAGE_SIZE, ObservationVerdictValue, replayScannerLogic } from '../replayScannerLogic'
 import { UNATTRIBUTED_VARIANT, variantFilterOptions } from '../scannerVariantsLogic'
 import { OBSERVATION_TRIGGER_TAG, unsuccessfulScanReason } from '../types'
 import { ObservationRowResult } from './ObservationRowResult'
