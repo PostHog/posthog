@@ -444,8 +444,9 @@ describe('AdventFlowStage', () => {
         const nextOutside = document.body.appendChild(document.createElement('button'))
         const focusPlace = (): string => {
             const focused = document.activeElement
-            if (focused && card()?.contains(focused)) {
-                return focused.getAttribute('data-attr') === 'advent-door-card-close' ? 'close' : 'card'
+            const shown = card()
+            if (focused && shown?.contains(focused)) {
+                return focused === within(shown).queryByRole('button', { name: 'Close' }) ? 'close' : 'card'
             }
             const places = new Map<Element | null, string>([
                 [door(3), 'door'],
@@ -470,15 +471,27 @@ describe('AdventFlowStage', () => {
         if (!duringOpening) {
             await advance(2600)
         }
+        const doorsFocused: string[] = []
+        const recordDoorFocus = (event: FocusEvent): void => {
+            const target = event.target as Element
+            if (
+                !card()?.contains(target) &&
+                target.matches('[data-attr^="advent-door-"], [data-attr^="advent-hog-"]')
+            ) {
+                doorsFocused.push(target.getAttribute('data-attr') ?? '')
+            }
+        }
         const before = focusPlace()
+        document.addEventListener('focusin', recordDoorFocus)
         await user.tab({ shift })
         await advance(100)
         const afterKey = [before, dialogTitle(), focusPlace()]
         await advance(2600, 100)
+        document.removeEventListener('focusin', recordDoorFocus)
         outside.remove()
         nextOutside.remove()
 
-        expect([afterKey, dialogTitle()]).toEqual([expected, 'Reading'])
+        expect([afterKey, dialogTitle(), doorsFocused]).toEqual([expected, 'Reading', []])
     })
 
     it('shows the raffle terms and the ticket count on the card of the locked last door', async () => {
