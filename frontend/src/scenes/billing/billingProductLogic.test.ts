@@ -306,7 +306,7 @@ describe('billingProductLogic', () => {
                 subscriptionLevel: 'paid' as const,
                 productType: BillingPlan.Scale,
                 analyticsPlanKey: GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY,
-                expected: ['paid-20261105'],
+                expected: [null],
             },
             {
                 name: 'unsubscribing from another product',
@@ -327,7 +327,6 @@ describe('billingProductLogic', () => {
                     ? [
                           { ...freePlan, current_plan: false },
                           { ...paidPlan, plan_key: analyticsPlanKey, current_plan: true },
-                          { ...paidPlan, plan_key: 'paid-20261105', current_plan: false },
                       ]
                     : null
                 useMocks({

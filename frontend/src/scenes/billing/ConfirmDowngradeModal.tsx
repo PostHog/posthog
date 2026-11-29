@@ -5,6 +5,7 @@ import { LemonButton, LemonModal, LemonTable, LemonTableColumns, Link } from '@p
 import { supportLogic } from 'lib/components/Support/supportLogic'
 import { dayjs } from 'lib/dayjs'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
+import { keepsEventsRetentionMonths } from 'lib/logic/billing/eventsRetentionMonths'
 
 import { BillingInvoiceItemRow, BillingProductV2AddonType } from '~/types'
 
@@ -13,8 +14,14 @@ import { billingProductLogic } from './billingProductLogic'
 import { EventsRetentionDowngradeNotice } from './EventsRetentionDowngradeNotice'
 
 export function ConfirmDowngradeModal({ product }: { product: BillingProductV2AddonType }): JSX.Element | null {
-    const { currentPlatformAddon, unusedPlatformAddonAmount, switchPlanLoading, billing, currentProductAnalyticsPlan } =
-        useValues(billingLogic)
+    const {
+        currentPlatformAddon,
+        currentPlatformAddonPlan,
+        unusedPlatformAddonAmount,
+        switchPlanLoading,
+        billing,
+        currentProductAnalyticsPlan,
+    } = useValues(billingLogic)
     const { currentAndUpgradePlans, confirmDowngradeModalOpen, proratedAmount } = useValues(
         billingProductLogic({ product })
     )
@@ -107,10 +114,13 @@ export function ConfirmDowngradeModal({ product }: { product: BillingProductV2Ad
                 </p>
 
                 <AddonFeatureLossNotice product={currentPlatformAddon} targetProduct={product} />
-                <EventsRetentionDowngradeNotice
-                    plansAfterChange={[targetPlan, currentProductAnalyticsPlan]}
-                    className="mt-2"
-                />
+                {/* A switch between packages with equal events retention changes nothing. */}
+                {!keepsEventsRetentionMonths(currentPlatformAddonPlan, targetPlan) && (
+                    <EventsRetentionDowngradeNotice
+                        plansAfterChange={[targetPlan, currentProductAnalyticsPlan]}
+                        className="mt-2"
+                    />
+                )}
 
                 <LemonTable dataSource={rows} columns={columns} className="mt-4" uppercaseHeader={false} />
 
