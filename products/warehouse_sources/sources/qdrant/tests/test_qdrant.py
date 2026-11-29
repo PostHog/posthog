@@ -29,6 +29,16 @@ PACKAGES_PATH = f"/api/booking/v1/accounts/{ACCOUNT_ID}/packages"
 HYBRID_ENV = "00000000-0000-4000-8000-0000000000e1"
 CLUSTER_A = "00000000-0000-4000-8000-00000000000a"
 CLUSTER_B = "00000000-0000-4000-8000-00000000000b"
+CLUSTER_C = "00000000-0000-4000-8000-00000000000c"
+MONITORING_PATH = f"/api/monitoring/v1/accounts/{ACCOUNT_ID}/cluster"
+ALERT = {
+    "id": "00000000-0000-4000-8000-0000000000a1",
+    "type": "CLUSTER_ALERT_TYPE_DISK_OVERUTILIZED",
+    "severity": "CLUSTER_ALERT_SEVERITY_WARNING",
+    "title": "Disk usage is high",
+    "lastFiringAt": "2026-10-30T08:15:00Z",
+    "state": "CLUSTER_ALERT_STATE_FIRING",
+}
 
 
 @pytest.fixture
@@ -145,6 +155,25 @@ def test_credentials_make_one_probe(
             ],
             [METERINGS_PATH, f"{METERINGS_PATH}/2026/9", f"{METERINGS_PATH}/2026/10"],
             [{"billableEntityId": "booking-1", "amountMillicents": "10"}],
+        ),
+        (
+            "cluster_alerts",
+            [
+                ScriptedResponse(json={"items": [{"id": CLUSTER_A}, {"id": CLUSTER_B}, {"id": CLUSTER_C}]}),
+                ScriptedResponse(json={"alerts": [ALERT, {**ALERT, "state": "CLUSTER_ALERT_STATE_RESOLVED"}]}),
+                ScriptedResponse(status=404, json={"code": 5, "message": "cluster not found"}),
+                ScriptedResponse(json={}),
+            ],
+            [
+                urlsplit(CLUSTERS_URL).path,
+                f"{MONITORING_PATH}/{CLUSTER_A}/alerts",
+                f"{MONITORING_PATH}/{CLUSTER_B}/alerts",
+                f"{MONITORING_PATH}/{CLUSTER_C}/alerts",
+            ],
+            [
+                {**ALERT, "cluster_id": CLUSTER_A},
+                {**ALERT, "state": "CLUSTER_ALERT_STATE_RESOLVED", "cluster_id": CLUSTER_A},
+            ],
         ),
     ],
 )

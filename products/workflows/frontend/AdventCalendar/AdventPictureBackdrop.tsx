@@ -1,20 +1,23 @@
+import { memo } from 'react'
+
 import { ADVENT_PICTURE, adventDoorGround, AdventGraph, openDoors } from './adventGraph'
 import { adventPalette, adventStroke } from './adventPalette'
 import { AdventVillageArt } from './AdventVillageArt'
 
 export interface AdventPictureBackdropProps {
     graph: AdventGraph
-    hasTracks: boolean
 }
 
-export function AdventPictureBackdrop({ graph, hasTracks }: AdventPictureBackdropProps): JSX.Element {
+export const AdventPictureBackdrop = memo(function AdventPictureBackdrop({
+    graph,
+}: AdventPictureBackdropProps): JSX.Element {
     const palette = adventPalette()
     const steps = openDoors(graph).map(adventDoorGround)
 
     return (
         <>
             <AdventVillageArt palette={palette} />
-            {hasTracks && steps.length > 1 && (
+            {steps.length > 1 && (
                 <svg
                     viewBox={`0 0 ${ADVENT_PICTURE.width} ${ADVENT_PICTURE.height}`}
                     width="100%"
@@ -32,4 +35,4 @@ export function AdventPictureBackdrop({ graph, hasTracks }: AdventPictureBackdro
             )}
         </>
     )
-}
+})

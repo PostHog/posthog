@@ -19,13 +19,11 @@ export interface AdventProgress {
 
 export const EMPTY_ADVENT_PROGRESS: AdventProgress = { opened: [], answers: {} }
 
-export function mergeAdventProgress(a: AdventProgress, b: AdventProgress): AdventProgress {
-    const answers = { ...a.answers }
-    for (const [day, optionId] of Object.entries(b.answers)) {
-        const current = answers[Number(day)]
-        answers[Number(day)] = current && current < optionId ? current : optionId
+export function mergeAdventProgress(first: AdventProgress, then: AdventProgress): AdventProgress {
+    return {
+        opened: [...new Set([...first.opened, ...then.opened])].sort((x, y) => x - y),
+        answers: { ...then.answers, ...first.answers },
     }
-    return { opened: [...new Set([...a.opened, ...b.opened])].sort((x, y) => x - y), answers }
 }
 
 export type AdventDoorStatus = 'locked' | 'ready' | 'open'
@@ -129,10 +127,6 @@ function trailPoint(day: number): AdventPoint & { row: number } {
 
 export function adventDoorGround(door: AdventPoint): AdventPoint {
     return { x: door.x + ADVENT_DOOR_SIZE / 2, y: door.y + ADVENT_DOOR_SIZE + 2 }
-}
-
-export function adventDoorCenter(door: AdventPoint): AdventPoint {
-    return { x: door.x + ADVENT_DOOR_SIZE / 2, y: door.y + ADVENT_DOOR_SIZE / 2 }
 }
 
 export function adventPictureAt(point: AdventPoint): { left: string; top: string } {
