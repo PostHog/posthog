@@ -3,6 +3,7 @@ from typing import Optional, cast
 from products.warehouse_sources.sources.auth0._config import Auth0SourceConfig
 from products.warehouse_sources.sources.auth0.auth0 import (
     HOST_NOT_ALLOWED_ERROR,
+    OFFSET_LIMIT_ERROR,
     PAGINATION_STALLED_ERROR,
     Auth0ResumeConfig,
     auth0_source,
@@ -230,6 +231,7 @@ Use your canonical tenant domain (for example `your-tenant.us.auth0.com`), not a
             "403 Client Error": "Your Auth0 application is missing a read scope for this table. Grant it on the Management API and try again.",
             HOST_NOT_ALLOWED_ERROR: "The Auth0 domain is not allowed. Use your tenant's canonical Auth0 domain.",
             PAGINATION_STALLED_ERROR: "Auth0 could not page past its 1000-result limit because too many rows share the same timestamp.",
+            OFFSET_LIMIT_ERROR: "Auth0 returns at most 1000 rows of this table for each organization, role, or user, and one has more. Turn off this table to keep the other tables syncing.",
         }
 
     def get_retryable_errors(self) -> set[str]:

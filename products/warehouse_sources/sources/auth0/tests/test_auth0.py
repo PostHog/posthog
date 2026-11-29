@@ -11,7 +11,9 @@ import requests
 from products.warehouse_sources.sources.auth0 import auth0 as auth0_module
 from products.warehouse_sources.sources.auth0._config import Auth0SourceConfig
 from products.warehouse_sources.sources.auth0.auth0 import (
+    OFFSET_LIMIT_ERROR,
     Auth0HostNotAllowedError,
+    Auth0OffsetLimitError,
     Auth0PaginationLimitError,
     Auth0PaginationStalledError,
     Auth0ResponseTooLargeError,
@@ -541,35 +543,34 @@ class TestGetRows:
         ]
 
     @pytest.mark.parametrize(
-        "refused_status, expect_raise",
+        "full_pages, refused_status, expected_error",
         [
-            (400, False),
-            # Only Auth0's offset-limit refusal ends the parent; any other error still fails the sync.
-            (403, True),
+            (10, 400, Auth0OffsetLimitError),
+            # Only Auth0's offset-limit refusal maps to the offset error; other refusals stay HTTP errors.
+            (10, 403, requests.HTTPError),
+            (0, 400, requests.HTTPError),
         ],
     )
-    def test_offset_child_stops_at_the_offset_limit(self, refused_status: int, expect_raise: bool) -> None:
+    def test_offset_child_fails_loudly_at_the_offset_limit(
+        self, full_pages: int, refused_status: int, expected_error: type[Exception]
+    ) -> None:
         orgs = {"organizations": [{"id": "org_1"}, {"id": "org_2"}]}
         full_page = {"invitations": [{"id": f"uinv_{i}"} for i in range(100)]}
         result = self._run(
             "organization_invitations",
             [
                 ScriptedResponse(json=orgs),
-                *[ScriptedResponse(json=full_page)] * 10,
+                *[ScriptedResponse(json=full_page)] * full_pages,
                 ScriptedResponse(status=refused_status),
                 ScriptedResponse(json={"invitations": [{"id": "uinv_other"}]}),
             ],
         )
 
-        if expect_raise:
-            assert isinstance(result.raised, requests.HTTPError)
-            return
-        assert result.raised is None
-        assert len(result.rows) == 1001
-        assert result.requests[12].param("page") == "10"
-        assert result.paths[-1] == "/api/v2/organizations/org_2/invitations"
-        # The cursor moves past the oversized parent, so a retry does not ask for the refused page again.
-        assert Auth0ResumeConfig(page=0, last_parent_id="org_1") in result.saved_states
+        assert type(result.raised) is expected_error
+        # The source maps this message to a non-retryable error, so a full refresh never reports success
+        # with the oversized parent's later rows missing.
+        assert (OFFSET_LIMIT_ERROR in str(result.raised)) == (expected_error is Auth0OffsetLimitError)
+        assert "/api/v2/organizations/org_2/invitations" not in result.paths
 
     def test_organization_invitations_omit_the_invitation_ticket(self) -> None:
         orgs = {"organizations": [{"id": "org_1"}]}
