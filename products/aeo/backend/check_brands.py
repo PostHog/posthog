@@ -442,6 +442,9 @@ def _pages(
 # fold() lowercases the Kelvin sign to an ASCII k, which Postgres does not, so an answer holding one
 # may name a brand that no case-insensitive match in SQL finds.
 _FOLDS_TO_ASCII = "\u212a"
+# Past this many names and domains the regex grows too large to compile or run well, so the pass reads
+# every check, as it would without the prefilter.
+MAX_PREFILTER_TERMS = 500
 
 
 def _could_match(
@@ -456,7 +459,7 @@ def _could_match(
     keeps every check."""
     terms = {term for identity in identities for term, _ in identity.terms}
     domains = {identity.domain for identity in identities}
-    if not all(value.isascii() for value in terms | domains):
+    if len(terms | domains) > MAX_PREFILTER_TERMS or not all(value.isascii() for value in terms | domains):
         return checks
     # One case-insensitive regex per column reads each text once, where a LIKE per term reads it once a
     # term. re.escape only escapes punctuation, which a Postgres regex reads as the character itself.
@@ -473,6 +476,8 @@ def _could_match(
     ).filter(
         Q(has_rows=True)
         | Q(answer_text__contains=_FOLDS_TO_ASCII)
+        | Q(cited_text__contains=_FOLDS_TO_ASCII)
+        | Q(retrieved_text__contains=_FOLDS_TO_ASCII)
         | Q(answer_text__iregex=names)
         | Q(cited_text__iregex=hosts)
         | Q(retrieved_text__iregex=hosts)
