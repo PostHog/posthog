@@ -339,8 +339,8 @@ class TestPublicPageMetadata(SimpleTestCase):
         [
             ("share_link", "/login?next=/workflows/advent"),
             ("trailing_slash", "/login?next=/workflows/advent/"),
-            ("project", "/login?next=/project/2/workflows/advent"),
-            ("project_trailing_slash", "/login?next=%2Fproject%2F2%2Fworkflows%2Fadvent%2F"),
+            ("project", "/login?next=/project/123/workflows/advent"),
+            ("project_trailing_slash", "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%2F"),
         ]
     )
     @override_settings(SITE_URL="https://us.example.com", CLOUD_DEPLOYMENT="US")
@@ -372,8 +372,8 @@ class TestPublicPageMetadata(SimpleTestCase):
             ("extra_query", "/login?next=%2Fworkflows%2Fadvent%3Fday%3D1", "/login"),
             ("trailing_newline", "/login?next=%2Fworkflows%2Fadvent%0A", "/login"),
             ("non_numeric_project", "/login?next=/project/abc/workflows/advent", "/login"),
-            ("project_extra_path", "/login?next=/project/2/workflows/advent/2", "/login"),
-            ("project_extra_query", "/login?next=%2Fproject%2F2%2Fworkflows%2Fadvent%3Fday%3D1", "/login"),
+            ("project_extra_path", "/login?next=/project/123/workflows/advent/2", "/login"),
+            ("project_extra_query", "/login?next=%2Fproject%2F123%2Fworkflows%2Fadvent%3Fday%3D1", "/login"),
             ("prefix", "/login?next=/foo/workflows/advent", "/login"),
             ("signup", "/signup?next=/workflows/advent", "/signup"),
         ]
