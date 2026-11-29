@@ -36,12 +36,11 @@ from products.replay_vision.backend.queries.scanner_volume_estimate import estim
 from products.replay_vision.backend.quota import BillingPeriod, _current_period_bounds
 from products.replay_vision.backend.temporal.constants import SWEEP_READ_BUDGET_BYTES_24H
 from products.replay_vision.backend.tests.helpers import (
+    FROZEN_TIME,
     _VisionAPITestCase,
     create_experiment,
     snapshot_for as _snapshot_for,
 )
-
-_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
 
 @frozen
@@ -50,7 +49,7 @@ class _MonthSpend:
     observations: int
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestScannerEstimatePersistence(_VisionAPITestCase):
     def _create_payload(self, **overrides: Any) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -346,7 +345,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         edit_body = self.client.post(self.estimate_url, data={"scanner_id": str(a.id)}, format="json").json()
         self.assertEqual(edit_body["other_enabled_scanners_monthly_credits"], 250 * 15)
 
-    @time_machine.travel(_FROZEN_TIME, tick=False)
+    @time_machine.travel(FROZEN_TIME, tick=False)
     def test_estimate_reports_active_backfill_commitment(self) -> None:
         # The editor replaces the fleet total with `others + this scanner`, which drops the backfill credits the
         # quota snapshot carries. Without this field the forecast understates period-end spend while one runs.
@@ -393,7 +392,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         self.assertEqual(resp.json()["attr"], "scanner_id")
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestScannerSpend(_VisionAPITestCase):
     def _succeeded_observation(
         self, scanner: ReplayScanner, session_id: str, created_at=None, credits: int | None = None

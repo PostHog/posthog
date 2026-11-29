@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import time_machine
 from unittest.mock import ANY, MagicMock, patch
@@ -26,15 +26,14 @@ from products.replay_vision.backend.models.replay_scanner_semantics import Repla
 from products.replay_vision.backend.search import ObservationMatch
 from products.replay_vision.backend.semantic_space import SEMANTIC_DIMENSIONS, pack
 from products.replay_vision.backend.tests.helpers import (
+    FROZEN_TIME,
     _VisionAPITestCase,
     create_experiment,
     snapshot_for as _snapshot_for,
 )
 
-_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
-
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestObservationSearchAction(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()

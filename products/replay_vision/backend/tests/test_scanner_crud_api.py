@@ -35,6 +35,7 @@ from products.replay_vision.backend.models.replay_scanner import (
 from products.replay_vision.backend.queries.scanner_candidate_query import SETTLE_INTERVAL
 from products.replay_vision.backend.scanner_access import recording_viewer_access
 from products.replay_vision.backend.tests.helpers import (
+    FROZEN_TIME,
     TEST_FREE_CREDITS,
     _VisionAPITestCase,
     create_experiment,
@@ -46,8 +47,6 @@ from products.signals.backend.facade.api import (
     SignalSourceSliceReport,
 )
 from products.signals.backend.models import SignalSourceConfig
-
-_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
 
 class TestReplayScannerViewSet(_VisionAPITestCase):
@@ -1041,7 +1040,7 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         self.assertIn(resource, resp.json()["detail"])
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestScannerScoutCallerRules(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -1627,7 +1626,7 @@ class TestScannerActivityLogging(_VisionAPITestCase):
 
         self.assertEqual(self._logs(str(scanner.id)), [])
 
-    @time_machine.travel(_FROZEN_TIME, tick=False)
+    @time_machine.travel(FROZEN_TIME, tick=False)
     def test_the_audit_diff_does_not_read_a_scanner_s_observations(self) -> None:
         # changes_between walks reverse relations and reads each one in full, so an unexcluded
         # `observations` would scan the whole table on every edit, under the save's row lock.

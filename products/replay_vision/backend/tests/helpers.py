@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from typing import Any
 
 from posthog.test.base import APIBaseTest
@@ -148,6 +149,9 @@ def set_rank(
     ranks.filter(observation_id=observation.id).update(
         feed_group_id=group, search_theme_id=theme, ranked_at=timezone.now()
     )
+
+
+FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
 
 class _VisionAPITestCase(APIBaseTest):

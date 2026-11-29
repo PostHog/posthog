@@ -1,5 +1,5 @@
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 import time_machine
@@ -28,14 +28,13 @@ from products.replay_vision.backend.models.replay_observation_feed_impression im
 from products.replay_vision.backend.models.replay_observation_view import ReplayObservationView
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.tests.helpers import (
+    FROZEN_TIME,
     _VisionAPITestCase,
     create_experiment,
     set_rank,
     snapshot_for as _snapshot_for,
 )
 from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
-
-_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
 
 class TestHighlightFeedQueryValidation(SimpleTestCase):
@@ -71,7 +70,7 @@ class TestHighlightFeedQueryValidation(SimpleTestCase):
         assert serializer.validated_data["categories"] == expected
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestHighlightFeedAPI(_VisionAPITestCase):
     @property
     def feed_url(self) -> str:

@@ -1,4 +1,3 @@
-from datetime import UTC, datetime
 from typing import Any
 
 import time_machine
@@ -32,16 +31,15 @@ from products.replay_vision.backend.models.replay_scanner import ReplayScanner, 
 from products.replay_vision.backend.scan_trigger import WorkflowStartOutcome, start_apply_scanner_workflow
 from products.replay_vision.backend.temporal.constants import on_demand_priority
 from products.replay_vision.backend.tests.helpers import (
+    FROZEN_TIME,
     _VisionAPITestCase,
     seed_scanner_spend,
     snapshot_for as _snapshot_for,
     unsynced_allowance,
 )
 
-_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
-
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
 @patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestObserveAction(_VisionAPITestCase):
@@ -671,7 +669,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         self.assertEqual(too_many.status_code, 400)
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 @patch("products.replay_vision.backend.scan_trigger.async_to_sync")
 @patch("products.replay_vision.backend.scan_trigger.sync_connect")
 class TestRetryActions(_VisionAPITestCase):

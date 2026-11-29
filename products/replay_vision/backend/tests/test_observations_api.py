@@ -19,6 +19,7 @@ from products.replay_vision.backend.models.replay_observation import (
 )
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerOrigin, ScannerType
 from products.replay_vision.backend.tests.helpers import (
+    FROZEN_TIME,
     _VisionAPITestCase,
     set_rank,
     snapshot_for as _snapshot_for,
@@ -26,10 +27,8 @@ from products.replay_vision.backend.tests.helpers import (
 from products.replay_vision.backend.watch_rank import ANCHOR_VERSION
 from products.signals.backend.facade.api import SignalSourceSliceReport
 
-_FROZEN_TIME = datetime(2026, 11, 18, 14, 0, tzinfo=UTC)
 
-
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestReplayObservationViewSet(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -337,7 +336,7 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
     def test_order_by_created_at_descending(self) -> None:
         first = self._create_observation(session_id="first")
         # On the frozen clock both rows would share a `created_at`, leaving only the id tie-break to order them.
-        with time_machine.travel(_FROZEN_TIME + timedelta(seconds=1), tick=False):
+        with time_machine.travel(FROZEN_TIME + timedelta(seconds=1), tick=False):
             second = self._create_observation(session_id="second")
         resp = self.client.get(f"{self.observations_url(str(self.scanner.id))}?order_by=-created_at")
         self.assertEqual(resp.status_code, 200)
@@ -756,7 +755,7 @@ class TestReplayObservationViewSet(_VisionAPITestCase):
         self.assertEqual(body["status_counts"]["succeeded"], 0)
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestSessionReplayObservationViewSet(_VisionAPITestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -941,7 +940,7 @@ class TestSessionReplayObservationViewSet(_VisionAPITestCase):
         self.assertIsNone(body["next_observation_id"])
 
 
-@time_machine.travel(_FROZEN_TIME, tick=False)
+@time_machine.travel(FROZEN_TIME, tick=False)
 class TestObservationSignalReportsAPI(_VisionAPITestCase):
     def test_returns_the_reports_this_observations_signals_landed_in(self) -> None:
         # Wiring guard: the endpoint must narrow the signals slice to this observation; a dropped
