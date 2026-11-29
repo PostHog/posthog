@@ -135,6 +135,7 @@ In rough order of signal:
 - `posthog:experiment-list` → `start_date` / `end_date` near the start.
 - `posthog:annotations-list` → `date_marker` near the start.
 - Code changes: deploys, merged pull requests and repository history, with [code-changes.md](./references/code-changes.md) (highest signal when available).
+  Check what code you can reach first, and read a candidate pull request before you name it as the cause.
 
 Any match is a hypothesis to confirm in the playbook (usually via breakdown on
 `$feature/<flag_key>`, `app_version`, or `utm_source`).
@@ -238,6 +239,9 @@ See [common-causes.md](./references/common-causes.md) for the cause taxonomy.
   cross-check.
 - **low** — pattern matches a known cause but no corroboration, or the data only
   rules things _out_.
+
+A pull request or commit matched by title and timing only, without reading its diff, is
+a pattern match, not a corroborating signal. Say which it was.
 
 Link insights and dashboards inline: `[Name](/insights/short_id)`.
 
