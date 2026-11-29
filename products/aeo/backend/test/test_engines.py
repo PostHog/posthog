@@ -157,6 +157,24 @@ def test_parse_openai_responses_citations() -> None:
 
 @parameterized.expand(
     [
+        (
+            "queries_list",
+            {"type": "search", "queries": ["flags pricing", "flags open source"]},
+            ["flags pricing", "flags open source"],
+        ),
+        ("single_query", {"type": "search", "query": "flags pricing"}, ["flags pricing"]),
+        ("empty_list_falls_back", {"type": "search", "queries": [], "query": "flags pricing"}, ["flags pricing"]),
+        ("open_page", {"type": "open_page", "url": "https://example.com/flags"}, []),
+    ]
+)
+def test_parse_openai_responses_search_queries(_name: str, action: dict[str, Any], expected: list[str]) -> None:
+    body = {"output": [{"type": "web_search_call", "id": "ws_1", "status": "completed", "action": action}]}
+
+    assert parse_openai_responses_citations(body).search_queries == expected
+
+
+@parameterized.expand(
+    [
         ("utm_only", "https://example.com/flags?utm_source=openai", "https://example.com/flags"),
         ("utm_and_others", "https://example.com/a?id=7&utm_source=openai#top", "https://example.com/a?id=7#top"),
         ("no_utm", "https://example.com/a?id=7&page=2", "https://example.com/a?id=7&page=2"),

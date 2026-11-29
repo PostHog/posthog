@@ -303,9 +303,12 @@ def parse_openai_responses_citations(body: dict[str, Any]) -> ParsedAnswer:
         item_type = item.get("type")
         if item_type == "web_search_call":
             action = item.get("action")
-            query = action.get("query") if isinstance(action, dict) else None
-            if query:
-                queries.append(str(query))
+            if isinstance(action, dict):
+                # A search action names its queries as a list; older bodies carried a single query.
+                item_queries = action.get("queries")
+                if not (isinstance(item_queries, list) and item_queries):
+                    item_queries = [action.get("query")]
+                queries.extend(str(query) for query in item_queries if query)
         elif item_type == "message":
             for content in item.get("content") or []:
                 if content.get("type") != "output_text":
