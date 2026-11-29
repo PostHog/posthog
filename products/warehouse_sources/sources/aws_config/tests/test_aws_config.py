@@ -155,20 +155,6 @@ def test_signed_tracked_request(region: str | None, token: str | None, host: str
             "conformance_pack_name",
             20,
         ),
-        (
-            "rule_evaluation_statuses",
-            "ConfigRulesEvaluationStatus",
-            "DescribeConfigRuleEvaluationStatus",
-            {
-                "ConfigRuleName": "example-rule",
-                "ConfigRuleArn": "arn:example:rule",
-                "LastSuccessfulEvaluationTime": 1735689600,
-                "LastFailedEvaluationTime": 1735689600.5,
-                "LastErrorCode": "AccessDenied",
-            },
-            "config_rule_arn",
-            50,
-        ),
     ],
 )
 def test_full_refresh_paginates_through_empty_and_terminal_pages(
@@ -196,9 +182,6 @@ def test_full_refresh_paginates_through_empty_and_terminal_pages(
         assert batches[0][0]["last_updated_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
     if endpoint == "rule_compliance":
         assert batches[0][0]["compliance"] == {"ComplianceType": "NON_COMPLIANT"}
-    if endpoint == "rule_evaluation_statuses":
-        assert batches[0][0]["last_successful_evaluation_time"] == dt.datetime(2025, 1, 1, tzinfo=dt.UTC)
-        assert batches[0][0]["last_failed_evaluation_time"] == dt.datetime(2025, 1, 1, 0, 0, 0, 500000, tzinfo=dt.UTC)
     for call, token in zip(session.post.call_args_list, [None, "second", "third"], strict=True):
         payload = json.loads(call.kwargs["data"])
         expected: dict[str, Any] = {}
@@ -221,6 +204,39 @@ def test_full_refresh_paginates_through_empty_and_terminal_pages(
     assert manager.safe_point.call_count == 3
     manager.clear_state.assert_called_once()
     session.close.assert_called_once()
+
+
+def test_rule_evaluation_status_times_become_utc_datetimes() -> None:
+    result = SourceDriver(AwsConfigSource(), make_config()).run(
+        "rule_evaluation_statuses",
+        [
+            ScriptedResponse(
+                json={
+                    "ConfigRulesEvaluationStatus": [
+                        {
+                            "ConfigRuleName": "example-rule",
+                            "ConfigRuleArn": "arn:example:rule",
+                            "LastSuccessfulEvaluationTime": 1735689600,
+                            "LastFailedEvaluationTime": 1735689600.5,
+                            "LastErrorCode": "AccessDenied",
+                        }
+                    ]
+                }
+            )
+        ],
+    )
+
+    assert result.raised is None
+    assert result.rows == [
+        {
+            "config_rule_name": "example-rule",
+            "config_rule_arn": "arn:example:rule",
+            "last_successful_evaluation_time": dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+            "last_failed_evaluation_time": dt.datetime(2025, 1, 1, 0, 0, 0, 500000, tzinfo=dt.UTC),
+            "last_error_code": "AccessDenied",
+            "region": "eu-west-1",
+        }
+    ]
 
 
 FAN_OUT_CASES = [
