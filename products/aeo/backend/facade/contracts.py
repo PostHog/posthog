@@ -419,6 +419,9 @@ class PromptSetOverview:
     engine_topics: tuple[PromptSetEngineTopicCounts, ...]
     top_domains: tuple[PromptSetDomain, ...]
     top_searches: tuple[PromptSetSearch, ...]
+    # The own brand's average place among the tracked brands an answer's text names, by first mention, from 1.
+    # None when no answer in the current window names it in its text.
+    avg_mention_place: float | None
 
 
 class PromptOrigin(LabeledStrEnum):

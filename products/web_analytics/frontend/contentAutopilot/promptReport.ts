@@ -121,6 +121,9 @@ const rateKpi = (
 export const POSITION_DESCRIPTION =
     'Where your link sits among the sources of answers that cite you, on average. #1 is first. Lower is better.'
 
+export const FIRST_MENTION_DESCRIPTION =
+    'Where your brand is named among the competitors in your catalog, by first mention, on average over answers that name you. #1 is named first. Lower is better.'
+
 export const positionLabel = (position: number): string => `#${Math.round(position * 10) / 10}`
 
 /** A rank is better when it is lower, so a drop in the number reads as a gain. */

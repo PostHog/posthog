@@ -658,6 +658,57 @@ def _top_domains(
     )
 
 
+# The tracked brands are the own brands and the competitors nobody ignored. `named` has a row per answered
+# check and tracked brand its text names. An answer's place for the own brand is 1 plus the competitors it
+# names before the first own brand, so several own brands count as one.
+_MENTION_PLACE_SQL = f"""
+    WITH named AS MATERIALIZED (
+        SELECT check_brand.citation_check_id AS id, brand.kind = %s AS own, check_brand.first_position
+        FROM posthog_aeo_check_brand AS check_brand
+        JOIN posthog_aeo_brand AS brand ON brand.id = check_brand.brand_id
+        JOIN posthog_aeo_citation_check AS check_row ON check_row.id = check_brand.citation_check_id
+        WHERE check_brand.team_id = %s AND check_brand.created_at >= %s AND check_brand.created_at < %s
+            AND check_brand.first_position IS NOT NULL
+            AND brand.team_id = %s AND brand.kind IN (%s, %s) AND brand.status <> %s
+            AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.created_at < %s
+            AND check_row.check_failed = false AND check_row.mode = 'web_search' AND {SCOPE_SQL}
+    ),
+    own AS (
+        SELECT id, min(first_position) AS first_position FROM named WHERE own GROUP BY id
+    )
+    SELECT avg(1 + (
+        SELECT count(*) FROM named AS other
+        WHERE other.id = own.id AND NOT other.own AND other.first_position < own.first_position
+    ))
+    FROM own
+"""
+
+
+def _avg_mention_place(team_id: int, *, window: CheckWindow, scope: CheckScope) -> float | None:
+    # The ORM reads above map a child environment to its parent; raw SQL has to do the same.
+    team_id = resolve_effective_team_id(team_id)
+    with connection.cursor() as cursor:
+        cursor.execute(
+            _MENTION_PLACE_SQL,
+            [
+                BrandKind.OWN.value,
+                team_id,
+                window.start,
+                window.until,
+                team_id,
+                BrandKind.OWN.value,
+                BrandKind.COMPETITOR.value,
+                BrandStatus.IGNORED.value,
+                team_id,
+                window.start,
+                window.until,
+                *scope_sql_params(scope),
+            ],
+        )
+        (place,) = cursor.fetchone()
+    return float(place) if place is not None else None
+
+
 # One statement, so the window is read once: `searches` has one row per answered check and distinct
 # search it ran, lowercased with whitespace collapsed; `ranked` keeps the top searches and `top_prompts`
 # the prompts that ran each of them most. Postgres materializes `searches` because both read it.
@@ -763,7 +814,7 @@ def get_prompt_set_overview(
         team_id,
         # The name changes with the fields of `PromptSetOverview`, because a result stored by a release with
         # other fields loads without the new ones.
-        "overview_v2",
+        "overview_v3",
         _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: _compute_prompt_set_overview(
             team_id,
@@ -898,6 +949,7 @@ def _compute_prompt_set_overview(
             scope=scope,
         ),
         top_searches=_top_searches(team_id, window=window, target_domains=target_domains, scope=scope),
+        avg_mention_place=_avg_mention_place(team_id, window=window, scope=scope),
     )
 
 
