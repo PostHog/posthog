@@ -84,8 +84,7 @@ export interface contentAutopilotTopicBrandModalLogicActions {
 
 export type contentAutopilotTopicBrandModalLogicType = MakeLogicType<
     contentAutopilotTopicBrandModalLogicValues,
-    contentAutopilotTopicBrandModalLogicActions,
-    Record<string, any>
+    contentAutopilotTopicBrandModalLogicActions
 >
 
 /** The prompts behind one cell of the rankings' topic matrix: your brand against one brand, prompt by prompt. */
