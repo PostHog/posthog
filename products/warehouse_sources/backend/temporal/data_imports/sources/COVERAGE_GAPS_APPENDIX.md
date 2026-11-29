@@ -4316,7 +4316,7 @@ Re-audited 2026-11-19 against <https://api.crossref.org/swagger-docs>: no new ga
 
 ## Crunchbase — gaps
 
-Today (12): `acquisitions`, `categories`, `category_groups`, `funding_rounds`, `funds`, `investments`, `ipos`, `jobs`, `locations`, `organizations`, `ownerships`, `people`
+Today (14): `acquisitions`, `categories`, `category_groups`, `degrees`, `funding_rounds`, `funds`, `investments`, `ipos`, `jobs`, `locations`, `organizations`, `ownerships`, `people`, `press_references`
 
 Diffed against: <https://data.crunchbase.com/llms.txt>
 

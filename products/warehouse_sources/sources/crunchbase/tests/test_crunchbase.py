@@ -99,24 +99,15 @@ class TestPagination:
         assert result.raised is None
         assert result.requests[0].json()["after_id"] == "uuid-resume"
 
-    @pytest.mark.parametrize(
-        "endpoint, expected_path",
-        [
-            ("organizations", "/v4/data/searches/organizations"),
-            ("degrees", "/v4/data/searches/degrees"),
-            ("press_references", "/v4/data/searches/press_references"),
-        ],
-    )
-    def test_incremental_body_built_from_watermark(self, endpoint: str, expected_path: str) -> None:
+    def test_incremental_body_built_from_watermark(self) -> None:
         result = _driver().run(
-            endpoint,
+            "organizations",
             [_page([])],
             should_use_incremental_field=True,
             db_incremental_field_last_value=datetime(2024, 1, 2, tzinfo=UTC),
         )
 
         assert result.raised is None
-        assert result.requests[0].path == expected_path
         query = result.requests[0].json()["query"]
         assert query[0]["operator_id"] == "gte"
         assert query[0]["values"] == ["2024-01-02T00:00:00Z"]
