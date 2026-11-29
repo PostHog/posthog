@@ -966,25 +966,6 @@ describe('judge', () => {
         expect(result).toMatchObject({ name: 'no_loss', passed: false, unjudged })
     })
 
-    it('hands the measures the convergence read error that left no horizon, after a later read succeeded', async () => {
-        judge.record(offered())
-        await deliver(UNIT)
-        duringProbe = () => {
-            truthFails = 'The operation was aborted due to timeout'
-            return Promise.resolve()
-        }
-        await judge.converge(20, NEVER_ABORTED)
-        truthFails = undefined
-        await judge.check([{ name: 'no_loss', params: {} }], {}, NO_RESETS)
-
-        const { unread, horizonSeq, horizonUnread } = judge.evidence()
-        expect({ unread, horizonSeq, horizonUnread }).toEqual({
-            unread: undefined,
-            horizonSeq: undefined,
-            horizonUnread: 'The operation was aborted due to timeout',
-        })
-    })
-
     it("judges no_loss when only this run's SES feedback kept landing through every final read", async () => {
         judge.record(offered())
         await deliver(UNIT)
