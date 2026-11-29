@@ -505,6 +505,12 @@ def test_allowlists_name_only_extracting_sources(allowlist: dict[str, Any]) -> N
             "Persona",
             "Persona API not enabled for this account: Workflows API is not enabled, url=https://api.withpersona.com/api/v1/workflow-runs",
         ),
+        # v2's in-body form of a monitor-scoped key hitting an account-wide endpoint (observed in
+        # production): v2 always answers 200, so this never reaches the generic 403 probe above.
+        (
+            "Uptimerobot",
+            "UptimeRobot API error (not_authorized): You are not allowed to perform this request",
+        ),
     ],
 )
 def test_narrowed_keys_still_match_permanent_errors(name: str, message: str) -> None:
