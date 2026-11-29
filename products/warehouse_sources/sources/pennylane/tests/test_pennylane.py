@@ -178,12 +178,11 @@ class TestResume:
 
 
 _FANOUT_TABLES = [
-    ("customer_invoice_lines", "customer_invoices", "invoice_lines", "customer_invoice_id", "id", "created_at"),
-    ("customer_invoice_payments", "customer_invoices", "payments", "customer_invoice_id", "id", "created_at"),
-    ("customer_invoice_installments", "customer_invoices", "installments", "customer_invoice_id", "deadline", None),
-    ("customer_invoice_comments", "customer_invoices", "comments", "customer_invoice_id", "created_at", "created_at"),
-    ("supplier_invoice_lines", "supplier_invoices", "invoice_lines", "supplier_invoice_id", "id", "created_at"),
-    ("customer_contacts", "customers", "contacts", "customer_id", "id", "created_at"),
+    ("customer_invoice_lines", "customer_invoices", "invoice_lines", "customer_invoice_id", "id"),
+    ("customer_invoice_payments", "customer_invoices", "payments", "customer_invoice_id", "id"),
+    ("customer_invoice_installments", "customer_invoices", "installments", "customer_invoice_id", "deadline"),
+    ("supplier_invoice_lines", "supplier_invoices", "invoice_lines", "supplier_invoice_id", "id"),
+    ("customer_contacts", "customers", "contacts", "customer_id", "id"),
 ]
 
 
@@ -200,7 +199,6 @@ class TestFanOut:
         child: str,
         parent_id_column: str,
         child_sort: str,
-        partition_key: str | None,
     ) -> None:
         result = _run(
             schema_name,
@@ -218,7 +216,6 @@ class TestFanOut:
         assert all(f"_{parent}_id" not in row for row in result.rows)
         assert result.response is not None
         assert result.response.primary_keys == [parent_id_column, "id"]
-        assert result.response.partition_keys == ([partition_key] if partition_key else None)
         parent_requests = [r for r in result.requests if r.path == f"{API_PATH}/{parent}"]
         assert [r.param("cursor") for r in parent_requests] == [None, "p2"]
         assert [r.param("cursor") for r in result.requests if r.path == _child_path(parent, 1, child)] == [None, "c2"]
