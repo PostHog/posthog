@@ -4,6 +4,7 @@ from typing import Any
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from posthog.models.team import Team
+from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
 from products.aeo.backend import catalog, jev
 from products.aeo.backend.facade.contracts import PromptLimitError
@@ -79,8 +80,9 @@ def _with_topics(team_id: int, candidates: list[PromptCandidate]) -> list[Prompt
             team_id,
             question,
             feature="topic_tagging",
-            context={"site": own[0][:200] if own else "unknown"},
-            items=[candidates[index].text for index in untagged],
+            # An imported CSV can be an external export, so its text is cleaned the way the keyword path cleans it.
+            context={"site": sanitize_user_text(own[0], 200) if own else "unknown"},
+            items=[sanitize_user_text(candidates[index].text, jev.STATE_TEXT_CHARS) for index in untagged],
             item_key="questions",
         ),
         lambda: [],
@@ -89,6 +91,7 @@ def _with_topics(team_id: int, candidates: list[PromptCandidate]) -> list[Prompt
     )
     tagged = list(candidates)
     for index, answer in zip(untagged, answers):
-        if topic := jev.choice(answer, min_confidence=KEEP_TOPIC_CONFIDENCE):
+        # Only a topic the team already tracks: the model's choice is not checked against the options.
+        if (topic := jev.choice(answer, min_confidence=KEEP_TOPIC_CONFIDENCE)) in topics:
             tagged[index] = dataclasses.replace(tagged[index], topic=topic)
     return tagged
