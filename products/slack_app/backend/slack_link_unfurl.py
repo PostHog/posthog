@@ -1360,15 +1360,19 @@ def start_unfurl_charts(
 
 # A card shows a chart only when it is the only resource link. An ad hoc card has no card without its
 # chart, because the flag check is a network call this webhook cannot afford before it acks.
-def _split_adhoc_cards(
-    cards: dict[str, tuple[str, _UnfurlCard]], skipped: list[dict[str, str]]
-) -> tuple[dict[str, tuple[str, _UnfurlCard]], dict[str, tuple[str, _UnfurlCard]]]:
+@frozen
+class _ChartSplit:
+    with_chart: dict[str, tuple[str, _UnfurlCard]]
+    post_now: dict[str, tuple[str, _UnfurlCard]]
+
+
+def _split_adhoc_cards(cards: dict[str, tuple[str, _UnfurlCard]], skipped: list[dict[str, str]]) -> _ChartSplit:
     adhoc = {url: entry for url, entry in cards.items() if entry[1].chart_query is not None}
     rest = {url: entry for url, entry in cards.items() if url not in adhoc}
     if adhoc and sum(kind != PAGE_KIND for kind, _ in cards.values()) > 1:
         skipped.extend({"kind": kind, "ref": "new", "reason": "multiple_links"} for kind, _ in adhoc.values())
-        return {}, rest
-    return adhoc, rest
+        return _ChartSplit(with_chart={}, post_now=rest)
+    return _ChartSplit(with_chart=adhoc, post_now=rest)
 
 
 def _queue_unfurl_charts(
@@ -1612,7 +1616,8 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             continue
         cards[raw_url] = (ref.kind, card)
 
-    adhoc, cards = _split_adhoc_cards(cards, skipped)
+    split = _split_adhoc_cards(cards, skipped)
+    cards = split.post_now
 
     logger.info(
         "slack_app_link_unfurl_result",
@@ -1620,17 +1625,17 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
         integration_id=integration.id,
         channel=channel,
         unfurled=len(cards),
-        deferred=len(adhoc),
+        deferred=len(split.with_chart),
         skipped=skipped,
     )
 
-    if adhoc:
-        url, (_, card) = next(iter(adhoc.items()))
+    if split.with_chart:
+        url, (_, card) = next(iter(split.with_chart.items()))
         _queue_unfurl_charts(
             integration=integration,
             user=user,
             event=event,
-            unfurls=_unfurls(adhoc, compact=False, invite=None),
+            unfurls=_unfurls({**split.with_chart, **split.post_now}, compact=False, invite=None),
             charts=[SlackUnfurlChartRequest(url=url, query=card.chart_query, title=card.title)],
         )
 
