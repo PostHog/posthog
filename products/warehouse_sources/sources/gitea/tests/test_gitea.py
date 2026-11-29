@@ -1,3 +1,4 @@
+import dataclasses
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -10,6 +11,7 @@ import pyarrow as pa
 from products.warehouse_sources.sources.gitea._config import GiteaSourceConfig
 from products.warehouse_sources.sources.gitea.gitea import (
     GiteaResumeConfig,
+    GiteaRetryableError,
     _make_webhook_dedupe_transformer,
     _parse_next_url,
     create_repo_webhook,
@@ -21,6 +23,7 @@ from products.warehouse_sources.sources.gitea.gitea import (
     update_repo_webhook_events,
     validate_credentials,
 )
+from products.warehouse_sources.sources.gitea.settings import GITEA_ENDPOINTS
 from products.warehouse_sources.sources.gitea.source import GiteaSource
 from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, scripted_network
 
@@ -259,6 +262,8 @@ class TestGetRows:
             ),
             ("tags", [{"id": 3}, {"id": 2}], [{"id": 1}], {"X-Total-Count": "3"}),
             ("collaborators", [{"id": 1}, {"id": 2}], [{"id": 3}], {"X-Total-Count": "3"}),
+            # Gitea pages tracked times with no fixed order, so a page boundary can repeat an entry.
+            ("tracked_times", [{"id": 1}, {"id": 2}], [{"id": 2}, {"id": 3}], {"X-Total-Count": "3"}),
         ],
     )
     @mock.patch(f"{_MODULE}.PAGE_SIZE", 2)
@@ -279,17 +284,36 @@ class TestGetRows:
         assert result.saved_states == [GiteaResumeConfig(next_url=urls[1])]
 
     @pytest.mark.parametrize(
-        "endpoint, expected_error",
+        "endpoint, status, message, expected_error",
         [
-            ("workflow_runs", "Gitea Actions runs are unavailable"),
-            ("workflow_jobs", "Gitea Actions jobs are unavailable"),
+            ("workflow_runs", 404, "Not Found", "Gitea Actions runs are unavailable"),
+            ("workflow_jobs", 404, "Not Found", "Gitea Actions jobs are unavailable"),
+            ("tracked_times", 400, "time tracking disabled", "Gitea time tracking is unavailable"),
         ],
     )
-    def test_actions_endpoint_not_found_raises_actions_unavailable(self, endpoint: str, expected_error: str) -> None:
-        result = _driver().run(endpoint, [ScriptedResponse(status=404, json={"message": "Not Found"})])
+    def test_unavailable_endpoint_raises_specific_error(
+        self, endpoint: str, status: int, message: str, expected_error: str
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(status=status, json={"message": message})])
 
         assert isinstance(result.raised, ValueError)
         assert expected_error in str(result.raised)
+
+    @pytest.mark.parametrize(
+        "issue, expected_issue_number",
+        [
+            ({"id": 70, "number": 7, "body": "long issue body"}, 7),
+            (None, None),
+        ],
+    )
+    def test_tracked_times_keep_only_the_issue_number(self, issue: Any, expected_issue_number: int | None) -> None:
+        result = _driver().run(
+            "tracked_times",
+            [ScriptedResponse(json=[{"id": 1, "time": 3600, "issue": issue}], headers={"X-Total-Count": "1"})],
+        )
+
+        assert result.raised is None
+        assert result.rows == [{"id": 1, "time": 3600, "issue_number": expected_issue_number}]
 
 
 class TestFanOut:
@@ -328,6 +352,104 @@ class TestFanOut:
         assert "type=issues" in urls[0]
         # State points at the next parent page once every child of the current one is yielded.
         assert result.saved_states == [GiteaResumeConfig(next_url=issues_page_2)]
+
+    def test_pull_request_files_page_by_link_and_skip_a_pull_request_whose_diff_fails(self) -> None:
+        files = f"{BASE_URL}/api/v1/repos/{REPO}/pulls"
+        pages = {
+            f"{files}/1/files?limit=50": ([{"filename": "a.py"}], f"{files}/1/files?limit=50&page=2"),
+            f"{files}/1/files?limit=50&page=2": ([{"filename": "b.py"}], f"{files}/1/files?limit=50&page=3"),
+            f"{files}/3/files?limit=50": ([{"filename": "a.py"}], None),
+        }
+
+        def respond(request: Any) -> ScriptedResponse:
+            if "/files" not in request.url:
+                return ScriptedResponse(json=[{"number": 1}, {"number": 2}, {"number": 3}])
+            if request.url not in pages:
+                # Gitea fails the diff of some old pull requests on every attempt.
+                return ScriptedResponse(status=500, json={"message": ""})
+            rows, next_url = pages[request.url]
+            return ScriptedResponse(json=rows, headers={"Link": f'<{next_url}>; rel="next"'} if next_url else {})
+
+        capped = dataclasses.replace(GITEA_ENDPOINTS["pull_request_files"], max_child_pages=2)
+        with mock.patch.dict(GITEA_ENDPOINTS, {"pull_request_files": capped}):
+            result = _driver().run("pull_request_files", respond)
+
+        assert result.raised is None
+        assert result.rows == [
+            {"filename": "a.py", "pull_request_number": 1},
+            {"filename": "b.py", "pull_request_number": 1},
+            {"filename": "a.py", "pull_request_number": 3},
+        ]
+        # Past the page cap of 2, the third page of pull request 1 is never read.
+        assert {url for url in result.urls if "/files" in url} == {*pages, f"{files}/2/files?limit=50"}
+
+    @pytest.mark.parametrize(
+        "pull_request_count, failing_url_part, child_status, expected_error, expected_message",
+        [
+            # Gitea computes the same diff for every page, so a 500 after page 1 is not the
+            # permanent failure a skip is for, and a skip would keep a partial list.
+            (1, "page=2", 500, GiteaRetryableError, "on page 2 of pull_request_files"),
+            # Instances before Gitea 1.17 have no files endpoint, so every pull request 404s.
+            (2, "/files", 404, ValueError, "Gitea pull request files are unavailable"),
+            (8, "/files", 404, ValueError, "Gitea pull request files are unavailable"),
+        ],
+    )
+    def test_pull_request_files_fail_the_run(
+        self,
+        pull_request_count: int,
+        failing_url_part: str,
+        child_status: int,
+        expected_error: type[Exception],
+        expected_message: str,
+    ) -> None:
+        page_2 = f"{BASE_URL}/api/v1/repos/{REPO}/pulls/1/files?limit=50&page=2"
+
+        def respond(request: Any) -> ScriptedResponse:
+            if failing_url_part in request.url:
+                return ScriptedResponse(status=child_status, json={"message": ""})
+            if "/files" in request.url:
+                return ScriptedResponse(json=[{"filename": "a.py"}], headers={"Link": f'<{page_2}>; rel="next"'})
+            return ScriptedResponse(json=[{"number": number} for number in range(1, pull_request_count + 1)])
+
+        result = _driver().run("pull_request_files", respond)
+
+        assert isinstance(result.raised, expected_error)
+        assert expected_message in str(result.raised)
+        # The missing endpoint is reported after a few pull requests, not after the whole list.
+        assert len({url for url in result.urls if "/files" in url}) <= 5
+
+    @mock.patch(f"{_MODULE}.PAGE_SIZE", 2)
+    def test_issue_reactions_page_by_total_count_and_carry_the_user(self) -> None:
+        reactions_headers = {"X-Total-Count": "3"}
+        result = _driver().run(
+            "issue_reactions",
+            [
+                ScriptedResponse(json=[{"number": 1}, {"number": 2}]),
+                # Gitea sends a JSON null, not an empty list, for an issue with no reactions.
+                ScriptedResponse(body=b"null", headers={"X-Total-Count": "0"}),
+                ScriptedResponse(
+                    json=[
+                        {"content": "+1", "user": {"id": 5, "login": "alice"}},
+                        {"content": "heart", "user": {"id": 5, "login": "alice"}},
+                    ],
+                    headers=reactions_headers,
+                ),
+                ScriptedResponse(json=[{"content": "+1", "user": None}], headers=reactions_headers),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["issue_number"], row["user_id"], row["user_login"], row["content"]) for row in result.rows] == [
+            (2, 5, "alice", "+1"),
+            (2, 5, "alice", "heart"),
+            (2, None, None, "+1"),
+        ]
+        reaction_urls = [url for url in result.urls if "/reactions" in url]
+        assert reaction_urls == [
+            f"{BASE_URL}/api/v1/repos/{REPO}/issues/1/reactions?limit=2",
+            f"{BASE_URL}/api/v1/repos/{REPO}/issues/2/reactions?limit=2",
+            f"{BASE_URL}/api/v1/repos/{REPO}/issues/2/reactions?limit=2&page=2",
+        ]
 
     def test_resume_starts_from_saved_parent_page(self) -> None:
         resume_url = f"{BASE_URL}/api/v1/repos/{REPO}/pulls?limit=50&page=4"

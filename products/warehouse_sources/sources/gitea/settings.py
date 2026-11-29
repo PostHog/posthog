@@ -15,7 +15,9 @@ class GiteaEndpointConfig:
     incremental_fields: list[IncrementalField]
     default_incremental_field: Optional[str] = None
     partition_key: Optional[str] = None
-    primary_key: str = "id"
+    # Must be unique across the table: fan-out children without a global id include the
+    # parent number column.
+    primary_keys: tuple[str, ...] = ("id",)
     # The order rows actually arrive in from the API. Verified against a live instance —
     # Gitea ignores sort params on several list endpoints, so don't assume.
     sort_mode: Literal["asc", "desc"] = "asc"
@@ -36,8 +38,18 @@ class GiteaEndpointConfig:
     parent: Optional[str] = None
     # Column that carries the parent's `number` onto each child row.
     parent_number_column: Optional[str] = None
-    # Error raised instead of the generic "Repository not found" when the endpoint 404s.
+    # Error raised instead of the generic "Repository not found" when the endpoint answers
+    # with one of `not_found_statuses`.
     not_found_error: Optional[str] = None
+    not_found_statuses: tuple[int, ...] = (404,)
+    # Fan-out child statuses that skip the parent row at once, without retries. Use it for an
+    # error Gitea returns on every attempt for some parents.
+    skipped_statuses: tuple[int, ...] = ()
+    # Most pages read for each parent row of a fan-out child. None reads every page.
+    max_child_pages: Optional[int] = None
+    # Drop rows whose id an earlier page of the same run already gave. Use it where the API
+    # pages with no fixed order, so a page boundary can repeat a row.
+    dedupe_across_pages: bool = False
     # Webhook event name (the X-Gitea-Event header value) that can feed this table, if any.
     webhook_event: Optional[str] = None
     # Ordered columns (newest-first, NULLs last) ranking webhook events that share a primary
@@ -87,7 +99,7 @@ GITEA_ENDPOINTS: dict[str, GiteaEndpointConfig] = {
         # verification, file lists) that the warehouse doesn't need.
         path="/repos/{repository}/commits",
         extra_params={"stat": "false", "verification": "false", "files": "false"},
-        primary_key="sha",
+        primary_keys=("sha",),
         # Top-level `created` is the commit timestamp; the list always returns newest-first
         # (git log order) and `since` filters server-side on commit time.
         partition_key="created",
@@ -212,14 +224,14 @@ GITEA_ENDPOINTS: dict[str, GiteaEndpointConfig] = {
         name="branches",
         # Branch names are unique within the single synced repository. No stable timestamp.
         path="/repos/{repository}/branches",
-        primary_key="name",
+        primary_keys=("name",),
         incremental_fields=[],
     ),
     "tags": GiteaEndpointConfig(
         name="tags",
         # No Link header, only X-Total-Count. Tags arrive newest first by creation date.
         path="/repos/{repository}/tags",
-        primary_key="name",
+        primary_keys=("name",),
         pagination="total_count",
         sort_mode="desc",
         incremental_fields=[],
@@ -229,6 +241,61 @@ GITEA_ENDPOINTS: dict[str, GiteaEndpointConfig] = {
         # No Link header, only X-Total-Count. Rows are user objects keyed by user id.
         path="/repos/{repository}/collaborators",
         pagination="total_count",
+        incremental_fields=[],
+    ),
+    "tracked_times": GiteaEndpointConfig(
+        name="tracked_times",
+        # Time entries logged on the repository's issues and pull requests. No Link header,
+        # only X-Total-Count. Full refresh only: `since` filters on `created`, which a user
+        # can backdate when adding time, and deleted entries drop out of the list, so an
+        # incremental read would miss both. `created` never changes after the entry exists.
+        # Gitea pages this list with no ORDER BY and takes no sort param, and it always pages,
+        # so a page boundary can repeat or skip an entry when rows change during the walk.
+        path="/repos/{repository}/times",
+        pagination="total_count",
+        dedupe_across_pages=True,
+        partition_key="created",
+        incremental_fields=[],
+        not_found_error=(
+            "Gitea time tracking is unavailable for this repository. "
+            "Enable time tracking on the instance and in the repository's issue settings, "
+            "or turn off the tracked_times table."
+        ),
+        # Gitea answers 400 "time tracking disabled" when the repository turns time tracking off.
+        not_found_statuses=(400, 404),
+    ),
+    "pull_request_files": GiteaEndpointConfig(
+        name="pull_request_files",
+        # Files changed by each pull request, with line counts. No time filter on the files
+        # or on the parent /pulls list: full refresh only. Rows carry no id or timestamp.
+        path="/repos/{repository}/pulls/{index}/files",
+        parent="pull_requests",
+        parent_number_column="pull_request_number",
+        primary_keys=("pull_request_number", "filename"),
+        incremental_fields=[],
+        # Gitea answers 500 on every attempt when it cannot compute the diff of an old pull
+        # request (for example, a missing head ref), so skip that pull request after the
+        # adapter's short retries. A 500 after the first page still fails the run.
+        skipped_statuses=(500,),
+        # Each page makes Gitea compute the whole diff again, so cap it at 1000 files.
+        max_child_pages=20,
+        not_found_error=(
+            "Gitea pull request files are unavailable on this instance. "
+            "Syncing pull request files needs Gitea 1.17 or later."
+        ),
+    ),
+    "issue_reactions": GiteaEndpointConfig(
+        name="issue_reactions",
+        # Emoji reactions on each issue. Rows have no id. Users that a migration imported share
+        # the id -1 with distinct logins such as `alice(GitHub)`, and deleted users all show as
+        # Ghost, so the key adds the reaction time. No Link header, only X-Total-Count. A
+        # reaction does not bump the issue's updated time, so this table is full refresh only.
+        path="/repos/{repository}/issues/{index}/reactions",
+        parent="issues",
+        parent_number_column="issue_number",
+        primary_keys=("issue_number", "user_login", "content", "created_at"),
+        pagination="total_count",
+        partition_key="created_at",
         incremental_fields=[],
     ),
 }
