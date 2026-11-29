@@ -2087,6 +2087,13 @@ def _pin_events_route(run: _RunMethod) -> _RunMethod:
     return cast(_RunMethod, pinned)
 
 
+def _share_run_label(user: Any) -> str | None:
+    """The label a share link's async runs carry, or None for every other principal."""
+    if isinstance(user, SharedLinkUser):
+        return f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{user.sharing_configuration.pk}"
+    return None
+
+
 class QueryRunner(ABC, Generic[Q, R, CR]):
     query: Q
     response: R
@@ -2381,12 +2388,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         principal = cast("Optional[User | SyntheticUser | SharedLinkUser]", user)
         sharing_configuration_id = principal.sharing_configuration.pk if isinstance(principal, SharedLinkUser) else None
         # A share link may read back only runs it computed, so it neither joins nor shares another principal's run.
-        share_label = (
-            f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration_id}"
-            if sharing_configuration_id is not None
-            else None
-        )
-        default_query_id = f"{cache_manager.cache_key}-{share_label}" if share_label else cache_manager.cache_key
+        share_label = _share_run_label(user)
 
         return enqueue_process_query_task(
             team=self.team,
@@ -2397,7 +2399,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             insight_id=cache_manager.insight_id,
             dashboard_id=cache_manager.dashboard_id,
             query_json=self._query_json_with_events_schema(),
-            query_id=self.query_id or default_query_id,  # Use cache key as query ID to avoid duplicates
+            query_id=self._async_query_id(cache_manager.cache_key, user),
             join_requires_label=share_label,
             cache_key=cache_manager.cache_key,
             labels=self.async_query_status_labels(user),
@@ -2407,9 +2409,17 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             analytics_props=analytics_props,
         )
 
-    def get_async_query_status(self, *, cache_key: str) -> Optional[QueryStatus]:
+    def _async_query_id(self, cache_key: str, user: Any) -> str:
+        """The id an async run is stored under. The cache key, so callers of the same query share one run,
+        except that a share link gets its own run, since it may read back only runs it computed."""
+        if self.query_id:
+            return self.query_id
+        share_label = _share_run_label(user)
+        return f"{cache_key}-{share_label}" if share_label else cache_key
+
+    def get_async_query_status(self, *, cache_key: str, user: Any = None) -> Optional[QueryStatus]:
         try:
-            query_status = get_query_status(team_id=self.team.pk, query_id=self.query_id or cache_key)
+            query_status = get_query_status(team_id=self.team.pk, query_id=self._async_query_id(cache_key, user))
             if query_status.complete:
                 return None
             return query_status
@@ -2501,14 +2511,14 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if not self._is_cached_result_stale(cached_response):
                 count_query_cache_hit(hit="hit", trigger=cached_response.calculation_trigger or "")
                 # We have a valid result that's fresh enough, let's return it
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
 
             count_query_cache_hit(hit="stale", trigger=cached_response.calculation_trigger or "")
             # We have a stale result. If we aren't allowed to calculate, let's still return it
             # – otherwise let's proceed to calculation
             if execution_mode == ExecutionMode.CACHE_ONLY_NEVER_CALCULATE:
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
 
             # An open breaker forbids pointless recalculation: async dispatch is gated here,
@@ -2533,14 +2543,14 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                     cached_response.query_status = self.enqueue_async_calculation(
                         cache_manager=cache_manager, user=user, analytics_props=analytics_props
                     )
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
         else:
             count_query_cache_hit(hit="miss", trigger="")
             # We have no cached result. If we aren't allowed to calculate, let's return the cache miss
             # – otherwise let's proceed to calculation
             if execution_mode == ExecutionMode.CACHE_ONLY_NEVER_CALCULATE:
-                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key)
+                cached_response.query_status = self.get_async_query_status(cache_key=cache_manager.cache_key, user=user)
                 return cached_response
 
             failure = lookup.failure

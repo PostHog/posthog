@@ -1971,6 +1971,25 @@ class TestSharedInsightsExecutionMode(BaseTest):
         expected = sharing_configuration.pk if is_shared_viewer else None
         assert mock_enqueue.call_args.kwargs["sharing_configuration_id"] == expected
 
+    @parameterized.expand([("shared_link_viewer", True), ("member", False)])
+    @mock.patch("posthog.hogql_queries.query_runner.get_query_status")
+    @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
+    def test_a_shared_link_viewer_enqueues_and_polls_its_own_run(
+        self, _name: str, is_shared_viewer: bool, mock_enqueue: mock.MagicMock, mock_get_status: mock.MagicMock
+    ) -> None:
+        sharing_configuration = SharingConfiguration.objects.create(team=self.team, enabled=True)
+        user = SharedLinkUser(sharing_configuration) if is_shared_viewer else self.user
+        runner = setup_test_query_runner_class()(query={"some_attr": "bla"}, team=self.team)
+        cache_manager = mock.MagicMock(cache_key="the_cache_key")
+
+        runner.enqueue_async_calculation(cache_manager=cache_manager, user=user)
+        runner.get_async_query_status(cache_key="the_cache_key", user=user)
+
+        expected = f"the_cache_key-shared-link:{sharing_configuration.pk}" if is_shared_viewer else "the_cache_key"
+        # The run it starts and the run it looks up are the same one, never a member's run of the query.
+        assert mock_enqueue.call_args.kwargs["query_id"] == expected
+        assert mock_get_status.call_args.kwargs["query_id"] == expected
+
     @mock.patch("posthog.hogql_queries.query_runner.enqueue_process_query_task")
     def test_async_payload_pins_the_resolved_events_table(self, mock_enqueue: mock.MagicMock) -> None:
         with override_settings(CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA=True):
