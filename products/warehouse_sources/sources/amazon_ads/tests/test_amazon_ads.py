@@ -566,6 +566,61 @@ class TestAccountAndBillingRows:
         assert result.requests[1].json() == {"maxResults": 100}
         assert result.requests[2].json() == {"maxResults": 100, "nextToken": "tok"}
 
+    def test_account_users_fan_out_per_reachable_account_with_the_account_header(self) -> None:
+        accounts_type = AMAZON_ADS_ENDPOINTS["ads_accounts"].media_type
+        users_type = AMAZON_ADS_ENDPOINTS["account_users"].media_type
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            if request.url == LWA_TOKEN_URL:
+                return _token()
+            if request.path == "/adsAccounts/list" and "nextToken" not in request.json():
+                return ScriptedResponse(
+                    json={
+                        "adsAccounts": [
+                            {"adsAccountId": "amzn1.ads-account.g.one", "status": "CREATED"},
+                            {"adsAccountId": "amzn1.ads-account.g.gone", "status": "DISABLED"},
+                            {"adsAccountId": "amzn1.ads-account.g.new", "status": "PENDING"},
+                            {"accountName": "no id"},
+                        ],
+                        "nextToken": "acc-tok",
+                    }
+                )
+            if request.path == "/adsAccounts/list":
+                return ScriptedResponse(
+                    json={"adsAccounts": [{"adsAccountId": "amzn1.ads-account.g.two", "status": "PARTIALLY_CREATED"}]}
+                )
+            account = request.headers["amazon-ads-accountid"]
+            if account == "amzn1.ads-account.g.one" and "nextToken" not in request.json():
+                return ScriptedResponse(json={"users": [{"userId": "u1"}], "nextToken": "user-tok"})
+            if account == "amzn1.ads-account.g.one":
+                return ScriptedResponse(json={"users": [{"userId": "u2"}]})
+            return ScriptedResponse(json={"users": [{"userId": "u1"}]})
+
+        result = _driver().run("account_users", respond)
+        assert result.raised is None
+        assert [(row["adsAccountId"], row["userId"]) for row in result.rows] == [
+            ("amzn1.ads-account.g.one", "u1"),
+            ("amzn1.ads-account.g.one", "u2"),
+            ("amzn1.ads-account.g.two", "u1"),
+        ]
+        account_requests = [request for request in result.requests if request.path == "/adsAccounts/list"]
+        assert [
+            (request.headers["content-type"], request.headers["accept"], request.json()) for request in account_requests
+        ] == [
+            (accounts_type, accounts_type, {"maxResults": 100}),
+            (accounts_type, accounts_type, {"maxResults": 100, "nextToken": "acc-tok"}),
+        ]
+        user_requests = [request for request in result.requests if request.path == "/users/list"]
+        assert [
+            (request.headers["amazon-ads-accountid"], request.headers["content-type"], request.json())
+            for request in user_requests
+        ] == [
+            ("amzn1.ads-account.g.one", users_type, {"maxResults": 100}),
+            ("amzn1.ads-account.g.one", users_type, {"maxResults": 100, "nextToken": "user-tok"}),
+            ("amzn1.ads-account.g.two", users_type, {"maxResults": 100}),
+        ]
+        assert all("amazon-advertising-api-scope" not in request.headers for request in result.requests)
+
     @pytest.mark.parametrize("wrapped", [False, True])
     def test_invoices_page_with_a_query_cursor(self, wrapped: bool) -> None:
         def page(body: dict[str, Any]) -> ScriptedResponse:

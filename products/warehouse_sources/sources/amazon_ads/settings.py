@@ -76,6 +76,10 @@ class AmazonAdsEndpointConfig:
     # `{parent_id}` placeholder, and each child row carries the parent id under `fan_out_parent_key`.
     fan_out_parent: Optional[str] = None
     fan_out_parent_key: Optional[str] = None
+    # Header that carries the parent id, for a child whose path has no placeholder.
+    fan_out_parent_header: Optional[str] = None
+    # Parent rows whose `status` is one of these are not read.
+    fan_out_skip_statuses: tuple[str, ...] = ()
 
 
 def ads_api_query(
@@ -493,6 +497,20 @@ AMAZON_ADS_ENDPOINTS: dict[str, AmazonAdsEndpointConfig] = {
         media_type="application/vnd.listaccountsresource.v1+json",
         data_key="adsAccounts",
         page_size=ADS_API_PAGE_SIZE,
+    ),
+    # Users are read per global account, which the users API takes in the Amazon-Ads-AccountId
+    # header. A pending account is still registering and a disabled one is no longer accessible.
+    "account_users": AmazonAdsEndpointConfig(
+        name="account_users",
+        path="/users/list",
+        primary_keys=["adsAccountId", "userId"],
+        media_type="application/vnd.listusers.v1+json",
+        data_key="users",
+        page_size=ADS_API_PAGE_SIZE,
+        fan_out_parent="ads_accounts",
+        fan_out_parent_key="adsAccountId",
+        fan_out_parent_header="Amazon-Ads-AccountId",
+        fan_out_skip_statuses=("PENDING", "DISABLED"),
     ),
     # Invoices are billed per profile. Their status and remaining amounts change after they are
     # issued, and the only filter is on the invoice date, so the table is a full refresh.

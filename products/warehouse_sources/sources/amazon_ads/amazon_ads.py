@@ -4,7 +4,7 @@ import json
 import hashlib
 import datetime as dt
 import tempfile
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from itertools import batched
 from typing import IO, Any, Optional, cast
 from urllib.parse import parse_qsl, quote, urlparse, urlsplit
@@ -527,6 +527,7 @@ def _list_page(
     next_token: Optional[str],
     config: Optional[AmazonAdsEndpointConfig] = None,
     path: Optional[str] = None,
+    extra_headers: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     config = config or client.config
     path = path or config.path
@@ -535,10 +536,16 @@ def _list_page(
         query[config.next_token_key] = next_token
         if not config.page_size_with_token:
             query.pop(config.page_size_key, None)
+    headers = dict(extra_headers or {})
+    # The client sends only its own table's media type, so a fan-out parent brings its own.
+    if config is not client.config and config.media_type is not None:
+        headers["Accept"] = config.media_type
+        if config.method == "POST":
+            headers["Content-Type"] = config.media_type
     if config.method == "GET":
-        response = client.request("GET", path, profile_id=profile_id, params=query)
+        response = client.request("GET", path, profile_id=profile_id, params=query, extra_headers=headers or None)
     else:
-        response = client.request("POST", path, profile_id=profile_id, body=query)
+        response = client.request("POST", path, profile_id=profile_id, body=query, extra_headers=headers or None)
 
     data = response.json()
     if not isinstance(data, dict):
@@ -559,12 +566,13 @@ def _paged_rows(
     query: dict[str, Any],
     config: Optional[AmazonAdsEndpointConfig] = None,
     path: Optional[str] = None,
+    extra_headers: Optional[dict[str, str]] = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = config or client.config
     next_token_key = config.next_token_response_key or config.next_token_key
     next_token: Optional[str] = None
     while True:
-        data = _list_page(client, profile_id, query, next_token, config, path)
+        data = _list_page(client, profile_id, query, next_token, config, path, extra_headers)
         items = _page_items(data, config)
         if profile_id is not None:
             items = [{**item, "_profile_id": profile_id} for item in items]
@@ -594,20 +602,21 @@ def _fan_out_rows(
     client: AmazonAdsClient,
     parent: AmazonAdsEndpointConfig,
     parent_key: str,
-    profile_ids: list[str],
+    profile_ids: Sequence[Optional[str]],
     resumable_source_manager: Optional[ResumableSourceManager[AmazonAdsResumeConfig]],
 ) -> Iterator[list[dict[str, Any]]]:
-    """A child endpoint read once per parent row, in each profile."""
+    """A child endpoint read once per parent row, in each profile (or once, for an unscoped parent)."""
     config = client.config
     for profile_id in profile_ids:
         for parent_page in _paged_rows(client, profile_id, _list_query(parent), parent):
             for parent_row in parent_page:
                 parent_id = parent_row.get(parent_key)
-                if parent_id is None:
+                if parent_id is None or parent_row.get("status") in config.fan_out_skip_statuses:
                     continue
                 path = config.path.format(parent_id=quote(str(parent_id), safe=""))
+                headers = {config.fan_out_parent_header: str(parent_id)} if config.fan_out_parent_header else None
                 found = False
-                for page in _paged_rows(client, profile_id, _list_query(config), config, path):
+                for page in _paged_rows(client, profile_id, _list_query(config), config, path, headers):
                     found = True
                     yield [{**row, parent_key: parent_id} for row in page]
                 # Nothing is staged for this full refresh table, so a hand-off here only restarts it.
@@ -726,7 +735,16 @@ def get_rows(
         return
 
     if not config.profile_scoped:
-        yield from _paged_rows(client, None, _list_query(config))
+        if config.fan_out_parent is not None and config.fan_out_parent_key is not None:
+            yield from _fan_out_rows(
+                client,
+                AMAZON_ADS_ENDPOINTS[config.fan_out_parent],
+                config.fan_out_parent_key,
+                [None],
+                resumable_source_manager,
+            )
+        else:
+            yield from _paged_rows(client, None, _list_query(config))
         return
 
     profile_ids = [str(profile["profileId"]) for profile in client.list_profiles(config.profile_discovery_params)]
