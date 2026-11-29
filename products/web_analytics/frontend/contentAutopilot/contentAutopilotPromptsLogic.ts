@@ -33,6 +33,7 @@ import { type AiVisibilityFilters, filtersToQueryParams } from './aiVisibilityFi
 import type { AiVisibilityFilterTab } from './aiVisibilityFilters'
 import { type TopicChangeKind, aiVisibilityTopicsLogic } from './aiVisibilityTopicsLogic'
 import { contentAutopilotFiltersLogic } from './contentAutopilotFiltersLogic'
+import { type ContentAutopilotWorkspaceTab, contentAutopilotLogic } from './contentAutopilotLogic'
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 import { type ContentAutopilotPromptsError, promptsErrorFrom } from './promptsError'
 import { promptImportMessage, promptLines, sortEngines } from './utils'
@@ -82,6 +83,7 @@ export interface contentAutopilotPromptsLogicValues {
     engines: AEOEngineSettingApi[] | null // aiVisibilityEnginesLogic
     filters: AiVisibilityFilters // contentAutopilotFiltersLogic
     setupContext: AEOSetupContextApi | null // contentAutopilotSetupLogic
+    workspaceTab: ContentAutopilotWorkspaceTab // contentAutopilotLogic
     currentTeamIdStrict: number | string // teamLogic
     addPromptsOpen: boolean
     addPromptsSubmitting: boolean
@@ -151,6 +153,9 @@ export interface contentAutopilotPromptsLogicActions {
         topic: string | null
     } // contentAutopilotFiltersLogic
     loadSetupContext: () => any // contentAutopilotSetupLogic
+    setWorkspaceTab: (workspaceTab: ContentAutopilotWorkspaceTab) => {
+        workspaceTab: ContentAutopilotWorkspaceTab
+    } // contentAutopilotLogic
     addPrompts: (
         text: string,
         topic: string
@@ -163,6 +168,12 @@ export interface contentAutopilotPromptsLogicActions {
     }
     addPromptsSuccess: (result: AEOPromptImportResultApi) => {
         result: AEOPromptImportResultApi
+    }
+    brandCatalogChanged: () => {
+        value: true
+    }
+    clearListFilters: (includeTopic: boolean) => {
+        includeTopic: boolean
     }
     clearPromptSelection: () => {
         value: true
@@ -312,6 +323,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             ['filters'],
             contentAutopilotSetupLogic,
             ['setupContext'],
+            contentAutopilotLogic,
+            ['workspaceTab'],
         ],
         actions: [
             contentAutopilotFiltersLogic,
@@ -320,6 +333,8 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             ['loadSetupContext'],
             aiVisibilityTopicsLogic,
             ['loadPromptTopics', 'topicChangeSuccess'],
+            contentAutopilotLogic,
+            ['setWorkspaceTab'],
         ],
     })),
     actions({
@@ -331,6 +346,10 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
         setCoverage: (coverage: PromptCoverage | null) => ({ coverage }),
         setBrandFilter: (brandFilter: string | null) => ({ brandFilter }),
         setExcludeOwnBrand: (excludeOwnBrand: boolean) => ({ excludeOwnBrand }),
+        /** Resets the list's own filters with one reload, and the shared topic filter too with `includeTopic`. */
+        clearListFilters: (includeTopic: boolean) => ({ includeTopic }),
+        /** A brand was added, relabeled or reviewed, so the tracked competitors may have changed. */
+        brandCatalogChanged: true,
         setPromptActive: (promptId: string, active: boolean) => ({ promptId, active }),
         setPromptActiveSuccess: (prompt: AEOPromptApi) => ({ prompt }),
         setPromptActiveFailure: (promptId: string, active: boolean) => ({ promptId, active }),
@@ -348,13 +367,16 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
         setPromptsTopicSuccess: (topic: string, change: AEOPromptTopicChangeApi) => ({ topic, change }),
         setPromptsTopicFailure: true,
     }),
-    loaders(({ values }) => ({
+    loaders(({ values, cache }) => ({
         prompts: [
             null as PaginatedAEOPromptListApi | null,
             {
                 loadAeoPrompts: async (_, breakpoint) => {
                     try {
                         const { date_from, date_to, engine, topic, branded } = filtersToQueryParams(values.filters)
+                        // Only the Prompts tab shows each row's brands, and they cost two reads over the window, so
+                        // the other surfaces that mount this logic leave them out.
+                        const withBrandCoverage = values.workspaceTab === 'prompts'
                         // The window and the engine narrow which answers count for needs improvement, the coverage
                         // and brand filters, and each row's brands and relevancy.
                         const response = await aeoPromptsList(String(values.currentTeamIdStrict), {
@@ -369,10 +391,11 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                             needs_improvement: values.needsImprovement || undefined,
                             coverage: values.coverage ?? undefined,
                             brand: values.brandFilter ?? undefined,
-                            include_brand_coverage: true,
+                            include_brand_coverage: withBrandCoverage || undefined,
                             exclude_own_brand: values.excludeOwnBrand || undefined,
                         })
                         breakpoint()
+                        cache.brandCoverageLoaded = withBrandCoverage
                         return response
                     } catch (error) {
                         // A superseded request's failure must not show an error over the newer results
@@ -439,6 +462,7 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                 setNeedsImprovement: () => 1,
                 setCoverage: () => 1,
                 setBrandFilter: () => 1,
+                clearListFilters: () => 1,
                 setDates: () => 1,
                 setEngine: () => 1,
                 setTopic: () => 1,
@@ -450,38 +474,44 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
             false,
             {
                 setNeedsImprovement: (_, { needsImprovement }) => needsImprovement,
+                clearListFilters: () => false,
             },
         ],
         coverage: [
             null as PromptCoverage | null,
             {
                 setCoverage: (_, { coverage }) => coverage,
+                clearListFilters: () => null,
             },
         ],
         brandFilter: [
             null as string | null,
             {
                 setBrandFilter: (_, { brandFilter }) => brandFilter,
+                clearListFilters: () => null,
             },
         ],
         excludeOwnBrand: [
             false,
             {
                 setExcludeOwnBrand: (_, { excludeOwnBrand }) => excludeOwnBrand,
+                clearListFilters: () => false,
             },
         ],
-        // A filter change can change which competitors rank, so the menu reads them again when it next opens.
+        // A filter or catalog change can change which competitors rank, so the menu reads them again when it next opens.
         brandRankings: {
             setDates: () => null,
             setEngine: () => null,
             setTopic: () => null,
             setBrandedSegment: () => null,
             applyUrlFilters: () => null,
+            brandCatalogChanged: () => null,
         },
         showArchived: [
             false,
             {
                 setShowArchived: (_, { showArchived }) => showArchived,
+                clearListFilters: () => false,
             },
         ],
         // Every reload can bring other rows, so a selection only lasts while the same page shows. A row picked
@@ -570,119 +600,163 @@ export const contentAutopilotPromptsLogic = kea<contentAutopilotPromptsLogicType
                       ),
         ],
     }),
-    listeners(({ actions, values }) => ({
-        setPromptActive: async ({ promptId, active }) => {
-            try {
-                const prompt = await aeoPromptsPartialUpdate(String(values.currentTeamIdStrict), promptId, { active })
-                actions.setPromptActiveSuccess(prompt)
-                actions.loadSetupContext()
-                // pinned: analytics event name, renaming it breaks dashboards
-                posthog.capture('web analytics content autopilot prompt toggled', { active })
-            } catch (error) {
-                actions.setPromptActiveFailure(promptId, active)
-                const detail = error instanceof ApiError && error.status === 400 ? error.detail : null
-                lemonToast.error(
-                    detail ||
-                        (active
-                            ? "Couldn't turn the prompt on. Try again."
-                            : "Couldn't turn the prompt off. Try again.")
-                )
-            }
-        },
-        addPrompts: async ({ text, topic }) => {
-            const prompts = promptLines(text).map((prompt) => ({ prompt, topic: topic.trim() || undefined }))
-            try {
-                const result = await aeoPromptsBulkImport(String(values.currentTeamIdStrict), { prompts })
-                actions.addPromptsSuccess(result)
-            } catch (error) {
-                actions.addPromptsFailure()
-                // A 400 explains why the prompts were refused, so show it rather than asking for a retry.
-                const detail = error instanceof ApiError && error.status === 400 ? error.detail : null
-                lemonToast.error(detail || "Couldn't add the prompts. Try again.")
-            }
-        },
-        addPromptsSuccess: ({ result }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics content autopilot prompts added', {
-                created: result.created,
-                updated: result.updated,
-                skipped: result.skipped,
-            })
-            lemonToast.success(promptImportMessage(result))
-            actions.loadAeoPrompts()
-            actions.loadSetupContext()
-            // New prompts can bring new topics to the filter bar.
-            actions.loadPromptTopics()
-        },
-        setPromptsTopic: async ({ topic }) => {
-            try {
-                const change = await aeoPromptsBulkSetTopic(String(values.currentTeamIdStrict), {
-                    prompt_ids: values.selectedPromptIds,
-                    topic,
-                })
-                actions.setPromptsTopicSuccess(topic, change)
-            } catch (error) {
-                actions.setPromptsTopicFailure()
-                const detail = error instanceof ApiError && [400, 404].includes(error.status ?? 0) ? error.detail : null
-                lemonToast.error(detail || "Couldn't change the topic. Try again.")
-            }
-        },
-        setPromptsTopicSuccess: ({ topic, change }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics ai visibility prompts topic set', {
-                prompts: change.prompts,
-                removed: topic === '',
-            })
-            lemonToast.success(setTopicMessage(topic, change))
-            actions.loadAeoPrompts()
-            actions.loadPromptTopics()
-        },
-        topicChangeSuccess: () => actions.loadAeoPrompts(),
-        setPromptsPage: () => actions.loadAeoPrompts(),
-        setShowArchived: ({ showArchived }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics content autopilot prompts archived shown', { show_archived: showArchived })
-            actions.loadAeoPrompts()
-        },
-        setNeedsImprovement: ({ needsImprovement }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics content autopilot prompts needs improvement filtered', {
-                needs_improvement: needsImprovement,
-            })
-            actions.loadAeoPrompts()
-        },
-        setCoverage: ({ coverage }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics ai visibility prompts coverage filtered', { coverage })
-            actions.loadAeoPrompts()
-        },
-        setBrandFilter: ({ brandFilter }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics ai visibility prompts brand filtered', { filtered: brandFilter !== null })
-            actions.loadAeoPrompts()
-        },
-        setExcludeOwnBrand: ({ excludeOwnBrand }) => {
-            // pinned: analytics event name, renaming it breaks dashboards
-            posthog.capture('web analytics ai visibility prompts own brand excluded', { excluded: excludeOwnBrand })
-            const ownDomain = values.brandRankings?.brands.find((brand) => brand.is_target)?.domain
-            // The own brand leaves the brand options, so a filter on it would be one the menu can't show or clear.
-            if (excludeOwnBrand && ownDomain !== undefined && values.brandFilter === ownDomain) {
-                actions.setBrandFilter(null)
-            } else {
-                actions.loadAeoPrompts()
-            }
-        },
-        loadAeoPromptsSuccess: ({ prompts }) => {
-            if (values.coverage === 'gap' && prompts.count === 0) {
+    listeners(({ actions, values, cache }) => {
+        // A read still running for the old filters or catalog would fill the menu with the old competitors, so a
+        // newer read replaces it.
+        const reloadBrandRankingsIfLoading = (): void => {
+            if (values.brandRankingsLoading) {
                 actions.loadBrandRankings()
             }
-        },
-        setDates: () => actions.loadAeoPrompts(),
-        setEngine: () => actions.loadAeoPrompts(),
-        setTopic: () => actions.loadAeoPrompts(),
-        setBrandedSegment: () => actions.loadAeoPrompts(),
-        applyUrlFilters: () => actions.loadAeoPrompts(),
-    })),
+        }
+        const sharedFiltersChanged = (): void => {
+            reloadBrandRankingsIfLoading()
+            actions.loadAeoPrompts()
+        }
+        return {
+            setPromptActive: async ({ promptId, active }) => {
+                try {
+                    const prompt = await aeoPromptsPartialUpdate(String(values.currentTeamIdStrict), promptId, {
+                        active,
+                    })
+                    actions.setPromptActiveSuccess(prompt)
+                    actions.loadSetupContext()
+                    // pinned: analytics event name, renaming it breaks dashboards
+                    posthog.capture('web analytics content autopilot prompt toggled', { active })
+                } catch (error) {
+                    actions.setPromptActiveFailure(promptId, active)
+                    const detail = error instanceof ApiError && error.status === 400 ? error.detail : null
+                    lemonToast.error(
+                        detail ||
+                            (active
+                                ? "Couldn't turn the prompt on. Try again."
+                                : "Couldn't turn the prompt off. Try again.")
+                    )
+                }
+            },
+            addPrompts: async ({ text, topic }) => {
+                const prompts = promptLines(text).map((prompt) => ({ prompt, topic: topic.trim() || undefined }))
+                try {
+                    const result = await aeoPromptsBulkImport(String(values.currentTeamIdStrict), { prompts })
+                    actions.addPromptsSuccess(result)
+                } catch (error) {
+                    actions.addPromptsFailure()
+                    // A 400 explains why the prompts were refused, so show it rather than asking for a retry.
+                    const detail = error instanceof ApiError && error.status === 400 ? error.detail : null
+                    lemonToast.error(detail || "Couldn't add the prompts. Try again.")
+                }
+            },
+            addPromptsSuccess: ({ result }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics content autopilot prompts added', {
+                    created: result.created,
+                    updated: result.updated,
+                    skipped: result.skipped,
+                })
+                lemonToast.success(promptImportMessage(result))
+                actions.loadAeoPrompts()
+                actions.loadSetupContext()
+                // New prompts can bring new topics to the filter bar.
+                actions.loadPromptTopics()
+            },
+            setPromptsTopic: async ({ topic }) => {
+                try {
+                    const change = await aeoPromptsBulkSetTopic(String(values.currentTeamIdStrict), {
+                        prompt_ids: values.selectedPromptIds,
+                        topic,
+                    })
+                    actions.setPromptsTopicSuccess(topic, change)
+                } catch (error) {
+                    actions.setPromptsTopicFailure()
+                    const detail =
+                        error instanceof ApiError && [400, 404].includes(error.status ?? 0) ? error.detail : null
+                    lemonToast.error(detail || "Couldn't change the topic. Try again.")
+                }
+            },
+            setPromptsTopicSuccess: ({ topic, change }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics ai visibility prompts topic set', {
+                    prompts: change.prompts,
+                    removed: topic === '',
+                })
+                lemonToast.success(setTopicMessage(topic, change))
+                actions.loadAeoPrompts()
+                actions.loadPromptTopics()
+            },
+            topicChangeSuccess: () => actions.loadAeoPrompts(),
+            setPromptsPage: () => actions.loadAeoPrompts(),
+            setShowArchived: ({ showArchived }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics content autopilot prompts archived shown', {
+                    show_archived: showArchived,
+                })
+                actions.loadAeoPrompts()
+            },
+            setNeedsImprovement: ({ needsImprovement }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics content autopilot prompts needs improvement filtered', {
+                    needs_improvement: needsImprovement,
+                })
+                actions.loadAeoPrompts()
+            },
+            setCoverage: ({ coverage }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics ai visibility prompts coverage filtered', { coverage })
+                actions.loadAeoPrompts()
+            },
+            setBrandFilter: ({ brandFilter }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics ai visibility prompts brand filtered', {
+                    filtered: brandFilter !== null,
+                })
+                actions.loadAeoPrompts()
+            },
+            setExcludeOwnBrand: ({ excludeOwnBrand }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics ai visibility prompts own brand excluded', { excluded: excludeOwnBrand })
+                const ownDomain = values.brandRankings?.brands.find((brand) => brand.is_target)?.domain
+                // The own brand leaves the brand options, so a filter on it would be one the menu can't show or clear.
+                if (excludeOwnBrand && ownDomain !== undefined && values.brandFilter === ownDomain) {
+                    actions.setBrandFilter(null)
+                } else {
+                    actions.loadAeoPrompts()
+                }
+            },
+            loadAeoPromptsSuccess: ({ prompts }) => {
+                if (values.coverage === 'gap' && prompts.count === 0) {
+                    actions.loadBrandRankings()
+                }
+            },
+            clearListFilters: ({ includeTopic }) => {
+                // pinned: analytics event name, renaming it breaks dashboards
+                posthog.capture('web analytics ai visibility prompts filters cleared', { include_topic: includeTopic })
+                if (includeTopic && values.filters.topic !== null) {
+                    // The topic change reloads the list, with the list filters already reset.
+                    actions.setTopic(null, 'prompts')
+                } else {
+                    actions.loadAeoPrompts()
+                }
+            },
+            brandCatalogChanged: () => {
+                reloadBrandRankingsIfLoading()
+                // The rows' brands count the tracked competitors, so they are read again where they show.
+                cache.brandCoverageLoaded = false
+                if (values.workspaceTab === 'prompts') {
+                    actions.loadAeoPrompts()
+                }
+            },
+            setWorkspaceTab: ({ workspaceTab }) => {
+                // Rows loaded on another tab carry no brands, so the Prompts tab reads them again when it opens.
+                if (workspaceTab === 'prompts' && !cache.brandCoverageLoaded) {
+                    actions.loadAeoPrompts()
+                }
+            },
+            setDates: sharedFiltersChanged,
+            setEngine: sharedFiltersChanged,
+            setTopic: sharedFiltersChanged,
+            setBrandedSegment: sharedFiltersChanged,
+            applyUrlFilters: sharedFiltersChanged,
+        }
+    }),
     afterMount(({ actions }) => {
         // pinned: analytics event name, renaming it breaks dashboards
         posthog.capture('web analytics content autopilot prompts viewed')

@@ -198,8 +198,15 @@ const COVERAGE_OPTIONS: { value: PromptCoverage | typeof ALL; label: string }[] 
 const PromptsFilterMenu = (): JSX.Element => {
     const { needsImprovement, showArchived, coverage, brandFilter, brandOptions, excludeOwnBrand } =
         useValues(contentAutopilotPromptsLogic)
-    const { setNeedsImprovement, setShowArchived, setCoverage, setBrandFilter, setExcludeOwnBrand, loadBrandRankings } =
-        useActions(contentAutopilotPromptsLogic)
+    const {
+        setNeedsImprovement,
+        setShowArchived,
+        setCoverage,
+        setBrandFilter,
+        setExcludeOwnBrand,
+        loadBrandRankings,
+        clearListFilters,
+    } = useActions(contentAutopilotPromptsLogic)
     const view: PromptsView = needsImprovement ? 'needs-improvement' : 'all'
     const active = needsImprovement || showArchived || coverage !== null || brandFilter !== null || excludeOwnBrand
 
@@ -270,23 +277,7 @@ const PromptsFilterMenu = (): JSX.Element => {
                 </DropdownMenuCheckboxItem>
                 <FilterClearItem
                     active={active}
-                    onClear={() => {
-                        if (needsImprovement) {
-                            setNeedsImprovement(false)
-                        }
-                        if (showArchived) {
-                            setShowArchived(false)
-                        }
-                        if (coverage !== null) {
-                            setCoverage(null)
-                        }
-                        if (brandFilter !== null) {
-                            setBrandFilter(null)
-                        }
-                        if (excludeOwnBrand) {
-                            setExcludeOwnBrand(false)
-                        }
-                    }}
+                    onClear={() => clearListFilters(false)}
                     dataAttr="content-autopilot-prompts-filters-clear"
                 />
             </DropdownMenuContent>
@@ -307,12 +298,10 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
         brandFilter,
         excludeOwnBrand,
     } = useValues(contentAutopilotPromptsLogic)
-    const { loadAeoPrompts, setNeedsImprovement, setPromptsPage, setShowArchived, setCoverage, setBrandFilter } =
-        useActions(contentAutopilotPromptsLogic)
+    const { loadAeoPrompts, setPromptsPage, clearListFilters } = useActions(contentAutopilotPromptsLogic)
     // The topic list counts every prompt that is not archived, so an empty one means the project has no prompts yet.
     const { promptTopics, promptTopicsError } = useValues(aiVisibilityTopicsLogic)
     const { filters } = useValues(contentAutopilotFiltersLogic)
-    const { setTopic } = useActions(contentAutopilotFiltersLogic)
 
     if (promptsError === 'forbidden') {
         return <ContentAutopilotPromptsDisabled />
@@ -324,23 +313,6 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
     const waitingForTopics = prompts !== null && count === 0 && promptTopics === null && !promptTopicsError
     const narrowed =
         needsImprovement || showArchived || filters.topic !== null || coverage !== null || brandFilter !== null
-    const clearFilters = (): void => {
-        if (coverage !== null) {
-            setCoverage(null)
-        }
-        if (brandFilter !== null) {
-            setBrandFilter(null)
-        }
-        if (needsImprovement) {
-            setNeedsImprovement(false)
-        }
-        if (showArchived) {
-            setShowArchived(false)
-        }
-        if (filters.topic !== null) {
-            setTopic(null, 'prompts')
-        }
-    }
 
     return (
         <section className="flex flex-col gap-3">
@@ -392,7 +364,12 @@ export const ContentAutopilotPrompts = (): JSX.Element => {
                         // Before the first page arrives, placeholder rows hold the table's shape.
                         loading={promptsLoading || prompts === null || waitingForTopics}
                         loadingSkeletonRows={LOADING_ROWS}
-                        emptyState={<ContentAutopilotPromptsEmptyState narrowed={narrowed} onClearFilters={clearFilters} />}
+                        emptyState={
+                            <ContentAutopilotPromptsEmptyState
+                                narrowed={narrowed}
+                                onClearFilters={() => clearListFilters(true)}
+                            />
+                        }
                         pagination={{
                             controlled: true,
                             pageSize: PROMPTS_PAGE_SIZE,
