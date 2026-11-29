@@ -56,17 +56,26 @@ def queue(
     from products.aeo.backend.tasks.tasks import shadow_aeo_competitors_task  # noqa: PLC0415 -- import cycle
 
     cache = caches[SUGGESTION_CACHE_ALIAS]
-    if not brands or not cache.add(f"aeo_shadow_queued:{team_id}", 1, timeout=DEBOUNCE_SECONDS):
-        return
+    queued_key = f"aeo_shadow_queued:{team_id}"
     trace_id = str(uuid.uuid4())
-    cache.set(f"aeo_shadow_trace:{team_id}", trace_id, timeout=TRACE_TTL_SECONDS)
     brand_rows = [{"name": b.name, "domain": b.domain} for b in brands]
     payload = {"trace_id": trace_id, "site": dict(site), "brands": brand_rows, "live_model": live_model, "live": live}
     try:
+        if not brands or not cache.add(queued_key, 1, timeout=DEBOUNCE_SECONDS):
+            return
+        # Per brand, so a review is scored against the run that asked about that brand.
+        cache.set_many({_trace_key(team_id, b.domain): trace_id for b in brands}, timeout=TRACE_TTL_SECONDS)
         shadow_aeo_competitors_task.delay(team_id, payload)
     except Exception:
         logger.warning("aeo_shadow_enqueue_failed", team_id=team_id, exc_info=True)
-        cache.delete(f"aeo_shadow_queued:{team_id}")
+        try:
+            cache.delete(queued_key)
+        except Exception:
+            pass
+
+
+def _trace_key(team_id: int, domain: str) -> str:
+    return f"aeo_shadow_trace:{team_id}:{domain}"
 
 
 def run(team_id: int, payload: dict[str, Any]) -> None:
@@ -142,8 +151,11 @@ def run(team_id: int, payload: dict[str, Any]) -> None:
             logger.warning("aeo_shadow_capture_failed", team_id=team_id, model=model, exc_info=True)
 
 
-def capture_brand_reviewed(brand: AEOBrand, *, previous_kind: str, previous_status: str) -> None:
-    """A person's verdict on a brand, with the latest shadow trace, so each model's call can be scored. Never raises."""
+def capture_brand_reviewed(team_id: int, brand_id: str, *, previous_kind: str, previous_status: str) -> None:
+    """A person's verdict on a brand, with the shadow trace that asked about it, so each model's call can be scored."""
+    brand = AEOBrand.objects.for_team(team_id).filter(id=brand_id).first()
+    if brand is None:
+        return
     try:
         capture_internal(
             token=get_team_api_token(brand.team_id),
@@ -158,7 +170,7 @@ def capture_brand_reviewed(brand: AEOBrand, *, previous_kind: str, previous_stat
                 "aeo_is_competitor": brand.kind == "competitor" and brand.status != "ignored",
                 "aeo_previous_kind": previous_kind,
                 "aeo_previous_status": previous_status,
-                "aeo_shadow_trace_id": caches[SUGGESTION_CACHE_ALIAS].get(f"aeo_shadow_trace:{brand.team_id}"),
+                "aeo_shadow_trace_id": caches[SUGGESTION_CACHE_ALIAS].get(_trace_key(brand.team_id, brand.domain)),
                 "$process_person_profile": False,
             },
         ).raise_for_status()

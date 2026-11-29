@@ -9,7 +9,7 @@ import time_machine
 from posthog.test.base import APIBaseTest
 from unittest.mock import MagicMock, patch
 
-from django.core.cache import cache
+from django.core.cache import cache, caches
 from django.core.management import call_command
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
@@ -48,6 +48,7 @@ from products.aeo.backend.models import (
     AEOPromptVersion,
 )
 from products.aeo.backend.stored_results import bump_data_version_on_commit
+from products.aeo.backend.suggestions import SUGGESTION_CACHE_ALIAS
 from products.aeo.backend.test.factories import create_citation_check, create_own_brand, store_what_the_runner_stores
 
 
@@ -2102,6 +2103,9 @@ class TestAEOPromptAPI(APIBaseTest):
 
         first_page = self.client.get(f"{url}?limit=2").json()
         second_page = self.client.get(f"{url}?limit=2&offset=2").json()
+        # A later shadow run that did not ask about amplitude.com leaves its trace alone.
+        caches[SUGGESTION_CACHE_ALIAS].set(f"aeo_shadow_trace:{self.team.id}:amplitude.com", "trace-amplitude")
+        caches[SUGGESTION_CACHE_ALIAS].set(f"aeo_shadow_trace:{self.team.id}:statsig.com", "trace-later")
         with (
             patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="shadow"),
             patch("products.aeo.backend.shadow.capture_internal") as capture,
@@ -2122,11 +2126,13 @@ class TestAEOPromptAPI(APIBaseTest):
         reviewed = capture.call_args.kwargs
         assert reviewed["event_name"] == "aeo brand reviewed"
         assert {
-            k: reviewed["properties"][k] for k in ("aeo_brand_domain", "aeo_is_competitor", "aeo_previous_kind")
+            k: reviewed["properties"][k]
+            for k in ("aeo_brand_domain", "aeo_is_competitor", "aeo_previous_kind", "aeo_shadow_trace_id")
         } == {
             "aeo_brand_domain": "amplitude.com",
             "aeo_is_competitor": True,
             "aeo_previous_kind": "unknown",
+            "aeo_shadow_trace_id": "trace-amplitude",
         }
         assert first_page["count"] == 3
         assert [brand["domain"] for brand in first_page["results"] + second_page["results"]] == [

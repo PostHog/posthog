@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 import datetime as dt
 from typing import Any
 from urllib.parse import urlparse
 
+from django.core.cache import caches
 from django.db import connection
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -399,6 +401,8 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
 
 # Asking about more brands than this per read costs more model time than the page saves a person.
 MAX_BRANDS_TO_CONFIRM = 48
+LIVE_DEADLINE_SECONDS = 8
+LIVE_VERDICT_TTL_SECONDS = 24 * 60 * 60
 
 
 def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBrand]], *, live: bool) -> list[Any]:
@@ -411,14 +415,31 @@ def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBra
     live_model = shadow.HEURISTIC
     if live and brands:
         probabilities = jev.with_fallback(
-            lambda: jev.competitor_probabilities(team_id, site, brands, role="live"),
+            lambda: _live_probabilities(team_id, site, brands),
             lambda: None,
             team_id=team_id,
             feature=jev.COMPETITOR_FEATURE,
         )
         if probabilities is not None:
             live_model = DEFAULT_DECISION_MODEL
-            verdicts = {b.domain: p >= jev.COMPETITOR_PROBABILITY for b, p in zip(brands, probabilities)}
+            verdicts = {domain: p >= jev.COMPETITOR_PROBABILITY for domain, p in probabilities.items()}
             rows = [(row, brand) for row, brand in asked if verdicts[brand.domain]]
     shadow.queue(team_id, site, brands, live_model, verdicts)
     return [row for row, _ in rows]
+
+
+def _live_probabilities(team_id: int, site: dict[str, str], brands: list[jev.BrandInput]) -> dict[str, float]:
+    """Jev's probability per domain. A verdict is reused for a day and the read gives the model a few seconds, so
+    the page never waits long on it."""
+    cache = caches[shadow.SUGGESTION_CACHE_ALIAS]
+    keys = {brand.domain: f"aeo_jev_competitor:{team_id}:{brand.domain}" for brand in brands}
+    cached = cache.get_many(list(keys.values()))
+    known = {domain: cached[key] for domain, key in keys.items() if key in cached}
+    asked = [brand for brand in brands if brand.domain not in known]
+    if asked:
+        deadline = time.monotonic() + LIVE_DEADLINE_SECONDS
+        found = jev.competitor_probabilities(team_id, site, asked, role="live", deadline=deadline)
+        fresh = {brand.domain: probability for brand, probability in zip(asked, found)}
+        cache.set_many({keys[domain]: p for domain, p in fresh.items()}, timeout=LIVE_VERDICT_TTL_SECONDS)
+        known.update(fresh)
+    return known

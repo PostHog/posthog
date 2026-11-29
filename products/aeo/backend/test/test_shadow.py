@@ -1,9 +1,11 @@
+import time
 from collections.abc import Callable
 from types import SimpleNamespace
 
+import pytest
 from unittest.mock import MagicMock, patch
 
-from products.aeo.backend import shadow
+from products.aeo.backend import jev, shadow
 from products.ml_inference.backend.facade.contracts import (
     DEFAULT_DECISION_MODEL,
     DecisionRequest,
@@ -13,7 +15,9 @@ from products.ml_inference.backend.facade.contracts import (
 
 
 def fake_jev(score: Callable[[str], float]) -> Callable[[DecisionRequest], DecisionResult]:
-    def decide(request: DecisionRequest) -> DecisionResult:
+    def decide(request: DecisionRequest, timeout_seconds: float | None = None) -> DecisionResult:
+        # The state holds the team's questions and brands, which the gateway must not record.
+        assert request.privacy_mode
         assert isinstance(request.state, dict)
         items = next(value for value in request.state.values() if isinstance(value, dict))
         answers = {key: NoulAnswer(probability=score(str(items[key]))) for key in request.questions}
@@ -23,9 +27,10 @@ def fake_jev(score: Callable[[str], float]) -> Callable[[DecisionRequest], Decis
 
 
 TRACE_ID = "5d9c3a1e-2b4f-4c6d-8e7f-0a1b2c3d4e5f"
+SITE = {"site": "example.com", "brand": "Example"}
 PAYLOAD = {
     "trace_id": TRACE_ID,
-    "site": {"site": "example.com", "brand": "Example", "description": "unknown"},
+    "site": SITE,
     "brands": [{"name": "Lantern", "domain": "lantern.example.org"}, {"name": "Dev", "domain": "dev.to"}],
     "live_model": shadow.HEURISTIC,
     "live": {"lantern.example.org": True, "dev.to": True},
@@ -73,3 +78,22 @@ def test_a_model_that_fails_is_captured_as_an_error_and_the_others_still_are() -
         ("shadow", True, "TimeoutError"),
         ("shadow", True, "RuntimeError"),
     ]
+
+
+def test_a_cache_failure_never_fails_the_read_that_queues_a_shadow_run() -> None:
+    cache = MagicMock()
+    cache.add.side_effect = ConnectionError
+    cache.delete.side_effect = ConnectionError
+    with patch("products.aeo.backend.shadow.caches", {shadow.SUGGESTION_CACHE_ALIAS: cache}):
+        shadow.queue(1, SITE, [jev.BrandInput(name="Dev", domain="dev.to")], shadow.HEURISTIC, {})
+
+
+def test_a_passed_deadline_stops_before_asking_the_model() -> None:
+    with (
+        patch("products.ml_inference.backend.facade.api.decide_when_available") as decide,
+        pytest.raises(TimeoutError),
+    ):
+        jev.competitor_probabilities(
+            1, SITE, [jev.BrandInput(name="Dev", domain="dev.to")], role="live", deadline=time.monotonic()
+        )
+    assert not decide.called

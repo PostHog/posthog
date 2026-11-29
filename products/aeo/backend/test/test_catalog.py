@@ -327,6 +327,9 @@ class TestSyncBrandsFromRun(BaseTest):
         assert registrable_domain(url) == expected
 
 
+BOTH = ["lantern.example.org", "beacon.example.org"]
+
+
 class TestCompetitorCandidates(BaseTest):
     def setUp(self) -> None:
         super().setUp()
@@ -468,21 +471,42 @@ class TestCompetitorCandidates(BaseTest):
 
     @parameterized.expand(
         [
-            ("live_jev_drops_the_brands_it_rejects", "live", None, ["beacon.example.org"], DEFAULT_DECISION_MODEL),
+            # The second read reuses the live verdicts, so the model is asked once.
             (
-                "live_falls_back_when_jev_has_no_answer",
+                "live_jev_drops_the_brands_it_rejects",
                 "live",
-                DecisionGatewayError(429, "busy"),
-                ["lantern.example.org", "beacon.example.org"],
-                "heuristic",
+                True,
+                None,
+                ["beacon.example.org"],
+                DEFAULT_DECISION_MODEL,
+                1,
             ),
-            ("shadow_keeps_every_brand", "shadow", None, ["lantern.example.org", "beacon.example.org"], "heuristic"),
+            (
+                "live_falls_back_without_an_answer",
+                "live",
+                True,
+                DecisionGatewayError(429, "busy"),
+                BOTH,
+                "heuristic",
+                2,
+            ),
+            ("shadow_keeps_every_brand", "shadow", True, None, BOTH, "heuristic", 0),
+            ("no_ai_approval_turns_it_off", "live", False, None, BOTH, None, 0),
         ]
     )
     def test_decision_model_flag(
-        self, _name: str, variant: str, failure: Exception | None, shown: list[str], live_model: str
+        self,
+        _name: str,
+        variant: str,
+        approved: bool,
+        failure: Exception | None,
+        shown: list[str],
+        live_model: str | None,
+        jev_requests: int,
     ) -> None:
         caches[SUGGESTION_CACHE_ALIAS].clear()
+        self.organization.is_ai_data_processing_approved = approved
+        self.organization.save()
         self._brand("Lantern", "lantern.example.org")
         self._brand("Beacon", "beacon.example.org")
         self._answer("Lantern and Beacon.", ["lantern.example.org", "beacon.example.org"])
@@ -491,18 +515,22 @@ class TestCompetitorCandidates(BaseTest):
 
         with (
             patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value=variant),
-            patch("products.ml_inference.backend.facade.api.decide_when_available", side_effect=failure or jev),
+            patch(
+                "products.ml_inference.backend.facade.api.decide_when_available", side_effect=failure or jev
+            ) as decide,
             patch("products.aeo.backend.tasks.tasks.shadow_aeo_competitors_task.delay") as delay,
         ):
             assert [c.domain for c in competitor_candidates(self.team.id, limit=20)] == shown
             competitor_candidates(self.team.id, limit=20)
 
-        assert delay.call_count == 1, "a second read inside the debounce window queues no shadow run"
-        payload = delay.call_args.args[1]
-        assert payload["site"]["site"] == "example.com"
-        assert payload["live_model"] == live_model
-        assert [b["domain"] for b in payload["brands"]] == ["lantern.example.org", "beacon.example.org"]
-        assert payload["live"] == {d: d in shown for d in ("lantern.example.org", "beacon.example.org")}
+        assert decide.call_count == jev_requests
+        # A second read inside the debounce window queues no shadow run.
+        assert [call.args[1]["live_model"] for call in delay.call_args_list] == ([live_model] if live_model else [])
+        if live_model:
+            payload = delay.call_args.args[1]
+            assert payload["site"]["site"] == "example.com"
+            assert [b["domain"] for b in payload["brands"]] == list(BOTH)
+            assert payload["live"] == {domain: domain in shown for domain in BOTH}
 
 
 class TestListDomainsAcrossTeams(BaseTest):

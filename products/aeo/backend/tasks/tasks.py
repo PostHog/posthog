@@ -436,3 +436,9 @@ def enrich_aeo_check_brands_task(self: Task, team_id: int, run_id: str | None = 
 def shadow_aeo_competitors_task(team_id: int, payload: dict) -> None:
     """Run the models the live competitor read did not use, and capture every model's decisions."""
     shadow.run(team_id, payload)
+
+
+@shared_task(ignore_result=True)
+@skip_team_scope_audit  # The brand is read via AEOBrand.objects.for_team
+def capture_aeo_brand_reviewed_task(team_id: int, brand_id: str, previous_kind: str, previous_status: str) -> None:
+    shadow.capture_brand_reviewed(team_id, brand_id, previous_kind=previous_kind, previous_status=previous_status)

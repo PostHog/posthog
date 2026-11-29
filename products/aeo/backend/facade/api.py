@@ -55,7 +55,6 @@ from products.aeo.backend import (
     rankings,
     run_stop,
     search_details,
-    shadow,
     suggestions,
     topics,
 )
@@ -143,6 +142,7 @@ from products.aeo.backend.scope import SCOPE_SQL, CheckScope, scope_filter, scop
 from products.aeo.backend.seeding import PromptCandidate, normalize_prompt, prompt_hash, upsert_prompts
 from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
 from products.aeo.backend.tasks.tasks import (
+    capture_aeo_brand_reviewed_task,
     enrich_aeo_check_brands_task,
     recompute_aeo_own_citations_task,
     set_up_aeo_task,
@@ -1177,7 +1177,7 @@ def create_brand(team_id: int, new: BrandCreate) -> Brand:
     return _to_brand(brand)
 
 
-def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
+def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person: bool = True) -> Brand:
     brand = _get_brand_row(team_id, brand_id)
     previous_kind, previous_status = brand.kind, brand.status
     # Only the fields sent are written, so two people editing different fields do not undo each other.
@@ -1203,10 +1203,10 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
         # Rankings read the catalog's competitors, so a stored ranking from before the edit is stale.
         bump_data_version_on_commit(brand.team_id)
         # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
-        if jev.mode(brand.team_id) is not None:
+        if by_person and jev.mode(brand.team_id) is not None:
             transaction.on_commit(
-                lambda: shadow.capture_brand_reviewed(
-                    brand, previous_kind=previous_kind, previous_status=previous_status
+                lambda: capture_aeo_brand_reviewed_task.delay(
+                    brand.team_id, str(brand.id), previous_kind, previous_status
                 )
             )
     # Kind and status only label the brand rows, which reads join to the catalog. A new name or alias
