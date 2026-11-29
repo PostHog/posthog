@@ -6,7 +6,7 @@ import { MeasureEvidence, measure } from './measurements'
 
 const FROM = Date.parse('2026-01-05T10:00:00.000Z')
 const MINUTE = 60_000
-const HORIZON_SEQ = 200
+const HORIZON_SEQ = 100
 
 const triggered = (unitId: string, step: number, offeredAtMs: number, answer: IntakeAnswer): JournalEntry => ({
     unitId,
@@ -56,7 +56,7 @@ const evidence = (judged: Partial<MeasureEvidence> = {}): MeasureEvidence => ({
         delivered(1, 'run-1'),
         delivered(2, 'run-2'),
         delivered(3, 'run-4'),
-        ...fastTriggers.map(({ unitId }, i) => delivered(10 + i, unitId)),
+        ...fastTriggers.map(({ unitId }, i) => delivered(4 + i, unitId)),
         delivered(HORIZON_SEQ + 1, 'run-3'),
     ],
     horizonSeq: HORIZON_SEQ,
