@@ -1,4 +1,5 @@
 import { randomUUID } from 'crypto'
+import { Client } from 'pg'
 
 import { defaultConfig } from '~/common/config/config'
 
@@ -88,6 +89,36 @@ describe('vacuum probe', () => {
         expect(before.deadTuples).toBeGreaterThan(0)
         expect(after.vacuums).toBe(before.vacuums + 1)
         expect(after.deadTuples).toBe(0)
+    })
+
+    it('reads the oldest snapshot and idle transaction of the other sessions, and the reads of each index', async () => {
+        await insertJobs(20)
+        const probe = createVacuumProbe(PROBE_URL)
+        const holder = new Client({ connectionString: PROBE_URL })
+        await holder.connect()
+        try {
+            const unheld = await probe.sample()
+            await holder.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+            await holder.query('SELECT count(*) FROM cyclotron_jobs')
+            for (let i = 0; i < 5; i++) {
+                await run('SELECT pg_current_xact_id()')
+            }
+            await run(
+                `SET enable_seqscan = off;
+                 SELECT id FROM cyclotron_jobs WHERE id = '00000000-0000-0000-0000-000000000000'`
+            )
+
+            const held = await probe.sample()
+
+            expect(unheld).toMatchObject({ oldestXminAge: null, idleInTransactionSeconds: null })
+            expect(held.oldestXminAge).toBeGreaterThanOrEqual(5)
+            expect(held.idleInTransactionSeconds).toBeGreaterThanOrEqual(0)
+            const [before, after] = [unheld, held].map(({ indexReads }) => indexReads.cyclotron_jobs_pkey)
+            expect(after.blocksRead + after.blocksHit).toBeGreaterThan(before.blocksRead + before.blocksHit)
+            expect(Object.keys(held.indexReads)).toEqual(Object.keys(held.indexBytes))
+        } finally {
+            await holder.end()
+        }
     })
 
     it.each([

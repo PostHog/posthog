@@ -3,6 +3,7 @@ import { AddressInfo } from 'net'
 import { Registry, collectDefaultMetrics } from 'prom-client'
 
 import type { RoleTermination } from '../environment/supervisor'
+import type { VacuumRead, VacuumSample } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
 import type { ValveTimelineEntry } from '../valves/valves'
@@ -135,6 +136,34 @@ const probedQueue = (lag: (second: number) => Read, step = 5): QueueSample[] =>
               ? [{ at: atS(second), error: 'Postgres at db failed: timeout' }]
               : [{ at: atS(second), running: 1, inserted: (second + 5) / 2, ...read }]
     })
+
+const vacuumAt = (second: number, read: Partial<VacuumSample> = {}): VacuumRead => ({
+    at: atS(second),
+    liveTuples: 0,
+    deadTuples: 0,
+    autovacuums: 0,
+    vacuums: 0,
+    lastAutovacuumAt: null,
+    vacuumingSince: null,
+    untrackedWorkers: 0,
+    heapBytes: 0,
+    toastBytes: 0,
+    indexBytes: {},
+    oldestXminAge: null,
+    idleInTransactionSeconds: null,
+    indexReads: {},
+    ...read,
+})
+
+const VACUUM_MEASUREMENTS = [
+    'step_xmin_age_peak',
+    'step_idle_in_transaction_peak_seconds',
+    'step_dead_tuples_peak',
+    'step_autovacuums',
+    'step_index_blocks_read',
+    'step_index_blocks_hit',
+    'step_index_tuples_read',
+].map((name) => ({ name, params: {} }))
 
 const between = (fromS: number, toS: number) => (second: number) => second >= fromS && second <= toS
 
@@ -1536,6 +1565,103 @@ describe('measurements', () => {
             { name: 'step_writer_active_waits', key: '1x', unit: 'backends', value: 0, incomplete: true },
             { name: 'step_writer_active_waits', ...unread },
             { name: 'step_writer_active_waits', ...unlanded },
+        ])
+    })
+
+    it("reads each step's oldest snapshot, idle transaction and dead tuples at their peak, and its autovacuums and index reads as the increase across it", () => {
+        const recorded = evidence({
+            vacuum: Array.from({ length: 13 }, (_, i) => i * 10).map((second) =>
+                vacuumAt(second, {
+                    deadTuples: second === 120 ? 0 : second * 10,
+                    autovacuums: second < 30 ? 0 : second < 90 ? 1 : 3,
+                    oldestXminAge: { 20: 40, 70: 900, 100: 300 }[second] ?? null,
+                    idleInTransactionSeconds: second === 80 ? 12.5 : null,
+                    indexReads: {
+                        jobs_dequeue: { blocksRead: second, blocksHit: second * second, tuplesRead: second * 3 },
+                    },
+                })
+            ),
+            drive: { startedAt: atS(0), endedAt: atS(120) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+            ],
+        })
+
+        expect(measure(VACUUM_MEASUREMENTS, recorded)).toEqual([
+            { name: 'step_xmin_age_peak', key: '1x', unit: 'xids', value: 40 },
+            { name: 'step_xmin_age_peak', key: '10x', unit: 'xids', value: 900 },
+            { name: 'step_idle_in_transaction_peak_seconds', key: '1x', unit: 's', value: 0 },
+            { name: 'step_idle_in_transaction_peak_seconds', key: '10x', unit: 's', value: 12.5 },
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 500 },
+            { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 1100 },
+            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 1 },
+            { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 2 },
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 60 },
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 60 },
+            { name: 'step_index_blocks_hit', key: 'jobs_dequeue_1x', unit: 'blocks', value: 3600 },
+            { name: 'step_index_blocks_hit', key: 'jobs_dequeue_10x', unit: 'blocks', value: 10800 },
+            { name: 'step_index_tuples_read', key: 'jobs_dequeue_1x', unit: 'tuples', value: 180 },
+            { name: 'step_index_tuples_read', key: 'jobs_dequeue_10x', unit: 'tuples', value: 180 },
+        ])
+    })
+
+    it("calls a step's vacuum reads unmeasured when none landed in it or every one failed, and marks one whose reads failed in part", () => {
+        const recorded = evidence({
+            vacuum: Array.from({ length: 12 }, (_, i) => i * 5)
+                .flatMap((second) =>
+                    second === 25
+                        ? [{ at: atS(second), error: 'timeout' }]
+                        : [
+                              vacuumAt(second, {
+                                  deadTuples: second,
+                                  autovacuums: second < 30 ? 0 : 1,
+                                  indexReads: { jobs_dequeue: { blocksRead: second, blocksHit: 0, tuplesRead: 0 } },
+                              }),
+                          ]
+                )
+                .concat(Array.from({ length: 12 }, (_, i) => ({ at: atS(60 + i * 5), error: 'timeout' }))),
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+        const unread = (name: string, unit: string) => ({
+            name,
+            key: '10x',
+            unit,
+            value: null,
+            censored: true,
+            unmeasured: 'every vacuum read in the step failed: timeout',
+        })
+        const unlanded = (name: string, unit: string) => ({
+            name,
+            key: '100x',
+            unit,
+            value: null,
+            censored: true,
+            unmeasured: 'no vacuum read landed in the step',
+        })
+
+        expect(
+            measure(
+                VACUUM_MEASUREMENTS.filter(({ name }) =>
+                    ['step_dead_tuples_peak', 'step_autovacuums', 'step_index_blocks_read'].includes(name)
+                ),
+                recorded
+            )
+        ).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 55, incomplete: true },
+            unread('step_dead_tuples_peak', 'tuples'),
+            unlanded('step_dead_tuples_peak', 'tuples'),
+            { name: 'step_autovacuums', key: '1x', unit: 'runs', value: 1, incomplete: true },
+            unread('step_autovacuums', 'runs'),
+            unlanded('step_autovacuums', 'runs'),
+            { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 55, incomplete: true },
+            unread('step_index_blocks_read', 'blocks'),
+            unlanded('step_index_blocks_read', 'blocks'),
         ])
     })
 
