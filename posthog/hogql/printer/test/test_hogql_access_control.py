@@ -1553,6 +1553,16 @@ JOIN_CONDITION_LOGS_SUBQUERY = (
 )
 
 
+EVENTS_QUERY_LOGS_SUBQUERY = {
+    "kind": "EventsQuery",
+    "select": ["event", "(SELECT groupArray(body) FROM (SELECT body FROM logs LIMIT 5))"],
+}
+
+
+def _hogql(sql: str) -> dict:
+    return {"kind": "HogQLQuery", "query": sql}
+
+
 class TestProductTableAccessLevels(BaseTest):
     TABLES_BY_RESOURCE = {
         "logs": [
@@ -1632,24 +1642,30 @@ class TestProductTableAccessLevels(BaseTest):
 
     @parameterized.expand(
         [
-            ("logs_none", "logs", "none", "select * from logs limit 1", True),
-            ("logs_viewer", "logs", "viewer", "select * from logs limit 1", False),
-            ("tracing_none", "tracing", "none", "select * from posthog.trace_spans limit 1", True),
-            ("metrics_none", "metrics", "none", "select * from posthog.metric_samples limit 1", True),
-            # The table can be reached in ways a scan of the SQL doesn't see, so the key never depends on it.
-            ("logs_none_join_condition_subquery", "logs", "none", JOIN_CONDITION_LOGS_SUBQUERY, True),
-            ("logs_none_events_only", "logs", "none", "select event from events limit 1", True),
+            ("logs_none", "logs", "none", _hogql("select * from logs limit 1"), True),
+            ("logs_viewer", "logs", "viewer", _hogql("select * from logs limit 1"), False),
+            ("tracing_none", "tracing", "none", _hogql("select * from posthog.trace_spans limit 1"), True),
+            ("metrics_none", "metrics", "none", _hogql("select * from posthog.metric_samples limit 1"), True),
+            # The key never depends on which tables the query reads, so no route to a product table escapes it.
+            (
+                "logs_none_cte_named_logs",
+                "logs",
+                "none",
+                _hogql("with logs as (select * from logs) select * from logs"),
+                True,
+            ),
+            ("logs_none_join_condition_subquery", "logs", "none", _hogql(JOIN_CONDITION_LOGS_SUBQUERY), True),
+            ("logs_none_structured_query_subquery", "logs", "none", EVENTS_QUERY_LOGS_SUBQUERY, True),
+            ("logs_none_events_only", "logs", "none", _hogql("select event from events limit 1"), True),
         ]
     )
     def test_product_access_level_is_part_of_the_query_cache_key(
-        self, _label: str, resource: str, access_level: str, sql: str, denied: bool
+        self, _label: str, resource: str, access_level: str, query: dict, denied: bool
     ) -> None:
-        from posthog.schema import HogQLQuery
-
-        from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
+        from posthog.hogql_queries.query_runner import get_query_runner
 
         self._set_access(resource, access_level, OrganizationMembership.Level.MEMBER)
-        runner = HogQLQueryRunner(query=HogQLQuery(query=sql), team=self.team, user=self.user)
+        runner = get_query_runner(query, self.team, user=self.user)
         payload = runner.get_cache_payload()
 
         assert (resource in (payload.get("restricted_product_resources") or [])) is denied
