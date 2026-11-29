@@ -1,23 +1,35 @@
 import './AdventFlowStage.scss'
 
-import { CSSProperties, memo } from 'react'
+import { CSSProperties, memo, ReactNode } from 'react'
 
 import { IconCalendar, IconLeave } from '@posthog/icons'
+import { Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 
 import { cn } from 'lib/utils/css-classes'
 
 import { TileBadge } from '../../Workflows/hogflows/editor/tile-canvas/TileBadge'
 import { AdventDoor, adventDayColor, adventWeekday } from '../adventGraph'
 import { AdventFlowNode, AdventFlowOrientation, AdventFlowRect } from './adventFlowLayout'
+import { AdventFlowPeek } from './AdventFlowPeek'
 
 export interface AdventFlowStepProps {
     node: AdventFlowNode
     orientation: AdventFlowOrientation
     today: number
     isSelected: boolean
+    isOpening: boolean
+    onOpened: () => void
     onActivate: (doorId: string) => void
     onEnter: (doorId: string) => void
     onLeave: () => void
+    face?: ReactNode
+    openFace?: ReactNode
+    exitNote?: AdventFlowExitNote
+}
+
+export interface AdventFlowExitNote {
+    caption: string
+    body: ReactNode
 }
 
 interface Caption {
@@ -36,13 +48,13 @@ function doorCaption(door: AdventDoor, today: number): Caption {
     return { title: topic, detail: null }
 }
 
-function captionOf(node: AdventFlowNode, today: number): Caption {
+function captionOf(node: AdventFlowNode, today: number, exitNote?: AdventFlowExitNote): Caption {
     if (node.door) {
         return doorCaption(node.door, today)
     }
     return node.kind === 'trigger'
         ? { title: 'Every day in December', detail: 'One door a day' }
-        : { title: 'Exit', detail: 'December 25' }
+        : { title: 'Exit', detail: exitNote?.caption ?? 'December 25' }
 }
 
 function doorName(door: AdventDoor): string {
@@ -58,18 +70,55 @@ const at = ({ x, y, width, height }: AdventFlowRect): CSSProperties => ({ left: 
 
 const captionId = (node: AdventFlowNode): string => `advent-flow-caption-${node.id}`
 
-function EndTile({ node, orientation }: Pick<AdventFlowStepProps, 'node' | 'orientation'>): JSX.Element {
-    const isExit = node.kind === 'exit'
+function captionAlign(orientation: AdventFlowOrientation, node: AdventFlowNode): string {
+    if (orientation === 'column') {
+        return 'items-start justify-center text-left'
+    }
+    return node.lane === 'upper' ? 'items-center justify-end text-center' : 'items-center justify-start text-center'
+}
+
+const endTileClass = (orientation: AdventFlowOrientation, isExit: boolean): string =>
+    cn(
+        'AdventFlowStep__tile AdventFlowStep__end absolute flex items-center justify-center rounded-xl border-2',
+        `AdventFlowStep__end--${orientation}`,
+        isExit ? 'AdventFlowStep__end--exit' : 'AdventFlowStep__end--trigger'
+    )
+
+function ExitTile({
+    node,
+    orientation,
+    note,
+}: Pick<AdventFlowStepProps, 'node' | 'orientation'> & { note: AdventFlowExitNote }): JSX.Element {
     return (
-        <div
-            className={cn(
-                'AdventFlowStep__tile AdventFlowStep__end absolute flex items-center justify-center rounded-xl border-2',
-                `AdventFlowStep__end--${orientation}`,
-                isExit ? 'AdventFlowStep__end--exit' : 'AdventFlowStep__end--trigger'
-            )}
-            style={at(node.tile)}
-            aria-describedby={captionId(node)}
-        >
+        <Popover>
+            <PopoverTrigger
+                openOnHover
+                delay={0}
+                className={cn(endTileClass(orientation, true), 'p-0')}
+                style={at(node.tile)}
+                aria-labelledby={captionId(node)}
+                data-attr="advent-exit"
+            >
+                <IconLeave />
+            </PopoverTrigger>
+            <PopoverContent className="AdventFlowStep__exitNote" side="top">
+                {note.body}
+            </PopoverContent>
+        </Popover>
+    )
+}
+
+function EndTile({
+    node,
+    orientation,
+    exitNote,
+}: Pick<AdventFlowStepProps, 'node' | 'orientation' | 'exitNote'>): JSX.Element {
+    const isExit = node.kind === 'exit'
+    if (isExit && exitNote && orientation === 'rows') {
+        return <ExitTile node={node} orientation={orientation} note={exitNote} />
+    }
+    return (
+        <div className={endTileClass(orientation, isExit)} style={at(node.tile)} aria-describedby={captionId(node)}>
             {isExit ? <IconLeave /> : <IconCalendar />}
             {!isExit && (
                 <TileBadge placement="setting" color="var(--color-accent)">
@@ -82,61 +131,96 @@ function EndTile({ node, orientation }: Pick<AdventFlowStepProps, 'node' | 'orie
 
 function doorTileClass(door: AdventDoor, today: number, isSelected: boolean): string {
     return cn(
-        'AdventFlowStep__tile absolute flex items-center justify-center rounded-xl border-2 p-0 text-2xl font-bold',
-        door.status === 'open' && 'AdventFlowStep__tile--open',
+        'AdventFlowStep__tile absolute rounded-xl p-0',
+        door.status === 'open'
+            ? 'AdventFlowStep__tile--open'
+            : 'flex items-center justify-center border-2 text-2xl font-bold',
         door.status === 'ready' && door.day === today && 'AdventFlowStep__tile--today',
         isSelected && 'outline outline-2 outline-offset-4 outline-accent'
     )
 }
 
-function doorTileStyle(node: AdventFlowNode, door: AdventDoor): CSSProperties {
-    const color = adventDayColor(door.day)
-    return { ...at(node.tile), borderColor: color, color }
-}
-
 const doorBadge = (door: AdventDoor): string => (door.question ? '2 paths' : adventWeekday(door.day).slice(0, 3))
 
-function DoorTile({ node, today, isSelected, onActivate, onEnter, onLeave }: AdventFlowStepProps): JSX.Element {
+function ClosedDoor({ door, face }: { door: AdventDoor; face?: ReactNode }): JSX.Element {
+    if (face) {
+        return <>{face}</>
+    }
+    return (
+        <>
+            {door.day}
+            <TileBadge placement="setting" color={adventDayColor(door.day)}>
+                {doorBadge(door)}
+            </TileBadge>
+        </>
+    )
+}
+
+function DoorTile({
+    node,
+    today,
+    isSelected,
+    isOpening,
+    onActivate,
+    onEnter,
+    onLeave,
+    face,
+    openFace,
+}: AdventFlowStepProps): JSX.Element {
     const door = node.door as AdventDoor
-    const style = doorTileStyle(node, door)
-    const hover = door.status === 'open' ? {} : { onMouseEnter: () => onEnter(door.id), onMouseLeave: onLeave }
+    const color = adventDayColor(door.day)
+    const isOpen = door.status === 'open'
+    const hover = isOpen ? {} : { onMouseEnter: () => onEnter(door.id), onMouseLeave: onLeave }
     return (
         <button
             type="button"
-            data-attr={door.status === 'open' ? `advent-hog-${door.day}` : `advent-door-${door.day}`}
+            data-attr={isOpen ? `advent-hog-${door.day}` : `advent-door-${door.day}`}
             aria-label={doorName(door)}
             aria-describedby={captionId(node)}
             className={doorTileClass(door, today, isSelected)}
-            style={style}
+            style={{ ...at(node.tile), borderColor: color, color }}
             onClick={() => onActivate(door.id)}
             {...hover}
         >
-            {door.day}
-            {door.status !== 'open' && (
-                <TileBadge placement="setting" color={style.color}>
-                    {doorBadge(door)}
-                </TileBadge>
+            {isOpen ? (
+                (openFace ?? <AdventFlowPeek door={door} isOpening={isOpening} />)
+            ) : (
+                <ClosedDoor door={door} face={face} />
             )}
         </button>
     )
 }
 
+const columnNoteAt = (node: AdventFlowNode): CSSProperties => ({
+    left: node.caption.x,
+    top: node.tile.y,
+    width: node.caption.width,
+})
+
 export const AdventFlowStep = memo(function AdventFlowStep(props: AdventFlowStepProps): JSX.Element {
-    const { node, orientation, today } = props
-    const { title, detail } = captionOf(node, today)
+    const { node, orientation, today, exitNote } = props
+    const { title, detail } = captionOf(node, today, exitNote)
+    const columnNote = orientation === 'column' && node.kind === 'exit' ? exitNote : undefined
     return (
         <>
-            {node.door ? <DoorTile {...props} /> : <EndTile node={node} orientation={orientation} />}
+            {node.door ? (
+                <DoorTile {...props} />
+            ) : (
+                <EndTile node={node} orientation={orientation} exitNote={exitNote} />
+            )}
             <span
                 id={captionId(node)}
                 className={cn(
-                    'AdventFlowStep__caption pointer-events-none absolute flex flex-col justify-center leading-tight',
-                    orientation === 'rows' ? 'items-center text-center' : 'items-start text-left'
+                    'AdventFlowStep__caption pointer-events-none absolute flex flex-col leading-tight',
+                    columnNote ? 'items-start text-left' : captionAlign(orientation, node)
                 )}
-                style={at(node.caption)}
+                style={columnNote ? columnNoteAt(node) : at(node.caption)}
             >
-                {title && <span className="max-w-full truncate text-[12px] font-semibold text-primary">{title}</span>}
-                {detail && <span className="max-w-full truncate text-[11px] text-secondary">{detail}</span>}
+                {title && (
+                    <span className="line-clamp-2 max-w-full text-[12px] font-semibold text-primary">{title}</span>
+                )}
+                {detail && <span className="line-clamp-2 max-w-full text-[11px] text-secondary">{detail}</span>}
+                {columnNote && <span className="AdventFlowStep__columnNote text-secondary">{columnNote.body}</span>}
             </span>
         </>
     )

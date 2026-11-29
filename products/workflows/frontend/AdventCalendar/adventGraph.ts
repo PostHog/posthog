@@ -129,10 +129,6 @@ export function adventDoorGround(door: AdventPoint): AdventPoint {
     return { x: door.x + ADVENT_DOOR_SIZE / 2, y: door.y + ADVENT_DOOR_SIZE + 2 }
 }
 
-export function adventDoorCenter(door: AdventPoint): AdventPoint {
-    return { x: door.x + ADVENT_DOOR_SIZE / 2, y: door.y + ADVENT_DOOR_SIZE / 2 }
-}
-
 export function adventPictureAt(point: AdventPoint): { left: string; top: string } {
     return { left: `${(point.x / ADVENT_PICTURE.width) * 100}%`, top: `${(point.y / ADVENT_PICTURE.height) * 100}%` }
 }

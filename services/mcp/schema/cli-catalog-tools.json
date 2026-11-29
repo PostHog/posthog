@@ -6796,6 +6796,10 @@
                 {
                     "param": "parent_suggestion",
                     "key": "parent_suggestion"
+                },
+                {
+                    "param": "baseline_of_model",
+                    "key": "baseline_of_model"
                 }
             ],
             "injectBody": {},
@@ -6814,7 +6818,8 @@
                     "train_score",
                     "holdout_score",
                     "status",
-                    "parent_suggestion"
+                    "parent_suggestion",
+                    "baseline_of_model"
                 ],
                 "selectable": false
             },
@@ -43506,6 +43511,10 @@
                     "key": "max_report_actions_per_day"
                 },
                 {
+                    "param": "max_messages_per_day",
+                    "key": "max_messages_per_day"
+                },
+                {
                     "param": "lifecycle_locked",
                     "key": "lifecycle_locked"
                 },
@@ -46494,6 +46503,10 @@
                 {
                     "param": "max_report_actions_per_day",
                     "key": "max_report_actions_per_day"
+                },
+                {
+                    "param": "max_messages_per_day",
+                    "key": "max_messages_per_day"
                 },
                 {
                     "param": "lifecycle_locked",
