@@ -37,6 +37,11 @@ def _page(
     return ScriptedResponse(status=status, json=body)
 
 
+_V5_MISSING_RUN_BODY = {
+    "error": {"code": 6, "message": "Authentication error - could not find or access requested resource."}
+}
+
+
 class TestFormatRfc3339:
     @parameterized.expand(
         [
@@ -197,6 +202,13 @@ class TestDistributionFanOut:
                 "/cloud/v5/test_runs/7/metrics",
                 [],
             ),
+            (
+                "labels_run_deleted_after_listing",
+                "test_run_labels",
+                [ScriptedResponse(status=403, json=_V5_MISSING_RUN_BODY)],
+                "/cloud/v5/test_runs/7/labels",
+                [],
+            ),
         ]
     )
     def test_metrics_api_children_read_v5_per_test_run(
@@ -213,6 +225,18 @@ class TestDistributionFanOut:
         assert result.raised is None
         assert result.paths == ["/cloud/v6/test_runs", expected_child_path]
         assert result.rows == [{**row, "test_run_id": 7, "test_run_created": created} for row in expected_rows]
+
+    def test_metrics_api_child_fails_on_other_forbidden_response(self) -> None:
+        result = _driver().run(
+            "test_run_metrics",
+            [
+                _page([{"id": 7, "created": "2026-03-04T00:00:00Z"}]),
+                ScriptedResponse(status=403, json={"error": {"code": 4, "message": "Not allowed"}}),
+            ],
+        )
+
+        assert result.raised is not None
+        assert "403" in str(result.raised)
 
 
 class TestIncremental:

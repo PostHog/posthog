@@ -1,4 +1,3 @@
-import dataclasses
 from collections.abc import Callable, Iterable
 from datetime import UTC, date, datetime
 from typing import Any, Optional, cast
@@ -17,6 +16,7 @@ from products.warehouse_sources.sources.sdk import (
     SinglePagePaginator,
     SourceResponse,
     build_dependent_resource,
+    frozen,
     make_tracked_session,
     rest_api_resource,
     validate_via_probe,
@@ -29,7 +29,7 @@ K6_CLOUD_BASE_URL = f"https://{K6_CLOUD_HOST}/cloud/v6"
 REQUEST_TIMEOUT_SECONDS = 60
 
 
-@dataclasses.dataclass
+@frozen
 class K6CloudResumeConfig:
     # Absolute `@nextLink` URL to fetch next. The server encodes the original filter and
     # `$skip` offset into it, so resuming replays exactly where we stopped.

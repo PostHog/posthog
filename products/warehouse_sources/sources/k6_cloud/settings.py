@@ -1,7 +1,13 @@
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Optional
 
-from products.warehouse_sources.sources.sdk import DependentEndpointConfig, IncrementalField, IncrementalFieldType
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    ResponseAction,
+)
 
 # $top caps at 1000 rows per page (the documented maximum).
 PAGE_SIZE = 1000
@@ -47,7 +53,16 @@ def _created_incremental_field() -> list[IncrementalField]:
     ]
 
 
-def _test_run_fanout() -> DependentEndpointConfig:
+# v5 answers a test run that was deleted after the `test_runs` listing with a 403 that carries this
+# message. The listing already proved the token can read the stack, so skip the run, not the sync.
+V5_MISSING_RUN_ACTION: ResponseAction = {
+    "status_code": 403,
+    "content": "could not find or access requested resource",
+    "action": "ignore",
+}
+
+
+def _test_run_fanout(extra_response_actions: Sequence[ResponseAction] = ()) -> DependentEndpointConfig:
     # A run that has not started (or whose data has expired) answers 404; skip it, not the sync.
     return DependentEndpointConfig(
         parent_name="test_runs",
@@ -56,7 +71,7 @@ def _test_run_fanout() -> DependentEndpointConfig:
         include_from_parent=["id", "created"],
         parent_field_renames={"id": "test_run_id", "created": "test_run_created"},
         parent_params={"$top": str(PAGE_SIZE)},
-        child_response_actions=[{"status_code": 404, "action": "ignore"}],
+        child_response_actions=[{"status_code": 404, "action": "ignore"}, *extra_response_actions],
     )
 
 
@@ -144,7 +159,7 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         partition_key="test_run_created",
         incremental_fields=[],
         should_sync_default=False,
-        fanout=_test_run_fanout(),
+        fanout=_test_run_fanout([V5_MISSING_RUN_ACTION]),
     ),
     # Label names on a test run's series (url, status, scenario, method, ...), one row per label.
     "test_run_labels": K6CloudEndpointConfig(
@@ -155,7 +170,7 @@ K6_CLOUD_ENDPOINTS: dict[str, K6CloudEndpointConfig] = {
         incremental_fields=[],
         paginated=False,
         should_sync_default=False,
-        fanout=_test_run_fanout(),
+        fanout=_test_run_fanout([V5_MISSING_RUN_ACTION]),
     ),
 }
 
