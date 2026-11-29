@@ -295,7 +295,7 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
             {
                 "results": results,
                 "has_more": page.has_more,
-                "as_of": page.as_of,
+                "as_of": as_of,
             }
         )
 

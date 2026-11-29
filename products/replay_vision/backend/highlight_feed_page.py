@@ -48,8 +48,6 @@ HIGHLIGHT_FEED_CANDIDATE_CAP = 1000
 @frozen
 class HighlightFeedBounds:
     date_from: datetime
-    # None when the caller left the window open, which is what lets a preset read its stored build.
-    date_to: datetime | None
     window_end: datetime
     preset_days: int | None
 
@@ -80,7 +78,6 @@ class HighlightFeedItem:
 class HighlightFeedPage:
     items: list[HighlightFeedItem]
     has_more: bool
-    as_of: datetime
 
 
 def resolve_feed_bounds(
@@ -97,7 +94,6 @@ def resolve_feed_bounds(
         )
     return HighlightFeedBounds(
         date_from=start,
-        date_to=end,
         window_end=window_end,
         preset_days=None if end is not None else HIGHLIGHT_FEED_PRESETS.get(date_from),
     )
@@ -140,21 +136,22 @@ def _feed_scanner_ids(query: HighlightFeedQuery) -> list[UUID]:
 
 def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
     """The ranked page of succeeded observations worth watching, as of `query.as_of`."""
-    bounds, as_of, viewer_id = query.bounds, query.as_of, query.viewer_id
     allowed_ids = _feed_scanner_ids(query)
     # Before ranking, so a row the viewer marked not useful never takes a slot.
     # Views and dismissals after `as_of` wait for the next load, so later pages of this one do not shift.
     dismissed_ids = list(
-        ReplayObservationFeedDismissal.objects.filter(user_id=viewer_id, created_at__lte=as_of).values_list(
+        ReplayObservationFeedDismissal.objects.filter(user_id=query.viewer_id, created_at__lte=query.as_of).values_list(
             "observation_id", flat=True
         )
     )
-    viewed = Exists(views_by(viewer_id, as_of).filter(observation_id=OuterRef("id")))
+    viewed = Exists(views_by(query.viewer_id, query.as_of).filter(observation_id=OuterRef("id")))
     categories = query.categories or ISSUE_CATEGORIES
     candidate_rows = select_embedding_picks(
-        feed_window(query.team_id, bounds.date_from, bounds.window_end, as_of, bounds.preset_days),
+        feed_window(
+            query.team_id, query.bounds.date_from, query.bounds.window_end, query.as_of, query.bounds.preset_days
+        ),
         allowed_ids,
-        viewer_id,
+        query.viewer_id,
         query.access,
         query.team_id,
         HIGHLIGHT_FEED_CANDIDATE_CAP,
@@ -167,9 +164,9 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         walkable = ReplayObservation.objects.filter(
             team_id=query.team_id,
             status=ObservationStatus.SUCCEEDED,
-            created_at__gte=bounds.date_from,
-            created_at__lte=bounds.window_end,
-            completed_at__lte=as_of,
+            created_at__gte=query.bounds.date_from,
+            created_at__lte=query.bounds.window_end,
+            completed_at__lte=query.as_of,
         ).exclude(id__in=dismissed_ids)
         # Padding must not bring back a session the viewer hid by its category.
         hidden = [category for category in ISSUE_CATEGORIES if category not in categories]
@@ -179,9 +176,9 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
     page_end = query.offset + query.limit
     impressions = feed_impression_counts(
         team_id=query.team_id,
-        user_id=viewer_id,
+        user_id=query.viewer_id,
         observation_ids=[row["id"] for row in candidate_rows],
-        as_of=as_of,
+        as_of=query.as_of,
     )
     for row in candidate_rows:
         row["feed_impressions"] = impressions.get(row["id"], 0)
@@ -199,7 +196,7 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
                 query.team_id,
                 ReplayObservation.objects.filter(team_id=query.team_id, id__in=list(reasons_by_id)),
             ),
-            viewer_id=viewer_id,
+            viewer_id=query.viewer_id,
         )
     }
     # A row deleted between the ranking query and this re-fetch just drops out, so `limit` is a
@@ -209,4 +206,4 @@ def build_highlight_feed_page(query: HighlightFeedQuery) -> HighlightFeedPage:
         for entry in ranked
         if entry.observation_id in rows
     ]
-    return HighlightFeedPage(items=items, has_more=has_more, as_of=as_of)
+    return HighlightFeedPage(items=items, has_more=has_more)
