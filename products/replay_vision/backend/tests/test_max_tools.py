@@ -633,8 +633,8 @@ class TestScanReplayVisionSessionsScannerLimit(BaseTest):
         )
         start = MagicMock(return_value=MagicMock())
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
             patch("products.replay_vision.backend.max_tools.record_scanner_limit_reached") as record,
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["s1"], scanner_id=str(scanner.id))
@@ -821,8 +821,8 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         start = MagicMock(return_value=MagicMock())
         with (
             self._only_found("found"),
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["found", "gone"], **scanner_kwargs)
 
@@ -862,7 +862,7 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         start = MagicMock()
         with (
             self._only_found(),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
         ):
             content, artifact = await self._tool()._arun_impl(session_ids=["gone"], prompt="p?")
 
@@ -920,8 +920,8 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
     async def test_scan_results_hold_only_the_sessions_that_scan_asked_for(self, _name, saved):
         scanner_kwargs = {"scanner_id": str((await sync_to_async(self._scanner)()).id)} if saved else {"prompt": "p?"}
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=MagicMock()),
         ):
             _, earlier = await self._tool()._arun_impl(session_ids=["earlier"], **scanner_kwargs)
             _, latest = await self._tool()._arun_impl(session_ids=["latest"], **scanner_kwargs)
@@ -1000,8 +1000,8 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
     @pytest.mark.asyncio
     async def test_scan_results_report_a_timed_out_scan_as_lost_even_if_its_row_says_running(self):
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=MagicMock()),
         ):
             _, artifact = await self._tool()._arun_impl(session_ids=["s1"], prompt="p?")
         scanner = await sync_to_async(ReplayScanner.all_origins.get)(team=self.team)
@@ -1020,8 +1020,8 @@ class TestScanReplayVisionSessionsOutcomes(BaseTest):
         )
         config: RunnableConfig = {"configurable": {"team": child, "user": self.user}}
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=MagicMock()),
         ):
             _, artifact = await ScanReplayVisionSessionsTool(team=child, user=self.user, config=config)._arun_impl(
                 session_ids=["s1"], prompt="p?"
@@ -1289,8 +1289,8 @@ class TestReplayVisionApprovalFlowEndToEnd(BaseTest):
         # The whole point of the gate: a refused scan must not reach the workflow starter.
         start = MagicMock()
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
             patch("ee.hogai.tool.interrupt", return_value=self._resume("reject", feedback="too expensive")),
         ):
             content, _ = await self._tool(ScanReplayVisionSessionsTool)._arun_with_context(
@@ -1329,8 +1329,8 @@ class TestReplayVisionApprovalFlowEndToEnd(BaseTest):
         scanner = await sync_to_async(self._scanner)()
         start = MagicMock(return_value=MagicMock())
         with (
-            patch("products.replay_vision.backend.api.trigger.sync_connect", MagicMock()),
-            patch("products.replay_vision.backend.api.trigger.async_to_sync", return_value=start),
+            patch("products.replay_vision.backend.scan_trigger.sync_connect", MagicMock()),
+            patch("products.replay_vision.backend.scan_trigger.async_to_sync", return_value=start),
             patch(
                 "ee.hogai.tool.interrupt",
                 return_value=self._resume("approve", payload={"session_ids": ["s1"], "scanner_id": str(scanner.id)}),

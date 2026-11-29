@@ -8,6 +8,8 @@ from temporalio import activity
 
 from posthog.sync import database_sync_to_async
 
+from products.replay_vision.backend.core.scanners.base import has_embeddable_text
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file
 from products.replay_vision.backend.temporal.activities.embed_observation import embed_observation
 from products.replay_vision.backend.temporal.activities.emit_classifier_tags import emit_classifier_tags
@@ -24,8 +26,6 @@ from products.replay_vision.backend.temporal.activities.resolve_experiment_varia
 from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import IneligibleSessionError
 from products.replay_vision.backend.temporal.metrics import record_side_effect_failure
-from products.replay_vision.backend.temporal.scanners.base import has_embeddable_text
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput
 from products.replay_vision.backend.temporal.types import (
     CleanupGeminiFileInputs,
     EmbedObservationInputs,

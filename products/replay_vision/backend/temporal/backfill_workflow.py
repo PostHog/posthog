@@ -19,6 +19,11 @@ from posthog.temporal.common.search_attributes import (
 with wf.unsafe.imports_passed_through():
     from django.conf import settings
 
+    from products.replay_vision.backend.core.constants import (
+        APPLY_SCANNER_EXECUTION_TIMEOUT,
+        APPLY_SCANNER_WORKFLOW_NAME,
+        build_apply_scanner_workflow_id,
+    )
     from products.replay_vision.backend.models.replay_observation import ObservationTrigger
     from products.replay_vision.backend.temporal.activities import (
         advance_backfill_cursor_activity,
@@ -36,13 +41,10 @@ with wf.unsafe.imports_passed_through():
     )
     from products.replay_vision.backend.temporal.constants import (
         ADVANCE_BACKFILL_CURSOR_TIMEOUT,
-        APPLY_SCANNER_EXECUTION_TIMEOUT,
-        APPLY_SCANNER_WORKFLOW_NAME,
         BACKFILL_SCANNER_WORKFLOW_NAME,
         BACKFILL_SCHEDULE_OP_TIMEOUT,
         FIND_BACKFILL_CANDIDATES_TIMEOUT,
         PREPARE_BACKFILL_TICK_TIMEOUT,
-        build_apply_scanner_workflow_id,
     )
     from products.replay_vision.backend.temporal.sweep_types import CandidateSessionPayload
     from products.replay_vision.backend.temporal.types import ApplyScannerInputs

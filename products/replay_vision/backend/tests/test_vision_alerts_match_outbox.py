@@ -13,6 +13,7 @@ from posthog.models import Team
 from posthog.models.utils import uuid7
 
 from products.replay_vision.backend.alert_utils import observation_url
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -29,7 +30,6 @@ from products.replay_vision.backend.temporal.activities.observation_state import
     mark_observation_ineligible_activity,
     mark_observation_succeeded,
 )
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
 from products.replay_vision.backend.temporal.types import (
     MarkObservationFailedInputs,
     MarkObservationIneligibleInputs,
