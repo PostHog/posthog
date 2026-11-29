@@ -12,7 +12,7 @@ import type {
 } from '../../../generated/api.schemas'
 import { ChangeTag } from '../../diagnostics/components/ChangeTag'
 import { EntityDetailChart } from '../../diagnostics/components/EntityDetailChart'
-import { RecentTracesList } from '../../diagnostics/components/RecentTracesList'
+import { RecentTraceMoment, RecentTracesList } from '../../diagnostics/components/RecentTracesList'
 import type { DetailLoad } from '../../diagnostics/diagnosticsDrawerReads'
 import type { CellLoads, TraceCellLoad } from '../../shared/cellLoads'
 import { EntityDrawer, EntityDrawerProps, EntityDrawerTile } from '../../shared/components/EntityDrawer'
@@ -36,6 +36,8 @@ export interface ToolDrawerBodyProps extends Pick<
     recentFailures: TraceCellLoad<TraceListItemApi[]>
     recentCalls: TraceCellLoad<TraceListItemApi[]>
     previews: CellLoads<TracePreviewApi>
+    /** A row's latest call or failure of the tool, which it shows rather than its trace's start. */
+    momentOf: (section: ToolTraceSection, trace: TraceListItemApi) => TraceCellLoad<RecentTraceMoment | null>
     timezone: string
     /** Null until the tool's name is known. */
     viewAllHref: string | null
@@ -64,6 +66,7 @@ export function ToolDrawerBody({
     recentFailures,
     recentCalls,
     previews,
+    momentOf,
     timezone,
     viewAllHref,
     onRetry,
@@ -82,6 +85,7 @@ export function ToolDrawerBody({
             inputFailedMessage="Couldn't load the input. Reopen the tool to try again."
             onRetry={onRetry}
             onOpenTrace={(trace) => onOpenTrace(section, trace)}
+            momentOf={(trace) => momentOf(section, trace)}
             data-attr={DATA_ATTR}
         />
     )
@@ -118,22 +122,32 @@ export function ToolDrawerBody({
                     data-attr={DATA_ATTR}
                 />
             }
-            sections={[
-                {
-                    title: 'Recent failures',
-                    content: showsFailures
-                        ? recentList(
-                              'failures',
-                              recentFailures,
-                              'No traces with a failure of this tool match the filters.'
-                          )
-                        : null,
-                },
-                {
-                    title: 'Recent calls',
-                    content: recentList('calls', recentCalls, 'No traces that called this tool match the filters.'),
-                },
-            ]}
+            // The range-too-long message in the chart's place says what to change, and the same range would refuse
+            // the traces too.
+            sections={
+                detail.status === 'range_too_long'
+                    ? []
+                    : [
+                          {
+                              title: 'Recent failures',
+                              content: showsFailures
+                                  ? recentList(
+                                        'failures',
+                                        recentFailures,
+                                        'No traces with a failure of this tool match the filters.'
+                                    )
+                                  : null,
+                          },
+                          {
+                              title: 'Recent calls',
+                              content: recentList(
+                                  'calls',
+                                  recentCalls,
+                                  'No traces that called this tool match the filters.'
+                              ),
+                          },
+                      ]
+            }
             footer={
                 viewAllHref === null ? undefined : (
                     <LemonButton

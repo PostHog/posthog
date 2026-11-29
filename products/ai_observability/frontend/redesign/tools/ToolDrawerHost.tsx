@@ -16,6 +16,7 @@ import { traceDrawerLogic } from '../trace/traceDrawerLogic'
 import { TraceDrawerRowsSync } from '../trace/TraceDrawerRowsHost'
 import { ToolDrawerBody } from './components/ToolDrawerBody'
 import { ToolTraceSection, toolDrawerLogic } from './toolDrawerLogic'
+import { toolTraceMomentLoad } from './toolTraceMoment'
 
 const LIST_ID: TraceDrawerListId = 'tool-traces'
 
@@ -30,6 +31,7 @@ export function ToolDrawerHost(): JSX.Element {
         recentCallsLoad,
         traceRows,
         previews,
+        traceCalls,
         viewAllHref,
     } = useValues(toolDrawerLogic)
     const { close, retry, setTraceSection } = useActions(toolDrawerLogic)
@@ -73,6 +75,7 @@ export function ToolDrawerHost(): JSX.Element {
                     recentFailures={recentFailuresLoad}
                     recentCalls={recentCallsLoad}
                     previews={previews}
+                    momentOf={(section, trace) => toolTraceMomentLoad(traceCalls, trace.id, section)}
                     timezone={timezone}
                     viewAllHref={viewAllHref}
                     onRetry={retry}

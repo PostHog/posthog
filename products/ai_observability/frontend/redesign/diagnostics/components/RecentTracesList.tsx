@@ -8,6 +8,12 @@ import type { CellLoads, TraceCellLoad } from '../../shared/cellLoads'
 import { TraceCellValue } from '../../traces/components/TraceCellValue'
 import { MISSING_REASON_LABELS } from '../../traces/components/TracePreviewCell'
 
+/** When the trace did what the list is about, such as its latest call of a tool, and how many times. */
+export interface RecentTraceMoment {
+    at: string
+    countLabel: string | null
+}
+
 export interface RecentTracesListProps {
     traces: TraceCellLoad<TraceListItemApi[]>
     previews: CellLoads<TracePreviewApi>
@@ -17,6 +23,8 @@ export interface RecentTracesListProps {
     inputFailedMessage: string
     onRetry: () => void
     onOpenTrace: (trace: TraceListItemApi) => void
+    /** The time a row shows instead of when its trace started. Null once read means the trace's start. */
+    momentOf?: (trace: TraceListItemApi) => TraceCellLoad<RecentTraceMoment | null>
     /** The drawer's data-attr, which the list's controls suffix. */
     'data-attr': string
 }
@@ -33,6 +41,31 @@ function inputOf(preview: TraceCellLoad<TracePreviewApi> | undefined): JSX.Eleme
     ) : null
 }
 
+function TraceMomentLabel({
+    trace,
+    moment,
+}: {
+    trace: TraceListItemApi
+    moment: TraceCellLoad<RecentTraceMoment | null> | null
+}): JSX.Element {
+    if (moment && moment.status !== 'ready') {
+        return (
+            <span className="shrink-0">
+                <TraceCellValue status={moment.status} skeletonWidth="w-16">
+                    {null}
+                </TraceCellValue>
+            </span>
+        )
+    }
+    const shown = moment?.value ?? null
+    return (
+        <span className="flex shrink-0 items-center gap-2 text-xs text-secondary">
+            {shown?.countLabel ? <span className="tabular-nums">{shown.countLabel}</span> : null}
+            <TZLabel time={shown?.at ?? trace.createdAt} showPopover={false} />
+        </span>
+    )
+}
+
 export function RecentTracesList({
     traces,
     previews,
@@ -40,6 +73,7 @@ export function RecentTracesList({
     inputFailedMessage,
     onRetry,
     onOpenTrace,
+    momentOf,
     'data-attr': dataAttr,
 }: RecentTracesListProps): JSX.Element {
     if (traces.status === 'loading') {
@@ -75,11 +109,7 @@ export function RecentTracesList({
                             >
                                 {inputOf(previews.get(trace.id))}
                             </TraceCellValue>
-                            <TZLabel
-                                time={trace.createdAt}
-                                showPopover={false}
-                                className="shrink-0 text-xs text-secondary"
-                            />
+                            <TraceMomentLabel trace={trace} moment={momentOf?.(trace) ?? null} />
                         </span>
                     </LemonButton>
                 </li>

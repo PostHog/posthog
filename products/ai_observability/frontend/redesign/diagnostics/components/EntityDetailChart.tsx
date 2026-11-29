@@ -1,5 +1,6 @@
 import { LemonSkeleton } from '@posthog/lemon-ui'
 
+import { HomeRangeTooLong } from '../../home/components/HomeRangeTooLong'
 import { ListEmptyState } from '../../lists/components/ListEmptyState'
 import { ListErrorState } from '../../lists/components/ListErrorState'
 import type { DetailLoad } from '../diagnosticsDrawerReads'
@@ -43,6 +44,8 @@ export function EntityDetailChart({
             )
         case 'not_found':
             return <ListEmptyState title={notFound.title} description={notFound.description} />
+        case 'range_too_long':
+            return <HomeRangeTooLong detail={detail.detail} />
         case 'error':
             return (
                 <ListErrorState

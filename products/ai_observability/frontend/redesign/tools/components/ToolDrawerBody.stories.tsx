@@ -26,6 +26,12 @@ const meta: Meta<typeof ToolDrawerBody> = {
         recentFailures: ready(traces(['failed-1'])),
         recentCalls: ready(traces(['call-1', 'call-2'])),
         previews: new Map(),
+        momentOf: (section) =>
+            ready(
+                section === 'failures'
+                    ? { at: '2026-09-07T10:05:00Z', countLabel: null }
+                    : { at: '2026-09-07T10:00:00Z', countLabel: '3 calls' }
+            ),
         timezone: 'UTC',
         viewAllHref: '/ai-observability/traces',
         onRetry: () => {},
@@ -37,3 +43,7 @@ export default meta
 type Story = StoryObj<typeof ToolDrawerBody>
 
 export const Loaded: Story = {}
+
+export const RangeTooLong: Story = {
+    args: { item: null, detail: { status: 'range_too_long', detail: 'Pick a range of 90 days or less.' } },
+}

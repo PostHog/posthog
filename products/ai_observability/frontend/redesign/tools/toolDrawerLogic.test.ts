@@ -18,8 +18,9 @@ import { toolDrawerLogic } from './toolDrawerLogic'
 const LIST_PATH = urls.aiObservabilityTools()
 const TRACES_URL = '/api/projects/:team_id/ai_observability/traces/'
 const NAME = 'lookup/order café'
-// The server's encode_entity_key of NAME: unpadded base64url of its UTF-8 bytes.
-const NAME_KEY = 'bG9va3VwL29yZGVyIGNhZsOp'
+// A key as the server hands it out: 16 lowercase hex digits of a hash of the tool's name.
+const NAME_KEY = '0e1f2a3b4c5d6e7f'
+const TRACE_CALLS_URL = '/api/projects/:team_id/ai_observability/tools/trace_calls/'
 const SELECTION = { date_from: '-30d', filter_test_accounts: 'true' }
 const LIST_URL = combineUrl(LIST_PATH, { ...SELECTION, tool_search: 'lookup' }).url
 const NARROWER_RANGE = '-14d'
@@ -28,12 +29,13 @@ type DrawerRead = 'detail' | 'failures' | 'calls'
 
 describe('toolDrawerLogic', () => {
     let reads: { read: DrawerRead; key?: string; params: Record<string, string> }[]
-    let failing: { read: DrawerRead; status: number } | null
+    let failing: { read: DrawerRead; status: number; body?: Record<string, string> } | null
     let detailFailures: number | null
     let held: Promise<void> | null
     let callTraces: string[]
     let previewsHeld: Promise<void> | null
     let previewReads: string[][]
+    let traceCallsReads: { key: string; trace_ids: string[] }[]
     let capture: jest.SpyInstance
     let logic: ReturnType<typeof toolDrawerLogic.build>
 
@@ -61,6 +63,7 @@ describe('toolDrawerLogic', () => {
         callTraces = ['call-1', 'call-2']
         previewsHeld = null
         previewReads = []
+        traceCallsReads = []
         useMocks({
             get: {
                 [TOOL_DETAIL_URL]: async ({ request, params }) => {
@@ -68,7 +71,7 @@ describe('toolDrawerLogic', () => {
                     reads.push({ read: 'detail', key: String(params.key), params: Object.fromEntries(searchParams) })
                     await held
                     if (failing?.read === 'detail') {
-                        return [failing.status, { detail: 'failed' }]
+                        return [failing.status, failing.body ?? { detail: 'failed' }]
                     }
                     const narrower = searchParams.get('date_from') === NARROWER_RANGE
                     return [
@@ -93,6 +96,22 @@ describe('toolDrawerLogic', () => {
                 },
             },
             post: {
+                [TRACE_CALLS_URL]: async ({ request }: { request: Request }) => {
+                    const body: { key: string; trace_ids: string[] } = await request.json()
+                    traceCallsReads.push(body)
+                    return [
+                        200,
+                        {
+                            items: body.trace_ids.map((traceId) => ({
+                                traceId,
+                                calls: 3,
+                                lastCallAt: '2026-09-07T10:00:00Z',
+                                failures: 1,
+                                lastFailureAt: '2026-09-07T10:05:00Z',
+                            })),
+                        },
+                    ]
+                },
                 [TRACE_CELL_URLS.previews]: async ({ request }: { request: Request }) => {
                     const body: TracePageRequestApi = await request.json()
                     previewReads.push(body.trace_ids)
@@ -227,9 +246,14 @@ describe('toolDrawerLogic', () => {
     it('closes a trace open over one tool when another tool opens', async () => {
         await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY, trace: 'call-1', ts: '2026-09-01', step: 'step-1' }).url)
 
-        logic.actions.openTool(makeToolListItem({ key: 'b3RoZXI', name: 'other' }))
+        logic.actions.openTool(makeToolListItem({ key: 'f7e6d5c4b3a29180', name: 'other' }))
 
-        expect([param('tool'), param('trace'), param('ts'), param('step')]).toEqual(['b3RoZXI', null, null, null])
+        expect([param('tool'), param('trace'), param('ts'), param('step')]).toEqual([
+            'f7e6d5c4b3a29180',
+            null,
+            null,
+            null,
+        ])
     })
 
     it('links to every trace that called the tool in the same selection, without the list view or any search', async () => {
@@ -281,4 +305,49 @@ describe('toolDrawerLogic', () => {
             expect(reads).toHaveLength(4)
         }
     )
+
+    it("reads each shown trace's calls of the open tool once, for both sections", async () => {
+        callTraces = ['failed-1', 'call-1']
+
+        await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY }).url)
+
+        expect(traceCallsReads.map(({ key }) => key)).toEqual([NAME_KEY, NAME_KEY])
+        expect(traceCallsReads.flatMap(({ trace_ids }) => trace_ids).sort()).toEqual(['call-1', 'failed-1'])
+        expect(logic.values.traceCalls.get('call-1')).toMatchObject({ status: 'ready', value: { calls: 3 } })
+    })
+
+    it('aborts its reads in flight when it closes, and reads no previews afterwards', async () => {
+        await mountAt(LIST_URL)
+        let release = (): void => {}
+        held = new Promise((resolve) => {
+            release = resolve
+        })
+        logic.actions.openTool(row())
+        await waitFor(() => expect(readsOf('calls')).toHaveLength(1))
+
+        logic.actions.close()
+        release()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(previewReads).toEqual([])
+        expect(traceCallsReads).toEqual([])
+        expect(captured('llma diagnostics read failed')).toEqual([])
+    })
+
+    it('shows the range too long message for a range the server refuses, with no retry', async () => {
+        silenceKeaLoadersErrors()
+        failing = {
+            read: 'detail',
+            status: 422,
+            body: { type: 'validation_error', code: 'range_too_long', detail: 'Pick a range of 90 days or less.' },
+        }
+
+        await mountAt(combineUrl(LIST_URL, { tool: NAME_KEY }).url)
+
+        expect(logic.values.detailLoad).toEqual({
+            status: 'range_too_long',
+            detail: 'Pick a range of 90 days or less.',
+        })
+        expect(captured('llma diagnostics read failed')).toEqual([])
+    })
 })
