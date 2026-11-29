@@ -18,19 +18,21 @@ def _driver() -> SourceDriver:
     return SourceDriver(JobNimbusSource(), JobNimbusSourceConfig(api_key="jn-key"))
 
 
-def _response(results: list[dict[str, Any]], count: int) -> ScriptedResponse:
-    return ScriptedResponse(json={"count": count, "results": results})
+def _response(results: list[dict[str, Any]], count: int, key: str = "results") -> ScriptedResponse:
+    return ScriptedResponse(json={"count": count, key: results})
 
 
 class TestPagination:
-    def test_paginates_and_progresses_offset(self) -> None:
+    @parameterized.expand([("contacts", "results"), ("files", "files")])
+    def test_paginates_and_progresses_offset(self, endpoint: str, key: str) -> None:
         full = [{"jnid": str(i)} for i in range(PAGE_SIZE)]
         result = _driver().run(
-            "contacts", [_response(full, PAGE_SIZE + 1), _response([{"jnid": "last"}], PAGE_SIZE + 1)]
+            endpoint, [_response(full, PAGE_SIZE + 1, key), _response([{"jnid": "last"}], PAGE_SIZE + 1, key)]
         )
 
         assert result.raised is None
         assert [row["jnid"] for row in result.rows] == [*(str(i) for i in range(PAGE_SIZE)), "last"]
+        assert result.paths == [f"/api1/{endpoint}"] * 2
         # size/from map onto the offset paginator's limit/offset params.
         assert result.params("from") == ["0", str(PAGE_SIZE)]
         assert result.params("size") == [str(PAGE_SIZE), str(PAGE_SIZE)]
@@ -112,6 +114,7 @@ class TestErrorHandling:
         [
             ("missing_results_key", "contacts", {"count": 0}, "matched nothing"),
             ("bare_list_body", "contacts", [{"jnid": "1"}], "matched nothing"),
+            ("files_under_results_key", "files", {"count": 1, "results": [{"jnid": "1"}]}, "matched nothing"),
             ("groups_settings_object", "groups", {"workflows": [], "sources": []}, "Required a list response body"),
             ("uoms_object", "units_of_measure", {"uoms": ["SQ"]}, "Required a list response body"),
         ]
@@ -159,6 +162,8 @@ class TestSourceResponse:
             body = {"workflows": []}
         elif endpoint == "lead_sources":
             body = {"sources": []}
+        elif endpoint == "files":
+            body = {"count": 0, "files": []}
         else:
             body = {"count": 0, "results": []}
 
