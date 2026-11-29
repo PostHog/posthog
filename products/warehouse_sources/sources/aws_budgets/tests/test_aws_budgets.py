@@ -388,6 +388,193 @@ class TestGetFanoutRows:
         assert manager.cleared is True
 
 
+ACTION_A = "11111111-1111-1111-1111-111111111111"
+ACTION_B = "22222222-2222-2222-2222-222222222222"
+
+
+def action_history(timestamp: int, event_type: str, status: str, action_id: str = ACTION_A) -> dict[str, Any]:
+    return {
+        "Timestamp": timestamp,
+        "EventType": event_type,
+        "Status": status,
+        "ActionHistoryDetails": {
+            "Message": f"{event_type} {status}",
+            "Action": {
+                "ActionId": action_id,
+                "BudgetName": "monthly-cost",
+                "NotificationType": "ACTUAL",
+                "ActionType": "APPLY_IAM_POLICY",
+                "ActionThreshold": {"ActionThresholdValue": 80.0, "ActionThresholdType": "PERCENTAGE"},
+                "Definition": {"IamActionDefinition": {"PolicyArn": "arn:aws:iam::aws:policy/Deny", "Roles": ["r"]}},
+                "ExecutionRoleArn": "arn:aws:iam::123456789012:role/budgets-action",
+                "ApprovalModel": "MANUAL",
+                "Status": status,
+                "Subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops@example.com"}],
+            },
+        },
+    }
+
+
+class TestGetActionHistoryRows:
+    def _run(
+        self, responses: list[Any], manager: FakeResumeManager
+    ) -> tuple[list[list[dict[str, Any]]], mock.MagicMock]:
+        with (
+            mock.patch.object(aws_budgets, "fetch_account_id", return_value=ACCOUNT_ID),
+            mock.patch.object(aws_budgets, "send_operation", side_effect=responses) as send,
+        ):
+            batches = list(
+                get_rows(
+                    credentials=CREDENTIALS,
+                    endpoint="budget_action_histories",
+                    resumable_source_manager=manager,
+                    should_use_incremental_field=False,
+                    db_incremental_field_last_value=None,
+                    logger=LOGGER,
+                )
+            )
+        return batches, send
+
+    LISTED_PAGES = [
+        {"Actions": [{"ActionId": ACTION_A, "BudgetName": "monthly-cost"}], "NextToken": "actions-2"},
+        {"Actions": [{"ActionId": ACTION_B, "BudgetName": "daily-usage"}]},
+    ]
+
+    def test_histories_are_walked_for_every_listed_action_with_the_cursor_staged_before_each_page(self) -> None:
+        manager = FakeResumeManager()
+        saved_at_yield: list[list[AwsBudgetsResumeConfig]] = []
+
+        with (
+            mock.patch.object(aws_budgets, "fetch_account_id", return_value=ACCOUNT_ID),
+            mock.patch.object(
+                aws_budgets,
+                "send_operation",
+                side_effect=[
+                    *self.LISTED_PAGES,
+                    {
+                        "ActionHistories": [action_history(MARCH_1, "CREATE_ACTION", "STANDBY")],
+                        "NextToken": "history-2",
+                    },
+                    {"ActionHistories": [action_history(APRIL_1, "EXECUTE_ACTION", "EXECUTION_SUCCESS")]},
+                    {"ActionHistories": []},
+                ],
+            ) as send,
+        ):
+            batches = []
+            for batch in get_rows(
+                credentials=CREDENTIALS,
+                endpoint="budget_action_histories",
+                resumable_source_manager=manager,
+                should_use_incremental_field=False,
+                db_incremental_field_last_value=None,
+                logger=LOGGER,
+            ):
+                saved_at_yield.append(list(manager.saved))
+                batches.append(batch)
+
+        assert [call[0][2] for call in send.call_args_list] == [
+            "DescribeBudgetActionsForAccount",
+            "DescribeBudgetActionsForAccount",
+            "DescribeBudgetActionHistories",
+            "DescribeBudgetActionHistories",
+            "DescribeBudgetActionHistories",
+        ]
+        assert send.call_args_list[1][0][3]["NextToken"] == "actions-2"
+        history_payloads = [call[0][3] for call in send.call_args_list[2:]]
+        assert [(p["BudgetName"], p["ActionId"], p.get("NextToken")) for p in history_payloads] == [
+            ("monthly-cost", ACTION_A, None),
+            ("monthly-cost", ACTION_A, "history-2"),
+            ("daily-usage", ACTION_B, None),
+        ]
+        assert all("TimePeriod" not in p for p in history_payloads)
+
+        # Each page's cursor is already staged when the page is handed over, so a hand-off
+        # between pages neither repeats nor skips a page.
+        assert saved_at_yield == [
+            [AwsBudgetsResumeConfig(next_token="history-2", budget_name="monthly-cost", action_id=ACTION_A)],
+            [
+                AwsBudgetsResumeConfig(next_token="history-2", budget_name="monthly-cost", action_id=ACTION_A),
+                AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_B),
+            ],
+        ]
+        assert manager.cleared is True
+
+        rows = [row for batch in batches for row in batch]
+        assert rows[1] == {
+            "budget_name": "monthly-cost",
+            "action_id": ACTION_A,
+            "timestamp": dt.datetime(2024, 4, 1, tzinfo=dt.UTC),
+            "event_type": "EXECUTE_ACTION",
+            "status": "EXECUTION_SUCCESS",
+            "message": "EXECUTE_ACTION EXECUTION_SUCCESS",
+            "action_type": "APPLY_IAM_POLICY",
+            "notification_type": "ACTUAL",
+            "action_threshold_value": 80.0,
+            "action_threshold_type": "PERCENTAGE",
+            "definition": {"IamActionDefinition": {"PolicyArn": "arn:aws:iam::aws:policy/Deny", "Roles": ["r"]}},
+            "execution_role_arn": "arn:aws:iam::123456789012:role/budgets-action",
+            "approval_model": "MANUAL",
+            "action_status": "EXECUTION_SUCCESS",
+            "subscribers": [{"SubscriptionType": "EMAIL", "Address": "ops@example.com"}],
+        }
+
+    @pytest.mark.parametrize(
+        "resume,expected",
+        [
+            (
+                AwsBudgetsResumeConfig(next_token="history-7", budget_name="daily-usage", action_id=ACTION_B),
+                [("daily-usage", ACTION_B, "history-7")],
+            ),
+            (
+                AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_B),
+                [("daily-usage", ACTION_B, None)],
+            ),
+            # A cursor from a budget fan-out, or for an action deleted since, restarts the walk.
+            (
+                AwsBudgetsResumeConfig(next_token="page-9", budget_name="daily-usage"),
+                [("monthly-cost", ACTION_A, None), ("daily-usage", ACTION_B, None)],
+            ),
+            (
+                AwsBudgetsResumeConfig(next_token="history-7", budget_name="monthly-cost", action_id=ACTION_B),
+                [("monthly-cost", ACTION_A, None), ("daily-usage", ACTION_B, None)],
+            ),
+        ],
+    )
+    def test_resuming_picks_up_at_the_saved_action_and_page(
+        self, resume: AwsBudgetsResumeConfig, expected: list[tuple[str, str, Optional[str]]]
+    ) -> None:
+        _, send = self._run(
+            [*self.LISTED_PAGES, {"ActionHistories": []}, {"ActionHistories": []}],
+            FakeResumeManager(resume),
+        )
+
+        assert [
+            (call[0][3]["BudgetName"], call[0][3]["ActionId"], call[0][3].get("NextToken"))
+            for call in send.call_args_list[2:]
+        ] == expected
+
+    def test_an_action_deleted_after_listing_is_skipped_without_failing_the_sync(self) -> None:
+        batches, _ = self._run(
+            [
+                *self.LISTED_PAGES,
+                AwsBudgetsError("AWS Budgets request failed: NotFoundException - gone"),
+                {"ActionHistories": [action_history(MARCH_1, "CREATE_ACTION", "STANDBY", action_id=ACTION_B)]},
+            ],
+            FakeResumeManager(),
+        )
+
+        assert [row["action_id"] for batch in batches for row in batch] == [ACTION_B]
+
+    def test_an_account_with_no_actions_makes_no_history_requests(self) -> None:
+        manager = FakeResumeManager()
+
+        batches, send = self._run([{"Actions": []}], manager)
+
+        assert batches == []
+        assert send.call_count == 1
+        assert manager.cleared is True
+
+
 class TestValidateCredentials:
     def test_missing_credentials_short_circuit_without_a_request(self) -> None:
         config = AwsBudgetsSourceConfig.from_dict({"aws_access_key_id": "", "aws_secret_access_key": "secret"})
@@ -475,6 +662,24 @@ class TestProbeEndpointPermissions:
             reasons = probe_endpoint_permissions(CREDENTIALS, ["budgets"])
 
         assert reasons == {"budgets": "The connected IAM user or role is not allowed to read this table"}
+
+    def test_a_denied_action_history_call_names_the_problem(self) -> None:
+        # Listing actions and reading their history are separate IAM actions.
+        def respond(_session: Any, _credentials: Any, operation: str, payload: dict[str, Any]) -> dict[str, Any]:
+            if operation == "DescribeBudgetActionsForAccount":
+                return {"Actions": [{"ActionId": ACTION_A, "BudgetName": "monthly-cost"}]}
+            assert payload["ActionId"] == ACTION_A
+            raise AwsBudgetsError("AWS Budgets request failed: AccessDeniedException - denied")
+
+        with (
+            mock.patch.object(aws_budgets, "fetch_account_id", return_value=ACCOUNT_ID),
+            mock.patch.object(aws_budgets, "send_operation", side_effect=respond),
+        ):
+            reasons = probe_endpoint_permissions(CREDENTIALS, ["budget_action_histories"])
+
+        assert reasons == {
+            "budget_action_histories": "The connected IAM user or role is not allowed to read this table"
+        }
 
     @pytest.mark.parametrize(
         "failure",
