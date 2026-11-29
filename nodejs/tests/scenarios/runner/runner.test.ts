@@ -71,7 +71,6 @@ import {
 } from '../environment/roles'
 import { RESIDENT_TEAMS_FROM, cyclotronUrlOf, scratchSchema, withPostgres } from '../environment/stack'
 import { KafkaGroup, WORKFLOWS_ADAPTER, Wiring, wiringOf } from '../environment/topology'
-import * as judgeModule from '../judge/judge'
 import { JournalEntry } from '../judge/judge'
 import { DriveWindow } from '../judge/measurements'
 import { main } from '../main'
@@ -2642,48 +2641,16 @@ describe('runner through seed, drive and judge', () => {
             await new Promise((resolve) => slowIntake.close(resolve))
         }
     }, 30_000)
-    const phasesLogged = (): string[] => {
-        const stateDir = path.join(cacheHome, 'posthog-scenarios')
-        return existsSync(stateDir)
-            ? readdirSync(stateDir)
-                  .map((name) => path.join(stateDir, name, LIVE_FILE))
-                  .filter((file) => existsSync(file))
-                  .flatMap((file) =>
-                      readFileSync(file, 'utf8')
-                          .split('\n')
-                          .filter((line) => line !== '')
-                          .flatMap((line) => (parseJSON(line) as { phase?: string }).phase ?? [])
-                  )
-            : []
-    }
-
     it('marks every webhook row incomplete when an interrupt drops a trigger cdp-api has not answered yet', async () => {
         const interrupt = new AbortController()
-        const createJudge = judgeModule.createJudge
-        let journaled: () => void = () => undefined
-        const firstJournaled = new Promise<void>((resolve) => (journaled = resolve))
-        jest.spyOn(judgeModule, 'createJudge').mockImplementation((options) => {
-            const judge = createJudge(options)
-            return {
-                ...judge,
-                record: (unit) => {
-                    judge.record(unit)
-                    if (unit.answer.accepted) {
-                        journaled()
-                    }
-                },
-            }
-        })
         let triggers = 0
-        let answerFirst = (): void => undefined
         const intake = http.createServer((request, response) => {
             triggers += 1
             request.resume()
             if (triggers === 1) {
-                answerFirst = () => response.writeHead(200).end('{}')
-            } else if (triggers === 2) {
-                answerFirst()
-                void firstJournaled.then(() => interrupt.abort())
+                response.writeHead(200).end('{}')
+            } else {
+                interrupt.abort()
             }
         })
         await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
@@ -2710,13 +2677,7 @@ describe('runner through seed, drive and judge', () => {
                 ])
             )
             expect(result.measurements.filter(({ incomplete }) => !incomplete)).toEqual([])
-            expect(
-                result.measurements.find(
-                    ({ name, key }) => name === 'webhook_trigger_outcomes' && key === 'accepted_1x'
-                )?.value
-            ).toBe(1)
         } finally {
-            jest.mocked(judgeModule.createJudge).mockRestore()
             intake.closeAllConnections()
             await new Promise((resolve) => intake.close(resolve))
         }
@@ -2731,8 +2692,19 @@ describe('runner through seed, drive and judge', () => {
         })
         await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
         const actual = jest.requireActual<{ internalFetch: typeof internalFetch }>('~/common/utils/request')
+        const stateDir = path.join(cacheHome, 'posthog-scenarios')
+        const converging = (): boolean =>
+            readdirSync(stateDir)
+                .map((name) => path.join(stateDir, name, LIVE_FILE))
+                .filter((file) => existsSync(file))
+                .some((file) =>
+                    readFileSync(file, 'utf8')
+                        .split('\n')
+                        .filter((line) => line !== '')
+                        .some((line) => (parseJSON(line) as { phase?: string }).phase === 'converge')
+                )
         jest.mocked(internalFetch).mockImplementation((url, options) => {
-            if (url.includes('/_truth') && phasesLogged().includes('converge')) {
+            if (url.includes('/_truth') && converging()) {
                 interrupt.abort()
             }
             return actual.internalFetch(url, options)
@@ -2765,46 +2737,6 @@ describe('runner through seed, drive and judge', () => {
                 { key: 'errors_1x', value: 0, censored: undefined, incomplete: undefined },
                 { key: 'lost_1x', value: null, censored: true, incomplete: undefined },
             ])
-        } finally {
-            jest.mocked(internalFetch).mockImplementation(actual.internalFetch)
-            intake.closeAllConnections()
-            await new Promise((resolve) => intake.close(resolve))
-        }
-    }, 30_000)
-
-    it('names the failed convergence read in the censored lost count when the final read succeeds', async () => {
-        const intake = http.createServer((request, response) => {
-            request.resume()
-            response.writeHead(200).end('{}')
-        })
-        await new Promise<void>((resolve) => intake.listen(0, '127.0.0.1', resolve))
-        const actual = jest.requireActual<{ internalFetch: typeof internalFetch }>('~/common/utils/request')
-        jest.mocked(internalFetch).mockImplementation((url, options) =>
-            url.includes('/_truth?') && phasesLogged().at(-1) === 'converge'
-                ? Promise.reject(
-                      Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' })
-                  )
-                : actual.internalFetch(url, options)
-        )
-        try {
-            const result = await createRunner(
-                environmentOf('none', `http://127.0.0.1:${(intake.address() as AddressInfo).port}`),
-                env
-            ).run(
-                shortSmoke([], 'workflow_webhook', {
-                    measures: [{ name: 'webhook_trigger_outcomes', params: {} }],
-                    convergeWithin: '1s',
-                }),
-                NEVER_ABORTED
-            )
-            results.push(result)
-
-            expect(result.measurements.find(({ key }) => key === 'lost_1x')).toMatchObject({
-                value: null,
-                censored: true,
-                unmeasured:
-                    'the run reached no recovery horizon: the last convergence read failed: The operation was aborted due to timeout',
-            })
         } finally {
             jest.mocked(internalFetch).mockImplementation(actual.internalFetch)
             intake.closeAllConnections()

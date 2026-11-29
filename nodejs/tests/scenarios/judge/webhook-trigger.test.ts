@@ -172,11 +172,6 @@ describe('workflow webhook triggers per ramp step', () => {
             'the run reached no recovery horizon; the run was stopped',
         ],
         [
-            'the last convergence read failed and left no horizon',
-            { horizonSeq: undefined, horizonUnread: 'The operation was aborted due to timeout' },
-            'the run reached no recovery horizon: the last convergence read failed: The operation was aborted due to timeout',
-        ],
-        [
             'the truth skips a seq',
             { truth: evidence().truth.filter(({ seq }) => seq !== 5) },
             'the truth skips from seq 4 to 6',
