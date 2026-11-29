@@ -27,6 +27,7 @@ from posthog.quota_migration import (
     QUOTA_COMPARE_LAST_SUCCESS,
     QUOTA_COMPARE_MISMATCHES,
     SecondaryQuotaStoreUnavailable,
+    _effective_read_mode,
     _read_retry_after,
     _retry_after,
     compare_quota_stores,
@@ -128,6 +129,8 @@ class TestQuotaMigration(SimpleTestCase):
             self.addCleanup(state.clear)
         clear_quota_redis_clients()
         self.addCleanup(clear_quota_redis_clients)
+        _effective_read_mode.cache_clear()
+        self.addCleanup(_effective_read_mode.cache_clear)
         self.shared = get_client()
         self.secondary = get_client(COPY_URL)
         self.shared.flushdb()
@@ -673,6 +676,43 @@ class TestQuotaMigration(SimpleTestCase):
             limited = {token: _is_limited(reader, token) for token in ("shared-only", "copy-only")}
         assert limited == {"shared-only": not copy_answers, "copy-only": copy_answers}
         assert _changes(before, _read_counts(reader)) == counts
+
+    @parameterized.expand(
+        [
+            ("unknown_mode", "Live", COPY_URL, False, "unknown_mode"),
+            ("shadow_with_empty_url", "shadow", "", False, "missing_url"),
+            ("live_with_empty_url", "live", "", False, "missing_url"),
+            ("unsupported_scheme", "live", "valkeys://quota-secondary.test:6379/0", False, "invalid_url"),
+            ("bad_port", "live", "rediss://user:secret@quota-secondary.test:notaport/0", False, "invalid_url"),
+            ("broken_host", "shadow", "rediss://[broken", False, "invalid_url"),
+            ("cluster_database_one", "live", "rediss://quota-secondary.test:6379/1", True, "invalid_url"),
+            ("usable_cluster_url", "live", COPY_URL, True, None),
+        ]
+    )
+    def test_bad_read_settings_read_shared_redis_and_log_once(
+        self, _name: str, mode: str, url: str, cluster: bool, reason: str | None
+    ) -> None:
+        self.shared.zadd(self.key, {"shared-only": 1900000000})
+        self.secondary.zadd(self.key, {"copy-only": 1900000000})
+        before = _read_counts("is_team_limited")
+        with (
+            self.settings(
+                QUOTA_LIMITING_REDIS_READ_MODE=mode,
+                QUOTA_LIMITING_REDIS_SHADOW_READ_RATE=1.0,
+                QUOTA_LIMITING_REDIS_URL=url,
+                QUOTA_LIMITING_REDIS_CLUSTER_ENABLED=cluster,
+            ),
+            capture_logs() as logs,
+        ):
+            limited = {token: _is_limited("is_team_limited", token) for token in ("shared-only", "copy-only")}
+        copy_answers = reason is None
+        assert limited == {"shared-only": not copy_answers, "copy-only": copy_answers}
+        assert _changes(before, _read_counts("is_team_limited")) == ({"copy_success": 2} if copy_answers else {})
+        assert logs == (
+            []
+            if copy_answers
+            else [{"event": "quota_read_mode_disabled", "mode": mode, "reason": reason, "log_level": "error"}]
+        )
 
     @parameterized.expand(
         [

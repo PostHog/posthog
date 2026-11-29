@@ -84,11 +84,19 @@ def _reset_after_fork() -> None:
 os.register_at_fork(after_in_child=_reset_after_fork)
 
 
+def parse_quota_redis_url(url: str, *, cluster: bool) -> dict[str, Any]:
+    """Raises `ValueError` or `ImproperlyConfigured` for a URL the quota client cannot use."""
+    options = parse_url(url)
+    if cluster and (options.pop("db", 0) != 0 or "path" in options):
+        raise ImproperlyConfigured("Quota Redis clusters require TCP connections to database zero")
+    return options
+
+
 def _build_client(url: str, *, cluster: bool, maintenance: bool) -> QuotaRedisClient:
     if settings.TEST:
         return get_client(url)
 
-    options = parse_url(url)
+    options = parse_quota_redis_url(url, cluster=cluster)
     options.update(
         socket_connect_timeout=0.5,
         socket_timeout=5.0 if maintenance else 0.25,
@@ -100,8 +108,6 @@ def _build_client(url: str, *, cluster: bool, maintenance: bool) -> QuotaRedisCl
     if not cluster:
         return Redis(connection_pool=_QuotaConnectionPool(**options))
 
-    if options.pop("db", 0) != 0 or "path" in options:
-        raise ImproperlyConfigured("Quota Redis clusters require TCP connections to database zero")
     return RedisCluster(
         # URL mode uses our pool for discovery and every later node, including redirects.
         # Parse options once so URL query parameters cannot override the enforced budgets.

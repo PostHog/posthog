@@ -1,11 +1,12 @@
 import random
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import field
-from functools import partial
+from functools import cache, partial
 from math import inf
 from time import monotonic, perf_counter, sleep, time
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils import timezone
 
 import structlog
@@ -17,7 +18,12 @@ from redis.exceptions import (
 )
 
 from posthog.dataclasses import frozen
-from posthog.quota_redis import QuotaRedisClient, get_secondary_quota_redis_client, reconcile_quota_set
+from posthog.quota_redis import (
+    QuotaRedisClient,
+    get_secondary_quota_redis_client,
+    parse_quota_redis_url,
+    reconcile_quota_set,
+)
 from posthog.redis import get_client
 
 logger = structlog.get_logger(__name__)
@@ -129,16 +135,47 @@ def run_secondary_quota_operation[T](
         return None
 
 
+def _usable_copy_url(url: str, *, cluster: bool) -> bool:
+    try:
+        parse_quota_redis_url(url, cluster=cluster)
+    except (ValueError, ImproperlyConfigured):
+        return False
+    return True
+
+
+@cache
+def _effective_read_mode(mode: str, url: str | None, cluster: bool) -> str:
+    """Cached per configuration, so a bad setting logs one error per process."""
+    if mode == "disabled":
+        return mode
+    if mode not in ("shadow", "live"):
+        reason = "unknown_mode"
+    elif not url:
+        reason = "missing_url"
+    elif not _usable_copy_url(url, cluster=cluster):
+        reason = "invalid_url"
+    else:
+        return mode
+    # A URL parse error can repeat the URL and its password, so the log carries neither.
+    logger.error("quota_read_mode_disabled", mode=mode, reason=reason)
+    return "disabled"
+
+
+def quota_read_mode() -> str:
+    """`disabled`, `shadow` or `live`. A bad mode, or a copy URL the client cannot use, reads as `disabled`."""
+    return _effective_read_mode(
+        settings.QUOTA_LIMITING_REDIS_READ_MODE,
+        settings.QUOTA_LIMITING_REDIS_URL,
+        settings.QUOTA_LIMITING_REDIS_CLUSTER_ENABLED,
+    )
+
+
 def quota_reads_use_secondary() -> bool:
-    return bool(settings.QUOTA_LIMITING_REDIS_URL) and settings.QUOTA_LIMITING_REDIS_READ_MODE == "live"
+    return quota_read_mode() == "live"
 
 
 def quota_shadow_read_sampled() -> bool:
-    return (
-        bool(settings.QUOTA_LIMITING_REDIS_URL)
-        and settings.QUOTA_LIMITING_REDIS_READ_MODE == "shadow"
-        and random.random() < settings.QUOTA_LIMITING_REDIS_SHADOW_READ_RATE
-    )
+    return quota_read_mode() == "shadow" and random.random() < settings.QUOTA_LIMITING_REDIS_SHADOW_READ_RATE
 
 
 def read_secondary_quota_store[T](operation: str, callback: Callable[[QuotaRedisClient], T], *, resource: str) -> T:
