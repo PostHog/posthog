@@ -1369,10 +1369,13 @@ class _ChartSplit:
 def _split_adhoc_cards(cards: dict[str, tuple[str, _UnfurlCard]], skipped: list[dict[str, str]]) -> _ChartSplit:
     adhoc = {url: entry for url, entry in cards.items() if entry[1].chart_query is not None}
     rest = {url: entry for url, entry in cards.items() if url not in adhoc}
-    if adhoc and sum(kind != PAGE_KIND for kind, _ in cards.values()) > 1:
+    if not adhoc:
+        return _ChartSplit(with_chart={}, post_now=rest)
+    if sum(kind != PAGE_KIND for kind, _ in cards.values()) > 1:
         skipped.extend({"kind": kind, "ref": "new", "reason": "multiple_links"} for kind, _ in adhoc.values())
         return _ChartSplit(with_chart={}, post_now=rest)
-    return _ChartSplit(with_chart=adhoc, post_now=rest)
+    skipped.extend({"kind": kind, "reason": "multiple_links"} for kind, _ in rest.values())
+    return _ChartSplit(with_chart=adhoc, post_now={})
 
 
 def _queue_unfurl_charts(
@@ -1635,7 +1638,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
             integration=integration,
             user=user,
             event=event,
-            unfurls=_unfurls({**split.with_chart, **split.post_now}, compact=False, invite=None),
+            unfurls=_unfurls(split.with_chart, compact=False, invite=None),
             charts=[SlackUnfurlChartRequest(url=url, query=card.chart_query, title=card.title)],
         )
 

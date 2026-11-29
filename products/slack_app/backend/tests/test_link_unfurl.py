@@ -55,7 +55,6 @@ from products.signals.backend.models import SignalReport
 from products.slack_app.backend.api import ROUTE_HANDLED_LOCALLY, route_posthog_code_event_to_relevant_region
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
 from products.slack_app.backend.logic.feature_tips.state import get_state as get_feature_tips_state
-from products.slack_app.backend.logic.link_unfurl_charts import post_unfurl_charts
 from products.slack_app.backend.models import SlackChannel, SlackThreadTaskMapping
 from products.slack_app.backend.services.slack_auth import write_auth_state_ok
 from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOPES
@@ -72,7 +71,6 @@ from products.slack_app.backend.slack_link_unfurl import (
     parse_posthog_resource_link,
 )
 from products.slack_app.backend.tasks import add_slack_unfurl_artifact_image, start_slack_unfurl_charts
-from products.slack_app.backend.temporal.types import SlackAppUnfurlChartsPostInput, SlackUnfurlChartAsset
 from products.surveys.backend.models import Survey
 from products.tasks.backend.models import Channel, Task, TaskRun
 from products.workflows.backend.facade import advent_calendar as workflows_advent_calendar
@@ -583,22 +581,10 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
                 self.integration,
             )
 
+        assert [list(posted) for posted in slack.posts] == ([[saved]] if companion == "saved" else [])
         inputs = mock_sync_connect.return_value.start_workflow.call_args.args[1]
         assert [chart.url for chart in inputs.charts] == [saved if companion == "saved" else adhoc]
-        with patch(
-            "products.slack_app.backend.logic.link_unfurl_charts.SlackIntegration", mock_slack_integration_class
-        ):
-            post_unfurl_charts(
-                SlackAppUnfurlChartsPostInput(
-                    request=inputs,
-                    rendered=[
-                        SlackUnfurlChartAsset(render_key=chart.render_key, asset_id=1) for chart in inputs.charts
-                    ],
-                    elapsed_ms=1,
-                ),
-                image_urls_by_key={chart.render_key: "https://example.com/chart.png" for chart in inputs.charts},
-            )
-        assert [set(posted) for posted in slack.posts] == [{other}, {other} if companion == "saved" else {other, adhoc}]
+        assert list(inputs.unfurls) == [saved if companion == "saved" else adhoc]
 
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
