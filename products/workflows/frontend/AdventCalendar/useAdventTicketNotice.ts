@@ -6,21 +6,10 @@ import { adventCalendarLogic } from './adventCalendarLogic'
 export const ADVENT_TICKET_NOTICE = '1 ticket added to the raffle'
 const ANNOUNCED_MS = 5000
 
-export interface AdventTicketAnchor {
-    x: number
-    top: number
-    bottom: number
-}
-
-export interface AdventTicketLanding {
-    day: number
-    anchor: AdventTicketAnchor
-}
-
 export interface AdventTicketNotice {
-    shown: AdventTicketLanding | null
+    shownDay: number | null
     announcement: string
-    onLanded: (landing: AdventTicketLanding) => void
+    onLanded: (day: number) => void
     hide: () => void
 }
 
@@ -29,7 +18,7 @@ function useNewAwards(): Record<number, boolean> {
     const isNew = useRef<Record<number, boolean>>({})
     useEffect(() => {
         if (sendingTicketDay !== null && !(sendingTicketDay in isNew.current)) {
-            isNew.current[sendingTicketDay] = !serverTicketDays?.includes(sendingTicketDay)
+            isNew.current[sendingTicketDay] = !!serverTicketDays && !serverTicketDays.includes(sendingTicketDay)
         }
     }, [sendingTicketDay, serverTicketDays])
     return isNew.current
@@ -51,20 +40,20 @@ export function useAdventTicketNotice(): AdventTicketNotice {
     const { sendingTicketDay, serverTicketDays, isLive } = useValues(adventCalendarLogic)
     const isNew = useNewAwards()
     const [announcement, announce] = useAnnouncement()
-    const [landing, setLanding] = useState<AdventTicketLanding | null>(null)
-    const [shown, setShown] = useState<AdventTicketLanding | null>(null)
+    const [landedDay, setLandedDay] = useState<number | null>(null)
+    const [shownDay, setShownDay] = useState<number | null>(null)
 
     useEffect(() => {
-        if (!landing || sendingTicketDay === landing.day) {
+        if (landedDay === null || sendingTicketDay === landedDay) {
             return
         }
-        if (isLive && isNew[landing.day] && serverTicketDays?.includes(landing.day)) {
-            setShown(landing)
-            announce(landing.day)
+        if (isLive && isNew[landedDay] && serverTicketDays?.includes(landedDay)) {
+            setShownDay(landedDay)
+            announce(landedDay)
         }
-        setLanding(null)
-    }, [landing, sendingTicketDay, serverTicketDays, isLive, isNew, announce])
+        setLandedDay(null)
+    }, [landedDay, sendingTicketDay, serverTicketDays, isLive, isNew, announce])
 
-    const hide = useCallback(() => setShown(null), [])
-    return { shown, announcement, onLanded: setLanding, hide }
+    const hide = useCallback(() => setShownDay(null), [])
+    return { shownDay, announcement, onLanded: setLandedDay, hide }
 }

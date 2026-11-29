@@ -18,6 +18,12 @@ const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
 const DAYS = Array.from({ length: 24 }, (_, index) => index + 1)
 const DESKTOP = { width: 1200, height: 830 }
 const PHONE = { width: 375, height: 700 }
+const CONFLICT = {
+    type: 'invalid_request',
+    code: 'conflict',
+    detail: 'The door was opened as another person than the signed-in one.',
+    attr: null,
+}
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
 function calendarMocks(tickets: number[], earns = true, answer: Promise<number> = Promise.resolve(200)): Mocks {
@@ -28,9 +34,11 @@ function calendarMocks(tickets: number[], earns = true, answer: Promise<number> 
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                 const { day } = (await request.json()) as { day: number }
-                const status = await answer
-                const ticketDays = earns ? [...tickets, day] : tickets
-                return [status, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays }]
+                if ((await answer) === 409) {
+                    return [409, CONFLICT]
+                }
+                const ticketDays = earns && !tickets.includes(day) ? [...tickets, day] : tickets
+                return [200, { day, opened_at: new Date().toISOString(), ticket_days: ticketDays }]
             },
         },
     }
@@ -172,7 +180,7 @@ describe('AdventRaffleFlowStage', () => {
 
     it.each([
         ['once the server confirms it', 200, [NOTICE, NOTICE, '']],
-        ['never when the server refuses it', 400, [null, '', '']],
+        ['never when the server refuses it', 409, [null, '', '']],
     ])('announces a ticket that lands before the server answers %s', async (_, status, expected) => {
         let answer: (status: number) => void = () => undefined
         useMocks(calendarMocks([1], true, new Promise((resolve) => (answer = resolve))))

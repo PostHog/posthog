@@ -3,10 +3,16 @@ import './AdventCalendar.scss'
 import { AnimationEvent, useLayoutEffect, useRef, useState } from 'react'
 
 import { AdventTicketIcon } from './AdventTicketIcon'
-import { ADVENT_TICKET_NOTICE, AdventTicketAnchor } from './useAdventTicketNotice'
+import { ADVENT_TICKET_NOTICE } from './useAdventTicketNotice'
 
 const EDGE_GAP = 8
 const RISE = 40
+
+export interface AdventTicketAnchor {
+    x: number
+    top: number
+    bottom: number
+}
 
 interface Placement {
     x: number
@@ -32,14 +38,15 @@ export function AdventTicketNotice({
     onDone: () => void
 }): JSX.Element {
     const ref = useRef<HTMLSpanElement>(null)
-    const [placement, setPlacement] = useState<Placement>({ x: anchor.x, y: anchor.top })
+    const { x, top, bottom } = anchor
+    const [placement, setPlacement] = useState<Placement>({ x, y: top })
 
     useLayoutEffect(() => {
-        const measured = ref.current && placementOf(anchor, ref.current)
+        const measured = ref.current && placementOf({ x, top, bottom }, ref.current)
         if (measured) {
             setPlacement(measured)
         }
-    }, [anchor])
+    }, [x, top, bottom])
 
     const done = (event: AnimationEvent): void => {
         if (event.target === event.currentTarget) {

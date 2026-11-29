@@ -5,10 +5,10 @@ import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_LAST_DAY } from './adventContent'
 import { AdventPoint } from './adventGraph'
 import { AdventTicketFlight } from './AdventTicketFlight'
-import { AdventTicketNotice } from './AdventTicketNotice'
+import { AdventTicketAnchor, AdventTicketNotice } from './AdventTicketNotice'
 import { AdventFlowLayout, AdventFlowNode, AdventFlowRect } from './flow/adventFlowLayout'
 import { AdventFlowView } from './flow/AdventFlowStage'
-import { AdventTicketAnchor, useAdventTicketNotice } from './useAdventTicketNotice'
+import { useAdventTicketNotice } from './useAdventTicketNotice'
 
 interface FlightPath {
     from: AdventPoint
@@ -20,6 +20,17 @@ const centerOf = ({ x, y, width, height }: AdventFlowRect): AdventPoint => ({ x:
 function anchorOf(view: AdventFlowView, { x, y, width, height }: AdventFlowRect): AdventTicketAnchor {
     const top = view.toStage({ x: x + width / 2, y })
     return { x: top.x, top: top.y, bottom: view.toStage({ x, y: y + height }).y }
+}
+
+const openDoorOf = (layout: AdventFlowLayout, day: number | null): AdventFlowNode | undefined =>
+    layout.nodes.find((node) => node.door?.day === day && node.door.status === 'open')
+
+const presentOf = (layout: AdventFlowLayout): AdventFlowNode | undefined =>
+    layout.nodes.find((node) => node.door?.day === ADVENT_LAST_DAY)
+
+function noticeAnchorOf(view: AdventFlowView, layout: AdventFlowLayout, day: number | null): AdventTicketAnchor | null {
+    const node = layout.orientation === 'column' ? openDoorOf(layout, day) : presentOf(layout)
+    return day !== null && node ? anchorOf(view, node.tile) : null
 }
 
 function flightPathOf(
@@ -39,8 +50,8 @@ export function AdventRaffleOverlay({ view, layout }: { view: AdventFlowView; la
     const notice = useAdventTicketNotice()
     const [shownDay, setShownDay] = useState<number | null>(null)
     const isColumn = layout.orientation === 'column'
-    const present = layout.nodes.find((node) => node.door?.day === ADVENT_LAST_DAY)
-    const source = layout.nodes.find((node) => node.door?.day === ticketFlight && node.door.status === 'open')
+    const present = presentOf(layout)
+    const source = openDoorOf(layout, ticketFlight)
     const isHeldByCard = isColumn && !!selectedDoorId
     const presentId = present?.id
     const flightDay = !isHeldByCard && presentId ? ticketFlight : null
@@ -57,19 +68,17 @@ export function AdventRaffleOverlay({ view, layout }: { view: AdventFlowView; la
     const isFlying = shownDay !== null && shownDay === flightDay
     const path = isFlying && source && present ? flightPathOf(view, isColumn, source, present) : null
     const land = (): void => {
-        const anchorNode = isColumn ? source : present
-        if (shownDay !== null && anchorNode) {
-            notice.onLanded({ day: shownDay, anchor: anchorOf(view, anchorNode.tile) })
+        if (shownDay !== null) {
+            notice.onLanded(shownDay)
         }
         landTicket()
     }
+    const noticeAnchor = noticeAnchorOf(view, layout, notice.shownDay)
 
     return (
         <>
             {path && <AdventTicketFlight key={shownDay} from={path.from} to={path.to} onLand={land} />}
-            {notice.shown && (
-                <AdventTicketNotice key={notice.shown.day} anchor={notice.shown.anchor} onDone={notice.hide} />
-            )}
+            {noticeAnchor && <AdventTicketNotice key={notice.shownDay} anchor={noticeAnchor} onDone={notice.hide} />}
             <span className="sr-only" role="status" data-attr="advent-ticket-live">
                 {notice.announcement}
             </span>
