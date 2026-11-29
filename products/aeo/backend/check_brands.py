@@ -238,14 +238,24 @@ class BrandMatcher:
                 return
             _keep_mention(found.setdefault(brand_id, {}), mention)
 
+        # Where two terms overlap, only the one that starts first counts, and the longest of those that start
+        # there: "Google Analytics 4" names that brand, not Google. Words are read in order, so a term that
+        # starts before the end of the last kept one overlaps it.
+        covered_until = 0
         for word in _WORD.finditer(folded):
-            for term in self._by_word.get(word.group(), ()):
-                start = word.start() - term.lead
-                if start >= 0 and _whole(folded, term.text, start):
-                    add(
-                        term.brand_id,
-                        Mention(surface=text[start : start + len(term.text)], kind=term.kind, start=start),
-                    )
+            matches = [
+                (start, term)
+                for term in self._by_word.get(word.group(), ())
+                if (start := word.start() - term.lead) >= covered_until and _whole(folded, term.text, start)
+            ]
+            if not matches:
+                continue
+            first = min(start for start, _ in matches)
+            longest = max(len(term.text) for start, term in matches if start == first)
+            for start, term in matches:
+                if start == first and len(term.text) == longest:
+                    add(term.brand_id, Mention(surface=text[start : start + longest], kind=term.kind, start=start))
+            covered_until = first + longest
         for term in self._wordless:
             start = folded.find(term.text)
             while start >= 0:
