@@ -122,6 +122,14 @@ _POSTBACK_COLUMNS = {
 
 _BLOCKED_POSTBACK_COLUMNS = {**_POSTBACK_COLUMNS, **_BLOCKED_COLUMNS}
 
+# A click comes before any install, so the install-only raw columns are left to the LLM rather than
+# described as the device key and install time.
+_INSTALL_ONLY_COLUMNS = frozenset({"appsflyer_id", "install_time", "attributed_touch_type", "attributed_touch_time"})
+_BLOCKED_CLICK_COLUMNS = {
+    **{name: text for name, text in _BLOCKED_COLUMNS.items() if name not in _INSTALL_ONLY_COLUMNS},
+    "event_time": "Time of the blocked click, in the report's timezone.",
+}
+
 # SKAN performance report columns (CSV headers normalized to snake_case). In-app event columns are
 # named after the app's own events, so they are not listed.
 _SKAN_COLUMNS = {
@@ -228,7 +236,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
     "blocked_clicks": {
         "description": "Protect360 clicks blocked as fraud, with the rule that blocked each one. The top of the fraud funnel, before blocked installs.",
         "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-blocked-clicks-report-v5",
-        "columns": {**_BLOCKED_COLUMNS, "event_time": "Time of the blocked click, in the report's timezone."},
+        "columns": _BLOCKED_CLICK_COLUMNS,
     },
     "post_attribution_installs": {
         "description": "Protect360 installs that were attributed first and found to be fraudulent later, with the date the fraud was detected.",
