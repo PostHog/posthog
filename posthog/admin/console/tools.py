@@ -439,6 +439,13 @@ class ToolPlace:
     # then the thing itself.
     steps: tuple[RecordLink, ...] = ()
 
+    def __post_init__(self) -> None:
+        for step in self.steps:
+            if not is_internal_path(step.href):
+                raise ValueError(
+                    f"Step {step.label!r} links to {step.href!r}. Link to a PostHog path that starts with /."
+                )
+
     @classmethod
     def under(cls, record_type: str, pk: object, steps: tuple[RecordLink, ...] = ()) -> "ToolPlace | None":
         """The place under the record with this primary key, or None when no such record exists."""

@@ -495,6 +495,13 @@ class TestAdminConsoleContract(SimpleTestCase):
                 "must not set",
             ),
             (
+                "tool_place_step_off_site",
+                lambda: ToolPlace(
+                    record_type="team", record=Team(), steps=(RecordLink(label="Docs", href="//example.com/phish"),)
+                ),
+                "starts with /",
+            ),
+            (
                 "decision_skip_link_off_site",
                 lambda: replace(DECISION, skip_href="//example.com/phish"),
                 "starts with /",
