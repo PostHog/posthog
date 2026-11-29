@@ -411,6 +411,90 @@ describe('AdventFlowStage', () => {
         expect([before, whileOpening, isLocked()]).toEqual([false, true, false])
     })
 
+    it.each([
+        [
+            'Tab from the opening door ends the opening and keeps focus in its card',
+            'door',
+            false,
+            true,
+            ['door', 'Reading', 'close'],
+        ],
+        [
+            'Shift+Tab from the opening door ends the opening and keeps focus in its card',
+            'door',
+            true,
+            true,
+            ['door', 'Reading', 'close'],
+        ],
+        ['Tab with nothing focused ends the opening', 'body', false, true, ['body', 'Reading', 'close']],
+        [
+            'Tab from outside the calendar moves on and leaves the opening running',
+            'outside',
+            false,
+            true,
+            ['outside', null, 'next outside'],
+        ],
+        ['Tab moves within the card once it is pinned', 'door', false, false, ['close', 'Reading', 'card']],
+    ])('on a phone, %s', async (_, focusFrom, shift, duringOpening, expected) => {
+        jest.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList)
+        seed([1, 2], { 2: 'tim' })
+        renderStage({ width: 375, height: 700 })
+        const user = userEvent.setup({ advanceTimers: jest.advanceTimersByTime })
+        const outside = document.body.appendChild(document.createElement('button'))
+        const nextOutside = document.body.appendChild(document.createElement('button'))
+        const focusPlace = (): string => {
+            const focused = document.activeElement
+            const shown = card()
+            if (focused && shown?.contains(focused)) {
+                const close = within(shown).queryByLabelText('Close', { selector: 'button' })
+                return focused === close ? 'close' : 'card'
+            }
+            const places = new Map<Element | null, string>([
+                [door(3), 'door'],
+                [outside, 'outside'],
+                [nextOutside, 'next outside'],
+                [document.body, 'body'],
+            ])
+            return places.get(focused) ?? 'elsewhere'
+        }
+        const dialogTitle = (): string | null => {
+            const dialog = card()?.getAttribute('role') === 'dialog' ? card() : null
+            return document.getElementById(dialog?.getAttribute('aria-labelledby') ?? '')?.textContent ?? null
+        }
+
+        if (focusFrom === 'door') {
+            door(3)?.focus()
+        }
+        act(() => fireEvent.click(door(3) as HTMLElement))
+        if (focusFrom === 'outside') {
+            outside.focus()
+        }
+        if (!duringOpening) {
+            await advance(2600)
+        }
+        const doorsFocused: string[] = []
+        const recordDoorFocus = (event: FocusEvent): void => {
+            const target = event.target as Element
+            if (
+                !card()?.contains(target) &&
+                target.matches('[data-attr^="advent-door-"], [data-attr^="advent-hog-"]')
+            ) {
+                doorsFocused.push(target.getAttribute('data-attr') ?? '')
+            }
+        }
+        const before = focusPlace()
+        document.addEventListener('focusin', recordDoorFocus)
+        await user.tab({ shift })
+        await advance(100)
+        const afterKey = [before, dialogTitle(), focusPlace()]
+        await advance(2600, 100)
+        document.removeEventListener('focusin', recordDoorFocus)
+        outside.remove()
+        nextOutside.remove()
+
+        expect([afterKey, dialogTitle(), doorsFocused]).toEqual([expected, 'Reading', []])
+    })
+
     it('shows the raffle terms and the ticket count on the card of the locked last door', async () => {
         useMocks({
             get: {
