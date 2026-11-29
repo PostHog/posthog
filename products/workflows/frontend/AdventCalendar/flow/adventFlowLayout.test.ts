@@ -183,8 +183,10 @@ describe('adventFlowLayout', () => {
             const routeOf = new Map(
                 before.edges.map((edge) => [edge.id, { points: edge.points, labelAt: edge.labelAt }])
             )
-            const moved = after.nodes.filter(
-                (node) => JSON.stringify(node.caption) !== JSON.stringify(captionOf.get(node.id))
+            const moved = after.nodes.filter((node) =>
+                (['x', 'y', 'width', 'height'] as const).some(
+                    (field) => node.caption[field] !== captionOf.get(node.id)?.[field]
+                )
             )
 
             expect(after.nodes.map((node) => [node.id, node.tile])).toEqual(
