@@ -106,6 +106,7 @@ import {
     getShippedVariantKey,
     isSingleVariantShipped,
 } from 'products/experiments/frontend/scenes/experimentsLogic'
+import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
     alignMetricsWithExposure,
     getWarehouseNativeExposure,
@@ -127,7 +128,6 @@ import {
 import { getDefaultMetricTitle } from './MetricsView/shared/utils'
 import { modalsLogic } from './modalsLogic'
 import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
-import { sharedMetricsLogic } from './SharedMetrics/sharedMetricsLogic'
 import {
     type ExperimentSavedMetric,
     type ExperimentUpdatePayload,

@@ -8,9 +8,8 @@ BUILD_BENCHMARK_WORKFLOW_NAME = "replay-vision-build-benchmark"
 
 # Shared by the sweep's children and the on-demand /observe/ trigger; the orphan cutoff in `temporal/constants.py` leans on it.
 # Must exceed the worst-case failure chain in `temporal/workflow.py`, where every phase spends its full schedule_to_close
-# budget before the terminal mark runs: create 3m + mark running 3m + fetch 5m + rasterize 40m + upload 20m +
-# provider 25m + terminal mark 3m + cleanup 1m = 100m. The folded chain is create 3m + prepare 5m + rasterize 40m +
-# upload 20m + provider 25m + finalize 8m + terminal mark 3m + cleanup 1m = 105m. The headroom covers task-queue
+# budget before the terminal mark runs: create 3m + prepare 5m + rasterize 40m + upload 20m + provider 25m +
+# finalize 8m + terminal mark 3m + cleanup 1m = 105m. The headroom covers task-queue
 # scheduling latency between phases. If this timeout wins instead of an activity, the workflow's except block never runs and the
 # row is stranded in `running` until the reaper's orphan cutoff.
 APPLY_SCANNER_EXECUTION_TIMEOUT = dt.timedelta(minutes=110)
