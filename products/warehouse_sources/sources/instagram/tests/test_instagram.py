@@ -391,18 +391,13 @@ class TestInstagramEdges:
         ],
         ids=["video_not_found", "transient_code_2", "http_500", "http_500_not_json", "other_bad_request"],
     )
-    @pytest.mark.parametrize(
-        "page_refusal",
-        [VIDEO_NOT_FOUND_PAGE_REFUSAL, TRANSIENT_CODE_2_PAGE_REFUSAL, TRANSIENT_CODE_1_PAGE_REFUSAL],
-        ids=["page_video_not_found", "page_transient_code_2", "page_transient_code_1"],
-    )
     def test_a_media_page_meta_refuses_is_read_again_and_skips_the_post_meta_cannot_serve(
-        self, second_post_answer: ScriptedResponse, page_refusal: ScriptedResponse
+        self, second_post_answer: ScriptedResponse
     ) -> None:
-        result = _drive("media", self._refused_page_script(second_post_answer, page_refusal))
+        result = _drive("media", self._refused_page_script(second_post_answer))
 
         assert result.raised is None
-        assert MEDIA_PAGE_SAFE_FIELDS in result.params("fields")
+        assert result.params("fields")[1] == MEDIA_PAGE_SAFE_FIELDS
         assert result.rows == [
             {"id": "1", "owner": {"id": "owner"}},
             {"id": "2"},
@@ -450,24 +445,53 @@ class TestInstagramEdges:
         if safe_page_answer is None:
             assert MEDIA_PAGE_SAFE_FIELDS not in result.params("fields")
 
+    def test_a_media_page_refused_with_a_transient_code_is_read_in_full_once_meta_answers_again(self) -> None:
+        full_reads = 0
+
+        def respond(request: RecordedRequest) -> ScriptedResponse:
+            nonlocal full_reads
+            if request.param("fields") == MEDIA_PAGE_SAFE_FIELDS:
+                return ScriptedResponse(json=_page([{"id": "1"}]))
+            full_reads += 1
+            if full_reads <= MAX_RETRY_ATTEMPTS:
+                return TRANSIENT_CODE_2_PAGE_REFUSAL
+            return ScriptedResponse(json=_page([{"id": "1", "owner": {"id": "owner"}}]))
+
+        result = _drive("media", respond)
+
+        assert result.raised is None
+        assert result.rows == [{"id": "1", "owner": {"id": "owner"}}]
+        assert "/v23.0/1" not in result.paths
+
     @pytest.mark.parametrize(
-        "failing_ids,raises",
+        "page_refusal,failing_ids,raises",
         [
-            ({"1", "3", "5"}, False),
-            ({"1", "2"}, False),
-            ({"2", "3", "4"}, True),
-            ({"1", "2", "3", "4", "5"}, True),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"1", "3", "5"}, False),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"1", "2"}, False),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"2", "3", "4"}, True),
+            (VIDEO_NOT_FOUND_PAGE_REFUSAL, {"1", "2", "3", "4", "5"}, True),
+            (TRANSIENT_CODE_2_PAGE_REFUSAL, {"3"}, False),
+            (TRANSIENT_CODE_1_PAGE_REFUSAL, {"1", "2"}, False),
+            (TRANSIENT_CODE_2_PAGE_REFUSAL, {"1", "3", "5"}, True),
         ],
-        ids=["scattered", "two_in_a_row", "three_in_a_row", "every_post"],
+        ids=[
+            "scattered",
+            "two_in_a_row",
+            "three_in_a_row",
+            "every_post",
+            "transient_refusal_one_post",
+            "transient_code_1_refusal_two_posts",
+            "transient_refusal_scattered",
+        ],
     )
     def test_a_media_page_meta_refuses_fails_the_sync_when_posts_keep_failing_with_a_retryable_error(
-        self, failing_ids: set[str], raises: bool
+        self, page_refusal: ScriptedResponse, failing_ids: set[str], raises: bool
     ) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:
             if request.path == f"/v23.0/{ACCOUNT_ID}/media":
                 if request.param("fields") == MEDIA_PAGE_SAFE_FIELDS:
                     return ScriptedResponse(json=_page([{"id": str(n)} for n in range(1, 6)]))
-                return ScriptedResponse(status=400, json={"error": {"code": 9005, "message": "not found"}})
+                return page_refusal
             media_id = request.path.rsplit("/", 1)[1]
             if media_id in failing_ids:
                 return ScriptedResponse(status=429, json={"error": {"code": 4, "message": "throttled"}})
