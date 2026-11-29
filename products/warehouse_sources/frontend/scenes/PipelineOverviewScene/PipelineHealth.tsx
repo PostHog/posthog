@@ -8,7 +8,12 @@ import { pluralize } from 'lib/utils/strings'
 
 import type { DataHealthIssueApi } from 'products/data_warehouse/frontend/generated/api.schemas'
 
-import { canStopTracking, pipelineOverviewSceneLogic } from './pipelineOverviewSceneLogic'
+import {
+    canStopTracking,
+    isStoppable,
+    pipelineOverviewSceneLogic,
+    stopTrackingDisabledReason,
+} from './pipelineOverviewSceneLogic'
 
 const STATUS_LABELS: Record<string, string> = {
     failed: 'Failed',
@@ -30,8 +35,14 @@ const TYPE_LABELS: Record<string, string> = {
 }
 
 export function PipelineHealth(): JSX.Element {
-    const { issuesBySeverity, healthIssues, healthIssuesLoading, hasStoppableIssues, stoppingTrackingIds } =
-        useValues(pipelineOverviewSceneLogic)
+    const {
+        issuesBySeverity,
+        healthIssues,
+        healthIssuesLoading,
+        hasStoppableIssues,
+        stoppableIssuesKey,
+        stoppingTrackingIds,
+    } = useValues(pipelineOverviewSceneLogic)
     const { stopTracking } = useActions(pipelineOverviewSceneLogic)
 
     if (healthIssuesLoading && healthIssues === null) {
@@ -58,15 +69,19 @@ export function PipelineHealth(): JSX.Element {
                 hasStoppableIssues
                     ? {
                           getKey: (issue) => issue.id,
-                          isRowSelectable: (issue) =>
-                              canStopTracking(issue)
-                                  ? true
-                                  : { disabledReason: 'Only tables PostHog turned off can stop being tracked' },
+                          isRowSelectable: (issue) => {
+                              if (!canStopTracking(issue)) {
+                                  return { disabledReason: 'Only tables marked Disabled can stop being tracked here' }
+                              }
+                              const disabledReason = stopTrackingDisabledReason(issue)
+                              return disabledReason ? { disabledReason } : true
+                          },
+                          clearSelectionKey: stoppableIssuesKey,
                           rowAriaLabel: (issue) => `Select ${issue.name}`,
                           noun: ['table', 'tables'],
                           barClassName: 'mb-2',
                           renderActions: (ctx) => {
-                              const selected = ctx.selectedRecords.filter(canStopTracking)
+                              const selected = ctx.selectedRecords.filter(isStoppable)
                               return (
                                   <LemonButton
                                       type="secondary"
@@ -74,7 +89,7 @@ export function PipelineHealth(): JSX.Element {
                                       data-attr="etl-health-bulk-stop-tracking"
                                       loading={selected.some((issue) => stoppingTrackingIds.includes(issue.id))}
                                       disabledReason={
-                                          selected.length === 0 ? 'Select a table PostHog turned off' : undefined
+                                          selected.length === 0 ? 'Select a table marked Disabled' : undefined
                                       }
                                       tooltip={`Keep ${pluralize(selected.length, 'this table', 'these tables', false)} off and stop reporting ${pluralize(selected.length, 'it', 'them', false)} here. No sync starts.`}
                                       onClick={() => {
@@ -145,14 +160,16 @@ export function PipelineHealth(): JSX.Element {
                 {
                     title: '',
                     key: 'actions',
+                    width: 120,
                     render: (_, issue) => (
-                        <div className="flex justify-end gap-1 whitespace-nowrap">
+                        <div className="flex flex-wrap justify-end gap-1">
                             {canStopTracking(issue) ? (
                                 <LemonButton
                                     type="tertiary"
                                     size="xsmall"
                                     data-attr="etl-health-stop-tracking"
                                     loading={stoppingTrackingIds.includes(issue.id)}
+                                    disabledReason={stopTrackingDisabledReason(issue)}
                                     tooltip="Keep this table off and stop reporting it here. No sync starts."
                                     onClick={() => stopTracking([issue], 'row')}
                                 >

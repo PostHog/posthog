@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 from typing import cast
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.core.cache import cache
@@ -352,15 +353,18 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         return self._readable(ExternalDataSource.objects.filter(team_id=self.team_id))
 
     def _readable_schema_ids(self, schemas: list[ExternalDataSchema]) -> set:
+        return set(self._readable_schema_levels(schemas))
+
+    def _readable_schema_levels(self, schemas: list[ExternalDataSchema]) -> dict[UUID, str | None]:
         # A schema carries no rules of its own. Its access resolves through the table it syncs, whose
         # own access falls back to the source, or through the source directly before the first sync.
         # Same resolution as WarehouseTableAccessPermission and ExternalDataSchemaViewset.
         if is_service_auth(self.request):
-            return {schema.id for schema in schemas}
+            return {schema.id: None for schema in schemas}
         uac = self.user_access_control
         uac.preload_object_access_controls([schema.table or schema.source for schema in schemas])
         return {
-            schema.id
+            schema.id: level
             for schema in schemas
             if (level := uac.get_user_access_level(schema.table or schema.source)) is not None
             and access_level_satisfied_for_resource("warehouse_table", level, "viewer")
@@ -1072,10 +1076,10 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
             problem_syncs = list(
                 self._team_schemas().filter(should_sync=True).filter(status__in=FAILING_SCHEMA_STATUSES)
             )
-            visible_schema_ids = self._readable_schema_ids(problem_syncs)
+            visible_schema_levels = self._readable_schema_levels(problem_syncs)
 
             for schema in problem_syncs:
-                if schema.id not in visible_schema_ids:
+                if schema.id not in visible_schema_levels:
                     continue
                 sync_status = "failed"
                 if schema.status in BILLING_LIMITED_SCHEMA_STATUSES:
@@ -1098,6 +1102,7 @@ class DataWarehouseViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                         # broken page. Every ExternalDataSource uses the `managed-` prefix,
                         # direct-connect ones included.
                         "url": f"/data-warehouse/sources/managed-{schema.source_id}" if schema.source_id else None,
+                        "user_access_level": visible_schema_levels[schema.id],
                     }
                 )
 

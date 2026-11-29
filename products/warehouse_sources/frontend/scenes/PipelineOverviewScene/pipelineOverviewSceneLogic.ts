@@ -7,11 +7,12 @@ import { lemonToast } from '@posthog/lemon-ui'
 import { ApiError } from 'lib/api-error'
 import { loadAppMetricsTimeSeries } from 'lib/components/AppMetrics/appMetricsLogic'
 import { dayjs } from 'lib/dayjs'
+import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
 import { ConcurrencyController } from 'lib/utils/concurrencyController'
 import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 
-import { Breadcrumb } from '~/types'
+import { AccessControlLevel, AccessControlResourceType, Breadcrumb } from '~/types'
 
 import {
     dataWarehouseCompletedActivityRetrieve,
@@ -85,6 +86,18 @@ export function canStopTracking(issue: DataHealthIssueApi): boolean {
     return issue.type === 'external_data_sync' && issue.status === 'disabled'
 }
 
+export function stopTrackingDisabledReason(issue: DataHealthIssueApi): string | null {
+    return getAccessControlDisabledReason(
+        AccessControlResourceType.WarehouseTable,
+        AccessControlLevel.Editor,
+        (issue.user_access_level ?? undefined) as AccessControlLevel | undefined
+    )
+}
+
+export function isStoppable(issue: DataHealthIssueApi): boolean {
+    return canStopTracking(issue) && !stopTrackingDisabledReason(issue)
+}
+
 /** Most severe first, so the worst pipeline is the one a reader sees. */
 const ISSUE_SEVERITY: Record<string, number> = {
     failed: 0,
@@ -120,6 +133,7 @@ export interface pipelineOverviewSceneLogicValues {
     rowsByDestination: { key: string; label: string; data: number[]; type: 'area'; fill: { opacity: number } }[]
     hasIssues: boolean
     hasStoppableIssues: boolean
+    stoppableIssuesKey: string
     stoppingTrackingIds: string[]
     loadingFirstTime: boolean
     accessDenied: boolean
@@ -184,7 +198,7 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
             [] as string[],
             {
                 stopTracking: (state: string[], { issues }: { issues: DataHealthIssueApi[] }) => [
-                    ...new Set([...state, ...issues.filter(canStopTracking).map((issue) => issue.id)]),
+                    ...new Set([...state, ...issues.filter(isStoppable).map((issue) => issue.id)]),
                 ],
                 stopTrackingFinished: (state: string[], { ids }: { ids: string[] }) =>
                     state.filter((id) => !ids.includes(id)),
@@ -216,7 +230,15 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
         ],
         healthIssues: [
             null as DataHealthIssuesResponseApi | null,
-            { loadHealthIssues: async () => await dataWarehouseDataHealthIssuesRetrieve(String(values.currentTeamId)) },
+            {
+                // Polls overlap with the reload after a stop. Only the newest answer may land, or an
+                // older one brings stopped tables back.
+                loadHealthIssues: async (_, breakpoint) => {
+                    const response = await dataWarehouseDataHealthIssuesRetrieve(String(values.currentTeamId))
+                    breakpoint()
+                    return response
+                },
+            },
         ],
         destinations: [
             null as ExternalDataDestinationApi[] | null,
@@ -446,6 +468,14 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
             (s: any) => [s.issuesBySeverity],
             (issues: DataHealthIssueApi[]): boolean => issues.some(canStopTracking),
         ],
+        stoppableIssuesKey: [
+            (s: any) => [s.issuesBySeverity],
+            (issues: DataHealthIssueApi[]): string =>
+                issues
+                    .filter(canStopTracking)
+                    .map((issue) => issue.id)
+                    .join(','),
+        ],
         /** Running first, then finished newest-first. Model runs are another product's. */
         recentRunRows: [
             (s: any) => [s.recentRuns],
@@ -527,14 +557,17 @@ export const pipelineOverviewSceneLogic = kea<pipelineOverviewSceneLogicType>([
         },
         stopTracking: async ({ issues, entry }: { issues: DataHealthIssueApi[]; entry: StopTrackingEntry }) => {
             const inFlight: Set<string> = (cache.stopTrackingInFlight ??= new Set<string>())
-            const targets = issues.filter((issue) => canStopTracking(issue) && !inFlight.has(issue.id))
+            const targets = issues.filter((issue) => isStoppable(issue) && !inFlight.has(issue.id))
             if (targets.length === 0) {
                 return
             }
             const ids = targets.map((issue) => issue.id)
             ids.forEach((id) => inFlight.add(id))
             try {
-                const concurrency = new ConcurrencyController(STOP_TRACKING_CONCURRENCY)
+                // One pool for the mounted logic, so overlapping stops share the cap.
+                const concurrency: ConcurrencyController = (cache.stopTrackingConcurrency ??= new ConcurrencyController(
+                    STOP_TRACKING_CONCURRENCY
+                ))
                 const results = await Promise.allSettled(
                     targets.map((issue) =>
                         concurrency.run({

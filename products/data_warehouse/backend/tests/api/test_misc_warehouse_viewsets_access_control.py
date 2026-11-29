@@ -243,6 +243,30 @@ class TestDataWarehouseViewSetAccessControl(WarehouseAccessControlTestMixin):
         self.assertIn("allowed_schema", body)
         self.assertNotIn("blocked_schema", body)
 
+    @parameterized.expand([("viewer",), ("editor",)])
+    def test_data_health_issues_reports_the_users_level_on_a_sync(self, table_level: str):
+        self._create_access_control(self.viewer_user, access_level="viewer")
+        self._create_access_control(self.viewer_user, resource="external_data_source", access_level="editor")
+        source = ExternalDataSource.objects.create(
+            team=self.team, source_id="source", connection_id="source-connection", source_type="Stripe"
+        )
+        table = DataWarehouseTable.objects.create(
+            team=self.team, name="failing_table", columns={"id": "String"}, external_data_source=source
+        )
+        schema = ExternalDataSchema.objects.create(
+            team=self.team, source=source, table=table, name="failing_schema", should_sync=True, status="Failed"
+        )
+        self._create_access_control(
+            self.viewer_user, resource="warehouse_table", resource_id=str(table.id), access_level=table_level
+        )
+        self.client.force_login(self.viewer_user)
+
+        response = self.client.get(self._path("data_health_issues/"))
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        [issue] = [i for i in response.json()["results"] if i["id"] == str(schema.id)]
+        self.assertEqual(issue["user_access_level"], table_level)
+
     def test_managed_warehouse_status_excludes_blocked_and_direct_sources(self):
         self._create_access_control(self.viewer_user, access_level="viewer")
         self._create_access_control(self.viewer_user, resource="external_data_source", access_level="viewer")

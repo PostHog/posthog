@@ -295,17 +295,19 @@ describe('pipelineOverviewSceneLogic', () => {
     })
 
     it('stops tracking only the tables PostHog turned off, then reloads the health list', async () => {
-        const halted = issue({ id: 'halted', status: 'disabled' })
+        const halted = issue({ id: 'halted', status: 'disabled', user_access_level: 'editor' })
         const others = [
+            issue({ id: 'read-only', status: 'disabled', user_access_level: 'viewer' }),
             issue({ id: 'retrying', status: 'failed' }),
             issue({ id: 'over-limit', status: 'billing_limit' }),
             issue({ id: 'source', type: 'source', status: 'disabled' }),
         ]
-        api.dataWarehouseDataHealthIssuesRetrieve.mockResolvedValue({ count: 4, results: [halted, ...others] })
+        api.dataWarehouseDataHealthIssuesRetrieve.mockResolvedValue({ count: 5, results: [halted, ...others] })
         await expectLogic(logic, () => logic.actions.loadHealthIssues()).toFinishAllListeners()
         expect(logic.values.hasStoppableIssues).toBe(true)
         wsApi.externalDataSchemasPartialUpdate.mockResolvedValue({})
-        api.dataWarehouseDataHealthIssuesRetrieve.mockResolvedValue({ count: 3, results: others })
+        const remaining = others.filter((other) => other.id !== 'read-only')
+        api.dataWarehouseDataHealthIssuesRetrieve.mockResolvedValue({ count: 3, results: remaining })
         const capture = jest.spyOn(posthog, 'capture').mockImplementation(() => undefined)
 
         await expectLogic(logic, () =>
@@ -324,18 +326,22 @@ describe('pipelineOverviewSceneLogic', () => {
         capture.mockRestore()
     })
 
-    it('keeps at most five stops in flight, sends one per table, and moves on past a failure', async () => {
-        const halted = ['a', 'b', 'c', 'd', 'e', 'f'].map((id) => issue({ id, status: 'disabled' }))
+    it('keeps at most five stops in flight across stops, sends one per table, and moves on past a failure', async () => {
+        const halted = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id) =>
+            issue({ id, status: 'disabled', user_access_level: 'editor' })
+        )
         const pending: Settle[] = []
         wsApi.externalDataSchemasPartialUpdate.mockImplementation(
             () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
         )
 
-        logic.actions.stopTracking(halted as any, 'bulk_selection')
+        logic.actions.stopTracking(halted.slice(0, 6) as any, 'bulk_selection')
         logic.actions.stopTracking([halted[0]] as any, 'row')
+        logic.actions.stopTracking([halted[6]] as any, 'row')
+        await new Promise((resolve) => setTimeout(resolve, 0))
 
         expect(wsApi.externalDataSchemasPartialUpdate).toHaveBeenCalledTimes(5)
-        expect(logic.values.stoppingTrackingIds).toEqual(['a', 'b', 'c', 'd', 'e', 'f'])
+        expect(logic.values.stoppingTrackingIds).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'])
         pending.shift()!.reject(new ApiError('Non-OK response (status 500: )', 500))
         await new Promise((resolve) => setTimeout(resolve, 0))
         while (pending.length > 0) {
@@ -343,20 +349,21 @@ describe('pipelineOverviewSceneLogic', () => {
             await new Promise((resolve) => setTimeout(resolve, 0))
         }
         await expectLogic(logic).toFinishAllListeners()
-        expect(wsApi.externalDataSchemasPartialUpdate.mock.calls.map(([, id]: [string, string]) => id)).toEqual([
+        expect(wsApi.externalDataSchemasPartialUpdate.mock.calls.map(([, id]: [string, string]) => id).sort()).toEqual([
             'a',
             'b',
             'c',
             'd',
             'e',
             'f',
+            'g',
         ])
         expect(logic.values.stoppingTrackingIds).toEqual([])
     })
 
     it('reports the tables it could not stop and frees their buttons', async () => {
-        const stops = issue({ id: 'stops', status: 'disabled' })
-        const refused = issue({ id: 'refused', status: 'disabled' })
+        const stops = issue({ id: 'stops', status: 'disabled', user_access_level: 'editor' })
+        const refused = issue({ id: 'refused', status: 'disabled', user_access_level: 'editor' })
         wsApi.externalDataSchemasPartialUpdate.mockImplementation(async (_: string, id: string) => {
             if (id === 'refused') {
                 throw new ApiError('Non-OK response (status 403: )', 403, undefined, {
@@ -387,6 +394,23 @@ describe('pipelineOverviewSceneLogic', () => {
         expect(api.dataWarehouseDataHealthIssuesRetrieve).toHaveBeenCalledTimes(1)
         error.mockRestore()
         capture.mockRestore()
+    })
+
+    it('keeps the newest health answer when an older poll lands after it', async () => {
+        const pending: Settle[] = []
+        api.dataWarehouseDataHealthIssuesRetrieve.mockImplementation(
+            () => new Promise((resolve, reject) => pending.push({ resolve, reject }))
+        )
+        logic.actions.loadHealthIssues()
+        logic.actions.loadHealthIssues()
+        const [older, newer] = pending.slice(-2)
+
+        newer.resolve({ count: 0, results: [] })
+        await new Promise((resolve) => setTimeout(resolve, 0))
+        older.resolve({ count: 1, results: [issue({ id: 'stale', status: 'disabled' })] })
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.issuesBySeverity).toEqual([])
     })
 
     it('asks the runs endpoint for imports only', async () => {

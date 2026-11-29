@@ -230,6 +230,11 @@ export interface DataHealthIssueApi {
      * @nullable
      */
     url: string | null
+    /**
+     * The requesting user's access level on a sync issue's table, for example 'viewer' or 'editor'. Changing the sync needs 'editor'. Null for other types.
+     * @nullable
+     */
+    user_access_level?: string | null
 }
 
 export interface DataHealthIssuesResponseApi {

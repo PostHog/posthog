@@ -46,6 +46,37 @@ const UNHEALTHY = {
     ],
 }
 
+const HALTED = {
+    count: UNHEALTHY.count + 2,
+    results: [
+        ...UNHEALTHY.results,
+        {
+            id: '4',
+            name: 'subscriptions',
+            type: 'external_data_sync',
+            source_type: 'Stripe',
+            sync_type: 'incremental',
+            status: 'disabled',
+            error: 'Stripe rejected the request: this account no longer exists',
+            failed_at: '2026-09-23T11:00:00Z',
+            url: '/data-management/sources/1',
+            user_access_level: 'editor',
+        },
+        {
+            id: '5',
+            name: 'public.payouts',
+            type: 'external_data_sync',
+            source_type: 'Postgres',
+            sync_type: 'full_refresh',
+            status: 'disabled',
+            error: 'relation "public.payouts" does not exist',
+            failed_at: '2026-09-22T07:30:00Z',
+            url: '/data-management/sources/2',
+            user_access_level: 'viewer',
+        },
+    ],
+}
+
 const JOB_STATS = {
     days: 7,
     cutoff_time: '2026-09-18T00:00:00Z',
@@ -208,3 +239,15 @@ NeedsAttention.decorators = [mocks(UNHEALTHY, FAILED_RUNS)]
 
 export const Healthy = Template.bind({})
 Healthy.decorators = [mocks(HEALTHY, { results: [], next: null, previous: null })]
+
+// About what a 1280px window leaves the scene with the side panel open. The row actions have to
+// wrap rather than push the table sideways.
+export const NeedsAttentionNarrow = Template.bind({})
+NeedsAttentionNarrow.decorators = [
+    (Story) => (
+        <div className="w-[520px]">
+            <Story />
+        </div>
+    ),
+    mocks(HALTED, FAILED_RUNS),
+]

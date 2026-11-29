@@ -178,6 +178,14 @@ class DataHealthIssueSerializer(serializers.Serializer):
         allow_null=True, help_text="When a sync issue's table last synced successfully. Null if it never has."
     )
     url = serializers.CharField(allow_null=True, help_text="Where to go to fix it.")
+    user_access_level = serializers.CharField(
+        allow_null=True,
+        required=False,
+        help_text=(
+            "The requesting user's access level on a sync issue's table, for example 'viewer' or 'editor'. "
+            "Changing the sync needs 'editor'. Null for other types."
+        ),
+    )
 
 
 class DataHealthIssuesResponseSerializer(serializers.Serializer):
