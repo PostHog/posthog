@@ -25,6 +25,7 @@ export interface SidebarSectionProps {
     actions?: JSX.Element | null
     /** Replaces the label while set, for example with a search field. */
     heading?: JSX.Element | null
+    /** Sets the section apart from what is above it with space. */
     divider?: boolean
     dataAttr: string
     height?: number
@@ -77,7 +78,7 @@ export function SidebarSection({
     )
     return (
         <section aria-label={label} className="flex shrink-0 flex-col">
-            <div className={cn('relative flex h-7 shrink-0 items-center gap-1', divider && 'border-t border-border')}>
+            <div className={cn('relative flex h-7 shrink-0 items-center gap-1', divider && 'mt-1')}>
                 {resizer && <SidebarSectionResizeHandle label={label} active={resizing} resizer={resizer} />}
                 {heading ?? (
                     // The heading is a list option, so the arrow keys reach it with the rows.
