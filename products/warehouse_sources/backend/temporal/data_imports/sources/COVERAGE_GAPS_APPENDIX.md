@@ -8269,16 +8269,16 @@ Re-audited 2026-11-19 against <https://developers.justsift.com>: no new gaps wor
 
 ## K6Cloud — gaps
 
-Today (7): `labels`, `load_tests`, `load_zones`, `projects`, `schedules`, `test_run_distribution`, `test_runs`
+Today (9): `labels`, `load_tests`, `load_zones`, `projects`, `schedules`, `test_run_distribution`, `test_run_labels`, `test_run_metrics`, `test_runs`
 
 Diffed against: <https://api.k6.io/cloud/v6/openapi>
 
-- [ ] `test_runs/{id}/query_aggregate_k6` — aggregated metric values per test run — the headline pass/fail numbers (p95 http_req_duration, error rate) that make test_runs analyzable (high)
-- [ ] `test_runs/{id}/metrics` — metric metadata per run (name, type, origin); the join key for any metric value query (high)
-- [ ] `test_runs/{id}/series` — per-metric time series within a run, for trend and regression charts (medium)
+- [ ] `test_runs/{id}/query_aggregate_k6` — aggregated metric values per test run — the headline pass/fail numbers (p95 http_req_duration, error rate) that make test_runs analyzable (high). Skipped: query endpoint that needs a caller-chosen metric and query expression per request; it has no fixed row set to list.
+- [x] `test_runs/{id}/metrics` — metric metadata per run (name, type, origin); the join key for any metric value query (high). Added as `test_run_metrics` (fan-out over `test_runs` on the v5 metrics API, incremental on `test_run_created` through `created_after` on the `test_runs` listing).
+- [ ] `test_runs/{id}/series` — per-metric time series within a run, for trend and regression charts (medium). Skipped: requires at least one `match[]` series selector; listing every series needs an undocumented catch-all selector or one request per metric per run.
 - [x] `test_runs/{id}/distribution` — node allocation and percentage breakdown by load zone (medium)
 - [x] `labels` — lookup table of the organization's label keys (id, key, description); the values set on projects are not returned by this endpoint (medium)
-- [ ] `test_runs/{id}/labels` — label dimensions present on a run's metrics (url, status, scenario, method), needed to slice metric data (medium)
+- [x] `test_runs/{id}/labels` — label dimensions present on a run's metrics (url, status, scenario, method), needed to slice metric data (medium). Added as `test_run_labels` (fan-out over `test_runs` on the v5 metrics API, one row per label, incremental like `test_run_metrics`).
 
 Note: Two API versions in play: the resource endpoints PostHog syncs are /cloud/v6/\* (spec at https://api.k6.io/cloud/v6/openapi), but all metrics endpoints are /cloud/v5/\* and are documented only in prose at https://grafana.com/docs/grafana-cloud/testing/k6/reference/cloud-rest-api/metrics/ — not in the OpenAPI file. The v5 metrics endpoints use an unusual OData-ish call syntax, e.g. /cloud/v5/test_runs/:id/query_aggregate_k6(:parameters), and offer an /ms alias to dodge ad blockers.
 
