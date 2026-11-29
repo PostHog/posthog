@@ -169,7 +169,11 @@ function DashboardHeader({ dashboard }: { dashboard: Dashboard }): JSX.Element {
                 <DashboardActions />
             </div>
             {boardCreationStatus === 'failed' && (
-                <p role="alert" className="w-full text-sm text-destructive-foreground m-0">
+                <p
+                    role="alert"
+                    data-attr="dashboard-v2-save-as-board-error"
+                    className="w-full text-sm text-destructive-foreground m-0"
+                >
                     Could not save this board. Your edits are still here. Try saving again.
                 </p>
             )}

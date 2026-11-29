@@ -2,6 +2,7 @@ import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
+import { ApiConfig } from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -73,14 +74,16 @@ describe('dashboardSceneLogic', () => {
     })
     it('creates one board from the edited document and opens it through the saved board loader', async () => {
         const stored: Record<string, unknown>[] = []
+        const postedProjectIds: string[] = []
         let finish!: () => void
         const pending = new Promise<void>((resolve) => {
             finish = resolve
         })
         useMocks({
             post: {
-                '/api/projects/:team_id/dashboard_v2/boards/': async ({ request }) => {
+                '/api/projects/:team_id/dashboard_v2/boards/': async ({ request, params }) => {
                     const { spec } = (await request.json()) as { spec: Record<string, unknown> }
+                    postedProjectIds.push(String(params.team_id))
                     stored.push(spec)
                     await pending
                     return [201, { uid: 'created', version: 1, managed_by: 'native', spec }]
@@ -106,6 +109,9 @@ describe('dashboardSceneLogic', () => {
         logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'My tab' })
         const document = logic.values.dashboard
         const tabId = logic.values.activeTabId
+        // A child environment's team id differs from its root project id, and only the project id is accepted.
+        const rootProjectId = logic.values.currentTeamId! + 1000
+        ApiConfig.setCurrentProjectId(rootProjectId)
         logic.actions.saveAsBoard()
         logic.actions.saveAsBoard()
         logic.actions.applyDashboardEdit({ edit: 'addTab', title: 'During creation' })
@@ -117,6 +123,7 @@ describe('dashboardSceneLogic', () => {
         expect(logic.values.dashboard).toBe(document)
         expect(stored[0]).toMatchObject({ title: 'My edited board', future: { preserved: true } })
         expect(stored[0]).not.toHaveProperty('user_access_level')
+        expect(postedProjectIds).toEqual([String(rootProjectId)])
         finish()
         await expectLogic(logic).toFinishAllListeners()
         expect(router.values.location.pathname).toMatch(/\/dashboard-v2\/created$/)
