@@ -69,6 +69,8 @@ BOT_TRAFFIC_TOP_PATHS = "bot_traffic_top_paths"
 SETTLEMENT_RECORDS = "settlement_records"
 REVENUE_STATISTICS = "revenue_statistics"
 MONETIZATION_TABLES = frozenset({SETTLEMENT_RECORDS, REVENUE_STATISTICS})
+# Responses with end-user headers, IP addresses or wallet addresses are not copied into HTTP samples.
+NO_CAPTURE_TABLES = frozenset({SAMPLED_REQUESTS, RATE_BASED_MANAGED_KEYS, SETTLEMENT_RECORDS})
 
 TABLE_DESCRIPTIONS = {
     MANAGED_RULE_GROUPS: "Managed rule groups available to the account, with their rules, labels, and capacity.",
@@ -190,9 +192,11 @@ MANAGED_KEY_AGGREGATES = frozenset({"IP", "FORWARDED_IP"})
 TOP_PATHS_HISTORY_DAYS = 13
 TOP_PATHS_LIMIT = 100
 TOP_BOTS_PER_PATH = 10
+# AWS refuses a window outside the retention of a web ACL, or before the web ACL existed.
+TOP_PATHS_WINDOW_ERRORS = frozenset({"WAFInvalidParameterException", "WAFInvalidOperationException"})
 
-# Monetization requests accept a time window of at most 90 days.
-MONETIZATION_HISTORY = timedelta(days=90)
+# Monetization requests accept a time window of at most 90 days. A day of margin keeps a long backfill inside it.
+MONETIZATION_HISTORY = timedelta(days=89)
 MONETIZATION_CURRENCY = "USDC"
 SETTLEMENT_PAGE_SIZE = 100
 REVENUE_INTERVAL = "HOURLY"
