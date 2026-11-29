@@ -7,7 +7,7 @@ from posthog.models.team import Team
 from posthog.security.llm_prompt_sanitization import sanitize_user_text
 
 from products.aeo.backend import catalog, jev
-from products.aeo.backend.facade.contracts import PromptLimitError
+from products.aeo.backend.facade.contracts import PROMPT_TOPIC_MAX_LENGTH, PromptLimitError
 from products.aeo.backend.models import AEOPrompt
 from products.aeo.backend.seeding import PromptCandidate, import_prompts_csv, upsert_prompts
 from products.ml_inference.backend.facade.contracts import MAX_OPTIONS_PER_QUESTION, DecisionQuestion
@@ -66,7 +66,10 @@ def _with_topics(team_id: int, candidates: list[PromptCandidate]) -> list[Prompt
     """Give each untagged prompt the closest topic the team already tracks, when Jev is confident of one."""
     untagged = [index for index, candidate in enumerate(candidates) if not candidate.topic]
     live_prompts = AEOPrompt.objects.for_team(team_id).filter(archived_at__isnull=True).exclude(topic="")
-    topics = list(dict.fromkeys(live_prompts.values_list("topic", flat=True)))[:MAX_OPTIONS_PER_QUESTION]
+    stored = list(dict.fromkeys(live_prompts.values_list("topic", flat=True)))[:MAX_OPTIONS_PER_QUESTION]
+    # An imported CSV can be an external export, so the text the model reads is cleaned the way the keyword path
+    # cleans it. A pick maps back to the stored topic, so tagged prompts group with the ones already there.
+    topics = {cleaned: topic for topic in stored if (cleaned := sanitize_user_text(topic, PROMPT_TOPIC_MAX_LENGTH))}
     if not untagged or not topics:
         return candidates
     own = catalog.own_domains(team_id)
@@ -80,7 +83,6 @@ def _with_topics(team_id: int, candidates: list[PromptCandidate]) -> list[Prompt
             team_id,
             question,
             feature="topic_tagging",
-            # An imported CSV can be an external export, so its text is cleaned the way the keyword path cleans it.
             context={"site": sanitize_user_text(own[0], 200) if own else "unknown"},
             items=[sanitize_user_text(candidates[index].text, jev.STATE_TEXT_CHARS) for index in untagged],
             item_key="questions",
@@ -93,5 +95,5 @@ def _with_topics(team_id: int, candidates: list[PromptCandidate]) -> list[Prompt
     for index, answer in zip(untagged, answers):
         # Only a topic the team already tracks: the model's choice is not checked against the options.
         if (topic := jev.choice(answer, min_confidence=KEEP_TOPIC_CONFIDENCE)) in topics:
-            tagged[index] = dataclasses.replace(tagged[index], topic=topic)
+            tagged[index] = dataclasses.replace(tagged[index], topic=topics[topic])
     return tagged
