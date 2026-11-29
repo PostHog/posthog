@@ -331,7 +331,6 @@ def _search_calls(*statuses: str) -> list[dict[str, Any]]:
         ),
         ("tool_usage_wins_over_items", _search_calls(*["completed"] * 5), 1, 1, False),
         ("tool_usage_over_the_cap", _search_calls("completed"), 4, 4, True),
-        # A response that ran out of budget mid-search fails, and its searches were still billed.
         ("failed_response_keeps_its_searches", _search_calls(*["completed"] * 5), None, 5, True, False),
     ]
 )

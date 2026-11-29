@@ -420,7 +420,6 @@ class PromptSetOverview:
     top_domains: tuple[PromptSetDomain, ...]
     top_searches: tuple[PromptSetSearch, ...]
     avg_mention_place: float | None
-    # Competitors in the catalog that nobody ignored. With none, every answer that names the brand is at place 1.
     tracked_competitors: int
 
 
