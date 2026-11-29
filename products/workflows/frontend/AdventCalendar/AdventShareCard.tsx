@@ -11,28 +11,6 @@ import { adventPaletteStyle } from './adventPalette'
 import { AdventRewardArt } from './AdventRewardArt'
 import { AdventShareAnswer } from './AdventShareAnswer'
 
-const CARD_HEIGHT = 52.5
-const PADDING = 3
-const PLAQUE_HEIGHT = 12.4
-const ANSWERS_WIDTH = 36
-const DOOR_GAP = 1.2
-const COLUMNS = 6
-const ROWS = Math.ceil(ADVENT_LAST_DAY / COLUMNS)
-const ANSWERS_HEIGHT = 40
-const LARGEST_TEXT = 2.4
-const LINES_PER_ANSWER = 2.7
-const ANSWER_GAP = 0.8
-
-function doorSize(hasAnswers: boolean): number {
-    const width = 100 - 2 * PADDING - (hasAnswers ? ANSWERS_WIDTH + PADDING : 0)
-    const height = CARD_HEIGHT - 2 * PADDING - PLAQUE_HEIGHT
-    return Math.min((width - (COLUMNS - 1) * DOOR_GAP) / COLUMNS, (height - (ROWS - 1) * DOOR_GAP) / ROWS)
-}
-
-function answerText(count: number): number {
-    return Math.min(LARGEST_TEXT, ANSWERS_HEIGHT / (count * LINES_PER_ANSWER + (count - 1) * ANSWER_GAP))
-}
-
 function doorPerDay(graph: AdventGraph): AdventDoor[] {
     const byDay = new Map<number, AdventDoor>()
     for (const door of graph.doors) {
@@ -94,11 +72,7 @@ export const AdventShareCard = forwardRef<HTMLDivElement, AdventShareCardProps>(
         door.question && door.answer ? [{ door, question: door.question, answer: door.answer }] : []
     )
     const doors = doorPerDay(graph)
-    const style = {
-        ...adventPaletteStyle(),
-        '--advent-share-door': `${doorSize(answers.length > 0)}cqw`,
-        '--advent-share-text': `${answerText(answers.length)}cqw`,
-    } as CSSProperties
+    const style = { ...adventPaletteStyle(), '--advent-share-answers': answers.length } as CSSProperties
 
     return (
         <div ref={ref} className="AdventShare" style={style} data-attr="advent-share-card">
