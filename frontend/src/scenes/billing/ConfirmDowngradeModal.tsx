@@ -5,7 +5,6 @@ import { LemonButton, LemonModal, LemonTable, LemonTableColumns, Link } from '@p
 import { supportLogic } from 'lib/components/Support/supportLogic'
 import { dayjs } from 'lib/dayjs'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
-import { keepsEventsRetentionMonths } from 'lib/logic/billing/eventsRetentionMonths'
 
 import { BillingInvoiceItemRow, BillingProductV2AddonType } from '~/types'
 
@@ -14,14 +13,8 @@ import { billingProductLogic } from './billingProductLogic'
 import { EventsRetentionDowngradeNotice } from './EventsRetentionDowngradeNotice'
 
 export function ConfirmDowngradeModal({ product }: { product: BillingProductV2AddonType }): JSX.Element | null {
-    const {
-        currentPlatformAddon,
-        currentPlatformAddonPlan,
-        unusedPlatformAddonAmount,
-        switchPlanLoading,
-        billing,
-        productAnalyticsPlanAfterPackageDowngrade,
-    } = useValues(billingLogic)
+    const { currentPlatformAddon, unusedPlatformAddonAmount, switchPlanLoading, billing, currentProductAnalyticsPlan } =
+        useValues(billingLogic)
     const { currentAndUpgradePlans, confirmDowngradeModalOpen, proratedAmount } = useValues(
         billingProductLogic({ product })
     )
@@ -114,13 +107,10 @@ export function ConfirmDowngradeModal({ product }: { product: BillingProductV2Ad
                 </p>
 
                 <AddonFeatureLossNotice product={currentPlatformAddon} targetProduct={product} />
-                {/* Teams to Boost keeps the package level, so billing keeps grandfathered retention. */}
-                {!keepsEventsRetentionMonths(currentPlatformAddonPlan, targetPlan) && (
-                    <EventsRetentionDowngradeNotice
-                        plansAfterChange={[targetPlan, productAnalyticsPlanAfterPackageDowngrade]}
-                        className="mt-2"
-                    />
-                )}
+                <EventsRetentionDowngradeNotice
+                    plansAfterChange={[targetPlan, currentProductAnalyticsPlan]}
+                    className="mt-2"
+                />
 
                 <LemonTable dataSource={rows} columns={columns} className="mt-4" uppercaseHeader={false} />
 

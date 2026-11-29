@@ -12,6 +12,7 @@ import { apiStatusLogic } from 'lib/logic/apiStatusLogic'
 import {
     BillingAPIErrorCodes,
     GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
+    GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY,
     billingLogic,
 } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
@@ -918,23 +919,40 @@ describe('billingLogic', () => {
             name: 'another paid plan',
             paidPlanKeys: ['paid-20240111'],
             grandfathered: false,
-            planAfterPackageDowngrade: 'paid-20240111',
+            replacingPlan: 'paid-20240111',
+            planAfterPackageRemoval: 'paid-20240111',
         },
         {
             name: 'the 7-year plan, which billing lists with only the free plan',
             paidPlanKeys: [GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY],
             grandfathered: true,
-            planAfterPackageDowngrade: undefined,
+            replacingPlan: undefined,
+            planAfterPackageRemoval: GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
         },
         {
             name: 'the 7-year plan once billing offers the 2-year plan',
             paidPlanKeys: [GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY, 'paid-20261105'],
             grandfathered: true,
-            planAfterPackageDowngrade: 'paid-20261105',
+            replacingPlan: 'paid-20261105',
+            planAfterPackageRemoval: GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY,
+        },
+        {
+            name: 'the package-bound 7-year plan, which billing lists with only the free plan',
+            paidPlanKeys: [GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY],
+            grandfathered: true,
+            replacingPlan: undefined,
+            planAfterPackageRemoval: undefined,
+        },
+        {
+            name: 'the package-bound 7-year plan once billing offers the 2-year plan',
+            paidPlanKeys: [GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY, 'paid-20261105'],
+            grandfathered: true,
+            replacingPlan: 'paid-20261105',
+            planAfterPackageRemoval: 'paid-20261105',
         },
     ])(
         'decides grandfathered events retention for $name',
-        async ({ paidPlanKeys, grandfathered, planAfterPackageDowngrade }) => {
+        async ({ paidPlanKeys, grandfathered, replacingPlan, planAfterPackageRemoval }) => {
             const [freePlan, paidPlan] = billingJson.products[0].plans
             const paidPlans = paidPlanKeys.map((plan_key, index) => ({
                 ...paidPlan,
@@ -947,9 +965,8 @@ describe('billingLogic', () => {
             await expectLogic(billingLogic, () => billingLogic.actions.loadBilling()).toFinishAllListeners()
 
             expect(billingLogic.values.hasGrandfatheredEventsRetention).toBe(grandfathered)
-            expect(billingLogic.values.productAnalyticsPlanAfterPackageDowngrade?.plan_key).toBe(
-                planAfterPackageDowngrade
-            )
+            expect(billingLogic.values.productAnalyticsPlanReplacingGrandfathered?.plan_key).toBe(replacingPlan)
+            expect(billingLogic.values.productAnalyticsPlanAfterPackageRemoval?.plan_key).toBe(planAfterPackageRemoval)
         }
     )
 

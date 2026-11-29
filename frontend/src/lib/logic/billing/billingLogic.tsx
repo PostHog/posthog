@@ -57,8 +57,13 @@ import {
 
 export const DEFAULT_ESTIMATED_MONTHLY_CREDIT_AMOUNT_USD = 500
 
-// in sync with GRANDFATHERED_EVENTS_RETENTION_PLAN in billing
+// in sync with GRANDFATHERED_EVENTS_RETENTION_PLAN and GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN in billing
 export const GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY = 'paid-20240404'
+export const GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY = 'paid-20240404-with-package'
+
+export const isGrandfatheredEventsRetentionPlan = (plan: BillingPlanType | null | undefined): boolean =>
+    plan?.plan_key === GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY ||
+    plan?.plan_key === GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY
 
 export const ALLOCATION_THRESHOLD_ALERT = 0.8 // Threshold to show warning of event usage near limit (aligned with the 80% billing warning email)
 export const ALLOCATION_THRESHOLD_BLOCK = 1.2 // Threshold to block usage
@@ -325,6 +330,7 @@ export interface billingLogicValues {
     currentEventsRetentionMonths: number | null
     currentPlatformAddon: BillingProductV2AddonType | null
     currentPlatformAddonPlan: BillingPlanType | null
+    currentProductAnalyticsPlan: BillingPlanType | null
     effectiveBillingAlert: BillingAlertConfig | null
     estimatedMonthlyCreditAmountUsd: number | null
     hasGrandfatheredEventsRetention: boolean
@@ -350,7 +356,7 @@ export interface billingLogicValues {
     openInvoicesLoading: boolean
     platformAddons: BillingProductV2AddonType[]
     productAnalyticsFreePlan: BillingPlanType | null
-    productAnalyticsPlanAfterPackageDowngrade: BillingPlanType | null
+    productAnalyticsPlanAfterPackageRemoval: BillingPlanType | null
     productAnalyticsPlanReplacingGrandfathered: BillingPlanType | null
     productAnalyticsPlans: BillingPlanType[]
     productSpecificAlert: BillingAlertConfig | null
@@ -745,9 +751,9 @@ export interface billingLogicMeta {
         productAnalyticsFreePlan: (productAnalyticsPlans: BillingPlanType[]) => BillingPlanType | null
         productAnalyticsPlanReplacingGrandfathered: (productAnalyticsPlans: BillingPlanType[]) => BillingPlanType | null
         hasGrandfatheredEventsRetention: (productAnalyticsPlans: BillingPlanType[]) => boolean
-        productAnalyticsPlanAfterPackageDowngrade: (
-            productAnalyticsPlans: BillingPlanType[],
-            hasGrandfatheredEventsRetention: boolean,
+        currentProductAnalyticsPlan: (productAnalyticsPlans: BillingPlanType[]) => BillingPlanType | null
+        productAnalyticsPlanAfterPackageRemoval: (
+            currentProductAnalyticsPlan: BillingPlanType | null,
             productAnalyticsPlanReplacingGrandfathered: BillingPlanType | null
         ) => BillingPlanType | null
         currentEventsRetentionMonths: (currentOrganization: OrganizationType | null) => number | null
@@ -1363,31 +1369,27 @@ export const billingLogic = kea<billingLogicType>([
         productAnalyticsPlanReplacingGrandfathered: [
             (s) => [s.productAnalyticsPlans],
             (productAnalyticsPlans: BillingPlanType[]): BillingPlanType | null =>
-                productAnalyticsPlans.find(
-                    (plan) => !!plan.tiers && plan.plan_key !== GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY
-                ) ?? null,
+                productAnalyticsPlans.find((plan) => !!plan.tiers && !isGrandfatheredEventsRetentionPlan(plan)) ?? null,
         ],
         hasGrandfatheredEventsRetention: [
             (s) => [s.productAnalyticsPlans],
             (productAnalyticsPlans: BillingPlanType[]): boolean =>
-                productAnalyticsPlans.some(
-                    (plan) => !!plan.current_plan && plan.plan_key === GRANDFATHERED_EVENTS_RETENTION_PLAN_KEY
-                ),
+                productAnalyticsPlans.some((plan) => !!plan.current_plan && isGrandfatheredEventsRetentionPlan(plan)),
         ],
-        productAnalyticsPlanAfterPackageDowngrade: [
-            (s) => [
-                s.productAnalyticsPlans,
-                s.hasGrandfatheredEventsRetention,
-                s.productAnalyticsPlanReplacingGrandfathered,
-            ],
+        currentProductAnalyticsPlan: [
+            (s) => [s.productAnalyticsPlans],
+            (productAnalyticsPlans: BillingPlanType[]): BillingPlanType | null =>
+                productAnalyticsPlans.find((plan) => !!plan.current_plan) ?? null,
+        ],
+        productAnalyticsPlanAfterPackageRemoval: [
+            (s) => [s.currentProductAnalyticsPlan, s.productAnalyticsPlanReplacingGrandfathered],
             (
-                productAnalyticsPlans: BillingPlanType[],
-                hasGrandfatheredEventsRetention: boolean,
+                currentProductAnalyticsPlan: BillingPlanType | null,
                 productAnalyticsPlanReplacingGrandfathered: BillingPlanType | null
             ): BillingPlanType | null =>
-                hasGrandfatheredEventsRetention
+                currentProductAnalyticsPlan?.plan_key === GRANDFATHERED_EVENTS_RETENTION_WITH_PACKAGE_PLAN_KEY
                     ? productAnalyticsPlanReplacingGrandfathered
-                    : (productAnalyticsPlans.find((plan) => !!plan.current_plan) ?? null),
+                    : currentProductAnalyticsPlan,
         ],
         currentEventsRetentionMonths: [
             (s) => [s.currentOrganization],
