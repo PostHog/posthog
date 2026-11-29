@@ -1,8 +1,5 @@
-import { fireEvent, render } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 
-import { initKeaTests } from '~/test/init'
-
-import { adventCalendarLogic } from './adventCalendarLogic'
 import { drawAdventRewards } from './adventDraw'
 import { buildAdventGraph } from './adventGraph'
 import { AdventPictureCast } from './AdventPictureCast'
@@ -14,54 +11,29 @@ const GRAPH = buildAdventGraph(
 )
 
 describe('AdventPictureCast', () => {
-    it.each([
-        ['while no door is revealing', false, 'door-1'],
-        ['while another door is revealing', true, null],
-    ])('selects a hog clicked %s', (_, isRevealing, selectedDoorId) => {
-        initKeaTests()
-        const logic = adventCalendarLogic()
-        logic.mount()
-        const revealing = GRAPH.doors.find((door) => door.id === 'door-3-lower')!
-        const { container } = render(
-            <AdventPictureCast
-                graph={GRAPH}
-                reveal={isRevealing ? { door: revealing, phase: 'shown', zoom: 1 } : null}
-                onActivateDoor={logic.actions.activateDoor}
-            />
-        )
-
-        const hog = container.querySelector<HTMLButtonElement>('[data-attr="advent-hog-1"]')!
-        fireEvent.click(hog)
-
-        expect(logic.values.selectedDoorId).toBe(selectedDoorId)
-        expect(hog.disabled).toBe(isRevealing)
-        logic.unmount()
-    })
-
-    it('shows the share preview hogs as pictures, not as controls', () => {
+    it('shows the hog of each opened door with the answer picked there, as pictures only', () => {
         const { container } = render(<AdventPictureCast graph={GRAPH} />)
 
-        expect(container.querySelectorAll('button')).toHaveLength(0)
-        expect(container.querySelector('[data-attr="advent-hog-1"] img')).not.toBeNull()
-    })
+        const shown = [1, 2, 3].map((day) => {
+            const hog = container.querySelector(`[data-attr="advent-hog-${day}"]`)
+            return {
+                hog: hog?.querySelector('img')?.getAttribute('alt'),
+                pick: hog?.parentElement?.querySelector('[data-attr="advent-door-pick"]')?.textContent ?? null,
+            }
+        })
+        const rewardOf = (day: number): string | undefined =>
+            GRAPH.doors.find((door) => door.day === day && door.status === 'open')?.reward?.name
 
-    it('keeps a landed hog in place while another door reveals, so it does not land again', () => {
-        const revealing = GRAPH.doors.find((door) => door.id === 'door-3-lower')!
-        const cast = (isRevealing: boolean): JSX.Element => (
-            <AdventPictureCast
-                graph={GRAPH}
-                reveal={isRevealing ? { door: revealing, phase: 'shown', zoom: 1 } : null}
-                onActivateDoor={jest.fn()}
-            />
-        )
-        const { container, rerender } = render(cast(false))
-        const hog = container.querySelector('[data-attr="advent-hog-1"]')
-        expect(hog).not.toBeNull()
-
-        rerender(cast(true))
-        expect(container.querySelector('[data-attr="advent-hog-1"]')).toBe(hog)
-
-        rerender(cast(false))
-        expect(container.querySelector('[data-attr="advent-hog-1"]')).toBe(hog)
+        expect(screen.getAllByRole('img')).toHaveLength(3)
+        expect(shown).toEqual([
+            { hog: rewardOf(1), pick: null },
+            { hog: rewardOf(2), pick: 'Favorite founderTim' },
+            { hog: rewardOf(3), pick: null },
+        ])
+        expect(
+            container.querySelectorAll(
+                'button, a[href], input, select, textarea, [tabindex], [role], [contenteditable]'
+            )
+        ).toHaveLength(0)
     })
 })

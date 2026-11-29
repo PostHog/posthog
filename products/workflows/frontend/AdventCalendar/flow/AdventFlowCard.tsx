@@ -76,7 +76,6 @@ export function AdventFlowCard({
                 stage={stage}
                 isOpen={card.isOpen}
                 isPinned={card.isPinned}
-                isDialog
                 isClosing={card.isClosing}
                 onPin={activateDoor}
                 onAnswer={answerDoor}
