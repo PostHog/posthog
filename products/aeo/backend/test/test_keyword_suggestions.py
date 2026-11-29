@@ -1,14 +1,20 @@
 import json
+from types import SimpleNamespace
 
 import pytest
+from unittest.mock import patch
 
 from products.aeo.backend.facade.contracts import KeywordSuggestionError, KeywordSuggestionRequest
 from products.aeo.backend.keyword_suggestions import (
     KeywordContext,
     build_keyword_instructions,
+    generate_keyword_suggestions,
     parse_keyword_suggestions,
     suggestion_count,
 )
+from products.aeo.backend.llm import ClaudeAnswer
+from products.aeo.backend.test.test_shadow import fake_jev
+from products.ml_inference.backend.facade.contracts import DecisionGatewayError
 
 # One tuple per answered check: the first check ran two searches that both contain "session replay".
 SEARCHES = (("session replay tools 2026", "best session replay"), ("session replay",), ("feature flags pricing",))
@@ -92,3 +98,47 @@ def test_instructions_rank_the_engine_searches_and_list_tracked_keywords() -> No
     assert "Competitors: Dropbox" in instructions
     assert "- file sharing for teams (2)\n- secure file transfer (1)" in instructions
     assert "which you must not repeat:\n- x\n- file sync" in instructions
+
+
+@pytest.mark.parametrize(
+    "failure, expected",
+    [
+        (
+            None,
+            [
+                ("mobile apps", 0, "Appears in 1 tracked question, the project's topics."),
+                ("session replay tool", 0, "Appears in 2 tracked questions."),
+            ],
+        ),
+        (DecisionGatewayError(429, "busy"), [("session replay", 1, "Written by Claude.")]),
+    ],
+    ids=["jev_picks_from_the_projects_phrases", "falls_back_to_claude_without_an_answer"],
+)
+def test_live_flag_picks_keywords_with_jev(failure: Exception | None, expected: list[tuple[str, int, str]]) -> None:
+    context = KeywordContext(
+        brand_names=("hedgebox",),
+        competitors=(),
+        prompts=(
+            "What is the best session replay tool for mobile apps?",
+            "Which session replay tool is open source?",
+            "Is Hedgebox good for product analytics?",
+        ),
+        topics=("Product analytics",),
+        searches=(("feature flags pricing",), ("session replay",)),
+        existing_keywords=frozenset({"product analytics"}),
+    )
+    request = KeywordSuggestionRequest(domain="example.com", description="Hedgebox records sessions for mobile apps.")
+    scores = {"mobile apps": 0.95, "session replay tool": 0.8}
+    claude = ClaudeAnswer(text='[{"keyword": "session replay", "reason": "Written by Claude."}]', stop_reason=None)
+    with (
+        patch("posthog.ph_client.posthoganalytics.get_feature_flag", return_value="live"),
+        patch(
+            "products.ml_inference.backend.facade.api.decide_when_available",
+            side_effect=failure or fake_jev(lambda text: scores.get(text, 0.2)),
+        ),
+        patch("products.aeo.backend.keyword_suggestions.resolve_ai_gateway_config", return_value=SimpleNamespace()),
+        patch("products.aeo.backend.keyword_suggestions.ask_with_web_search", return_value=claude),
+    ):
+        suggestions = generate_keyword_suggestions(1, request, context, count=5)
+
+    assert [(s.keyword, s.searched_checks, s.reason) for s in suggestions] == expected
