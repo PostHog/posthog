@@ -72,6 +72,7 @@ export interface errorDrawerLogicValues {
     detailFailure: LoadFailure | null
     detailLoad: ErrorDetailLoad
     detailLoading: boolean
+    detailOutdated: boolean
     isNew: boolean
     item: ErrorListItemApi | null
     openDetail: ErrorGroupDetailApi | null
@@ -169,7 +170,8 @@ export interface errorDrawerLogicMeta {
         isNew: (openKey: string | null, firstSeen: ReadonlyMap<string, TraceCellLoad<ErrorFirstSeen>>) => boolean
         openDetail: (
             detail: ReadFor<ErrorGroupDetailApi> | null,
-            request: EntityRequest | null
+            request: EntityRequest | null,
+            detailOutdated: boolean
         ) => ErrorGroupDetailApi | null
         item: (
             openDetail: ErrorGroupDetailApi | null,
@@ -276,6 +278,15 @@ export const errorDrawerLogic = kea<errorDrawerLogicType>([
                 close: () => null,
             },
         ],
+        // A row opened again can count more than the detail read on its last visit, so its numbers show until the
+        // detail is read again.
+        detailOutdated: [
+            false,
+            {
+                setSeed: () => true,
+                loadErrorDetailSuccess: () => false,
+            },
+        ],
         // An aborted read was closed or replaced, so it is no failure of what the drawer shows.
         detailFailure: [
             null as LoadFailure | null,
@@ -350,9 +361,12 @@ export const errorDrawerLogic = kea<errorDrawerLogicType>([
                 openKey !== null && isNewError(firstSeen.get(openKey)),
         ],
         openDetail: [
-            (s) => [s.detail, s.request],
-            (detail: ReadFor<ErrorGroupDetailApi> | null, request: EntityRequest | null): ErrorGroupDetailApi | null =>
-                valueFor(detail, request),
+            (s) => [s.detail, s.request, s.detailOutdated],
+            (
+                detail: ReadFor<ErrorGroupDetailApi> | null,
+                request: EntityRequest | null,
+                detailOutdated: boolean
+            ): ErrorGroupDetailApi | null => (detailOutdated ? null : valueFor(detail, request)),
         ],
         item: [
             (s) => [s.openDetail, s.seed, s.request, s.detailFailure],

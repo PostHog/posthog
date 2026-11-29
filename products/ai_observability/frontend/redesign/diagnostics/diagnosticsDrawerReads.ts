@@ -18,8 +18,8 @@ import type { TraceListRow } from '../trace/traceListRows'
 import type { LoadFailure } from '../trace/types'
 
 export const RECENT_TRACES_LIMIT = 5
-// The server hands out entity keys as unpadded base64url.
-const ENTITY_KEY = /^[A-Za-z0-9_-]+$/
+// The server hands out an entity key as 16 lowercase hex digits of a hash of the error message or tool name.
+const ENTITY_KEY = /^[0-9a-f]{16}$/
 
 export type DiagnosticsDrawerParams = Pick<
     AiObservabilityTracesListParams,
@@ -181,13 +181,17 @@ export function isReportedFailure(errorObject: unknown): boolean {
     )
 }
 
-/** The traces whose preview is neither read nor in flight, so a failed one is read again. */
+/** The traces whose preview is neither read nor in flight, so a failed one is read again, and so is one whose input
+ * timed out, which a later read can still get. */
 export function tracesToPreview(traces: TraceListItemApi[], previews: CellLoads<TracePreviewApi>): string[] {
     return traces
         .map((trace) => trace.id)
         .filter((id) => {
-            const status = previews.get(id)?.status
-            return status !== 'ready' && status !== 'loading'
+            const preview = previews.get(id)
+            if (preview?.status === 'ready') {
+                return preview.value.inputMissingReason === 'timed_out'
+            }
+            return preview?.status !== 'loading'
         })
 }
 
