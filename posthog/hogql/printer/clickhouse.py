@@ -244,6 +244,7 @@ class ClickHousePrinter(BasePrinter):
         super().__init__(context, stack, settings, pretty)
         # One entry per node being printed: the printed length of its children so far.
         self._printed_children_lengths: list[int] = []
+        self._live_printed_length = 0
 
     def visit_cte(self, node: ast.CTE):
         if node.materialized is False:
@@ -545,12 +546,12 @@ class ClickHousePrinter(BasePrinter):
         return f"{relevant_clickhouse_name}{params_part}{args_part}"
 
     def _check_printed_length(self, printed_length: int) -> None:
-        # The parent holds every child's string until it joins them, so a node's own check alone lets many siblings
-        # just under the budget use gigabytes.
+        # Every open node holds its finished children's strings until it joins them, so the budget covers all of them
+        # together. Otherwise a deep chain of siblings, each just under the budget, would use gigabytes.
         if self._printed_children_lengths:
             self._printed_children_lengths[-1] += printed_length
-            printed_length = max(printed_length, self._printed_children_lengths[-1])
-        if printed_length > MAX_PRINTED_SQL_LENGTH:
+            self._live_printed_length += printed_length
+        if max(printed_length, self._live_printed_length) > MAX_PRINTED_SQL_LENGTH:
             raise QueryError(PRINTED_SQL_TOO_LARGE_ERROR)
 
     def visit(self, node: AST | None):
@@ -560,7 +561,7 @@ class ClickHousePrinter(BasePrinter):
         try:
             response = super().visit(node)
         finally:
-            self._printed_children_lengths.pop()
+            self._live_printed_length -= self._printed_children_lengths.pop()
         # A join prints to a JoinExprResponse, and the select query that holds it is checked.
         if isinstance(response, str):
             self._check_printed_length(len(response))

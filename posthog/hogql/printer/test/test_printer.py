@@ -4609,18 +4609,27 @@ class TestPrinter(BaseTest):
 
         assert str(context.exception) == PRINTED_SQL_TOO_LARGE_ERROR
 
-    def test_wide_query_is_rejected_before_its_printed_sql_is_built(self):
+    @parameterized.expand([("wide",), ("deep",)])
+    def test_large_query_is_rejected_before_its_printed_sql_is_built(self, shape: str):
         child = "event"
         for _ in range(6):
             child = f"convertCurrency({child}, 'EUR', 1)"
         budget = 1_000_000
         assert budget // 2 < len(self._print(f"select {child} AS c from events")) < budget
 
+        if shape == "wide":
+            query = f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events"
+        else:
+            nested = "event"
+            for _ in range(40):
+                nested = f"concat({child}, {nested})"
+            query = f"select {nested} AS c from events"
+
         tracemalloc.start()
         try:
             with patch("posthog.hogql.printer.clickhouse.MAX_PRINTED_SQL_LENGTH", budget):
                 with self.assertRaises(QueryError) as context:
-                    self._print(f"select {', '.join(f'{child} AS c{i}' for i in range(40))} from events")
+                    self._print(query)
             _, peak = tracemalloc.get_traced_memory()
         finally:
             tracemalloc.stop()
