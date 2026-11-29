@@ -166,6 +166,8 @@ CISCO_DUO_ENDPOINTS: dict[str, CiscoDuoEndpointConfig] = {
         name="registered_devices",
         path="/admin/v1/registered_devices",
         api_style="list_v1",
+        # Duo's list example repeats one compkey, but the get and delete by compkey endpoints
+        # address exactly one device, and `user` is a list of every user attached to it.
         primary_keys=["compkey"],
     ),
     "endpoints": CiscoDuoEndpointConfig(
