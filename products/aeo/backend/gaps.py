@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from typing import Any
 
 from django.db.models import BooleanField, Case, F, Q, Value, When
+from django.db.models.functions import Substr
 
 from products.aeo.backend.brand import mention_filter
 from products.aeo.backend.catalog import own_domains
@@ -15,6 +16,8 @@ from products.aeo.backend.seeding import prompt_hash
 
 MAX_GAP_URLS = 10
 MAX_GAP_QUERIES = 10
+# The content generator quotes no more than this of each answer, and an answer can be far longer.
+GAP_ANSWER_CHARS = 4_000
 
 
 def _ranked(counter: Counter[str], limit: int) -> tuple[str, ...]:
@@ -72,12 +75,20 @@ def list_citation_gaps(team_id: int, *, since: dt.datetime) -> list[CitationGap]
             "created_at",
         )
     )
-    answers = (
+    # Pick each prompt and engine's latest answer first, so the sort never carries answer text, then read
+    # only the start of those answers, so a long answer never leaves the database whole.
+    latest_answered = (
         checks_in_window.exclude(answer_text__isnull=True)
         .exclude(answer_text="")
         .order_by("prompt_id", "engine", "-created_at")
         .distinct("prompt_id", "engine")
-        .values("prompt_id", "engine", "answer_text", "created_at")
+        .values("id")
+    )
+    answers = (
+        AEOCitationCheck.objects.for_team(team_id)
+        .filter(id__in=latest_answered)
+        .annotate(answer_start=Substr("answer_text", 1, GAP_ANSWER_CHARS))
+        .values("prompt_id", "engine", "answer_start", "created_at")
     )
 
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -87,7 +98,7 @@ def list_citation_gaps(team_id: int, *, since: dt.datetime) -> list[CitationGap]
     for answer in sorted(answers, key=lambda answer: answer["created_at"], reverse=True):
         latest_answers_by_prompt[str(answer["prompt_id"])].append(
             EngineAnswer(
-                engine=answer["engine"], answer_text=answer["answer_text"] or "", checked_at=answer["created_at"]
+                engine=answer["engine"], answer_text=answer["answer_start"] or "", checked_at=answer["created_at"]
             )
         )
 

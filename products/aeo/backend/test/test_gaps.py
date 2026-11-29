@@ -14,6 +14,7 @@ from products.aeo.backend.brand import names_brand
 from products.aeo.backend.catalog import own_domains
 from products.aeo.backend.facade.api import import_prompts, list_citation_gaps, update_prompt
 from products.aeo.backend.facade.contracts import PromptImport, PromptUpdate
+from products.aeo.backend.gaps import GAP_ANSWER_CHARS
 from products.aeo.backend.models import AEOCitationCheck, AEOPrompt
 from products.aeo.backend.test.factories import create_own_brand
 
@@ -64,7 +65,7 @@ class TestListCitationGaps(BaseTest):
             gap,
             "claude-web-search",
             cited_urls=["https://rival.example/replay", "https://other.example/a"],
-            answer_text="Rival is the best, though Example also records sessions.",
+            answer_text="Rival is the best, though Example also records sessions." + " More." * GAP_ANSWER_CHARS,
             queries=["session replay tools"],
         )
         self._check(
@@ -104,9 +105,10 @@ class TestListCitationGaps(BaseTest):
         assert result.competitor_domains[0] == "rival.example"
         assert result.our_cited_urls == ("https://example.com/session-replay",)
         assert result.engine_search_queries[0] == "session replay tools"
-        assert [a.answer_text for a in result.latest_answers] == [
+        assert [a.answer_text[:56] for a in result.latest_answers] == [
             "Rival is the best, though Example also records sessions."
         ]
+        assert [len(a.answer_text) for a in result.latest_answers] == [GAP_ANSWER_CHARS]
 
     @parameterized.expand(
         [

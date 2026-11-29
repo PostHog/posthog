@@ -32,6 +32,7 @@ class CitationRunSummary:
 @frozen
 class EngineAnswer:
     engine: str
+    # The start of the answer, at most `gaps.GAP_ANSWER_CHARS` characters.
     answer_text: str
     checked_at: dt.datetime
 
