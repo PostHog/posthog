@@ -65,7 +65,7 @@ export const engineTopicGrid = ({
     }
 }
 
-export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position' | 'firstMention'
+export type OverviewTileKey = 'prompts' | 'visibility' | 'cited' | 'position' | 'mentionPlace'
 
 /** The overview's headline numbers. Each tile shows only its value: bases and changes stay in the tables below. */
 export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<OverviewTileKey, string> => {
@@ -77,6 +77,12 @@ export const overviewTiles = (overview: AEOPromptSetOverviewApi): Record<Overvie
         visibility: share(current.mentioned),
         cited: share(current.cited),
         position: current.avg_position === null ? 'Not cited' : positionLabel(current.avg_position),
-        firstMention: overview.avg_mention_place === null ? 'Not named' : positionLabel(overview.avg_mention_place),
+        // With no competitors every answer that names the brand is at #1, which says nothing.
+        mentionPlace:
+            overview.tracked_competitors === 0
+                ? '-'
+                : overview.avg_mention_place === null
+                  ? 'Not named'
+                  : positionLabel(overview.avg_mention_place),
     }
 }
