@@ -602,6 +602,18 @@ class TestCompleteSettledRequests(APIBaseTest):
         # Anyone who can add a destination receives the event, so it names no sessions.
         self.assertEqual((event.properties["skipped_count"], "sessions" in event.properties), (1, False))
 
+    @parameterized.expand([("workflow", "workflow", 1), ("assistant", "assistant", 0)])
+    @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
+    def test_completes_a_settled_request_announcing_only_non_assistant_ones(
+        self, _name: str, source: str, announced: int, produce: MagicMock
+    ) -> None:
+        request = self._request({"s1": "skipped_quota"}, source=source)
+
+        complete_settled_requests()
+
+        request.refresh_from_db()
+        self.assertEqual((request.completed_at is not None, produce.call_count), (True, announced))
+
     @patch("products.replay_vision.backend.observation_requests.produce_internal_event")
     def test_announces_a_request_once(self, produce: MagicMock) -> None:
         self._request({"s1": "skipped_limit"})
