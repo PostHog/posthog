@@ -4,8 +4,7 @@ from typing import Any, ClassVar, Literal, cast
 
 from pydantic import BaseModel, Field, create_model, model_validator
 
-from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.scanners.base import (
+from products.replay_vision.backend.core.scanners.base import (
     BaseScanner,
     BaseScannerOutput,
     Segment,
@@ -13,6 +12,7 @@ from products.replay_vision.backend.temporal.scanners.base import (
     key_moment_field,
     thumbnail_field,
 )
+from products.replay_vision.backend.models.replay_scanner import ScannerType
 
 
 class ScoreScale(BaseModel, frozen=True):

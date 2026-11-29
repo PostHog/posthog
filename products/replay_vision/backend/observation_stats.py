@@ -15,9 +15,9 @@ from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast, TruncDate
 from django.utils import timezone
 
+from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorVerdict
 
 _DEFAULT_RECENT_DAYS = 14
 _MAX_RECENT_DAYS = 365

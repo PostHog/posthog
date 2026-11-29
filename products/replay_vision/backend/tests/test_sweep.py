@@ -26,6 +26,12 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.constants import (
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    ON_DEMAND_RESERVED_SCANNER_SLOTS,
+    ON_DEMAND_RESERVED_TEAM_SLOTS,
+)
 from products.replay_vision.backend.enqueue_claims import _scanner_key, _team_key, try_claim_enqueue_slot
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
@@ -64,10 +70,6 @@ from products.replay_vision.backend.temporal.constants import (
     DEEP_SWEEP_INTERVAL,
     DEEP_SWEEP_MAX_WINDOW,
     DEEP_SWEEP_READ_BUDGET_BYTES_PER_DAY,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
     PRIMING_LOOKBACK,
     PRIMING_SCAN_SESSIONS,
     SWEEP_READ_BUDGET_BYTES_24H,

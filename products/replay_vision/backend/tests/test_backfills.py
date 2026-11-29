@@ -25,6 +25,15 @@ from products.replay_vision.backend.api.backfills import (
     ReplayScannerBackfillViewSet,
 )
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.constants import (
+    APPLY_SCANNER_WORKFLOW_NAME,
+    MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
+    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
+    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
+    ON_DEMAND_RESERVED_SCANNER_SLOTS,
+    ON_DEMAND_RESERVED_TEAM_SLOTS,
+    build_apply_scanner_workflow_id,
+)
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -59,16 +68,7 @@ from products.replay_vision.backend.temporal.backfill_types import (
     PrepareBackfillTickOutput,
 )
 from products.replay_vision.backend.temporal.backfill_workflow import BackfillScannerWorkflow
-from products.replay_vision.backend.temporal.constants import (
-    APPLY_SCANNER_WORKFLOW_NAME,
-    MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
-    MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
-    MAX_IN_FLIGHT_APPLIES_PER_TEAM,
-    ON_DEMAND_RESERVED_SCANNER_SLOTS,
-    ON_DEMAND_RESERVED_TEAM_SLOTS,
-    backfill_dispatch_budget,
-    build_apply_scanner_workflow_id,
-)
+from products.replay_vision.backend.temporal.constants import backfill_dispatch_budget
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
 from products.replay_vision.backend.temporal.sweep_types import CandidateSessionPayload
 from products.replay_vision.backend.temporal.types import CreateObservationInputs

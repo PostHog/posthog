@@ -11,9 +11,9 @@ from typing import Any, ClassVar, Literal
 
 from pydantic import Field
 
+from products.replay_vision.backend.core.scanners.base import BaseScannerOutput
+from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput, SummarizerScanner
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.temporal.scanners.base import BaseScannerOutput
-from products.replay_vision.backend.temporal.scanners.summarizer import SummarizerOutput, SummarizerScanner
 
 
 class ExperimentOutput(SummarizerOutput, frozen=True):

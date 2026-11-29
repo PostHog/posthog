@@ -23,6 +23,7 @@ from posthog.models.utils import generate_random_token_secret
 
 from products.access_control.backend.models.access_control import AccessControl
 from products.experiments.backend.facade.testing import hide_experiment_from_access_filter
+from products.replay_vision.backend.core.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.models.replay_observation import (
     ObservationStatus,
     ObservationTrigger,
@@ -42,7 +43,6 @@ from products.replay_vision.backend.observation_requests import (
     request_progress,
     start_waiting_requests,
 )
-from products.replay_vision.backend.temporal.constants import APPLY_SCANNER_EXECUTION_TIMEOUT
 from products.replay_vision.backend.tests.helpers import create_experiment, snapshot_for
 
 
@@ -50,8 +50,8 @@ class TestObservationRequestAPI(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         # Started in setUp, not as class decorators, so @parameterized cases keep their argument order.
-        self.start_workflow = self._patch("products.replay_vision.backend.api.trigger.async_to_sync").return_value
-        self._patch("products.replay_vision.backend.api.trigger.sync_connect")
+        self.start_workflow = self._patch("products.replay_vision.backend.scan_trigger.async_to_sync").return_value
+        self._patch("products.replay_vision.backend.scan_trigger.sync_connect")
         self._patch("products.replay_vision.backend.api.observation_requests.posthoganalytics")
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
@@ -693,7 +693,7 @@ class TestStartWaitingRequests(APIBaseTest):
         super().setUp()
         self.organization.is_ai_data_processing_approved = True
         self.organization.save()
-        for target in ("api.trigger.async_to_sync", "api.trigger.sync_connect"):
+        for target in ("scan_trigger.async_to_sync", "scan_trigger.sync_connect"):
             patcher = patch(f"products.replay_vision.backend.{target}")
             self.addCleanup(patcher.stop)
             patcher.start()

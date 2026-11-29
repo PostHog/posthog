@@ -13,14 +13,14 @@ import structlog
 
 from posthog import redis
 
-from products.replay_vision.backend.temporal.constants import (
+from products.replay_vision.backend.core.constants import (
     MAX_IN_FLIGHT_APPLIES_PER_BACKFILL,
     MAX_IN_FLIGHT_APPLIES_PER_SCANNER,
     MAX_IN_FLIGHT_APPLIES_PER_TEAM,
     ON_DEMAND_RESERVED_SCANNER_SLOTS,
     ON_DEMAND_RESERVED_TEAM_SLOTS,
 )
-from products.replay_vision.backend.temporal.metrics import record_enqueue_claim_failure
+from products.replay_vision.backend.core.metrics import record_enqueue_claim_failure
 
 logger = structlog.get_logger(__name__)
 
