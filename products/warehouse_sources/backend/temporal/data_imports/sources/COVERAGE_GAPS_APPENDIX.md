@@ -4540,7 +4540,7 @@ Re-audited 2026-11-19 against <https://raw.githubusercontent.com/dbt-labs/dbt-cl
 
 ## Debugbear — gaps
 
-Today (6): `Annotations`, `PageMetrics`, `Pages`, `Projects`, `RumMetrics`, `RumPageViews`
+Today (7): `Annotations`, `PageMetrics`, `Pages`, `Projects`, `QuickTests`, `RumMetrics`, `RumPageViews`
 
 Diffed against: <https://www.debugbear.com/docs/api>
 
