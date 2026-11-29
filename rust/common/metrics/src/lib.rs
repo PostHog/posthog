@@ -1,11 +1,11 @@
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use axum::{
     body::Body, extract::MatchedPath, http::Request, middleware::Next, response::IntoResponse,
     routing::get, Router,
 };
 pub use metrics_exporter_prometheus::Matcher;
-use metrics_exporter_prometheus::PrometheusBuilder;
+use metrics_exporter_prometheus::{BuildError, PrometheusBuilder, PrometheusHandle};
 use std::sync::OnceLock;
 
 type LabelFilterFn =
@@ -20,6 +20,47 @@ where
     let boxed_filter: LabelFilterFn = Box::new(filter);
     if LABEL_FILTER.set(boxed_filter).is_err() {
         panic!("Label filter already set");
+    }
+}
+
+/// How often [`install_recorder`] drains the recorded histogram samples.
+/// This is the default `upkeep_timeout` that `PrometheusBuilder::install` uses.
+pub const RECORDER_UPKEEP_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Installs `builder` as the global recorder and keeps the memory it holds bounded.
+///
+/// The recorder keeps every histogram sample until `render()` or `run_upkeep()` drains it
+/// into the histogram's buckets. `PrometheusBuilder::install` schedules `run_upkeep()`, but
+/// `PrometheusBuilder::install_recorder` does not. Without this upkeep, a process that nothing
+/// scrapes, or whose scraper is down, holds every sample it records until it runs out of memory.
+/// Use this function in place of `PrometheusBuilder::install_recorder`.
+pub fn install_recorder(builder: PrometheusBuilder) -> Result<PrometheusHandle, BuildError> {
+    let handle = builder.install_recorder()?;
+    spawn_upkeep(handle.clone());
+    Ok(handle)
+}
+
+fn spawn_upkeep(handle: PrometheusHandle) {
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => {
+            runtime.spawn(async move {
+                loop {
+                    tokio::time::sleep(RECORDER_UPKEEP_INTERVAL).await;
+                    handle.run_upkeep();
+                }
+            });
+        }
+        // Some binaries install the recorder before they build their runtime, and
+        // `tokio::spawn` panics outside a runtime.
+        Err(_) => {
+            std::thread::Builder::new()
+                .name("prometheus-upkeep".to_string())
+                .spawn(move || loop {
+                    std::thread::sleep(RECORDER_UPKEEP_INTERVAL);
+                    handle.run_upkeep();
+                })
+                .expect("failed to spawn the prometheus upkeep thread");
+        }
     }
 }
 
@@ -89,7 +130,7 @@ fn install_metrics_routes(
             .set_buckets_for_metric(matcher.clone(), buckets)
             .unwrap();
     }
-    let recorder_handle = builder.install_recorder().unwrap();
+    let recorder_handle = install_recorder(builder).unwrap();
 
     router
         .route(
