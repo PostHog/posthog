@@ -3504,6 +3504,8 @@ class WebAgentAnalyticsQueryType(StrEnum):
     JOURNEY_SUMMARY = "journey_summary"
     JOURNEYS = "journeys"
     JOURNEY_DETAIL = "journey_detail"
+    PAGE_AUDIENCE = "page_audience"
+    PAGE_NOT_FOUND_PATHS = "page_not_found_paths"
 
 
 class WebAgentContentGrouping(StrEnum):

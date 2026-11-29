@@ -4748,6 +4748,10 @@ export enum WebAgentAnalyticsQueryType {
     JourneySummary = 'journey_summary',
     Journeys = 'journeys',
     JourneyDetail = 'journey_detail',
+    /** One row per page: humans from pageviews next to AI agents from server requests. */
+    PageAudience = 'page_audience',
+    /** The 404 paths AI agents requested on the scoped pages and the pages under them. */
+    PageNotFoundPaths = 'page_not_found_paths',
 }
 
 export enum WebAgentContentGrouping {
@@ -4767,6 +4771,8 @@ export interface WebAgentAnalyticsQuery extends WebAnalyticsQueryBase<WebAgentAn
     intentKey?: string
     /** Opaque journey identifier returned by the journeys list, used to load one journey's timeline. */
     journeyKey?: string
+    /** Page keys (host plus cleaned path, as the page directory returns them) that `page_audience` and `page_not_found_paths` scope to. */
+    pageKeys?: string[]
 }
 export interface WebAgentAnalyticsQueryResponse extends AnalyticsQueryResponseBase {
     results: unknown[]

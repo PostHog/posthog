@@ -39,6 +39,10 @@ from products.web_analytics.backend.hogql_queries.agent_analytics_definitions im
     static_asset_expr,
 )
 from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import WebAnalyticsQueryRunner
+from products.web_analytics.backend.hogql_queries.web_page_audience_compare import (
+    PAGE_AUDIENCE_QUERY_TYPES,
+    PageAudienceQueryBuilder,
+)
 
 
 def markdown_retry_pairs(*, md_times: str, html_times: str) -> str:
@@ -626,6 +630,8 @@ class WebAgentAnalyticsQueryRunner(WebAnalyticsQueryRunner[WebAgentAnalyticsQuer
         if required and not getattr(self.query, required):
             raise QueryError(f"{required} is required for {self.query.queryType.value}")
         with self.timings.measure("web_agent_analytics_query"):
+            if self.query.queryType in PAGE_AUDIENCE_QUERY_TYPES:
+                return PageAudienceQueryBuilder(self).to_query()
             return self._parse(QUERY_TEMPLATES[self.query.queryType])
 
     def _execute(self, template: str, query_type: str) -> HogQLQueryResponse:

@@ -64727,6 +64727,13 @@
                 "orderBy": {
                     "$ref": "#/definitions/WebAnalyticsOrderBy"
                 },
+                "pageKeys": {
+                    "description": "Page keys (host plus cleaned path, as the page directory returns them) that `page_audience` and `page_not_found_paths` scope to.",
+                    "items": {
+                        "type": "string"
+                    },
+                    "type": "array"
+                },
                 "properties": {
                     "$ref": "#/definitions/WebAnalyticsPropertyFilters"
                 },
@@ -64864,7 +64871,9 @@
                 "request_anatomy",
                 "journey_summary",
                 "journeys",
-                "journey_detail"
+                "journey_detail",
+                "page_audience",
+                "page_not_found_paths"
             ],
             "type": "string"
         },

@@ -35866,6 +35866,13 @@ class WebAgentAnalyticsQuery(BaseModel):
     modifiers: HogQLQueryModifiers | None = Field(default=None, description="Modifiers used when performing the query")
     offset: int | None = None
     orderBy: list[WebAnalyticsOrderByFields | WebAnalyticsOrderByDirection] | None = None
+    pageKeys: list[str] | None = Field(
+        default=None,
+        description=(
+            "Page keys (host plus cleaned path, as the page directory returns them)"
+            " that `page_audience` and `page_not_found_paths` scope to."
+        ),
+    )
     properties: list[EventPropertyFilter | PersonPropertyFilter | SessionPropertyFilter | CohortPropertyFilter]
     queryType: WebAgentAnalyticsQueryType
     response: WebAgentAnalyticsQueryResponse | None = None
