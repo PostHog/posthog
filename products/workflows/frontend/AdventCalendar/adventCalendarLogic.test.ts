@@ -16,6 +16,7 @@ import type { AdventCalendarDoorOpenRequestApi } from 'products/workflows/fronte
 import { workflowsSetupLogic } from '../emptyState/workflowsSetupLogic'
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_QUESTIONS } from './adventContent'
+import { ADVENT_TICKET_FLIGHT_MS, ADVENT_TICKET_NOTICE_MS } from './adventTickets'
 
 const KEY = 'workflows-advent-calendar-progress'
 const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
@@ -46,8 +47,10 @@ function calendarApi(
         results?: Reply
         open?: Reply | Reply[]
         openHeld?: Promise<void>
+        heldDays?: Record<number, Promise<void>>
         ticketDays?: number[] | null
         lateOpens?: boolean
+        earned?: number[] | null
     } = {},
     results = resultsOf(DAY_TWO_ANSWERED),
     resultsHeld: Promise<void> = Promise.resolve()
@@ -77,11 +80,16 @@ function calendarApi(
                 const attempts = [replies.open ?? 200].flat()
                 const reply =
                     attempts[Math.min(opens.filter(({ day }) => day === open.day).length, attempts.length) - 1]
-                await replies.openHeld
-                if (reply === 200 && !replies.lateOpens && open.day === new Date().getDate()) {
+                await (replies.heldDays?.[open.day] ?? replies.openHeld)
+                const isEarned = reply === 200 && !replies.lateOpens && open.day === new Date().getDate()
+                if (isEarned) {
                     serverDays.add(open.day)
                 }
-                return replyWith(reply, withTickets({ day: open.day, opened_at: '2026-12-03T09:00:00Z' }))
+                const earned =
+                    replies.earned === null
+                        ? {}
+                        : { ticket_earned: replies.earned ? replies.earned.includes(open.day) : isEarned }
+                return replyWith(reply, withTickets({ day: open.day, opened_at: '2026-12-03T09:00:00Z', ...earned }))
             },
         },
     }
@@ -336,6 +344,88 @@ describe('adventCalendarLogic', () => {
         await jest.advanceTimersByTimeAsync(100)
 
         expect({ inFlight, settled: logic.values.tickets }).toEqual({ inFlight: 1, settled: 0 })
+    })
+
+    const noticeOver = async (...steps: number[]): Promise<(number | null)[]> => {
+        const seen: (number | null)[] = []
+        for (const step of steps) {
+            await jest.advanceTimersByTimeAsync(step)
+            seen.push(logic.values.ticketNotice)
+        }
+        return seen
+    }
+
+    it('shows the ticket notice once the flight lands, when the server confirms the ticket of the day', async () => {
+        useMocks(calendarApi().mocks)
+        await remount()
+
+        openThroughDoorThree()
+
+        expect(await noticeOver(ADVENT_TICKET_FLIGHT_MS - 100, 200, ADVENT_TICKET_NOTICE_MS, 60_000)).toEqual([
+            null,
+            3,
+            null,
+            null,
+        ])
+    })
+
+    it.each<[string, Parameters<typeof calendarApi>[0], boolean]>([
+        ['the server puts the open on another day', { lateOpens: true }, false],
+        ['the reply has no earned field', { earned: null }, false],
+        ['the server refuses the open', { open: 409 }, false],
+        ['the open keeps failing', { open: 500 }, false],
+        ['a staff user previews another day', {}, true],
+    ])('shows no ticket notice when %s', async (_, replies, previews) => {
+        useMocks(calendarApi(replies).mocks)
+        await remount()
+        if (previews) {
+            signIn({ is_staff: true })
+            router.actions.push('/workflows/advent', { day: '4' })
+        }
+
+        openThroughDoorThree()
+
+        expect(await noticeOver(ADVENT_TICKET_FLIGHT_MS + 100, 25_000)).toEqual([null, null])
+    })
+
+    it.each([
+        ['while it shows', ADVENT_TICKET_FLIGHT_MS + 100, 3],
+        ['before the flight lands', 100, null],
+    ])(
+        'hides the ticket notice when a staff user switches to a preview %s, and keeps it hidden back on the live calendar',
+        async (_, previewAt, shown) => {
+            useMocks(calendarApi().mocks)
+            await remount()
+            openThroughDoorThree()
+
+            const before = await noticeOver(previewAt)
+            signIn({ is_staff: true })
+            router.actions.push('/workflows/advent', { day: '4' })
+            const inPreview = await noticeOver(0, ADVENT_TICKET_FLIGHT_MS)
+            router.actions.push('/workflows/advent')
+            const backLive = await noticeOver(0, ADVENT_TICKET_NOTICE_MS)
+
+            expect({ before, inPreview, backLive }).toEqual({
+                before: [shown],
+                inPreview: [null, null],
+                backLive: [null, null],
+            })
+        }
+    )
+
+    it('shows the notice of each confirmed ticket when the replies come back out of order, and an older one never hides a newer one', async () => {
+        const release: Record<number, () => void> = {}
+        const held = (day: number): Promise<void> => new Promise<void>((resolve) => (release[day] = resolve))
+        useMocks(calendarApi({ earned: [2, 3], heldDays: { 2: held(2), 3: held(3) } }).mocks)
+        await remount()
+        openThroughDoorThree()
+        await jest.advanceTimersByTimeAsync(100)
+
+        release[3]()
+        const early = await noticeOver(500)
+        release[2]()
+
+        expect([...early, ...(await noticeOver(500, 400, 1300, 500))]).toEqual([null, 3, 2, 2, null])
     })
 
     it.each<[string, () => ReturnType<typeof calendarApi>, number | null]>([

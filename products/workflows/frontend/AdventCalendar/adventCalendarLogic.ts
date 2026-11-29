@@ -34,7 +34,7 @@ import {
     reachableProgress,
     storedProgressByUser,
 } from './adventProgressStorage'
-import { adventOpenedOnItsDay } from './adventTickets'
+import { ADVENT_TICKET_FLIGHT_MS, ADVENT_TICKET_NOTICE_MS, adventOpenedOnItsDay } from './adventTickets'
 import { adventPicksDay, adventToday } from './adventToday'
 
 // pinned: analytics event names and property keys. Usage insights query them, so a rename breaks them.
@@ -160,6 +160,7 @@ export interface adventCalendarLogicValues {
     serverTicketDays: number[] | null
     ticketDays: number[]
     ticketFlight: number | null
+    ticketNotice: number | null
     tickets: number | null
     ticketsShown: number | null
     today: number
@@ -201,6 +202,9 @@ export interface adventCalendarLogicActions {
     }
     finishReveal: () => {
         value: true
+    }
+    hideTicketNotice: (day: number) => {
+        day: number
     }
     landTicket: () => {
         value: true
@@ -250,6 +254,9 @@ export interface adventCalendarLogicActions {
     }
     share: () => {
         value: true
+    }
+    showTicketNotice: (day: number) => {
+        day: number
     }
     startReveal: (doorId: string) => {
         doorId: string
@@ -335,6 +342,8 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
         receiveOpen: (day: number, ticketDays: number[] | undefined) => ({ day, ticketDays }),
         dropOpen: (day: number) => ({ day }),
         landTicket: true,
+        showTicketNotice: (day: number) => ({ day }),
+        hideTicketNotice: (day: number) => ({ day }),
         refreshClock: () => {
             const now = new Date()
             return { localDate: new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() }
@@ -349,7 +358,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
         share: true,
         preloadImages: true,
     }),
-    reducers({
+    reducers(() => ({
         pollReply: [
             { read: 0, results: null } as { read: number; results: AdventCalendarResultsApi | null },
             {
@@ -438,7 +447,15 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 landTicket: () => null,
             },
         ],
-    }),
+        ticketNotice: [
+            null as number | null,
+            {
+                showTicketNotice: (_, { day }) => day,
+                hideTicketNotice: (state, { day }) => (state === day ? null : state),
+                [router.actionTypes.locationChanged]: () => null,
+            },
+        ],
+    })),
     selectors({
         pollResults: [
             (s) => [s.pollReply],
@@ -577,6 +594,28 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
             const door = values.graph.doors.find((candidate) => candidate.id === doorId)
             return door?.status === 'ready' ? door : null
         }
+        const noticeTicket = (day: number): void => {
+            const key = `ticket-notice-${day}`
+            cache.disposables.add(
+                () => {
+                    const shown = window.setTimeout(() => {
+                        if (values.isLive) {
+                            actions.showTicketNotice(day)
+                        }
+                    }, ADVENT_TICKET_FLIGHT_MS)
+                    const hidden = window.setTimeout(() => {
+                        actions.hideTicketNotice(day)
+                        cache.disposables.dispose(key)
+                    }, ADVENT_TICKET_FLIGHT_MS + ADVENT_TICKET_NOTICE_MS)
+                    return () => {
+                        window.clearTimeout(shown)
+                        window.clearTimeout(hidden)
+                    }
+                },
+                key,
+                { pauseOnPageHidden: false }
+            )
+        }
         const sendOpen = (day: number, utcOffsetMinutes: number, userUuid: string, retry = 0): void => {
             const hoggy = values.graph.doors.find((door) => door.day === day && door.status === 'open')?.reward
             if (!hoggy) {
@@ -595,6 +634,9 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                     (open) => {
                         if (!mount.isDisposed) {
                             actions.receiveOpen(day, open.ticket_days)
+                            if (open.ticket_earned === true && values.isLive) {
+                                noticeTicket(day)
+                            }
                         }
                     },
                     (error) => {

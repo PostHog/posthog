@@ -6,6 +6,7 @@ import { useCallback, useMemo } from 'react'
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { AdventFlowPresent } from './AdventFlowPresent'
 import { AdventRaffleOverlay } from './AdventRaffleOverlay'
+import { AdventTicketNotice } from './AdventTicketNotice'
 import { AdventFlowEdge } from './flow/adventFlowLayout'
 import { AdventFlowStage } from './flow/AdventFlowStage'
 import { AdventFlowExitNote } from './flow/AdventFlowStep'
@@ -31,7 +32,12 @@ export function AdventRaffleFlowStage(): JSX.Element {
         <AdventFlowStage
             renderLastDoor={(step) => <AdventFlowPresent {...step} />}
             isEdgeEmphasized={isEdgeEmphasized}
-            renderOverlay={(view, layout) => <AdventRaffleOverlay view={view} layout={layout} />}
+            renderOverlay={(view, layout) => (
+                <>
+                    <AdventRaffleOverlay view={view} layout={layout} />
+                    <AdventTicketNotice view={view} layout={layout} />
+                </>
+            )}
             exitNote={EXIT_NOTE}
         />
     )

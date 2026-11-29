@@ -12,6 +12,7 @@ import { UserType } from '~/types'
 import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_QUESTION_DAYS, ADVENT_QUESTIONS } from './adventContent'
 import { AdventRaffleFlowStage } from './AdventRaffleFlowStage'
+import { ADVENT_TICKET_FLIGHT_MS } from './adventTickets'
 import { ADVENT_FLOW_OPENING_MS } from './flow/AdventFlowStage'
 
 const UUID = '0190d8a2-1c4e-7b3a-9f21-5a6b7c8d9e01'
@@ -20,7 +21,7 @@ const DESKTOP = { width: 1200, height: 830 }
 const PHONE = { width: 375, height: 700 }
 const ANSWERS = Object.fromEntries(ADVENT_QUESTION_DAYS.map((day) => [day, ADVENT_QUESTIONS[day].options[0].id]))
 
-function calendarMocks(tickets: number[]): Mocks {
+function calendarMocks(tickets: number[], held: Promise<void> = Promise.resolve()): Mocks {
     return {
         get: {
             '/api/projects/:team_id/workflow_advent_calendar/results/': { questions: [], ticket_days: tickets },
@@ -28,7 +29,11 @@ function calendarMocks(tickets: number[]): Mocks {
         post: {
             '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                 const { day } = (await request.json()) as { day: number }
-                return [200, { day, opened_at: new Date().toISOString(), ticket_days: [...tickets, day] }]
+                await held
+                return [
+                    200,
+                    { day, opened_at: new Date().toISOString(), ticket_days: [...tickets, day], ticket_earned: true },
+                ]
             },
         },
     }
@@ -148,4 +153,30 @@ describe('AdventRaffleFlowStage', () => {
             ]).toEqual([false, true, scrollTop, true])
         }
     )
+
+    it('shows the ticket notice on the phone stage when the reply comes back after a long scroll', async () => {
+        let release: () => void = () => {}
+        useMocks(calendarMocks([1], new Promise<void>((resolve) => (release = resolve))))
+        await renderOn(new Date(2026, 11, 3, 9, 0), [1, 2], PHONE)
+
+        act(() => fireEvent.click(door(3)))
+        act(() => {
+            track().scrollTop = 4000
+            fireEvent.scroll(track())
+        })
+        release()
+        await advance(ADVENT_TICKET_FLIGHT_MS + 100)
+        const notice = document.querySelector('[data-attr="advent-ticket-notice"]') as HTMLElement | null
+        const top = parseFloat(notice?.style.top ?? '')
+
+        expect({
+            notice: notice?.textContent,
+            isOnStage: top > 0 && top <= PHONE.height,
+            announced: document.querySelector('[data-attr="advent-ticket-live"]')?.textContent,
+        }).toEqual({
+            notice: '1 ticket added to the raffle',
+            isOnStage: true,
+            announced: '1 ticket added to the raffle',
+        })
+    })
 })

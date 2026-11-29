@@ -57,7 +57,17 @@ const meta: Meta<typeof AdventRaffleFlowStage> = {
             post: {
                 '/api/projects/:team_id/workflow_advent_calendar/open/': async ({ request }) => {
                     const { day } = (await request.json()) as { day: number }
-                    return [200, { day, opened_at: new Date().toISOString(), ticket_days: [...ticketDays, day] }]
+                    const isEarned = day === new Date().getDate() && !ticketDays.includes(day)
+                    ticketDays = isEarned ? [...ticketDays, day] : ticketDays
+                    return [
+                        200,
+                        {
+                            day,
+                            opened_at: new Date().toISOString(),
+                            ticket_days: ticketDays,
+                            ticket_earned: isEarned,
+                        },
+                    ]
                 },
             },
         }),
