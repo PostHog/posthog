@@ -7,6 +7,7 @@ import pytest
 from unittest import mock
 
 import pyarrow as pa
+import requests
 
 from products.warehouse_sources.sources.gitea._config import GiteaSourceConfig
 from products.warehouse_sources.sources.gitea.gitea import (
@@ -327,7 +328,8 @@ class TestFanOut:
                 ),
                 ScriptedResponse(json=[{"id": 10}, {"id": 11}], headers={"X-Total-Count": "2"}),
                 ScriptedResponse(status=404, json={"message": "Not Found"}),
-                ScriptedResponse(json=[{"number": 3}]),
+                # Issue 1 shifted onto page 2 during the walk, so it is not fanned out again.
+                ScriptedResponse(json=[{"number": 3}, {"number": 1}]),
                 ScriptedResponse(json=[{"id": 30}]),
             ],
             incremental_field="updated_at",
@@ -350,10 +352,27 @@ class TestFanOut:
         # The watermark bounds both the parent issues and each issue's timeline.
         assert all("since=2024-01-02T00%3A00%3A00Z" in url for url in [urls[0], *timeline_urls])
         assert "type=issues" in urls[0]
-        # State points at the next parent page once every child of the current one is yielded.
-        assert result.saved_states == [GiteaResumeConfig(next_url=issues_page_2)]
+        # The cursor passes each parent before its rows are yielded, so a resume reads none again.
+        assert result.saved_states == [
+            GiteaResumeConfig(next_url=urls[0], parent_index=1),
+            GiteaResumeConfig(next_url=urls[0], parent_index=2),
+            GiteaResumeConfig(next_url=issues_page_2, parent_index=1),
+        ]
 
-    def test_pull_request_files_page_by_link_and_skip_a_pull_request_whose_diff_fails(self) -> None:
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            # Gitea fails the diff of some old pull requests on every attempt.
+            ScriptedResponse(status=500, json={"message": ""}),
+            # A reverse proxy gives up on a slow diff.
+            ScriptedResponse(status=504, json={"message": ""}),
+            # A huge diff outlasts the read timeout on every attempt.
+            requests.ReadTimeout("read timed out"),
+        ],
+    )
+    def test_pull_request_files_page_by_link_and_skip_a_pull_request_whose_diff_fails(
+        self, failure: ScriptedResponse | Exception
+    ) -> None:
         files = f"{BASE_URL}/api/v1/repos/{REPO}/pulls"
         pages = {
             f"{files}/1/files?limit=50": ([{"filename": "a.py"}], f"{files}/1/files?limit=50&page=2"),
@@ -365,8 +384,9 @@ class TestFanOut:
             if "/files" not in request.url:
                 return ScriptedResponse(json=[{"number": 1}, {"number": 2}, {"number": 3}])
             if request.url not in pages:
-                # Gitea fails the diff of some old pull requests on every attempt.
-                return ScriptedResponse(status=500, json={"message": ""})
+                if isinstance(failure, Exception):
+                    raise failure
+                return failure
             rows, next_url = pages[request.url]
             return ScriptedResponse(json=rows, headers={"Link": f'<{next_url}>; rel="next"'} if next_url else {})
 
@@ -455,8 +475,9 @@ class TestFanOut:
         resume_url = f"{BASE_URL}/api/v1/repos/{REPO}/pulls?limit=50&page=4"
         result = _driver().run(
             "reviews",
-            [ScriptedResponse(json=[{"number": 9}]), ScriptedResponse(json=[{"id": 90}])],
-            resume_state=GiteaResumeConfig(next_url=resume_url),
+            # The children of pull request 8 were written before the hand-off.
+            [ScriptedResponse(json=[{"number": 8}, {"number": 9}]), ScriptedResponse(json=[{"id": 90}])],
+            resume_state=GiteaResumeConfig(next_url=resume_url, parent_index=1),
         )
 
         assert result.raised is None
