@@ -907,6 +907,7 @@ class TestBillingManager(BaseTest):
 
         BillingManager(license).sync_billing_status(organization)
 
+        assert mock_get.call_args.kwargs["params"] == {"include_forecasting": "false"}
         organization.refresh_from_db()
         self.team.refresh_from_db()
         assert organization.available_product_features == [{"key": "surveys", "name": "Surveys"}]

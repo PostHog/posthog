@@ -577,7 +577,9 @@ class BillingManager:
         return res
 
     def sync_billing_status(self, organization: Organization, *, timeout: tuple[float, float] | None = None) -> None:
-        billing_status = self._fetch_billing_status_with_customer(organization, None, timeout=timeout)
+        billing_status = self._fetch_billing_status_with_customer(
+            organization, {"include_forecasting": "false"}, timeout=timeout
+        )
         if billing_status is None or not billing_status["customer"].get("available_product_features"):
             raise ValueError("Billing returned no available product features")
 

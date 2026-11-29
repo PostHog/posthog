@@ -131,9 +131,18 @@ class TestEntitlementChangeLog(TestCase):
         assert result == RecordedEntitlementChange(version=1, watched_value_changed=True)
         assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 1, "unit": None}], 0)}
 
-    @parameterized.expand([("not_applied_inline", frozenset()), ("also_applied_inline", frozenset({"fixture"}))])
-    def test_keeps_an_existing_checkpoint(self, _name: str, applied_inline: frozenset[str]) -> None:
-        self.checkpoint("fixture", [product_feature("fixture", limit=5)], applied_version=3)
+    @parameterized.expand(
+        [
+            ("not_applied_inline", 5, 3, frozenset()),
+            ("also_applied_inline", 1, 0, frozenset({"fixture"})),
+        ]
+    )
+    def test_keeps_an_existing_checkpoint(
+        self, _name: str, checkpoint_limit: int, applied_version: int, applied_inline: frozenset[str]
+    ) -> None:
+        self.checkpoint(
+            "fixture", [product_feature("fixture", limit=checkpoint_limit)], applied_version=applied_version
+        )
 
         result = self.record(
             [product_feature("fixture", limit=1)],
@@ -143,7 +152,9 @@ class TestEntitlementChangeLog(TestCase):
         )
 
         assert result == RecordedEntitlementChange(version=1, watched_value_changed=True)
-        assert self.checkpoints() == {"fixture": ([{"key": "fixture", "limit": 5, "unit": None}], 3)}
+        assert self.checkpoints() == {
+            "fixture": ([{"key": "fixture", "limit": checkpoint_limit, "unit": None}], applied_version)
+        }
 
     def test_moves_the_checkpoint_of_a_reactor_applied_inline(self) -> None:
         self.checkpoint("fixture", [product_feature("fixture", limit=1)], applied_version=3)
