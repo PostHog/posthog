@@ -355,10 +355,11 @@ class TestBackfillTickActivities:
 
         with patch("products.replay_vision.backend.temporal.activities.backfill.WindowedCandidateQuery") as query_cls:
             query_cls.return_value.run.return_value = []
-            find_backfill_candidates_activity(
-                FindBackfillCandidatesInputs(backfill_id=backfill.id, team_id=child.id, candidate_limit=50)
+            result = find_backfill_candidates_activity(
+                FindBackfillCandidatesInputs(backfill_id=backfill.id, team_id=parent.id, candidate_limit=50)
             )
         assert query_cls.call_args.kwargs["team"].id == child.id
+        assert result.scanner_team_id == child.id
 
     def test_prepare_repauses_a_quota_paused_row(self) -> None:
         # The reaper can recreate a paused backfill's schedule unpaused; a SKIP here would tick forever.
@@ -909,7 +910,9 @@ class TestBackfillsApi(APIBaseTest):
         )
         resumed = self.client.post(f"{base_url}/{backfill_id}/resume/")
         assert resumed.status_code == 200, resumed.json()
-        assert mock_resume.await_args.args[1] == mock_upsert.await_args.args[1] == child.id
+        resume_call, upsert_call = mock_resume.await_args, mock_upsert.await_args
+        assert resume_call is not None and upsert_call is not None
+        assert resume_call.args[1] == upsert_call.args[1] == child.id
 
     def test_enumerating_actions_are_throttled_and_cheap_ones_are_not(self) -> None:
         # The global burst/sustained throttles extend PersonalApiKeyRateThrottle, which gates on
@@ -1086,15 +1089,16 @@ async def test_dispatch_starts_a_child_per_candidate_and_threads_the_walk_into_t
                 started_from_cursor_end_time=None,
                 started_from_cursor_session_id="",
                 more_work_below_cursor=True,
+                scanner_team_id=inputs.team_id + 1,
             ),
         }
     )
 
     await _run_backfill_tick(mocks, inputs)
 
-    assert [c["id"] for c in mocks.child_calls] == [
-        build_apply_scanner_workflow_id(inputs.scanner_id, "sess-a"),
-        build_apply_scanner_workflow_id(inputs.scanner_id, "sess-b"),
+    assert [(c["id"], c["inputs"].team_id) for c in mocks.child_calls] == [
+        (build_apply_scanner_workflow_id(inputs.scanner_id, "sess-a"), inputs.team_id + 1),
+        (build_apply_scanner_workflow_id(inputs.scanner_id, "sess-b"), inputs.team_id + 1),
     ]
     advance = next(call for fn, call in mocks.activity_calls if fn is advance_backfill_cursor_activity)
     # The activity owns how far the walk got; the workflow must not recompute it from the batch.

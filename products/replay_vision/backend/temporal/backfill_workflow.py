@@ -88,7 +88,10 @@ class BackfillScannerWorkflow(PostHogWorkflow):
             # Deterministic child ids collide with live-sweep applies of the same (scanner, session), so
             # a session observed live is skipped here for free.
             await asyncio.gather(
-                *(self._start_child(inputs, c, find_result.variant_sampling_rates) for c in find_result.candidates)
+                *(
+                    self._start_child(inputs, c, find_result.variant_sampling_rates, find_result.scanner_team_id)
+                    for c in find_result.candidates
+                )
             )
 
         # The activity decides how far the walk got, since it can step over sessions that were
@@ -133,14 +136,16 @@ class BackfillScannerWorkflow(PostHogWorkflow):
         inputs: BackfillTickInputs,
         candidate: CandidateSessionPayload,
         variant_sampling_rates: dict[str, float] | None,
+        scanner_team_id: int | None,
     ) -> None:
+        team_id = scanner_team_id if scanner_team_id is not None else inputs.team_id
         try:
             await wf.start_child_workflow(
                 APPLY_SCANNER_WORKFLOW_NAME,
                 ApplyScannerInputs(
                     scanner_id=inputs.scanner_id,
                     session_id=candidate.session_id,
-                    team_id=inputs.team_id,
+                    team_id=team_id,
                     triggered_by=ObservationTrigger.BACKFILL,
                     backfill_id=inputs.backfill_id,
                     variant_sampling_rates=variant_sampling_rates,
@@ -152,7 +157,7 @@ class BackfillScannerWorkflow(PostHogWorkflow):
                 execution_timeout=APPLY_SCANNER_EXECUTION_TIMEOUT,
                 search_attributes=TypedSearchAttributes(
                     search_attributes=[
-                        SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=inputs.team_id),
+                        SearchAttributePair(key=POSTHOG_TEAM_ID_KEY, value=team_id),
                         SearchAttributePair(key=POSTHOG_SESSION_RECORDING_ID_KEY, value=candidate.session_id),
                         SearchAttributePair(key=POSTHOG_SCANNER_ID_KEY, value=str(inputs.scanner_id)),
                     ]
