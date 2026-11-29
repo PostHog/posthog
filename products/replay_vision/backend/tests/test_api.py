@@ -3552,7 +3552,7 @@ class TestObserveAction(_VisionAPITestCase):
 
         exhausted = MagicMock(credit_limit=500, period_end=timezone.now(), awaiting_billing_sync=False)
         with patch("products.replay_vision.backend.scan_trigger.quota_state", return_value=exhausted):
-            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scan_actions.report_user_action") as report:
                 resp = self.client.post(
                     self.observe_url(str(self.scanner.id)), data={"session_id": "sess-quota"}, format="json"
                 )
@@ -3594,7 +3594,7 @@ class TestObserveAction(_VisionAPITestCase):
         # "the org ran out of credits", not "this scanner hit the limit its owner chose".
         ReplayScanner.objects.filter(pk=self.scanner.pk).update(credit_limit=1)
 
-        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scan_actions.report_user_action") as report:
             resp = self.client.post(
                 self.observe_url(str(self.scanner.id)), data={"session_id": "sess-42"}, format="json"
             )
@@ -3688,7 +3688,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         # binding limit, so the skip reason must say quota, not in-flight.
         cost = observation_credits_for_model(self.scanner.model)
         with unsynced_allowance(credit_limit=cost):
-            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scan_actions.report_user_action") as report:
                 resp = self.client.post(
                     self.bulk_url(str(self.scanner.id)), data={"session_ids": ["p", "q"]}, format="json"
                 )
@@ -3772,7 +3772,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         seed_scanner_spend(self.scanner, cost)
         ReplayScanner.objects.filter(pk=self.scanner.pk).update(credit_limit=cost)
 
-        with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+        with patch("products.replay_vision.backend.api.scanners.scan_actions.report_user_action") as report:
             resp = self.client.post(self.bulk_url(str(self.scanner.id)), data={"session_ids": ["s-1"]}, format="json")
 
         self.assertEqual(resp.status_code, 202, resp.json())
@@ -3829,7 +3829,7 @@ class TestBulkObserveAction(_VisionAPITestCase):
         # already running, so no exhaustion should be reported.
         cost = observation_credits_for_model(self.scanner.model)
         with unsynced_allowance(credit_limit=2 * cost):
-            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scan_actions.report_user_action") as report:
                 resp = self.client.post(
                     self.bulk_url(str(self.scanner.id)), data={"session_ids": ["already", "b"]}, format="json"
                 )
@@ -5242,7 +5242,7 @@ class TestInlineScanAction(_VisionAPITestCase):
         mock_async_to_sync.return_value = MagicMock()
 
         with unsynced_allowance(credit_limit=0):
-            with patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report:
+            with patch("products.replay_vision.backend.api.scanners.scan_actions.report_user_action") as report:
                 resp = self._scan()
 
         self.assertEqual(resp.status_code, 202, resp.json())
