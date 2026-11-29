@@ -10784,8 +10784,8 @@ Note: The Ads API is small - ad_account, campaigns, ad_groups, ads, insights, pl
 
 Re-audited 2026-11-19 against: <https://developers.openai.com/ads/llms.txt>
 
-- [ ] `Audit logs (GET /audit_logs)` — Change history for campaigns, ad groups and ads with actor and time, cursor paged with start_time and end_time (medium)
-- [ ] `Conversion event settings (GET /conversions/event_settings)` — Conversion definitions for the account, a lookup for conversion-optimized campaigns (medium)
+- [x] `Audit logs (GET /audit_logs)` — Change history for campaigns, ad groups and ads with actor and time, cursor paged with start_time and end_time (medium)
+- [x] `Conversion event settings (GET /conversions/event_settings)` — Conversion definitions for the account, a lookup for conversion-optimized campaigns (medium)
 
 Note (2026-11-19): Read the Ads llms.txt index plus the audit-logs, conversion-setup and custom-audiences pages as .md. Audit logs accept Ads API-key auth only, not OAuth tokens. Custom audiences have no list endpoint in the docs, only get by id, so they cannot be synced as a table. Left out: pixel and API key creation, files, bulk API, delta and hotel feeds.
 
@@ -14005,7 +14005,7 @@ Note: Diffed against a live SonarQube instance's own web-service catalog (41 ser
 
 ## SonatypeNexus — gaps
 
-Today (8): `assets`, `blob_stores`, `components`, `privileges`, `repositories`, `roles`, `tasks`, `users`
+Today (9): `assets`, `blob_stores`, `cleanup_policies`, `components`, `privileges`, `repositories`, `roles`, `tasks`, `users`
 
 Diffed against: <https://help.sonatype.com/en/api-reference.html>
 
@@ -14018,7 +14018,7 @@ Note: Source targets Nexus Repository Manager 3 only (/service/rest/v1), not IQ 
 
 Re-audited 2026-11-19 against: <https://help.sonatype.com/en/api-reference.html>
 
-- [ ] `Cleanup policies (GET /service/rest/v1/cleanup-policies)` — retention rules that explain why components and assets disappear; licensed editions only, 3.70.0 or later (low)
+- [x] `Cleanup policies (GET /service/rest/v1/cleanup-policies)` — retention rules that explain why components and assets disappear; licensed editions only, 3.70.0 or later (low)
 
 Note (2026-11-19): Checked the API index and the security, cleanup policy and repositories pages. Excluded SAML users (POST-centric, small), capabilities, email, licensing, nodes, scripts, support and status, which are configuration or health. Core component, asset, repository and task data is already synced.
 
