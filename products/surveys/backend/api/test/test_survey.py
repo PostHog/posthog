@@ -8420,8 +8420,10 @@ class TestSurveyLifecycleActions(APIBaseTest):
         targeting_flag.refresh_from_db()
         self.assertTrue(targeting_flag.active)
         self.assertEqual(targeting_flag.filters, edited_filters)
+        assert survey.targeting_flag is not None
         self.assertTrue(survey.targeting_flag.active)
         logged = ActivityLog.objects.filter(scope="FeatureFlag", item_id=str(targeting_flag.id)).latest("created_at")
+        assert logged.detail is not None
         logged_fields = {change["field"] for change in logged.detail["changes"]}
         self.assertIn("active", logged_fields)
         self.assertNotIn("filters", logged_fields)
