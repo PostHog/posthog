@@ -2073,7 +2073,7 @@ class SurveySerializerCreateUpdateOnly(serializers.ModelSerializer):
             and not self.instance.iteration_count
         )
 
-    def create(self, validated_data):
+    def create(self, validated_data: dict[str, Any]) -> Survey:
         if "remove_targeting_flag" in validated_data:
             validated_data.pop("remove_targeting_flag")
 
