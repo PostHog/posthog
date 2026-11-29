@@ -16,7 +16,7 @@ def _prompt_escape(value: Any) -> Markup:
 
 
 _env = Environment(
-    loader=PackageLoader("products.replay_vision.backend.temporal.scanners", "prompts"),
+    loader=PackageLoader("products.replay_vision.backend.core.scanners", "prompts"),
     autoescape=True,
     trim_blocks=False,
     lstrip_blocks=False,

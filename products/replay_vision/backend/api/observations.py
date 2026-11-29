@@ -58,6 +58,7 @@ from products.replay_vision.backend.api.filters import (
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
+from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.error_kinds import ERROR_REASON_HELP_TEXT
 from products.replay_vision.backend.experiment_variants import UNATTRIBUTED_VARIANT
 from products.replay_vision.backend.models.replay_observation import (
@@ -107,7 +108,6 @@ from products.replay_vision.backend.search import (
     warm_query_vectors,
 )
 from products.replay_vision.backend.semantic_clusters import ClusterKind, cluster_members
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorVerdict
 from products.replay_vision.backend.temporal.types import ScannerResult, ScannerSnapshot
 from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES, current_ranks
 from products.replay_vision.backend.watch_themes import MAX_SUGGESTED_QUERIES, theme_suggestions
