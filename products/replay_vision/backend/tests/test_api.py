@@ -1026,11 +1026,8 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
     def test_stats_endpoint_respects_per_scanner_access_control(self) -> None:
         self._create_scanner(name="visible")
         hidden = self._create_scanner(name="hidden")
-        with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.filter_queryset_by_access_level",
-            side_effect=lambda qs, **_: qs.exclude(pk=hidden.pk),
-        ):
-            resp = self.client.get(f"{self.scanners_url}stats/")
+        self._restrict_scanner(hidden, "none")
+        resp = self.client.get(f"{self.scanners_url}stats/")
         self.assertEqual(resp.status_code, 200)
         self.assertEqual(resp.json()["total"], 1)
 
@@ -1042,11 +1039,8 @@ class TestReplayScannerViewSet(_VisionAPITestCase):
         hidden = self._create_scanner(name="hidden")
         hidden.created_by = other
         hidden.save(update_fields=["created_by"])
-        with patch(
-            "products.access_control.backend.facade.user_access_control.UserAccessControl.filter_queryset_by_access_level",
-            side_effect=lambda qs, **_: qs.exclude(pk=hidden.pk),
-        ):
-            resp = self.client.get(f"{self.scanners_url}creators/")
+        self._restrict_scanner(hidden, "none")
+        resp = self.client.get(f"{self.scanners_url}creators/")
         self.assertEqual(resp.status_code, 200)
         ids = [u["id"] for u in resp.json()["creators"]]
         self.assertEqual(ids, [self.user.id])

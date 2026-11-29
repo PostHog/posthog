@@ -17,12 +17,16 @@ from rest_framework.response import Response
 from posthog.schema import ProductIntentContext, RecordingsQuery
 
 from posthog.api.routing import TeamAndOrgViewSetMixin
-from posthog.api.shared import UserBasicSerializer
 from posthog.api.tagged_item import set_tags_on_object
 from posthog.event_usage import report_user_action
 from posthog.models.tagged_item import TaggedItem
 from posthog.models.user import User
-from posthog.permissions import get_authenticator_scopes, is_scout_sandbox_request
+from posthog.permissions import (
+    filter_visible_project_objects,
+    get_authenticator_scopes,
+    is_scout_sandbox_request,
+    request_subject,
+)
 from posthog.rate_limit import (
     AIBurstRateThrottle,
     AISustainedRateThrottle,
@@ -31,6 +35,9 @@ from posthog.rate_limit import (
 )
 
 from products.access_control.backend.presentation.access_control import AccessControlViewSetMixin
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.enums import Action, ResourceType
+from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import ordering_enum
@@ -72,7 +79,16 @@ from products.replay_vision.backend.scout_writes import (
 )
 from products.signals.backend.facade.api import get_outcomes_for_signal_source_slice
 
-from . import action_schemas, highlight_feed, lifecycle, list_filters, scan_actions, scanner_fields, scanner_serializer
+from . import (
+    action_schemas,
+    highlight_feed,
+    lifecycle,
+    list_filters,
+    scan_actions,
+    scanner_fields,
+    scanner_serializer,
+    viewset_base,
+)
 
 logger = structlog.get_logger(__name__)
 
@@ -161,8 +177,8 @@ class ReplayScannerViewSet(
         super().initial(request, *args, **kwargs)
         if self.action in {"observe", "bulk_observe", "inline_scan"}:
             refuse_scout_scanner_scan(is_scout_sandbox_request(request))
-        if self.action in self._CONFIG_ACTIONS and not self.user_access_control.check_access_level_for_resource(
-            "session_recording", required_level="viewer"
+        if self.action in self._CONFIG_ACTIONS and not viewset_base.can_access_resource(
+            self, ResourceType.SESSION_RECORDING, Action.VIEW
         ):
             raise PermissionDenied("Configuring a Replay Vision scanner requires session_recording read access.")
 
@@ -247,7 +263,7 @@ class ReplayScannerViewSet(
         # An object-level editor grant on one scanner is enough to get past the permission
         # class, but this action creates a new scanner, so it must clear the same
         # resource-level bar the create action enforces.
-        if not self.user_access_control.check_access_level_for_resource("replay_scanner", required_level="editor"):
+        if not viewset_base.can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
             raise PermissionDenied("Duplicating a scanner requires editor access to Replay Vision scanners.")
         source = self.get_object()
         scout_caller = is_scout_sandbox_request(request)
@@ -336,20 +352,22 @@ class ReplayScannerViewSet(
         """Distinct creators across the team's scanners — feeds the `Created by` filter dropdown."""
         # Mirror the per-resource RBAC the `list` action applies — the dropdown must not leak creator
         # identities for scanners the caller can't see.
-        accessible = self.user_access_control.filter_queryset_by_access_level(
-            ReplayScanner.objects.filter(team_id=self.team_id, created_by_id__isnull=False)
+        accessible = filter_visible_project_objects(
+            ReplayScanner.objects.filter(team_id=self.team_id, created_by_id__isnull=False),
+            team_id=self.team_id,
+            include_all_if_admin=False,
         )
         users = User.objects.filter(
             id__in=accessible.values_list("created_by_id", flat=True),
         ).order_by("first_name", "last_name", "email", "id")
-        return Response({"creators": UserBasicSerializer(users, many=True).data})
+        return Response(action_schemas.ScannerCreatorsResponseSerializer({"creators": users}).data)
 
     @extend_schema(responses={200: action_schemas.ScannerStatsResponseSerializer})
     @action(detail=False, methods=["get"], pagination_class=None)
     def stats(self, request: Request, **kwargs: Any) -> Response:
         """Team-wide scanner counts — independent of list filters, so the overview stays stable."""
-        accessible = self.user_access_control.filter_queryset_by_access_level(
-            ReplayScanner.objects.filter(team_id=self.team_id)
+        accessible = filter_visible_project_objects(
+            ReplayScanner.objects.filter(team_id=self.team_id), team_id=self.team_id, include_all_if_admin=False
         )
         # `.order_by()` so the default ordering doesn't leak into GROUP BY.
         rows = accessible.order_by().values("scanner_type", "enabled").annotate(c=Count("*"))
@@ -363,7 +381,9 @@ class ReplayScannerViewSet(
             if row["enabled"]:
                 bucket["enabled"] += row["c"]
                 enabled += row["c"]
-        return Response({"total": total, "enabled": enabled, "by_type": by_type})
+        return Response(
+            action_schemas.ScannerStatsResponseSerializer({"total": total, "enabled": enabled, "by_type": by_type}).data
+        )
 
     def _impact_observations(self, scanner: ReplayScanner) -> QuerySet[ReplayObservation]:
         # Same experiment gates as the observations endpoint: not-found for the scanner's current
@@ -386,7 +406,7 @@ class ReplayScannerViewSet(
         """Affected sessions and users for this scanner over the trailing window."""
         # Impact counts are derived from recording observations; without this gate a member denied
         # session_recording access could read verdict/tag/score aggregates the observations endpoint blocks.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Reading scanner impact requires session_recording read access.")
         scanner = self.get_object()
         observations = self._impact_observations(scanner)
@@ -417,7 +437,7 @@ class ReplayScannerViewSet(
         """What self-driving did with this scanner's signals: reports contributed to and PRs opened."""
         # `required_scopes` only gates API keys, so a session member denied inbox access would otherwise
         # read the report titles, statuses and PR links that the inbox itself never shows them.
-        if not self.user_access_control.check_access_level_for_resource("task", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.TASK, Action.VIEW):
             raise PermissionDenied("Reading self-driving stats requires inbox read access.")
         scanner = self.get_object()
         outcomes = get_outcomes_for_signal_source_slice(
@@ -453,11 +473,11 @@ class ReplayScannerViewSet(
         """Save the users this scanner matched as a static cohort, for surveys, funnels, and retention analysis."""
         # The cohort materializes recording-derived identities; require the same recording access
         # the observations endpoint enforces before exposing per-session results.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Saving an affected cohort requires session_recording read access.")
         # `cohort:write` in required_scopes only constrains API keys; session RBAC evaluates against this
         # viewset's replay_scanner scope object, so the caller's cohort access must be checked explicitly.
-        if not self.user_access_control.check_access_level_for_resource("cohort", required_level="editor"):
+        if not viewset_base.can_access_resource(self, ResourceType.COHORT, Action.EDIT):
             raise PermissionDenied("Saving an affected cohort requires cohort edit access.")
         scanner = self.get_object()
         observations = self._impact_observations(scanner)
@@ -525,11 +545,11 @@ class ReplayScannerViewSet(
         type-specific breakdowns, and the latest matching recordings. Calling it again returns the
         existing dashboard rather than a second one."""
         # The tiles show scanner reasoning and link recordings, which is the same exposure as the observations endpoint.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Creating a scanner dashboard requires session_recording read access.")
         # `dashboard:write` in required_scopes only constrains API keys; session RBAC evaluates against this
         # viewset's replay_scanner scope object, so the caller's dashboard access must be checked explicitly.
-        if not self.user_access_control.check_access_level_for_resource("dashboard", required_level="editor"):
+        if not viewset_base.can_access_resource(self, ResourceType.DASHBOARD, Action.EDIT):
             raise PermissionDenied("Creating a scanner dashboard requires dashboard edit access.")
         scanner = self.get_object()
         user = cast(User, request.user)
@@ -571,7 +591,7 @@ class ReplayScannerViewSet(
         """Estimate the observation volume a proposed scanner would generate, for the pre-save cost preview."""
         # The query runs over recording data, so a probed filter can leak recording metadata
         # (URLs, events, person properties, console logs); gate on session_recording read.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Estimating scanner volume requires session_recording read access.")
 
         body = action_schemas.EstimateRequestSerializer(data=request.data)
@@ -584,7 +604,9 @@ class ReplayScannerViewSet(
         scanner_id = body.validated_data.get("scanner_id")
         if scanner_id is not None:
             scanner = ReplayScanner.objects.filter(team_id=self.team_id, pk=scanner_id).first()
-            if scanner is None or not self.user_access_control.check_access_level_for_object(scanner, "viewer"):
+            if scanner is None or not authorization.check(
+                resource=resource_for_object(scanner), action=Action.VIEW, subject=request_subject(request)
+            ):
                 raise serializers.ValidationError({"scanner_id": "No scanner with this id exists in this project."})
 
         # A denied experiment must read the same as a nonexistent one, mirroring
@@ -670,10 +692,10 @@ class ReplayScannerViewSet(
         """Draft a full scanner configuration from a natural-language goal and a monthly credit budget."""
         # This action is `detail=False`, so the generic gate settles for editor access to any one scanner.
         # A draft spends model budget toward a scanner only editors can save, so hold it to `create`'s bar.
-        if not self.user_access_control.check_access_level_for_resource("replay_scanner", required_level="editor"):
+        if not viewset_base.can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
             raise PermissionDenied("Drafting a Replay Vision scanner requires edit access to this project's scanners.")
         # The draft feeds a scanner that will expose recording contents, so mirror the config actions' gate.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Drafting a Replay Vision scanner requires session_recording read access.")
         # Same consent requirement as scanner creation: the goal and the team's taxonomy go to the model.
         if not self.team.organization.is_ai_data_processing_approved:

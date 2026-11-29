@@ -23,6 +23,7 @@ from posthog.rate_limit import (
     ReplayVisionHighlightFeedSustainedRateThrottle,
 )
 
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.api.filters import split_csv, validate_csv_choices
 from products.replay_vision.backend.api.observations import ReplayObservationSerializer
 from products.replay_vision.backend.highlight_feed import HIGHLIGHT_FEED_MIN_ITEMS
@@ -280,7 +281,7 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
         query.is_valid(raise_exception=True)
         params = query.validated_data
         # Observations expose recording-derived output, so reading them requires session_recording read.
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Reading replay observations requires session_recording read access.")
         as_of = params.get("as_of") or timezone.now()
         try:
@@ -427,7 +428,7 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
         """Record that the calling user saw these cards in the Highlights feed, so the feed ranks them lower next time."""
         body = HighlightFeedImpressionsSerializer(data=request.data)
         body.is_valid(raise_exception=True)
-        if not self.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
+        if not viewset_base.can_access_resource(self, ResourceType.SESSION_RECORDING, Action.VIEW):
             raise PermissionDenied("Reading replay observations requires session_recording read access.")
         readable = accessible_observations(
             self.user_access_control,
