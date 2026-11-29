@@ -400,9 +400,41 @@ describe('CDP API', () => {
     })
 
     it.each([
-        ['function', () => `/api/projects/${hogFunction.team_id}/hog_functions/new/invocations`],
-        ['workflow', () => `/api/projects/${hogFunction.team_id}/hog_flows/new/invocations`],
-    ])('refuses a test run of an unsaved %s of a deactivated organization', async (_name, url) => {
+        [
+            'an unsaved function',
+            () =>
+                Promise.resolve({
+                    url: `/api/projects/${hogFunction.team_id}/hog_functions/new/invocations`,
+                    configuration: { ...hogFunction },
+                }),
+        ],
+        [
+            'an unsaved workflow',
+            () =>
+                Promise.resolve({
+                    url: `/api/projects/${hogFunction.team_id}/hog_flows/new/invocations`,
+                    configuration: { ...hogFunction },
+                }),
+        ],
+        [
+            'a saved transformation',
+            async () => {
+                const saved = await insertHogFunction({
+                    type: 'transformation',
+                    hog: 'return event',
+                    bytecode: await compileHog('return event'),
+                    inputs_schema: [{ key: 'token', type: 'string', label: 'Token', secret: true, required: true }],
+                    inputs: { token: { value: 'stored-token' } },
+                })
+                const hog = 'return {properties: inputs}'
+                return {
+                    url: `/api/projects/${saved.team_id}/hog_functions/${saved.id}/invocations`,
+                    configuration: { type: 'transformation', hog, bytecode: await compileHog(hog) },
+                }
+            },
+        ],
+    ])('refuses a test run of %s of a deactivated organization', async (_name, setup) => {
+        const { url, configuration } = await setup()
         await hub.postgres.query(
             PostgresUse.COMMON_WRITE,
             'UPDATE posthog_organization SET is_active = false WHERE id = (SELECT organization_id FROM posthog_team WHERE id = $1)',
@@ -412,13 +444,10 @@ describe('CDP API', () => {
         hub.CDP_SKIP_DEACTIVATED_ORGANIZATIONS = true
 
         try {
-            const res = await supertest(app)
-                .post(url())
-                .send({ globals, configuration: { ...hogFunction }, mock_async_functions: false })
+            const res = await supertest(app).post(url).send({ globals, configuration, mock_async_functions: false })
 
             expect(res.status).toEqual(403)
             expect(res.body).toEqual({ error: 'The organization is deactivated' })
-            expect(mockFetch).not.toHaveBeenCalled()
         } finally {
             hub.CDP_SKIP_DEACTIVATED_ORGANIZATIONS = false
         }

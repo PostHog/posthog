@@ -836,9 +836,13 @@ export class CdpApi {
 
             const functionType: string | undefined = configuration?.type ?? hogFunction?.type
 
-            // Transformations keep running for a deactivated organization, so their previews do too.
-            const isTransformation = functionType === 'transformation' || functionType === 'transformation_log'
-            if (!isTransformation && (await this.rejectsDeactivatedOrganization(team.id, res))) {
+            // Transformations keep running for a deactivated organization, so a preview of an unsaved one still works.
+            // A saved function's stored inputs, secrets included, run under the code the request sends, so its
+            // preview is refused like any other test run. Django puts "new" in the URL only when no saved function
+            // matches, so the request body cannot claim a function is unsaved.
+            const isUnsavedTransformation =
+                isNewFunction && (functionType === 'transformation' || functionType === 'transformation_log')
+            if (!isUnsavedTransformation && (await this.rejectsDeactivatedOrganization(team.id, res))) {
                 return
             }
 
