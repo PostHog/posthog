@@ -1,4 +1,5 @@
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -8,7 +9,7 @@ from unittest.mock import patch
 
 from django.conf import settings
 from django.core.cache import caches
-from django.db import connection, connections, transaction
+from django.db import connections, transaction
 from django.db.models.signals import post_save, pre_delete
 from django.test import TransactionTestCase, override_settings
 
@@ -191,26 +192,6 @@ class TestAdventCalendarAPI(APIBaseTest):
         assert (as_teammate.status_code, as_self.status_code) == (status.HTTP_409_CONFLICT, status.HTTP_200_OK)
         assert list(AdventCalendarDoorOpen.objects.values_list("user_id", "day")) == [(self.user.id, 3)]
 
-    def test_an_open_from_an_account_deleted_after_sign_in_returns_not_found(self) -> None:
-        deleted: list[int] = []
-
-        def delete_the_account_before_the_open_locks_it(
-            execute: Any, sql: str, params: Any, many: bool, context: Any
-        ) -> Any:
-            if not deleted and "FOR NO KEY UPDATE" in sql and '"posthog_user"' in sql:
-                deleted.append(self.user.id)
-                User.objects.filter(pk=self.user.id).delete()
-            return execute(sql, params, many, context)
-
-        with connection.execute_wrapper(delete_the_account_before_the_open_locks_it):
-            response = self.client.post(
-                self._url(self.team, "open"), {"day": 2, "hoggy": "hoggy-santa", "utc_offset_minutes": 0}
-            )
-
-        assert response.status_code == status.HTTP_404_NOT_FOUND, response.json()
-        assert deleted == [self.user.id]
-        assert not AdventCalendarDoorOpen.objects.exists()
-
     @parameterized.expand(
         [
             ("day_before_the_first", {"day": 0, "hoggy": "hoggy-santa", "utc_offset_minutes": 0}),
@@ -310,47 +291,74 @@ class TestAdventCalendarAnswers(BaseTest):
 
 
 class TestAdventCalendarDoorOpenRace(TransactionTestCase):
-    def test_a_door_opened_while_its_account_is_being_deleted_is_not_left_behind(self) -> None:
-        racer = User.objects.create_user(email="racer@example.com", password=None, first_name="Racer")
-        racer_id = racer.id
-        opened = threading.Event()
-        opener_pids: list[int] = []
+    def _run_while_the_account_deletion_is_uncommitted(self, account: User, action: Callable[[], Any]) -> list[Any]:
+        finished = threading.Event()
+        runner_pids: list[int] = []
         results: list[Any] = []
 
-        def open_door() -> None:
+        def run() -> None:
             try:
                 connections["default"].ensure_connection()
-                opener_pids.append(connections["default"].connection.info.backend_pid)
-                results.append(
-                    open_advent_calendar_door(user_id=racer_id, day=5, hoggy="hoggy-santa", utc_offset_minutes=0)
-                )
+                runner_pids.append(connections["default"].connection.info.backend_pid)
+                results.append(action())
             finally:
-                opened.set()
+                finished.set()
                 connections.close_all()
 
-        def opener_waits_on_the_deletion() -> bool:
-            if not opener_pids:
+        def runner_waits_on_the_deletion() -> bool:
+            if not runner_pids:
                 return False
             with connections["default"].cursor() as cursor:
                 cursor.execute(
                     "SELECT pg_backend_pid() = ANY(pg_blocking_pids(%s))",
-                    [opener_pids[0]],
+                    [runner_pids[0]],
                 )
                 row = cursor.fetchone()
             return row is not None and bool(row[0])
 
-        opener = threading.Thread(target=open_door)
+        runner = threading.Thread(target=run)
         try:
             with transaction.atomic():
-                racer.delete()
-                opener.start()
-                wait_until(lambda: opened.is_set() or opener_waits_on_the_deletion())
+                account.delete()
+                runner.start()
+                wait_until(lambda: finished.is_set() or runner_waits_on_the_deletion())
         finally:
-            if opener.ident is not None:
-                opener.join(timeout=10)
-        assert not opener.is_alive()
+            if runner.ident is not None:
+                runner.join(timeout=10)
+        assert not runner.is_alive()
+        return results
+
+    def test_a_door_opened_while_its_account_is_being_deleted_is_not_left_behind(self) -> None:
+        racer = User.objects.create_user(email="racer@example.com", password=None, first_name="Racer")
+        racer_id = racer.id
+
+        results = self._run_while_the_account_deletion_is_uncommitted(
+            racer,
+            lambda: open_advent_calendar_door(user_id=racer_id, day=5, hoggy="hoggy-santa", utc_offset_minutes=0),
+        )
 
         assert results == [None]
+        assert not AdventCalendarDoorOpen.objects.exists()
+
+    def test_an_open_from_an_account_deleted_after_sign_in_returns_not_found(self) -> None:
+        organization = Organization.objects.create(name="Racers")
+        team = Team.objects.create(organization=organization, name="Racers project")
+        racer = User.objects.create_and_join(organization, "racer@example.com", "password")
+        flag_patch = patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True)
+        flag_patch.start()
+        self.addCleanup(flag_patch.stop)
+        self.client.force_login(racer)
+
+        results = self._run_while_the_account_deletion_is_uncommitted(
+            racer,
+            lambda: self.client.post(
+                f"/api/projects/{team.id}/workflow_advent_calendar/open/",
+                {"day": 2, "hoggy": "hoggy-santa", "utc_offset_minutes": 0},
+                content_type="application/json",
+            ),
+        )
+
+        assert [response.status_code for response in results] == [status.HTTP_404_NOT_FOUND]
         assert not AdventCalendarDoorOpen.objects.exists()
 
     def test_an_open_whose_account_is_deleted_right_after_it_commits_reports_no_ticket(self) -> None:
