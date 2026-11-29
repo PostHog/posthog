@@ -1,4 +1,4 @@
-import { Redis } from 'ioredis'
+import Redis from 'ioredis'
 import { Counter, Gauge } from 'prom-client'
 
 import type { CommonConfig } from '~/common/config'
@@ -280,25 +280,42 @@ function parseQuotaLimitingReadMode(config: QuotaLimitingConfig): QuotaLimitingR
         )
         return 'disabled'
     }
+    if (mode !== 'disabled' && !redisAcceptsUrl(config.QUOTA_LIMITING_REDIS_URL)) {
+        logger.error(
+            `[QuotaLimiting] QUOTA_LIMITING_REDIS_READ_MODE is ${mode} but QUOTA_LIMITING_REDIS_URL is not a valid Redis URL; reading quota limits from shared Redis only`
+        )
+        return 'disabled'
+    }
     return mode
 }
 
-async function readLimitedTokens(redis: Redis, resource: string, nowSeconds: number): Promise<Record<string, number>> {
+// A URL ioredis rejects makes generic-pool retry the create in a microtask loop that freezes the process.
+function redisAcceptsUrl(url: string): boolean {
+    try {
+        new Redis(url, { lazyConnect: true }).disconnect()
+        return true
+    } catch {
+        return false
+    }
+}
+
+async function readLimitedTokens(
+    redis: Redis.Redis,
+    resource: string,
+    nowSeconds: number
+): Promise<Record<string, number>> {
     const cacheKey = `${QUOTA_LIMITER_CACHE_KEY}${resource}`
 
-    // Use ZRANGEBYSCORE to get tokens with scores (timestamps) greater than now
     // This matches the Python implementation: zrangebyscore(key, min=now.timestamp(), max="+inf")
     const limitedTokens = await redis.zrangebyscore(cacheKey, nowSeconds, '+inf', 'WITHSCORES')
 
     const resourceTokens: Record<string, number> = {}
 
-    // Process the results (token, score, token, score, ...)
     for (let i = 0; i < limitedTokens.length; i += 2) {
         const token = limitedTokens[i]
         const score = limitedTokens[i + 1]
 
         if (token && score) {
-            // Convert score back to milliseconds for consistency
             resourceTokens[token] = Math.floor(parseFloat(score) * 1000)
         }
     }
