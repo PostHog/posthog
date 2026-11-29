@@ -24,7 +24,11 @@ import { ContentAutopilotPromptsTopicTable } from './ContentAutopilotPromptsTopi
 import { contentAutopilotSetupLogic } from './contentAutopilotSetupLogic'
 import { ContentAutopilotStatStrip } from './ContentAutopilotStatStrip'
 import { ContentAutopilotVisibilityChart } from './ContentAutopilotVisibilityChart'
-import { FIRST_MENTION_DESCRIPTION, POSITION_DESCRIPTION } from './promptReport'
+import {
+    MENTION_PLACE_DESCRIPTION,
+    MENTION_PLACE_NO_COMPETITORS_DESCRIPTION,
+    POSITION_DESCRIPTION,
+} from './promptReport'
 import { engineTopicGrid, overviewTiles } from './promptsOverview'
 import { brandedAnswersNote, segmentPrompts, sortEngines, windowRange } from './utils'
 
@@ -150,10 +154,14 @@ export const ContentAutopilotPromptsOverview = (): JSX.Element => {
                     data-attr="content-autopilot-prompts-overview-kpi-position"
                 />
                 <ContentAutopilotKpiStat
-                    label="First mention"
-                    description={`${FIRST_MENTION_DESCRIPTION} ${base}`}
-                    value={tiles.firstMention}
-                    data-attr="content-autopilot-prompts-overview-kpi-first-mention"
+                    label="Mention place"
+                    description={
+                        overview.tracked_competitors === 0
+                            ? MENTION_PLACE_NO_COMPETITORS_DESCRIPTION
+                            : `${MENTION_PLACE_DESCRIPTION} ${base}`
+                    }
+                    value={tiles.mentionPlace}
+                    data-attr="content-autopilot-prompts-overview-kpi-mention-place"
                 />
             </ContentAutopilotStatStrip>
 

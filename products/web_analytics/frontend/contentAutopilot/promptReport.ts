@@ -121,8 +121,11 @@ const rateKpi = (
 export const POSITION_DESCRIPTION =
     'Where your link sits among the sources of answers that cite you, on average. #1 is first. Lower is better.'
 
-export const FIRST_MENTION_DESCRIPTION =
+export const MENTION_PLACE_DESCRIPTION =
     'Where your brand is named among the competitors in your catalog, by first mention, on average over answers that name you. #1 is named first. Lower is better.'
+
+export const MENTION_PLACE_NO_COMPETITORS_DESCRIPTION =
+    'Your catalog has no competitors to compare against. Add competitors in your brands settings to see where your brand is named among them.'
 
 export const positionLabel = (position: number): string => `#${Math.round(position * 10) / 10}`
 

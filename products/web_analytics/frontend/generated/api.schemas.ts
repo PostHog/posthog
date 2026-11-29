@@ -1223,6 +1223,8 @@ export interface AEOPromptSetOverviewApi {
      * @nullable
      */
     avg_mention_place: number | null
+    /** Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1. */
+    tracked_competitors: number
 }
 
 export interface AEORankedBrandApi {
