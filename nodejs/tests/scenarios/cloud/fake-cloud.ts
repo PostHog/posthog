@@ -29,8 +29,7 @@ type Resource = {
     seeded?: boolean
     writer?: string
     monitoringInterval?: string
-    volumeIds?: string[]
-    outlives?: boolean
+    volumeId?: string
 }
 
 type Command = {
@@ -118,7 +117,6 @@ export type FakeCloudOptions = {
     deleteFailures?: number
     rollsBack?: 'create' | 'update'
     outlives?: string[]
-    extraHostVolumes?: { outlives?: boolean }[]
     seed?: { exitCode?: number; takesMs?: number }
     card?: {
         exitCode?: number
@@ -458,20 +456,7 @@ export class FakeCloud implements Aws {
                     continue
                 }
                 const instanceId = `i-${randomUUID().replace(/-/g, '').slice(0, 17)}`
-                const volumes = [{}, ...(this.options.extraHostVolumes ?? [])].map(
-                    ({ outlives }: { outlives?: boolean }, n): Resource => {
-                        const volumeId = `vol-${randomUUID().replace(/-/g, '').slice(0, 17)}`
-                        return {
-                            logicalId: `${logicalId}${n === 0 ? '' : n}Volume`,
-                            type: 'AWS::EC2::Volume',
-                            id: volumeId,
-                            arn: `arn:aws:ec2:us-east-1:${this.account}:volume/${volumeId}`,
-                            state: this.options.host === 'halted' ? 'gone' : 'in-use',
-                            runTag: Properties.PropagateTagsToVolumeOnCreation === true ? runTag : undefined,
-                            outlives,
-                        }
-                    }
-                )
+                const volumeId = `vol-${randomUUID().replace(/-/g, '').slice(0, 17)}`
                 created.push(
                     {
                         logicalId,
@@ -481,9 +466,16 @@ export class FakeCloud implements Aws {
                         state: this.options.host === 'halted' ? 'terminated' : 'running',
                         runTag,
                         image: stack.parameters.HostImage,
-                        volumeIds: volumes.map(({ id }) => id),
+                        volumeId,
                     },
-                    ...volumes
+                    {
+                        logicalId: `${logicalId}Volume`,
+                        type: 'AWS::EC2::Volume',
+                        id: volumeId,
+                        arn: `arn:aws:ec2:us-east-1:${this.account}:volume/${volumeId}`,
+                        state: this.options.host === 'halted' ? 'gone' : 'in-use',
+                        runTag: Properties.PropagateTagsToVolumeOnCreation === true ? runTag : undefined,
+                    }
                 )
                 const marker = { ready: 'host/ready', failed: 'host/failed', silent: undefined, halted: undefined }[
                     this.options.host ?? 'ready'
@@ -930,7 +922,7 @@ export class FakeCloud implements Aws {
     }
 
     private removeResources(stack: Stack, removed: (resource: Resource) => boolean): void {
-        for (const resource of stack.resources.filter((resource) => removed(resource) && !resource.outlives)) {
+        for (const resource of stack.resources.filter(removed)) {
             resource.state = resource.type === 'AWS::EC2::Instance' ? 'terminated' : 'gone'
         }
     }
@@ -1127,7 +1119,7 @@ export class FakeCloud implements Aws {
                     operation,
                     'InvalidInstanceID.NotFound'
                 )
-                const volumes = instance.state === 'terminated' ? [] : (instance.volumeIds ?? [])
+                const volumes = instance.state === 'terminated' || !instance.volumeId ? [] : [instance.volumeId]
                 return {
                     Reservations: [
                         {
