@@ -2283,11 +2283,11 @@ class TestScannerLifecycleTelemetry(_VisionAPITestCase):
         goal = "find users who get stuck in onboarding"
         with (
             patch(
-                "products.replay_vision.backend.api.scanners.scanner_serializer.draft_scanner_from_goal",
+                "products.replay_vision.backend.api.scanners.viewset.draft_scanner_from_goal",
                 side_effect=error,
                 return_value=drafted,
             ),
-            patch("products.replay_vision.backend.api.scanners.scanner_serializer.report_user_action") as report,
+            patch("products.replay_vision.backend.api.scanners.viewset.report_user_action") as report,
         ):
             resp = self.client.post(
                 f"{self.scanners_url}draft/", data={"goal": goal, "monthly_credit_budget": 5000}, format="json"
@@ -4830,7 +4830,7 @@ class TestReplayScannerEstimateAction(ClickhouseTestMixin, _VisionAPITestCase):
         experiment = create_experiment(self.team, "estimate-flag", launched=True, variants=["control", "test"])
         scope = {"experiment_id": experiment.id, "variants": ["test"]}
         with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.estimate_scanner_session_volume",
+            "products.replay_vision.backend.api.scanners.viewset.estimate_scanner_session_volume",
             wraps=estimate_scanner_session_volume,
         ) as estimate:
             resp = self.client.post(self.estimate_url, data={"experiment": scope}, format="json")
@@ -6005,7 +6005,7 @@ class TestScannerSelfDrivingStatsAPI(_VisionAPITestCase):
             pull_requests=[SignalSourceSlicePullRequest(url="https://github.com/example/app/pull/1", merged=True)],
         )
         with patch(
-            "products.replay_vision.backend.api.scanners.scanner_serializer.get_outcomes_for_signal_source_slice",
+            "products.replay_vision.backend.api.scanners.viewset.get_outcomes_for_signal_source_slice",
             return_value=outcomes,
         ) as mock_outcomes:
             response = self.client.get(f"{self.scanners_url}{scanner.id}/self_driving_stats/")
