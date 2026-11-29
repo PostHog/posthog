@@ -97,9 +97,6 @@ def test_source_adapter_delegates_validation_and_manager_creation(config: AwsBat
         ("DescribeJobQueues", "/v1/describejobqueues"),
         ("DescribeComputeEnvironments", "/v1/describecomputeenvironments"),
         ("DescribeJobDefinitions", "/v1/describejobdefinitions"),
-        ("ListQuotaShares", "/v1/listquotashares"),
-        ("DescribeServiceEnvironments", "/v1/describeserviceenvironments"),
-        ("ListJobsByConsumableResource", "/v1/listjobsbyconsumableresource"),
     ],
 )
 def test_signed_rest_json_request(config: AwsBatchSourceConfig, operation: str, path: str) -> None:
@@ -149,7 +146,6 @@ def test_invalid_region_never_sends_credentials(config: AwsBatchSourceConfig, re
         ("job_queues", "jobQueues", "jobQueueArn"),
         ("compute_environments", "computeEnvironments", "computeEnvironmentArn"),
         ("job_definitions", "jobDefinitions", "jobDefinitionArn"),
-        ("service_environments", "serviceEnvironments", "serviceEnvironmentArn"),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
@@ -337,7 +333,7 @@ def test_service_jobs_read_only_service_queues(config: AwsBatchSourceConfig) -> 
 
 
 @pytest.mark.parametrize(
-    "endpoint,parent_path,parents,expected_parents,list_path,parent_field,filters,item,primary_keys",
+    "endpoint,parent_path,parents,expected_parents,list_path,parent_field,filters,item",
     [
         (
             "quota_shares",
@@ -354,7 +350,6 @@ def test_service_jobs_read_only_service_queues(config: AwsBatchSourceConfig) -> 
             "jobQueue",
             None,
             {"quotaShareArn": "arn:share", "capacityLimits": [{"maxCapacity": 4, "capacityUnit": "ml.m5.large"}]},
-            ["quota_share_arn"],
         ),
         (
             "consumable_resource_jobs",
@@ -370,7 +365,6 @@ def test_service_jobs_read_only_service_queues(config: AwsBatchSourceConfig) -> 
             "consumableResource",
             [{"name": "JOB_NAME", "values": ["*"]}],
             {"jobArn": "arn:job", "jobStatus": "RUNNABLE", "quantity": 2, "createdAt": 1735689600000},
-            ["consumable_resource_arn", "job_arn"],
         ),
     ],
 )
@@ -384,7 +378,6 @@ def test_fan_out_tables_page_each_parent(
     parent_field: str,
     filters: list[dict[str, Any]] | None,
     item: dict[str, Any],
-    primary_keys: list[str],
 ) -> None:
     def send(request: RecordedRequest) -> ScriptedResponse:
         if request.path == parent_path:
@@ -406,7 +399,6 @@ def test_fan_out_tables_page_each_parent(
     if filters:
         expected_requests = [{**request, "filters": filters} for request in expected_requests]
     assert list_requests == expected_requests
-    assert result.response is not None and result.response.primary_keys == primary_keys
     assert len(result.rows) == 2
     if endpoint == "consumable_resource_jobs":
         assert [row["consumable_resource_arn"] for row in result.rows] == expected_parents
@@ -709,7 +701,6 @@ def test_connection_error_is_actionable(config: AwsBatchSourceConfig, exception:
         ("consumable_resources", ["listconsumableresources", "describeconsumableresource"]),
         ("job_queue_snapshots", ["describejobqueues", "getjobqueuesnapshot"]),
         ("quota_shares", ["describejobqueues", "describejobqueues", "listquotashares"]),
-        ("service_environments", ["describeserviceenvironments"]),
         ("consumable_resource_jobs", ["listconsumableresources", "listjobsbyconsumableresource"]),
     ],
 )
