@@ -712,7 +712,10 @@ class ScoutMessagesQuerySerializer(serializers.Serializer):
     text = serializers.CharField(
         required=False,
         max_length=200,
-        help_text="Return only the messages whose title or body contains this text, case-insensitively.",
+        help_text=(
+            "Return only the messages whose title or body contains this text, case-insensitively. Refused with a "
+            "403 when the caller cannot read inbox reports."
+        ),
     )
     limit = serializers.IntegerField(
         required=False,
@@ -750,7 +753,13 @@ class ScoutMessageSerializer(serializers.Serializer):
         allow_null=True, help_text="Id of the report the message is about. Null on a dry run, which writes no report."
     )
     route = serializers.CharField(help_text="Key of the route the message was sent on.")
-    dedupe_key = serializers.CharField(help_text="The scout's stable id for the subject of the message.")
+    dedupe_key = serializers.CharField(
+        allow_null=True,
+        help_text=(
+            "The scout's stable id for the subject of the message. Null when the caller cannot read inbox reports, "
+            "since the scout writes it and it can name the report's subject."
+        ),
+    )
     title = serializers.CharField(
         allow_null=True,
         help_text="Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.",
@@ -788,6 +797,7 @@ class ScoutMessageSerializer(serializers.Serializer):
         if not self.context.get("may_read_reports", False):
             data["title"] = None
             data["body"] = None
+            data["dedupe_key"] = None
         return data
 
 

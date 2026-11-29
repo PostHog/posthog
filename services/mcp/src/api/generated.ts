@@ -119698,8 +119698,11 @@ export namespace Schemas {
       report_id: string | null;
       /** Key of the route the message was sent on. */
       route: string;
-      /** The scout's stable id for the subject of the message. */
-      dedupe_key: string;
+      /**
+         * The scout's stable id for the subject of the message. Null when the caller cannot read inbox reports, since the scout writes it and it can name the report's subject.
+         * @nullable
+         */
+      dedupe_key: string | null;
       /**
          * Plain-text title. Null when the caller cannot read inbox reports, since it describes a report.
          * @nullable
@@ -154899,7 +154902,7 @@ export namespace Schemas {
      */
     status?: SignalsScoutMessagesListStatus;
     /**
-     * Return only the messages whose title or body contains this text, case-insensitively.
+     * Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.
      * @minLength 1
      * @maxLength 200
      */

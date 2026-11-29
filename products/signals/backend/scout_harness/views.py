@@ -2610,8 +2610,9 @@ class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
 
     Rides the user-grantable `signal_scout:read`, so owners and their agents can see what a dry run
     would have sent and why a message was dropped, and a run can check its scout's recent messages.
-    A message describes a report, so its title and body are withheld from a caller who fails the
-    reports read gate, as derived notes are.
+    A message describes a report, so its title, body and dedupe key are withheld from a caller who
+    fails the reports read gate, as derived notes are. That caller cannot search by `text` either,
+    because a filter on a withheld column answers whether a guess matches it.
     """
 
     serializer_class = ScoutMessageSerializer
@@ -2627,6 +2628,7 @@ class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
             200: OpenApiResponse(
                 response=ScoutMessageSerializer(many=True), description="Matching messages newest-first."
             ),
+            403: OpenApiResponse(description="`text` was passed by a caller who cannot read inbox reports."),
             404: OpenApiResponse(description="Scout messaging is off for this project."),
         },
         summary="List scout messages",
@@ -2644,6 +2646,13 @@ class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
         if not scout_send_message_enabled(canonical_team):
             raise exceptions.NotFound()
         validated = getattr(request, "validated_query_data", {}) or {}
+        may_read_reports = _may_read_reports(request, self, canonical_team)
+        text = validated.get("text") or None
+        if text and not may_read_reports:
+            raise exceptions.PermissionDenied(
+                "Searching message text needs read access to inbox reports. Remove `text`, or use a credential "
+                "that can read inbox reports."
+            )
         rows = list_messages(
             team_id=canonical_team.id,
             skill_name=validated.get("skill_name") or None,
@@ -2653,10 +2662,10 @@ class SignalScoutMessageViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet)
             report_id=validated.get("report_id"),
             date_from=validated.get("date_from"),
             date_to=validated.get("date_to"),
-            text=validated.get("text") or None,
+            text=text,
             limit=validated.get("limit") or DEFAULT_MESSAGES_LIST_LIMIT,
         )
-        context = {"may_read_reports": _may_read_reports(request, self, canonical_team)}
+        context = {"may_read_reports": may_read_reports}
         return Response(ScoutMessageSerializer(rows, many=True, context=context).data)
 
 

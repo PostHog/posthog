@@ -3849,7 +3849,9 @@ export const SignalsScoutMessagesListQueryParams = () => zod.object({
         .min(1)
         .max(signalsScoutMessagesListQueryTextMax)
         .optional()
-        .describe('Return only the messages whose title or body contains this text, case-insensitively.'),
+        .describe(
+            'Return only the messages whose title or body contains this text, case-insensitively. Refused with a 403 when the caller cannot read inbox reports.'
+        ),
 })
 
 /**

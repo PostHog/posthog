@@ -395,11 +395,15 @@ class TestListMessagesAPI(_MessagesFixture, APIBaseTest):
         self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {raw}")
 
         response = self._list(status="sent")
+        search = self._list(text="checkout")
 
         assert response.status_code == status.HTTP_200_OK, response.json()
         [row] = response.json()
-        assert row["dedupe_key"] == "pr-1"
-        assert (row["title"], row["body"]) == (("Checkout broke", "Body") if visible else (None, None))
+        assert row["report_id"] is not None
+        assert (row["dedupe_key"], row["title"], row["body"]) == (
+            ("pr-1", "Checkout broke", "Body") if visible else (None, None, None)
+        )
+        assert search.status_code == (status.HTTP_200_OK if visible else status.HTTP_403_FORBIDDEN), search.json()
 
 
 class TestResolveScoutMessageCap(SimpleTestCase):
