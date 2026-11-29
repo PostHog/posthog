@@ -32,12 +32,14 @@ AUDIT_LOG_PAGE_SIZE = 100
 ORGANIZATION_MEMBER_GROUPS = (("admins", "admin"), ("billingManagers", "billingManager"), ("members", "member"))
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class ConfigCatResumeConfig:
-    # The last flag whose code reference reports reached the pipeline. Only `code_references` resumes:
-    # it sends one request per flag, while every other table is a handful of requests.
-    config_id: str
-    setting_id: str
+    # Progress of the `code_references` walk, the only table that resumes: it sends one request per
+    # flag, while every other table is a handful of requests. It records ids, not positions, because
+    # users can reorder configs and flags between attempts.
+    done_config_ids: list[str]
+    config_id: str | None = None
+    done_setting_ids: list[str] = dataclasses.field(default_factory=list)
 
 
 def _headers(username: str, password: str) -> dict[str, str]:
@@ -309,42 +311,51 @@ def _code_reference_rows(
     config: ConfigCatEndpointConfig,
     manager: ResumableSourceManager[ConfigCatResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    configs = [row for product_id in _product_ids(session) for row in _configs(session, product_id)]
-    config_ids = [_identifier(row, "configId") for row in configs]
-
     resume = manager.load_state() if manager.can_resume() else None
-    # A config deleted since the earlier attempt leaves no place to continue from. Starting again can
-    # repeat rows, which is better than skipping them.
-    if resume is not None and resume.config_id not in config_ids:
-        resume = None
-    start = config_ids.index(resume.config_id) if resume is not None else 0
-
+    done_config_ids = list(resume.done_config_ids) if resume is not None else []
+    # A resumed full refresh appends to the table instead of replacing it, so no cursor may persist
+    # before this sync has written a batch. A saved cursor means an earlier attempt already has.
+    wrote_rows = resume is not None
     settings_path = CONFIGCAT_ENDPOINTS["settings"].path
-    for config_id in config_ids[start:]:
-        settings = _get_list(session, settings_path.format(configId=config_id))
-        if resume is not None:
-            setting_ids = [_identifier(setting, "settingId") for setting in settings]
-            if resume.setting_id in setting_ids:
-                settings = settings[setting_ids.index(resume.setting_id) + 1 :]
-            resume = None
-        if not settings:
-            manager.safe_point()
 
-        for setting in settings:
-            setting_id = _identifier(setting, "settingId")
-            # The report rows name neither the flag nor its config, so both are lifted on. The flag id
-            # keeps the integer type the `settings` table stores it under.
-            rows = [
-                {**row, "configId": config_id, "settingId": setting["settingId"]}
-                for row in _get_list(session, config.path.format(settingId=setting_id))
-            ]
-            _validate_primary_keys(rows, config.primary_keys)
-            manager.save_state(ConfigCatResumeConfig(config_id=config_id, setting_id=setting_id))
-            if rows:
-                yield rows
-            else:
-                # Most flags have no reference report, so a long run of empty responses is normal.
-                manager.safe_point()
+    for product_id in _product_ids(session):
+        configs = _configs(session, product_id)
+        manager.safe_point()
+        for config_row in configs:
+            config_id = _identifier(config_row, "configId")
+            if config_id in done_config_ids:
+                continue
+            done_setting_ids = (
+                list(resume.done_setting_ids) if resume is not None and resume.config_id == config_id else []
+            )
+            for setting in _get_list(session, settings_path.format(configId=config_id)):
+                setting_id = _identifier(setting, "settingId")
+                if setting_id in done_setting_ids:
+                    continue
+                # The report rows name neither the flag nor its config, so both are lifted on. The flag
+                # id keeps the integer type the `settings` table stores it under.
+                rows = [
+                    {**row, "configId": config_id, "settingId": setting["settingId"]}
+                    for row in _get_list(session, config.path.format(settingId=setting_id))
+                ]
+                _validate_primary_keys(rows, config.primary_keys)
+                done_setting_ids.append(setting_id)
+                if rows or wrote_rows:
+                    manager.save_state(
+                        ConfigCatResumeConfig(
+                            done_config_ids=list(done_config_ids),
+                            config_id=config_id,
+                            done_setting_ids=list(done_setting_ids),
+                        )
+                    )
+                if rows:
+                    wrote_rows = True
+                    yield rows
+                else:
+                    # Most flags have no reference report, so a long run of empty responses is normal.
+                    manager.safe_point()
+            done_config_ids.append(config_id)
+            manager.safe_point()
 
 
 def _config_environment_rows(
@@ -437,6 +448,7 @@ def _fan_out_source(
         partition_count=1,
         partition_size=1,
         sort_mode=config.sort_mode,
+        supports_resume=config.parent == "setting",
         **_partition_kwargs(config),
     )
 
@@ -494,6 +506,7 @@ def configcat_source(
         partition_size=1,
         column_hints=resource.column_hints,
         sort_mode=config.sort_mode,
+        supports_resume=False,
         **_partition_kwargs(config),
     )
 
