@@ -97,6 +97,8 @@ export namespace Schemas {
          * @maxLength 253
          */
       domain: string;
+      /** Store the host as given instead of its registrable domain, for a sub-brand on a subdomain of its parent's site, for example 'analytics.example.com' next to 'example.com'. Answers that name or link the host count for the sub-brand, not the parent. A leading 'www.' is dropped. */
+      keep_subdomain?: boolean;
       /**
          * Brand name as people say it. Guessed from the domain when empty.
          * @maxLength 200
@@ -149,6 +151,53 @@ export namespace Schemas {
     }
 
     /**
+     * * `low` - Low context
+     * * `medium` - Medium context
+     * * `high` - High context
+     */
+    export type SearchContextSizeEnum = typeof SearchContextSizeEnum[keyof typeof SearchContextSizeEnum];
+
+
+    export const SearchContextSizeEnum = {
+      Low: 'low',
+      Medium: 'medium',
+      High: 'high',
+    } as const;
+
+    export interface AEOEngineOptions {
+      /** Send a fixed instruction to answer as a consumer chat assistant: thorough, well structured, and naming the specific tools that fit a question about software. It names no brand, but answers name more tools, so every brand's mention rate rises. */
+      consumer_instructions?: boolean;
+      /**
+         * Two-letter country code (ISO 3166-1) sent as the web search's approximate location, for example 'US'. Null sends no location.
+         * @nullable
+         */
+      user_country?: string | null;
+      /** How much search context the engine reads per search: 'low', 'medium' or 'high'. Null leaves the provider's default.
+       *
+       * * `low` - Low context
+       * * `medium` - Medium context
+       * * `high` - High context */
+      search_context_size?: SearchContextSizeEnum | null;
+    }
+
+    export interface AEOEngineOptionsRequest {
+      /** Send a fixed instruction to answer as a consumer chat assistant: thorough, well structured, and naming the specific tools that fit a question about software. It names no brand, but answers name more tools, so every brand's mention rate rises. */
+      consumer_instructions?: boolean;
+      /**
+         * Two-letter country code (ISO 3166-1) sent as the web search's approximate location, for example 'US'. Null sends no location.
+         * @nullable
+         * @pattern ^[A-Za-z]{2}$
+         */
+      user_country?: string | null;
+      /** How much search context the engine reads per search: 'low', 'medium' or 'high'. Null leaves the provider's default.
+       *
+       * * `low` - Low context
+       * * `medium` - Medium context
+       * * `high` - High context */
+      search_context_size?: SearchContextSizeEnum | null;
+    }
+
+    /**
      * * `web_search` - Web search
      * * `no_search` - No search
      */
@@ -175,6 +224,8 @@ export namespace Schemas {
     } as const;
 
     export interface AEOEngineSetting {
+      /** Opt-in request options, all off by default. Null for an engine that takes none. Each check records the options it ran with, so its history shows when they changed. */
+      options: AEOEngineOptions | null;
       /** Answer engine that ran the prompt, for example 'claude-web-search', 'openai-web-search' or 'exa-answer'. 'claude-no-search' and 'openai-no-search' answer from training data alone, without web search. */
       engine: string;
       /** 'web_search' when the engine searches the web while answering, 'no_search' when it answers from training data alone. A no-search engine never cites, so read its mention rate.
@@ -92422,6 +92473,8 @@ export namespace Schemas {
        * * `every_3_days` - Every 72 hours
        * * `weekly` - Weekly */
       frequency?: CheckFrequencyEnum;
+      /** Opt-in request options, replaced as a whole; fields left out are off. Only engines whose 'options' are not null take them. */
+      options?: AEOEngineOptionsRequest;
     }
 
     export interface PatchedAEOPromptUpdateRequest {

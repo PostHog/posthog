@@ -776,7 +776,7 @@
         "feature_entitlement": "audit_logs"
     },
     "aeo-brands-create": {
-        "description": "Add one brand to the project's AI citation brand catalog from its `domain` (a domain or a URL on it, stored as its registrable domain), with a required `kind` (own, competitor, publisher or unknown), an optional `name` (guessed from the domain when empty) and optional `aliases`. The brand is added as confirmed. Only brands with `kind: own` count as the project in citations and mentions, and the daily run skips a project without one, so add the project's own site first. Fails when the catalog already has the domain: find that brand with `aeo-brands-list` and change it with `aeo-brands-update` instead. Ask the user before you label a brand as a competitor.",
+        "description": "Add one brand to the project's AI citation brand catalog from its `domain` (a domain or a URL on it, stored as its registrable domain, or as the host itself with `keep_subdomain: true` for a sub-brand on a subdomain of its parent's site), with a required `kind` (own, competitor, publisher or unknown), an optional `name` (guessed from the domain when empty) and optional `aliases`. The brand is added as confirmed. Only brands with `kind: own` count as the project in citations and mentions, and the daily run skips a project without one, so add the project's own site first. Fails when the catalog already has the domain: find that brand with `aeo-brands-list` and change it with `aeo-brands-update` instead. Ask the user before you label a brand as a competitor.",
         "category": "AI citation tracking",
         "feature": "aeo",
         "summary": "Add a brand to the AI citation catalog",
@@ -856,7 +856,7 @@
         "feature_flag": "web-analytics-content-autopilot"
     },
     "aeo-engines-update": {
-        "description": "Turn an answer engine on or off for the project, or set how often it checks each prompt (`daily` or `weekly`). The next daily run uses the change. Every check is a paid model call, so ask the user before you turn an engine on or make it daily. Get engine ids from `aeo-engines-list`.",
+        "description": "Turn an answer engine on or off for the project, or set how often it checks each prompt (`daily` or `weekly`). The next daily run uses the change. Every check is a paid model call, so ask the user before you turn an engine on or make it daily. Get engine ids from `aeo-engines-list`. Engines whose `options` are not null (`openai-web-search`) also take opt-in request `options`, all off by default and replaced as a whole: `consumer_instructions`, `user_country` (a two-letter code for the search location) and `search_context_size` (low, medium or high). Each check records the options it ran with, so ask the user before you change them: they change what the engine answers from that day on.",
         "category": "AI citation tracking",
         "feature": "aeo",
         "summary": "Update an AI citation answer engine",

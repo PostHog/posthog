@@ -2166,6 +2166,10 @@
                     "key": "domain"
                 },
                 {
+                    "param": "keep_subdomain",
+                    "key": "keep_subdomain"
+                },
+                {
                     "param": "name",
                     "key": "name"
                 },
@@ -2391,6 +2395,10 @@
                 {
                     "param": "frequency",
                     "key": "frequency"
+                },
+                {
+                    "param": "options",
+                    "key": "options"
                 }
             ],
             "injectBody": {},

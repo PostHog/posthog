@@ -15,6 +15,7 @@ import * as zod from 'zod'
  */
 export const aeoBrandsCreateBodyDomainMax = 253
 
+export const aeoBrandsCreateBodyKeepSubdomainDefault = false
 export const aeoBrandsCreateBodyNameMax = 200
 
 export const aeoBrandsCreateBodyAliasesItemMax = 200
@@ -27,6 +28,12 @@ export const AeoBrandsCreateBody = /* @__PURE__ */ zod.object({
         .max(aeoBrandsCreateBodyDomainMax)
         .describe(
             "The brand's domain or a URL on it, for example 'example.com'. Stored as its registrable domain, so citations on its subdomains count for the brand."
+        ),
+    keep_subdomain: zod
+        .boolean()
+        .default(aeoBrandsCreateBodyKeepSubdomainDefault)
+        .describe(
+            "Store the host as given instead of its registrable domain, for a sub-brand on a subdomain of its parent's site, for example 'analytics.example.com' next to 'example.com'. Answers that name or link the host count for the sub-brand, not the parent. A leading 'www.' is dropped."
         ),
     name: zod
         .string()
@@ -85,6 +92,9 @@ export const AeoBrandsPartialUpdateBody = /* @__PURE__ */ zod.object({
  * Turns an answer engine on or off for the project, or sets how often it checks each prompt. The next daily run uses the change. Each check on an engine is a paid model call.
  * @summary Update an AEO answer engine
  */
+export const aeoEnginesPartialUpdateBodyOptionsOneConsumerInstructionsDefault = false
+export const aeoEnginesPartialUpdateBodyOptionsOneUserCountryRegExp = new RegExp('^[A-Za-z]{2}$')
+
 export const AeoEnginesPartialUpdateBody = /* @__PURE__ */ zod.object({
     enabled: zod.boolean().optional().describe("Whether the daily run checks the project's prompts on this engine."),
     frequency: zod
@@ -93,6 +103,37 @@ export const AeoEnginesPartialUpdateBody = /* @__PURE__ */ zod.object({
         .optional()
         .describe(
             "'daily' or 'weekly'. Weekly checks each prompt once a week and costs a seventh as much.\n\n\* `daily` - Daily\n\* `every_3_days` - Every 72 hours\n\* `weekly` - Weekly"
+        ),
+    options: zod
+        .object({
+            consumer_instructions: zod
+                .boolean()
+                .default(aeoEnginesPartialUpdateBodyOptionsOneConsumerInstructionsDefault)
+                .describe(
+                    "Send a fixed instruction to answer as a consumer chat assistant: thorough, well structured, and naming the specific tools that fit a question about software. It names no brand, but answers name more tools, so every brand's mention rate rises."
+                ),
+            user_country: zod
+                .string()
+                .regex(aeoEnginesPartialUpdateBodyOptionsOneUserCountryRegExp)
+                .nullish()
+                .describe(
+                    "Two-letter country code (ISO 3166-1) sent as the web search's approximate location, for example 'US'. Null sends no location."
+                ),
+            search_context_size: zod
+                .union([
+                    zod
+                        .enum(['low', 'medium', 'high'])
+                        .describe('\* `low` - Low context\n\* `medium` - Medium context\n\* `high` - High context'),
+                    zod.null(),
+                ])
+                .optional()
+                .describe(
+                    "How much search context the engine reads per search: 'low', 'medium' or 'high'. Null leaves the provider's default.\n\n\* `low` - Low context\n\* `medium` - Medium context\n\* `high` - High context"
+                ),
+        })
+        .optional()
+        .describe(
+            "Opt-in request options, replaced as a whole; fields left out are off. Only engines whose 'options' are not null take them."
         ),
 })
 

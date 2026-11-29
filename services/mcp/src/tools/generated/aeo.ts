@@ -20,6 +20,9 @@ const aeoBrandsCreate = (): ToolBase<ReturnType<typeof AeoBrandsCreateSchema>, S
         if (params.domain !== undefined) {
             body['domain'] = params.domain
         }
+        if (params.keep_subdomain !== undefined) {
+            body['keep_subdomain'] = params.keep_subdomain
+        }
         if (params.name !== undefined) {
             body['name'] = params.name
         }
@@ -155,6 +158,9 @@ const aeoEnginesUpdate = (): ToolBase<ReturnType<typeof AeoEnginesUpdateSchema>,
         }
         if (params.frequency !== undefined) {
             body['frequency'] = params.frequency
+        }
+        if (params.options !== undefined) {
+            body['options'] = params.options
         }
         const result = await context.api.request<Schemas.AEOEngineSetting>({
             method: 'PATCH',
