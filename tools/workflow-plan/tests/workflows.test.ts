@@ -1486,7 +1486,7 @@ describe('CI workflow run plans', () => {
         })
         expect(plan.errors).toEqual([])
         const running = new Set(runningJobs(plan))
-        const perCommit = ['repo-checks', 'sdk-major-guard', 'check-migrations', 'check-openapi-types']
+        const perCommit = ['repo-checks', 'repo-boundaries', 'sdk-major-guard', 'check-migrations', 'check-openapi-types']
         expect({
             didNotRun: ['changes', 'turbo-tests', 'django', 'django_tests', 'report-test-timings'].filter(
                 (id) => !running.has(id)
