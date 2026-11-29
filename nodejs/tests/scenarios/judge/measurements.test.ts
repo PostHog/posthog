@@ -1615,7 +1615,7 @@ describe('measurements', () => {
         ])
     })
 
-    it("counts a step's increase between the last reads at or before its start and its end, misses a failed one, and calls a counter that went back unmeasured", () => {
+    it("counts a step's increase between the last reads at or before its start and its end, misses a failed one, and calls a counter that went back at any read unmeasured", () => {
         const recorded = evidence({
             vacuum: Array.from({ length: 18 }, (_, i) => 5 + i * 10).map((second) =>
                 second === 55 || second === 175
@@ -1628,6 +1628,7 @@ describe('measurements', () => {
                                   blocksHit: 0,
                                   tuplesRead: 0,
                               },
+                              jobs_pkey: { blocksRead: second === 85 ? 3 : second, blocksHit: 0, tuplesRead: 0 },
                           },
                       })
             ),
@@ -1650,7 +1651,16 @@ describe('measurements', () => {
             { name: 'step_autovacuums', key: '10x', unit: 'runs', value: 5, incomplete: true },
             { name: 'step_autovacuums', key: '100x', unit: 'runs', value: 5, incomplete: true },
             { name: 'step_index_blocks_read', key: 'jobs_dequeue_1x', unit: 'blocks', value: 40, incomplete: true },
+            { name: 'step_index_blocks_read', key: 'jobs_pkey_1x', unit: 'blocks', value: 40, incomplete: true },
             { name: 'step_index_blocks_read', key: 'jobs_dequeue_10x', unit: 'blocks', value: 50, incomplete: true },
+            {
+                name: 'step_index_blocks_read',
+                key: 'jobs_pkey_10x',
+                unit: 'blocks',
+                value: null,
+                censored: true,
+                unmeasured: 'the statistics went back in the step, as after a reset',
+            },
             {
                 name: 'step_index_blocks_read',
                 key: 'jobs_dequeue_100x',
@@ -1659,6 +1669,7 @@ describe('measurements', () => {
                 censored: true,
                 unmeasured: 'the statistics went back in the step, as after a reset',
             },
+            { name: 'step_index_blocks_read', key: 'jobs_pkey_100x', unit: 'blocks', value: 50, incomplete: true },
         ])
     })
 
