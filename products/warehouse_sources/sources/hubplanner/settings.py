@@ -145,17 +145,21 @@ HUBPLANNER_ENDPOINTS: dict[str, HubPlannerEndpointConfig] = {
         path="/resource-tag",
         incremental_fields=[],
     ),
+    # The docs don't say whether these endpoints need an extension, as unassigned work does.
+    # A 403 would match the invalid-key error and fail every sync, so they start off.
     "project_custom_field_templates": HubPlannerEndpointConfig(
         name="project_custom_field_templates",
         path="/project/customField/template",
         partition_key="createdDate",
         incremental_fields=[],
+        should_sync_default=False,
     ),
     "resource_custom_field_templates": HubPlannerEndpointConfig(
         name="resource_custom_field_templates",
         path="/resource/customField/template",
         partition_key="createdDate",
         incremental_fields=[],
+        should_sync_default=False,
     ),
     # The docs describe only the group's `type` and give no example or property table, so
     # there's no confirmed creation timestamp to partition on. Custom groups need the Booking
