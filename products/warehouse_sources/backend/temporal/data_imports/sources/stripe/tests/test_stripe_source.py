@@ -557,6 +557,10 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
+            # Stripe's generic 401 (e.g. a revoked OAuth token), raised as `stripe.AuthenticationError`
+            # straight out of the SDK on the v2 money-management list path — matched on the stable
+            # message text, ignoring the request id prefix `str(StripeError)` adds.
+            "Request req_abc123: The request does not have valid authentication credentials.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
