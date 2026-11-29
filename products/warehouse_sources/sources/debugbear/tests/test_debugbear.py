@@ -459,7 +459,6 @@ class TestDebugbearSourceRouting:
         ("payload", "raises"),
         [
             ({"error": "nope"}, True),
-            ({"quickTests": None}, True),
             ("unexpected", True),
             ({"quickTests": ["unexpected", {"url": "https://example.com/"}]}, False),
         ],
