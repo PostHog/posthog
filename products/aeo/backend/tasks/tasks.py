@@ -32,7 +32,7 @@ from posthog.scoping_audit import skip_team_scope_audit
 from products.aeo.backend import auto_setup, jev, keyword_suggestions, run_stop, shadow, suggestions
 from products.aeo.backend.catalog import recompute_own_citations, sync_brands_from_run
 from products.aeo.backend.check_brands import enrich_check_brands, enrich_lock, has_stale_brands, has_unresolved_checks
-from products.aeo.backend.check_keywords import enrich_check_keywords, has_new_keywords
+from products.aeo.backend.check_keywords import enrich_check_keywords, has_new_keywords, keyword_enrich_lock
 from products.aeo.backend.credits import out_of_ai_credits
 from products.aeo.backend.facade.contracts import (
     AEO_CITATION_TRACKING_FLAG,
@@ -471,7 +471,7 @@ def capture_aeo_brand_reviewed_task(team_id: int, review: dict) -> None:
 def enrich_aeo_check_keywords_task(self: Task, team_id: int, run_id: str | None = None) -> None:
     """Match the team's keywords against its answers: after a run, after keywords are added, and from the
     refresh when a keyword's history waits for it. One pass per team at a time."""
-    lock = get_client().lock(f"aeo_check_keywords_enrich:{team_id}", timeout=ENRICH_LOCK_SECONDS)
+    lock = keyword_enrich_lock(team_id, timeout=ENRICH_LOCK_SECONDS)
     if not lock.acquire(blocking=False):
         raise EnrichAlreadyRunning()
     try:

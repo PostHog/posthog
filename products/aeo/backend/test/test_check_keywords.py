@@ -7,6 +7,8 @@ from posthog.test.base import BaseTest
 
 from django.db import connection
 
+from posthog.models.team import Team
+
 from products.aeo.backend.check_keywords import has_new_keywords, match_new_keywords, write_check_keywords
 from products.aeo.backend.models import AEOCheckKeyword, AEOCitationCheck, AEOKeyword, AEOPrompt
 
@@ -102,7 +104,9 @@ class TestKeywordRows(BaseTest):
         write_check_keywords(self.team.id, [check.id for check in checks])
         kept = set(AEOCheckKeyword.objects.for_team(self.team.id).values_list("id", flat=True))
         AEOKeyword.objects.for_team(self.team.id).create(team=self.team, keyword="replay")
+        child = Team.objects.create(organization=self.organization, name="child env", parent_team=self.team)
         assert has_new_keywords(self.team.id)
+        assert has_new_keywords(child.id)
 
         result = match_new_keywords(self.team.id)
 
