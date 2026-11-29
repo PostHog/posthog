@@ -4075,7 +4075,7 @@ class TestWorkflowErrorHelpers:
         [
             ("provider_call_timeout", "call_scanner_provider_activity", True, "provider_transient"),
             ("upload_timeout", "replay_vision_upload_video_to_gemini_activity", True, "provider_transient"),
-            ("other_activity_timeout", "replay_vision_fetch_session_events_activity", True, "infra_transient"),
+            ("other_activity_timeout", "prepare_observation_activity", True, "infra_transient"),
             ("provider_call_non_timeout", "call_scanner_provider_activity", False, None),
         ]
     )
