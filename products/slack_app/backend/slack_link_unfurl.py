@@ -250,17 +250,17 @@ def _opted_out(url: str) -> bool:
     return "false" in parse_qs(urlsplit(url).query).get(UNFURL_OPT_OUT_PARAM, [])
 
 
-def _page_path(url: str) -> str | None:
+def _page_ref(url: str) -> ObjectRef | None:
     parts = urlsplit(url)
     if parts.hostname not in _APP_HOST_REGIONS:
         return None
     if _opted_out(url):
         return None
     path = _PROJECT_PREFIX.sub("", parts.path).removesuffix("/")
-    return path if path in _PAGE_CARDS else None
+    return ObjectRef(kind=PAGE_KIND, id=path) if path in _PAGE_CARDS else None
 
 
-def _page_card(ctx: _UnfurlContext, path: str) -> _UnfurlCard | _SkipReason:
+def _page_card(ctx: _UnfurlContext, path: str, _url: str) -> _UnfurlCard | _SkipReason:
     page = _PAGE_CARDS[path]
     if not page.enabled(
         team_id=ctx.team.pk, organization_id=ctx.team.organization_id, distinct_id=str(ctx.user.distinct_id)
@@ -1302,6 +1302,7 @@ _CARD_BUILDERS: dict[str, Callable[[_UnfurlContext, str, str], _UnfurlCard | _Sk
     "error": _error_card,
     "report": _report_card,
     "release": _release_card,
+    PAGE_KIND: _page_card,
 }
 
 
@@ -1603,16 +1604,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
         if not raw_url:
             continue
 
-        page_path = _page_path(raw_url)
-        if page_path is not None:
-            page_card = _page_card(ctx, page_path)
-            if isinstance(page_card, str):
-                skipped.append({"kind": PAGE_KIND, "ref": page_path, "reason": page_card})
-            else:
-                cards[raw_url] = (PAGE_KIND, page_card)
-            continue
-
-        ref = parse_posthog_resource_link(raw_url)
+        ref = _page_ref(raw_url) or parse_posthog_resource_link(raw_url)
         if not ref:
             known = object_ref_for_url(raw_url)
             if known and known.kind not in _CARD_BUILDERS:
@@ -1624,7 +1616,7 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
         # single-region messages to the region that owns them; this catches the leftover case of one
         # message carrying links for both.
         url_region = link_url_region(raw_url)
-        if url_region is not None and url_region != get_instance_region():
+        if ref.kind != PAGE_KIND and url_region is not None and url_region != get_instance_region():
             skipped.append({"kind": ref.kind, "ref": ref.id, "reason": "other_region"})
             continue
 
