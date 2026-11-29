@@ -95,6 +95,13 @@ _POST_ATTRIBUTION_COLUMNS = {
     "rejected_reason_value": "Value that triggered the rejection.",
 }
 
+_POST_ATTRIBUTION_EVENT_COLUMNS = {
+    **_POST_ATTRIBUTION_COLUMNS,
+    "detection_date": "Date AppsFlyer identified the event as fraudulent, after its install had been attributed.",
+    "fraud_reason": "Category of fraud AppsFlyer assigned to the event.",
+    "rejected_reason": "Reason the event was rejected from attribution.",
+}
+
 _AD_REVENUE_COLUMNS = {
     **_RAW_COLUMNS,
     "monetization_network": "Ad network that paid for the impressions.",
@@ -112,6 +119,8 @@ _POSTBACK_COLUMNS = {
     "postback_http_response_code": "HTTP status the partner answered the postback with. 200 means the partner received it.",
     "postback_error_message": "Error returned when the postback failed.",
 }
+
+_BLOCKED_POSTBACK_COLUMNS = {**_POSTBACK_COLUMNS, **_BLOCKED_COLUMNS}
 
 # SKAN performance report columns (CSV headers normalized to snake_case). In-app event columns are
 # named after the app's own events, so they are not listed.
@@ -201,6 +210,11 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-uninstall-events-report-v5",
         "columns": _RAW_COLUMNS,
     },
+    "uninstall_events_organic": {
+        "description": "One row per uninstall AppsFlyer measured for an organic user. Use it beside uninstall_events for retention net of churn.",
+        "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-organic-uninstall-events-report-v5",
+        "columns": _RAW_COLUMNS,
+    },
     "blocked_installs": {
         "description": "Protect360 installs blocked as fraud in real time, so they were never attributed. Explains part of the gap between gross and attributed installs.",
         "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-blocked-installs-report-v5",
@@ -211,10 +225,20 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-blocked-in-app-events-report-v5",
         "columns": _BLOCKED_COLUMNS,
     },
+    "blocked_clicks": {
+        "description": "Protect360 clicks blocked as fraud, with the rule that blocked each one. The top of the fraud funnel, before blocked installs.",
+        "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-blocked-clicks-report-v5",
+        "columns": {**_BLOCKED_COLUMNS, "event_time": "Time of the blocked click, in the report's timezone."},
+    },
     "post_attribution_installs": {
         "description": "Protect360 installs that were attributed first and found to be fraudulent later, with the date the fraud was detected.",
         "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-detection-v5",
         "columns": _POST_ATTRIBUTION_COLUMNS,
+    },
+    "post_attribution_in_app_events": {
+        "description": "Protect360 in-app events of installs that were attributed first and found to be fraudulent later, with the date the fraud was detected.",
+        "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-fraud-post-inapps-v5",
+        "columns": _POST_ATTRIBUTION_EVENT_COLUMNS,
     },
     "ad_revenue": {
         "description": "Ad monetization revenue per user for attributed installs, aggregated by monetization network, ad unit and placement.",
@@ -260,6 +284,11 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "description": "Copies of the retargeting in-app event postbacks AppsFlyer sent to ad networks, with the delivery result.",
         "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-retarget-in-app-events-postbacks-v5",
         "columns": _POSTBACK_COLUMNS,
+    },
+    "blocked_install_postbacks": {
+        "description": "Copies of the postbacks AppsFlyer sent to ad networks for installs Protect360 blocked. Use it to reconcile partner install counts.",
+        "docs_url": "https://dev.appsflyer.com/hc/reference/get_app-id-blocked-install-postbacks-v5",
+        "columns": _BLOCKED_POSTBACK_COLUMNS,
     },
     "skan_performance_report": {
         "description": "Daily SKAdNetwork (SKAN) performance for iOS apps per media source, campaign, ad and country, from Apple's SKAN postbacks enriched by AppsFlyer.",
