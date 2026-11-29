@@ -723,14 +723,17 @@ PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxy
             "posthog.log_attributes",
             "posthog.logs_volume_buckets",
             "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
         ),
-        "tracing": ("posthog.trace_spans", "posthog.trace_attributes"),
+        "tracing": ("posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"),
         "metrics": (
             "posthog.metrics",
             "posthog.metric_samples",
             "posthog.metric_names",
             "posthog.metric_series",
             "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
         ),
     }
 )
@@ -738,6 +741,8 @@ PRODUCT_RESOURCE_TABLES: Mapping[APIScopeObject, tuple[str, ...]] = MappingProxy
 # A stored async result carries one of these per product its submitter could read, since the result can hold
 # rows from any of them. Reading it back needs access to every product it names.
 PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX = "product-access:"
+# A result a shared link computed names that share, so only the same share can read it back.
+SHARED_LINK_QUERY_STATUS_LABEL_PREFIX = "shared-link:"
 
 
 def readable_product_resources(

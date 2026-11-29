@@ -1572,14 +1572,17 @@ class TestProductTableAccessLevels(BaseTest):
             "posthog.log_attributes",
             "posthog.logs_volume_buckets",
             "posthog.logs_pattern_buckets",
+            "logs_kafka_metrics",
+            "posthog.logs_kafka_metrics",
         ],
-        "tracing": ["posthog.trace_spans", "posthog.trace_attributes"],
+        "tracing": ["posthog.trace_spans", "posthog.trace_attributes", "posthog.trace_spans_kafka_metrics"],
         "metrics": [
             "posthog.metrics",
             "posthog.metric_samples",
             "posthog.metric_names",
             "posthog.metric_series",
             "posthog.metric_attributes",
+            "posthog.metrics_kafka_metrics",
         ],
     }
 

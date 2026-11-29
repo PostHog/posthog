@@ -140,6 +140,7 @@ from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.database import (
     PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
     PRODUCT_RESOURCE_TABLES,
+    SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
     Database,
     readable_product_resources,
 )
@@ -2318,9 +2319,11 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def async_query_status_labels(self, user: Any) -> list[str] | None:
         """The runner's own labels, plus one for each product (logs, tracing, metrics) whose tables the
         submitter could read. The stored result can hold rows from any of them, so reading it back by id
-        needs the same product access. A shared link's own results are authorized by the share."""
+        needs the same product access. A shared link's results name the share instead, which authorized them."""
         labels = list(self.query_status_labels() or [])
-        if not isinstance(user, SharedLinkUser):
+        if isinstance(user, SharedLinkUser):
+            labels.append(f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{user.sharing_configuration.pk}")
+        else:
             if isinstance(user, User):
                 readable = readable_product_resources(
                     user_id=user.pk, team_id=self.team.pk, user_access_control=self.user_access_control

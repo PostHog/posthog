@@ -39,7 +39,10 @@ from posthog.schema import (
 )
 
 from posthog.hogql.constants import LimitContext
-from posthog.hogql.database.database import PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX
+from posthog.hogql.database.database import (
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+)
 
 from posthog.api.query import (
     CONCURRENCY_LIMIT_RETRY_AFTER_SECONDS,
@@ -2193,17 +2196,36 @@ class TestTracingQueryStatusRetrieval(APIBaseTest):
         response = self._retrieve(labels=[f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}{resource}"])
         assert response.status_code == expected
 
-    @parameterized.expand([("the_shared_insight", True, 200), ("another_result", False, 403)])
-    def test_a_share_link_reads_only_its_own_product_results(self, _name: str, same_insight: bool, expected: int):
+    @parameterized.expand(
+        [
+            ("product_result_of_the_shared_insight", "product", True, 200),
+            ("product_result_of_another_insight", "product", False, 403),
+            ("unlabelled_result_of_another_share", "none", False, 403),
+            ("result_this_share_computed", "own_share", False, 200),
+        ]
+    )
+    def test_a_share_link_reads_only_its_own_results(
+        self, _name: str, labels_kind: str, same_insight: bool, expected: int
+    ):
         insight = Insight.objects.create(team=self.team)
         share = SharingConfiguration.objects.create(team=self.team, insight=insight, enabled=True)
+        labels = {
+            "product": [f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}logs"],
+            "none": [],
+            "own_share": [f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{share.pk}"],
+        }[labels_kind]
         self.client.logout()
         response = self._retrieve(
             params=f"?sharing_access_token={share.access_token}",
-            labels=[f"{PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX}logs"],
+            labels=labels,
             insight_id=insight.pk if same_insight else None,
         )
         assert response.status_code == expected
+
+    @parameterized.expand([("none", 403), ("viewer", 200)])
+    def test_a_result_without_product_labels_needs_every_product(self, access_level: str, expected: int):
+        AccessControl.objects.create(resource="logs", team=self.team, access_level=access_level)
+        assert self._retrieve(labels=[]).status_code == expected
 
     @parameterized.expand([(["query:read"], 403), (["query:read", "tracing:read"], 200)])
     def test_a_span_result_needs_the_tracing_scope(self, scopes: list[str], expected: int):

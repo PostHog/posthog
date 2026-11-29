@@ -41,7 +41,12 @@ from posthog.schema import (
 
 from posthog.hogql.ai import PromptUnclear, write_sql_from_prompt
 from posthog.hogql.constants import LimitContext
-from posthog.hogql.database.database import PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX, readable_product_resources
+from posthog.hogql.database.database import (
+    PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX,
+    PRODUCT_RESOURCE_TABLES,
+    SHARED_LINK_QUERY_STATUS_LABEL_PREFIX,
+    readable_product_resources,
+)
 from posthog.hogql.errors import ExposedHogQLError, ResolutionError
 from posthog.hogql.metadata import enrich_hogql_validation_error
 
@@ -80,6 +85,7 @@ from posthog.hogql_queries.hogql_query_runner import HogQLQueryRunner
 from posthog.hogql_queries.query_failure_handling import captured_elsewhere
 from posthog.hogql_queries.query_runner import ExecutionMode, execution_mode_from_refresh
 from posthog.hogql_queries.warehouse_suggestion_notes import credential_access
+from posthog.models.sharing_configuration import SharingConfiguration
 from posthog.models.user import User
 from posthog.models.utils import uuid7
 from posthog.permissions import get_authenticator_scopes, scopes_caller_lacks, scopes_missing_after_legacy_fallback
@@ -309,6 +315,18 @@ def get_query_request_analytics_properties(request: HttpRequest | Request) -> An
     if http_request_id := get_http_request_id():
         analytics_props["http_request_id"] = http_request_id
     return analytics_props
+
+
+def _result_belongs_to_share(query_status: QueryStatus, sharing_configuration: SharingConfiguration) -> bool:
+    labels = query_status.labels or []
+    if f"{SHARED_LINK_QUERY_STATUS_LABEL_PREFIX}{sharing_configuration.pk}" in labels:
+        return True
+    if sharing_configuration.insight_id is not None and sharing_configuration.insight_id == query_status.insight_id:
+        return True
+    return (
+        sharing_configuration.dashboard_id is not None
+        and sharing_configuration.dashboard_id == query_status.dashboard_id
+    )
 
 
 class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet):
@@ -658,41 +676,32 @@ class QueryViewSet(TeamAndOrgViewSetMixin, PydanticModelMixin, viewsets.ViewSet)
                     raise PermissionDenied(f"You do not have access to {resource}.")
 
     def _enforce_product_table_access(self, request: Request, query_status: QueryStatus) -> None:
-        # The result can hold rows from every product its submitter could read, so its reader needs the same.
-        resources = [
-            label.removeprefix(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
-            for label in query_status.labels or []
-            if label.startswith(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
-        ]
-        if not resources:
-            return
-        if isinstance(request.user, User):
-            denied = sorted(
-                set(resources)
-                - readable_product_resources(
-                    user_id=request.user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
-                )
-            )
-            if denied:
-                raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
-            return
-        # A share token authorizes only the insight or dashboard it shares, not another result in the team.
+        labels = query_status.labels or []
+        # A share token authorizes only its own results and the insight or dashboard it shares.
         sharing_configuration = getattr(request.successful_authenticator, "sharing_configuration", None)
         if sharing_configuration is not None:
-            if not (
-                (
-                    sharing_configuration.insight_id is not None
-                    and sharing_configuration.insight_id == query_status.insight_id
-                )
-                or (
-                    sharing_configuration.dashboard_id is not None
-                    and sharing_configuration.dashboard_id == query_status.dashboard_id
-                )
-            ):
+            if not _result_belongs_to_share(query_status, sharing_configuration):
                 raise PermissionDenied("This query result can't be read through this share link.")
             return
-        if request.user.is_anonymous:
-            raise PermissionDenied("This query result can't be read without signing in.")
+        if not isinstance(request.user, User):
+            if request.user.is_anonymous:
+                raise PermissionDenied("This query result can't be read without signing in.")
+            return
+        # The result can hold rows from every product its submitter could read, so its reader needs the same.
+        # A result without product labels, such as one a shared link computed, may hold any of them.
+        resources = {
+            label.removeprefix(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
+            for label in labels
+            if label.startswith(PRODUCT_ACCESS_QUERY_STATUS_LABEL_PREFIX)
+        } or set(PRODUCT_RESOURCE_TABLES)
+        denied = sorted(
+            resources
+            - readable_product_resources(
+                user_id=request.user.pk, team_id=self.team.pk, user_access_control=self.user_access_control
+            )
+        )
+        if denied:
+            raise PermissionDenied(f"You do not have access to {', '.join(denied)}.")
 
     def _enforce_tracing_access(self, request: Request, labels: list[str]) -> None:
         if TRACING_QUERY_STATUS_LABEL not in labels:
