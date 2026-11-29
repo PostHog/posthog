@@ -8742,7 +8742,7 @@ Diffed against: <https://raw.githubusercontent.com/getlago/lago-openapi/main/ope
 
 ## LambdaLabs — gaps
 
-Today (9): `audit_events`, `filesystems`, `firewall_rulesets`, `images`, `instance_types`, `instances`, `regions`, `ssh_keys`, `tickets`
+Today (13): `audit_events`, `filesystems`, `firewall_rulesets`, `groups`, `identities`, `images`, `instance_types`, `instances`, `regions`, `roles`, `ssh_keys`, `tickets`, `workspaces`
 
 Diffed against: <https://cloud.lambda.ai/api/v1/openapi.json>
 
