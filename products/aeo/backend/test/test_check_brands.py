@@ -133,8 +133,32 @@ class TestBrandMatcher(SimpleTestCase):
             ]
         )
         found = matcher.text_mentions("Google Analytics beats google search")
-        assert [m.start for m in found[BRAND]] == [0, 23]
+        assert [m.start for m in found[BRAND]] == [23]
         assert [m.start for m in found[OTHER]] == [0]
+
+    @parameterized.expand(
+        [
+            ("longer_name_at_the_same_start", "Google Analytics 4 or Google", {BRAND: [22], OTHER: [0]}),
+            ("shorter_name_inside_a_longer_one", "Use Google Search Console", {OTHER: [4]}),
+            ("names_next_to_each_other", "Google, Search Console", {BRAND: [0], OTHER: [8]}),
+        ]
+    )
+    def test_overlapping_names_count_only_the_longest(
+        self, _name: str, text: str, expected: dict[uuid.UUID, list[int]]
+    ) -> None:
+        matcher = BrandMatcher(
+            [
+                brand_identity(BRAND, name="Google", aliases=[], domain="google.com"),
+                brand_identity(
+                    OTHER,
+                    name="Google Analytics 4",
+                    aliases=["Search Console", "Google Search Console"],
+                    domain="analytics.example",
+                ),
+            ]
+        )
+        found = matcher.text_mentions(text)
+        assert {brand: [m.start for m in mentions] for brand, mentions in found.items()} == expected
 
     def test_agrees_with_the_word_regex_the_reads_used_on_random_text(self) -> None:
         names = ["acme", "acme corp", "yahoo!", ".net", "c++", "xx"]
