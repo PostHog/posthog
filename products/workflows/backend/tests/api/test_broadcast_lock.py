@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import APIBaseTest, NonAtomicAPIBaseTest
@@ -232,7 +232,8 @@ class TestSentBroadcastLock(_BroadcastFixtures, APIBaseTest):
     )
     def test_a_schedule_cannot_reopen_a_sent_broadcast(self, _name, runs, schedule, write, expected_status):
         flow_id = self._create_broadcast(runs=runs, schedule=schedule)
-        timing = {"rrule": "FREQ=DAILY;COUNT=1", "starts_at": "2026-12-07T09:00:00Z", "timezone": "UTC"}
+        starts_at = (datetime.now(UTC) + timedelta(days=7)).isoformat()
+        timing = {"rrule": "FREQ=DAILY;COUNT=1", "starts_at": starts_at, "timezone": "UTC"}
 
         if write == "create":
             response = self.client.post(self._url(flow_id, "/schedules"), timing, format="json")
