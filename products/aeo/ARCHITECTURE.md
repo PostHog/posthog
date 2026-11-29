@@ -7,7 +7,7 @@ How the AI visibility data is written and read, and the rule that decides where 
 
 **Store a value when the answer is written. Count stored values when the page is read.**
 
-An answer holds up to 8,000 characters and a check row is wide, so a read that scans answer text or unpacks JSON for every check in a window gets slower with every run.
+An answer holds up to 60,000 characters and a check row is wide, so a read that scans answer text or unpacks JSON for every check in a window gets slower with every run.
 A page that people open rarely finds few of those rows in the database cache, so a wide read pays for cold disk reads as well.
 
 Two kinds of stored value follow different rules:
