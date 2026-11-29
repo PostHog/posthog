@@ -62,10 +62,8 @@ async def fetch_session_network(inputs: FetchSessionNetworkInputs) -> None:
             return
         payload = await _load_payload(inputs.team_id, inputs.session_id)
     except RecordingApiConfigurationError as exc:
-        # A missing setting stops every session, not this one, so absorbing it here would bury a
-        # deployment fault in one warning per scan. Fail the activity instead: `_optional` in the
-        # workflow keeps the scan running, and the failure reaches Temporal and the activity metric
-        # under a named cause. Non-retryable because no further attempt can find the setting.
+        # A missing setting stops every session, so raise it under a named cause for the prepare step to log
+        # instead of storing an empty payload that reads as a session without network data.
         raise ApplicationError(str(exc), type="RecordingApiConfigurationError", non_retryable=True) from exc
     except Exception:
         logger.warning(

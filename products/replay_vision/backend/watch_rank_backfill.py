@@ -38,8 +38,8 @@ from products.replay_vision.backend.models.replay_observation import Observation
 from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.watch_rank import (
     ANCHOR_VERSION,
-    AnchorReading,
     WatchCategory,
+    WatchRank,
     anchor_vectors,
     classify,
     current_ranks,
@@ -134,9 +134,9 @@ def _read_stored_vectors(team_id: int, prewhere: str, params: dict[str, Any]) ->
 
 def _rank_scanner(
     rows: list[dict[str, Any]], vectors: dict[str, np.ndarray], anchors: dict[WatchCategory, np.ndarray]
-) -> dict[str, AnchorReading]:
+) -> dict[str, WatchRank]:
     """New ranks for the rows that lack a current one."""
-    written: dict[str, AnchorReading] = {}
+    written: dict[str, WatchRank] = {}
     for row in rows:
         observation_id = str(row["id"])
         vector = vectors.get(observation_id)
@@ -179,8 +179,8 @@ def backfill_team_watch_ranks(team_id: int, since: datetime, *, dry_run: bool = 
                     team_id,
                     ANCHOR_VERSION,
                     {
-                        observation_id: NewRank(contrast=reading.rank.contrast, category=reading.rank.category)
-                        for observation_id, reading in written.items()
+                        observation_id: NewRank(contrast=rank.contrast, category=rank.category)
+                        for observation_id, rank in written.items()
                     },
                 )
     without_embedding = len(rows) - embedded

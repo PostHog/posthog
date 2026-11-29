@@ -108,11 +108,6 @@ class WatchRank:
     contrast: float
 
 
-@frozen
-class AnchorReading:
-    rank: WatchRank
-
-
 _ANCHOR_CACHE_KEY = f"replay-vision:watch-rank-anchors:v{ANCHOR_VERSION}:{OBSERVATION_EMBEDDING_MODEL.value}"
 
 
@@ -154,7 +149,7 @@ async def _load_anchor_vectors(team_id: int) -> dict[WatchCategory, np.ndarray]:
     return anchors
 
 
-def classify(vector: list[float] | np.ndarray, anchors: dict[WatchCategory, np.ndarray]) -> AnchorReading:
+def classify(vector: list[float] | np.ndarray, anchors: dict[WatchCategory, np.ndarray]) -> WatchRank:
     """The closest issue category and its lead over the closest routine anchor, given unit anchors.
 
     A negative lead means the observation reads more like routine than like any issue, and the
@@ -165,11 +160,7 @@ def classify(vector: list[float] | np.ndarray, anchors: dict[WatchCategory, np.n
     closest = {category: float(np.max(sims)) for category, sims in by_category.items()}
     category = max(ISSUE_CATEGORIES, key=lambda c: closest[c])
     contrast = round(closest[category] - closest["routine"], 4)
-    rank = WatchRank(
-        category=category if contrast > 0 else "routine",
-        contrast=contrast,
-    )
-    return AnchorReading(rank=rank)
+    return WatchRank(category=category if contrast > 0 else "routine", contrast=contrast)
 
 
 @frozen
@@ -195,15 +186,15 @@ async def rank_observation(request: RankRequest) -> Literal["ranked", "already_r
     # The scoped manager resolves the team synchronously, so the check runs off the event loop.
     if await sync_to_async(_has_current_rank)(request.team_id, request.observation_id):
         return "already_ranked"
-    reading = classify(request.vector, await anchor_vectors(request.team_id))
-    written = await sync_to_async(_save_rank)(request.team_id, request.observation_id, reading)
+    rank = classify(request.vector, await anchor_vectors(request.team_id))
+    written = await sync_to_async(_save_rank)(request.team_id, request.observation_id, rank)
     return "ranked" if written else "already_ranked"
 
 
-def _save_rank(team_id: int, observation_id: str, reading: AnchorReading) -> bool:
-    rank = NewRank(contrast=reading.rank.contrast, category=reading.rank.category)
+def _save_rank(team_id: int, observation_id: str, rank: WatchRank) -> bool:
+    new_rank = NewRank(contrast=rank.contrast, category=rank.category)
     with transaction.atomic():
-        return record_ranks(team_id, ANCHOR_VERSION, {observation_id: rank}) > 0
+        return record_ranks(team_id, ANCHOR_VERSION, {observation_id: new_rank}) > 0
 
 
 def _has_current_rank(team_id: int, observation_id: str) -> bool:

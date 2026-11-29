@@ -3,8 +3,8 @@
 Fires `emit_embedding_request` so the text lands as a row in `document_embeddings`, scoped to the scanner
 via `metadata.scanner_id` for later natural-language search. monitor/classifier/scorer embed their
 `reasoning` paragraph under `rendering="reasoning"`; the summarizer embeds its title and summary as one
-document under `rendering="summary"`. Empty content is skipped. Failures surface to the workflow, which
-logs and swallows them — the observation is already marked succeeded.
+document under `rendering="summary"`. Empty content is skipped. Failures surface to the finalize
+activity, which retries, counts and logs them without failing the already succeeded observation.
 
 The worker's results topic feeds Highlight feed ranking, see `watch_rank_consumer`.
 

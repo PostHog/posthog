@@ -46,10 +46,9 @@ from products.replay_vision.backend.temporal.types import (
     scanner_result,
 )
 
-# Attempts for each fail-soft delivery step. As separate activities these steps had their own retry policies,
-# and a retry of the whole finalize activity would also repeat the steps that already succeeded.
+# Each fail-soft delivery step retries on its own, because a retry of the whole finalize activity would also
+# repeat the steps that already succeeded.
 _DELIVERY_ATTEMPTS = 3
-# The per-attempt limits the separate activities had as their start_to_close timeouts.
 _DELIVERY_ATTEMPT_TIMEOUT_SECONDS = 30
 _SIGNAL_EMISSION_TIMEOUT_SECONDS = 120
 # Under prepare's own start_to_close timeout, so a stalled network capture is dropped instead of failing the scan.

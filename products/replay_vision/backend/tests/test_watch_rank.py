@@ -72,9 +72,9 @@ class TestClassify(SimpleTestCase):
         self, _name: str, vector: list[float], category: str, positive: bool
     ) -> None:
         anchors = axis_anchors()
-        reading = classify(vector, anchors)
-        assert reading.rank.category == category
-        assert (reading.rank.contrast > 0) is positive
+        rank = classify(vector, anchors)
+        assert rank.category == category
+        assert (rank.contrast > 0) is positive
 
 
 class TestRankHighlightFeedByEmbedding(SimpleTestCase):
@@ -162,8 +162,8 @@ class TestBackfillRankScanner(SimpleTestCase):
         written = _rank_scanner(rows, vectors, anchors)
 
         assert set(written) == {"copy", "calm"}
-        assert written["copy"].rank.category == "failure"
-        assert written["calm"].rank.category == "routine"
+        assert written["copy"].category == "failure"
+        assert written["calm"].category == "routine"
 
     @parameterized.expand(
         [
