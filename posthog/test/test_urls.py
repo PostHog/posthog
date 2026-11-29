@@ -6,6 +6,7 @@ from pathlib import Path
 
 from posthog.test.base import APIBaseTest
 
+from django.conf import settings
 from django.template.loader import render_to_string
 from django.test import RequestFactory, SimpleTestCase, override_settings
 from django.urls import URLResolver, resolve
@@ -137,29 +138,49 @@ class TestUrls(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("share_link", "/workflows/advent", "US", True),
-            ("project_share_link", "/project/{team_id}/workflows/advent", "EU", True),
-            ("other_page", "/project/{team_id}/insights", "US", False),
-            ("self_hosted_share_link", "/workflows/advent", None, False),
+            ("share_link", "/workflows/advent", "US", "/login?next=/workflows/advent", True),
+            (
+                "project_share_link",
+                "/project/{team_id}/workflows/advent",
+                "EU",
+                "/login?next=/project/{team_id}/workflows/advent",
+                True,
+            ),
+            ("other_page", "/project/{team_id}/insights", "US", "/login?next=/project/{team_id}/insights", False),
+            ("login_with_other_next", "/login?next=/insights", "US", None, False),
+            ("signup_with_calendar_next", "/signup?next=/workflows/advent", "US", None, False),
+            ("self_hosted_share_link", "/workflows/advent", None, "/login?next=/workflows/advent", False),
         ]
     )
     def test_signed_out_link_preview_shows_the_calendar_only_for_its_share_link(
-        self, _name, path, cloud_deployment, previews_the_calendar
+        self, _name, path, cloud_deployment, redirect_path, previews_the_calendar
     ):
         self.client.logout()
-        request_path = path.format(team_id=self.team.id)
+        source_page_templates = [
+            {
+                **settings.TEMPLATES[0],
+                "DIRS": [Path(settings.BASE_DIR) / "frontend/src", Path(settings.BASE_DIR) / "posthog/templates"],
+            }
+        ]
 
-        with override_settings(SITE_URL="https://app.example.com", CLOUD_DEPLOYMENT=cloud_deployment):
-            response = self.client.get(request_path, follow=True)
+        with override_settings(
+            SITE_URL="https://app.example.com", CLOUD_DEPLOYMENT=cloud_deployment, TEMPLATES=source_page_templates
+        ):
+            response = self.client.get(path.format(team_id=self.team.id), follow=True)
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        self.assertEqual(response.redirect_chain[-1][0], f"/login?next={request_path}")
-        for key, calendar_value in [
-            ("og_title", "A very merry PostHog"),
-            ("og_url", "https://app.posthog.com/workflows/advent"),
-            ("preview_image_url", "https://app.example.com/static/workflows/advent-link-preview.png"),
+        self.assertEqual(
+            [location for location, _status in response.redirect_chain],
+            [redirect_path.format(team_id=self.team.id)] if redirect_path else [],
+        )
+        html = response.content.decode()
+        self.assertIn('<meta property="og:title" content="', html)
+        for tag in [
+            '<meta property="og:title" content="A very merry PostHog">',
+            '<meta property="og:url" content="https://app.posthog.com/workflows/advent">',
+            '<meta property="og:image" content="https://app.example.com/static/workflows/advent-link-preview.png">',
         ]:
-            self.assertEqual(response.context.get(key) == calendar_value, previews_the_calendar)
+            self.assertEqual(tag in html, previews_the_calendar)
 
     @parameterized.expand(
         [
