@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 import requests
 from parameterized import parameterized
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, error_message_matches
 from products.warehouse_sources.sources.uptimerobot import uptimerobot
 from products.warehouse_sources.sources.uptimerobot._config import UptimerobotSourceConfig
 from products.warehouse_sources.sources.uptimerobot.settings import PAGE_LIMIT, RESPONSE_TIMES_INITIAL_LOOKBACK_DAYS
@@ -133,24 +133,27 @@ class TestPost:
         with pytest.raises(UptimeRobotAuthError, match=AUTH_ERROR_PREFIX):
             self._call(_response(payload=payload))
 
-    def test_other_in_body_error_raises_api_error(self) -> None:
-        payload = {"stat": "fail", "error": {"type": "invalid_parameter", "parameter_name": "offset"}}
-        with pytest.raises(UptimeRobotAPIError):
-            self._call(_response(payload=payload))
-
-    def test_not_authorized_error_matches_non_retryable_key(self) -> None:
-        # Observed in production: a monitor-scoped key hitting an account-wide v2 endpoint
-        # (getAlertContacts/getMWindows/getPSPs). get_non_retryable_errors() matches this exact
-        # f-string, so pin it here: a format change there would silently make it retryable again.
-        payload = {
-            "stat": "fail",
-            "error": {"type": "not_authorized", "message": "You are not allowed to perform this request"},
-        }
-        with pytest.raises(
-            UptimeRobotAPIError,
-            match=r"^UptimeRobot API error \(not_authorized\): You are not allowed to perform this request$",
-        ):
-            self._call(_response(payload=payload))
+    @parameterized.expand(
+        [
+            ("generic", {"type": "invalid_parameter", "parameter_name": "offset"}, None),
+            # A monitor-scoped key calling an account-wide v2 method (getAlertContacts/getMWindows/
+            # getPSPs), observed in production.
+            (
+                "not_authorized",
+                {"type": "not_authorized", "message": "You are not allowed to perform this request"},
+                "UptimeRobot API error (not_authorized): You are not allowed to perform this request",
+            ),
+        ]
+    )
+    def test_other_in_body_error_raises_api_error(self, _name: str, error: dict, expected_message: str | None) -> None:
+        with pytest.raises(UptimeRobotAPIError) as excinfo:
+            self._call(_response(payload={"stat": "fail", "error": error}))
+        if expected_message is None:
+            return
+        assert str(excinfo.value) == expected_message
+        # Ties the producer (the f-string above) to source.py's matcher: an edited or removed key
+        # there would let this permanent error retry instead of stopping the sync.
+        assert error_message_matches(str(excinfo.value), UptimerobotSource().get_non_retryable_errors())
 
     @parameterized.expand([("rate_limited", 429), ("server_error", 500), ("bad_gateway", 502)])
     def test_transient_statuses_raise_retryable(self, _name: str, status_code: int) -> None:
