@@ -82,6 +82,21 @@ export const AeoBrandsPartialUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Turns an answer engine on or off for the project, or sets how often it checks each prompt. The next daily run uses the change. Each check on an engine is a paid model call.
+ * @summary Update an AEO answer engine
+ */
+export const AeoEnginesPartialUpdateBody = /* @__PURE__ */ zod.object({
+    enabled: zod.boolean().optional().describe("Whether the daily run checks the project's prompts on this engine."),
+    frequency: zod
+        .enum(['daily', 'every_3_days', 'weekly'])
+        .describe('\* `daily` - Daily\n\* `every_3_days` - Every 72 hours\n\* `weekly` - Weekly')
+        .optional()
+        .describe(
+            "'daily' or 'weekly'. Weekly checks each prompt once a week and costs a seventh as much.\n\n\* `daily` - Daily\n\* `every_3_days` - Every 72 hours\n\* `weekly` - Weekly"
+        ),
+})
+
+/**
  * Adds keywords to the project's keyword list. Send many at once. Blank entries and keywords already in the list are skipped and counted. Fails with 400 when the new keywords would take the list past 200.
  * @summary Add AEO keywords
  */
@@ -105,6 +120,46 @@ export const AeoKeywordsCreateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
+ * Suggests keywords to add to the project's keyword list. Requires AI data processing approved for the organization. PostHog ranks keywords from the site, the project's tracked prompts and topics, and the web searches the engines ran while answering them, and gives a reason for each. PostHog has no search-volume data: each suggestion only carries how many recent answers searched for it. Nothing is saved: add the keywords you keep with aeo_keywords create. Keywords already in the list and keywords that name the brand are left out. Fails with 400 when the list already holds 200 keywords. Returns a pending job right away; poll GET aeo_keywords/suggest/<id>/ until it completes, which takes up to a few minutes.
+ * @summary Suggest AEO keywords
+ */
+export const aeoKeywordsSuggestBodyDomainMax = 200
+
+export const aeoKeywordsSuggestBodyBrandMax = 200
+
+export const aeoKeywordsSuggestBodyDescriptionMax = 1000
+
+export const aeoKeywordsSuggestBodyCountDefault = 20
+export const aeoKeywordsSuggestBodyCountMax = 50
+
+export const AeoKeywordsSuggestBody = /* @__PURE__ */ zod.object({
+    domain: zod
+        .string()
+        .max(aeoKeywordsSuggestBodyDomainMax)
+        .describe(
+            "The project's site, for example posthog.com. The model reads it with web search when the project's prompts and searches are not enough."
+        ),
+    brand: zod
+        .string()
+        .max(aeoKeywordsSuggestBodyBrandMax)
+        .optional()
+        .describe('The brand name. Inferred from the site when empty. Keywords that name the brand are left out.'),
+    description: zod
+        .string()
+        .max(aeoKeywordsSuggestBodyDescriptionMax)
+        .optional()
+        .describe('What the product does and who it is for. Inferred from the site when empty.'),
+    count: zod
+        .number()
+        .min(1)
+        .max(aeoKeywordsSuggestBodyCountMax)
+        .default(aeoKeywordsSuggestBodyCountDefault)
+        .describe(
+            'How many keywords to suggest, at most 50, and never more than the room left in the 200-keyword list.'
+        ),
+})
+
+/**
  * Turns a prompt on or off, changes its topic, archives or restores it, or changes its text. A text change adds the next version and makes it current, and current_version moves back to an earlier one. The prompt keeps its id, and past checks are always kept.
  * @summary Update an AEO prompt
  */
@@ -115,7 +170,12 @@ export const aeoPromptsPartialUpdateBodyPromptMax = 2000
 export const aeoPromptsPartialUpdateBodyVersionDescriptionMax = 400
 
 export const AeoPromptsPartialUpdateBody = /* @__PURE__ */ zod.object({
-    active: zod.boolean().nullish().describe('Turn the prompt on or off for future runs.'),
+    active: zod
+        .boolean()
+        .nullish()
+        .describe(
+            'Turn the prompt on or off for future runs. Turning one on fails with 400 when the project already tracks its max_active_prompts, shown by GET aeo_setup\/context\/.'
+        ),
     topic: zod
         .string()
         .max(aeoPromptsPartialUpdateBodyTopicMax)
@@ -151,7 +211,7 @@ export const AeoPromptsPartialUpdateBody = /* @__PURE__ */ zod.object({
 })
 
 /**
- * Adds prompts to the project's AEO prompt set, or updates the topic and visibility of prompts that already exist. Existing prompts keep their active state. Prompts whose text matches an archived prompt are skipped.
+ * Adds prompts to the project's AEO prompt set, or updates the topic and visibility of prompts that already exist. Existing prompts keep their active state. Prompts whose text matches an archived prompt are skipped. New prompts are saved turned on, so an import that would take the project past its max_active_prompts (see GET aeo_setup/context/) is refused whole with a 400 that says how many more fit, and nothing is saved.
  * @summary Import AEO prompts
  */
 export const aeoPromptsBulkImportBodyPromptsItemPromptMax = 10000
@@ -201,7 +261,29 @@ export const AeoPromptsBulkImportBody = /* @__PURE__ */ zod.object({
 })
 
 /**
- * Suggests prompts to track for a site. Requires AI data processing approved for the organization. Claude reads the site with web search and writes questions a buyer would ask an AI assistant, each labeled with a topic, a circle, a funnel stage and whether it names the brand. Nothing is saved: import the prompts you keep with bulk_import. Prompts the project already tracks are left out. Returns a pending job right away; poll GET aeo_prompts/suggest/<id>/ until it completes, which takes up to a few minutes.
+ * Sets one topic on the chosen prompts, or removes their topic. Their past checks keep the topic they ran with, as when one prompt's topic changes. Prompt versions don't change. Nothing is saved when a prompt is missing or archived.
+ * @summary Set the topic of several AEO prompts
+ */
+export const aeoPromptsBulkSetTopicBodyPromptIdsMax = 500
+
+export const aeoPromptsBulkSetTopicBodyTopicMax = 200
+
+export const AeoPromptsBulkSetTopicBody = /* @__PURE__ */ zod.object({
+    prompt_ids: zod
+        .array(zod.uuid())
+        .min(1)
+        .max(aeoPromptsBulkSetTopicBodyPromptIdsMax)
+        .describe('Ids of the prompts to change, from GET aeo_prompts\/. At most 500. Archived prompts are refused.'),
+    topic: zod
+        .string()
+        .max(aeoPromptsBulkSetTopicBodyTopicMax)
+        .describe(
+            "The topic to set. A name that matches an existing topic in another letter case takes that topic's spelling. An empty string removes the topic."
+        ),
+})
+
+/**
+ * Suggests prompts to track for a site. Requires AI data processing approved for the organization. PostHog reads the site with web search and writes questions a buyer would ask an AI assistant, each labeled with a topic, a circle, a funnel stage and whether it names the brand. Nothing is saved: import the prompts you keep with bulk_import. Prompts the project already tracks are left out. Returns a pending job right away; poll GET aeo_prompts/suggest/<id>/ until it completes, which takes up to a few minutes.
  * @summary Suggest AEO prompts
  */
 export const aeoPromptsSuggestBodyDomainMax = 200
@@ -252,6 +334,136 @@ export const AeoPromptsSuggestBody = /* @__PURE__ */ zod.object({
         .max(aeoPromptsSuggestBodyCountMax)
         .default(aeoPromptsSuggestBodyCountDefault)
         .describe('How many prompts to suggest, at most 50.'),
+})
+
+/**
+ * Moves every prompt of one topic, archived prompts included, to another topic, along with the past checks that ran with it. The first topic is gone afterwards. Prompt versions don't change.
+ * @summary Merge two AEO prompt topics
+ */
+export const aeoPromptsTopicsMergeBodyTopicMax = 200
+
+export const aeoPromptsTopicsMergeBodyIntoTopicMax = 200
+
+export const AeoPromptsTopicsMergeBody = /* @__PURE__ */ zod.object({
+    topic: zod
+        .string()
+        .max(aeoPromptsTopicsMergeBodyTopicMax)
+        .describe("The topic to merge away. Its prompts move to 'into_topic'. Letter case is ignored."),
+    into_topic: zod
+        .string()
+        .max(aeoPromptsTopicsMergeBodyIntoTopicMax)
+        .describe(
+            'The topic to keep, as listed by GET aeo_prompts\/topics\/. It keeps its current spelling. Letter case is ignored.'
+        ),
+})
+
+/**
+ * Removes a topic from every prompt that has it, archived prompts included, and from the past checks that ran with it. The prompts are kept and have no topic afterwards. Prompt versions don't change.
+ * @summary Remove an AEO prompt topic
+ */
+export const aeoPromptsTopicsRemoveBodyTopicMax = 200
+
+export const AeoPromptsTopicsRemoveBody = /* @__PURE__ */ zod.object({
+    topic: zod
+        .string()
+        .max(aeoPromptsTopicsRemoveBodyTopicMax)
+        .describe('The topic to remove. Its prompts are kept and are left with no topic. Letter case is ignored.'),
+})
+
+/**
+ * Renames a topic on every prompt that has it, archived prompts included, and on the past checks that ran with it, so the reports show its history under the new name. Prompt versions don't change.
+ * @summary Rename an AEO prompt topic
+ */
+export const aeoPromptsTopicsRenameBodyTopicMax = 200
+
+export const aeoPromptsTopicsRenameBodyNewTopicMax = 200
+
+export const AeoPromptsTopicsRenameBody = /* @__PURE__ */ zod.object({
+    topic: zod
+        .string()
+        .max(aeoPromptsTopicsRenameBodyTopicMax)
+        .describe('The topic to rename, as listed by GET aeo_prompts\/topics\/. Letter case is ignored.'),
+    new_topic: zod
+        .string()
+        .max(aeoPromptsTopicsRenameBodyNewTopicMax)
+        .describe(
+            'The new name. It may differ from the old one only in letter case, to fix its spelling. Fails with 409 when another topic already has the name: merge the two instead.'
+        ),
+})
+
+/**
+ * Sets up AI visibility tracking for the project in one job. Requires AI data processing approved for the organization. In order, it adds the site as the project's own brand; has PostHog suggest 20 prompts and saves them, with the competitors the model found saved as suggested competitors for a person to confirm; queues the first citation check run when run_first_check is set; and has PostHog suggest 20 keywords and saves them. With run_first_check the prompts are saved active and the first run uses the enabled engines; each check is a paid call to every enabled engine, and each engine keeps checking active prompts on its schedule. Prompts that would pass the project's max_active_prompts are saved paused. Without run_first_check, new prompts are saved paused, so nothing is checked or spent until they are turned on. A step the project already covers is skipped: an own brand exists, 10 or more unarchived prompts, 10 or more keywords, or any check already recorded. With engines, the chosen engines are turned on and every other one off before the job starts. Returns a pending job right away; poll GET aeo_setup/<id>/ until it completes, which takes a few minutes. Running it again only fills the gaps.
+ * @summary Set up AI visibility
+ */
+export const aeoSetupCreateBodyDomainMax = 200
+
+export const aeoSetupCreateBodyBrandMax = 200
+
+export const aeoSetupCreateBodyDescriptionMax = 1000
+
+export const aeoSetupCreateBodyEnginesItemMax = 64
+
+export const aeoSetupCreateBodyEnginesMax = 20
+
+export const aeoSetupCreateBodyRunFirstCheckDefault = false
+export const aeoSetupCreateBodyOnlyFirstRunDefault = false
+export const aeoSetupCreateBodyActivatePausedPromptsDefault = false
+export const aeoSetupCreateBodyPromptCountDefault = 20
+export const aeoSetupCreateBodyPromptCountMax = 50
+
+export const AeoSetupCreateBody = /* @__PURE__ */ zod.object({
+    domain: zod
+        .string()
+        .max(aeoSetupCreateBodyDomainMax)
+        .optional()
+        .describe(
+            "The project's site, for example example.com. It becomes the own brand, and PostHog reads it to suggest prompts and keywords. Required unless only_first_run is true."
+        ),
+    brand: zod
+        .string()
+        .max(aeoSetupCreateBodyBrandMax)
+        .optional()
+        .describe('The brand name. Inferred from the site when empty.'),
+    description: zod
+        .string()
+        .max(aeoSetupCreateBodyDescriptionMax)
+        .optional()
+        .describe('What the product does and who it is for. Inferred from the site when empty.'),
+    engines: zod
+        .array(
+            zod.string().max(aeoSetupCreateBodyEnginesItemMax).describe('An engine id from GET aeo_setup\/context\/.')
+        )
+        .max(aeoSetupCreateBodyEnginesMax)
+        .optional()
+        .describe(
+            'The engines to track, by id. Every other engine is turned off before any run. An engine that is not available yet may be chosen: it stays on and PostHog starts checking with it once it is available. Leave it out to keep the current engine settings.'
+        ),
+    run_first_check: zod
+        .boolean()
+        .default(aeoSetupCreateBodyRunFirstCheckDefault)
+        .describe(
+            'Queue a first citation check run after setup. Each check is a paid call to every enabled engine. When false, setup saves the new prompts paused, so no checks run and nothing is spent until they are turned on, for example with only_first_run and activate_paused_prompts.'
+        ),
+    only_first_run: zod
+        .boolean()
+        .default(aeoSetupCreateBodyOnlyFirstRunDefault)
+        .describe(
+            'Queue a citation check run and nothing else: no brand, prompts or keywords, and no engine change. Use it when the project is already set up and should be checked now instead of on its schedule. Each check is a paid call to every enabled engine.'
+        ),
+    activate_paused_prompts: zod
+        .boolean()
+        .default(aeoSetupCreateBodyActivatePausedPromptsDefault)
+        .describe(
+            "With only_first_run, turn on paused prompts before the run, such as the ones a setup without run_first_check saved paused, highest ranked first and up to the project's max_active_prompts. Turned-on prompts are checked on each engine's schedule from then on."
+        ),
+    prompt_count: zod
+        .number()
+        .min(1)
+        .max(aeoSetupCreateBodyPromptCountMax)
+        .default(aeoSetupCreateBodyPromptCountDefault)
+        .describe(
+            "How many prompts setup asks PostHog to suggest and save. One run makes this many checks per enabled engine, so it sets the cost of each run. Prompts past the project's max_active_prompts are saved paused."
+        ),
 })
 
 export const heatmapCaptureSettingsUpdateBodyUrlAllowlistItemMax = 2000

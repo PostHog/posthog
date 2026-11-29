@@ -82,6 +82,28 @@ At the limit the loop stops reading Kafka until a commit frees room, and rebalan
 The budget and the limit each need both their events and bytes settings, or the consumer does not start. A message with no key, value or headers charges zero bytes, so a byte-only limit admits any number of them.
 `ingestion_consumer_in_flight_limit_reached_total` counts each time the loop stops reading at the limit; the `kafka_consumer_ledger_uncommitted_*` gauges show each partition's share.
 
+## Revoke drain
+
+A revoke waits for the in-flight requests that carry the revoked partitions, commits what they finished, and then hands the partitions to their new owner.
+The new owner then starts after the messages this consumer processed.
+The rebalance callback runs inside `recv()`, so it only reports the revoke, and the loop hands the partitions back when the drain ends.
+The batcher drops the queued messages of the revoked partitions at once, because the new owner replays them.
+
+`CONSUMER_REVOKE_DRAIN_TIMEOUT_MS` (default `25000`) bounds the wait, and the commit gets the same time again.
+A drain that times out commits only what finished, and the new owner processes the rest again.
+librdkafka fetches no partition while a revoke waits, so a drain pauses the fetch of the whole pod.
+Startup fails when the timeout is `0`, below twice `INGESTION_REQUEST_SOFT_BUDGET_MS`, or above half the smallest of the liveness deadline, the graceful shutdown, and `KAFKA_CONSUMER_MAX_POLL_INTERVAL_MS`.
+
+Two revokes hand the partitions back at once, without a drain.
+The first is a lost assignment: another member already owns the partitions, so the commit would fail.
+The second is a revoke that arrives during a drain.
+
+Metrics:
+
+- `ingestion_consumer_revoke_drains_total{outcome=drained|timed_out|stopped}` counts drains by how they ended, and `ingestion_consumer_revoke_drain_seconds` records how long each one held its partitions.
+- `ingestion_consumer_revoke_commit_errors_total` counts drains whose commit did not land before the hand-back.
+- `ingestion_consumer_polls_dropped_on_revoke_total` counts the messages a revoke removed from the poll in progress, and `ingestion_consumer_batcher_messages_dropped_on_revoke_total` counts the queued messages the batcher dropped. Together they are the work the new owner replays.
+
 ## Batcher
 
 The batcher state machine in `src/batcher/` orders runs and places them on workers.
@@ -90,10 +112,13 @@ The batcher state machine in `src/batcher/` orders runs and places them on worke
 - Each key has a FIFO queue, and at most one request per key is in flight, which preserves per-key order.
 - The packer builds a request only for a free worker slot, from ready keys up to a target size. Keys stay unclaimed until then, so a key's run keeps growing while every slot is busy, up to the run cap. A key's backlog past the run cap leaves in consecutive requests, one in flight at a time. The run cap is the target unless `INGESTION_RUN_CAP_*` sets it apart. A request never mixes assignment epochs or fresh and replayed messages.
 - A request is placed on a worker when it is sent, against the load at that moment. Each worker takes at most `INGESTION_WORKER_CONCURRENT_BATCHES` requests at a time.
-- A governor holds a permit pool between `INGESTION_GOVERNOR_MIN_PERMITS_PER_WORKER` and `INGESTION_WORKER_CONCURRENT_BATCHES` permits per routable worker, so at the ceiling the permits are the worker slots. A round-trip average over `INGESTION_GOVERNOR_LATENCY_BUDGET_MS` shrinks the pool by one. With the average within budget, the pool grows by one when the last pass was starved, which means it had ready work past the free permits. The pool moves at most once per `INGESTION_GOVERNOR_STEP_INTERVAL_MS`. Only accepted and partial acks feed the average. After a failed request, the requests sent to that worker until one of them settles feed nothing either, because they can wait out the stream's reconnect backoff. With `INGESTION_GOVERNOR_ADAPTATION=off` the pool is a shadow that reports what it would do while free slots size each pass.
+- A governor holds a permit pool between `INGESTION_GOVERNOR_MIN_PERMITS_PER_WORKER` and `INGESTION_WORKER_CONCURRENT_BATCHES` permits per routable worker, so at the ceiling the permits are the worker slots. A round-trip average over `INGESTION_GOVERNOR_LATENCY_BUDGET_MS` shrinks the pool by one. With the average within budget, the pool grows by one when the last pass was starved, which means it had ready work past the free permits. The pool moves at most once per `INGESTION_GOVERNOR_STEP_INTERVAL_MS`. Only accepted and partial acks feed the average. With `INGESTION_GOVERNOR_SAMPLE_UNBUDGETED=false`, the resend of a key that escalated feeds nothing either, because it runs for as long as its messages take. After a failed request, the requests sent to that worker until one of them settles feed nothing either, because they can wait out the stream's reconnect backoff. With `INGESTION_GOVERNOR_ADAPTATION=off` the pool is a shadow that reports what it would do while free slots size each pass.
 - A failed send returns its messages to the front of their keys' queues. They retry through the packer as replay after the retry delay.
-- A partial ack completes the messages the worker finished. Its unfinished messages return to the front of their keys' queues and go out again at once as replay. They need not be the last messages of their key.
-- A key resends without a budget once `INGESTION_REQUEST_BUDGET_ATTEMPTS` settles have left its messages unfinished since it last finished a run, or at once when its request finished nothing, because a budgeted retry would wait out the same budget again. So a message that never fits the budget still finishes. A failed request neither counts nor resets the count. The resend rides in a request that holds only such keys, ahead of budgeted replays.
+- A partial ack completes the messages the worker finished. Its unfinished messages return to the front of their keys' queues and go out again as replay, at once unless the escalation rule delays a bounce. They need not be the last messages of their key.
+- A key resends without a budget once `INGESTION_REQUEST_BUDGET_ATTEMPTS` of its settles count, so a message that never fits the budget still finishes. `INGESTION_BUDGET_ESCALATION_RULE` picks which settles count. A partial ack whose request finished nothing is a bounce.
+  - `legacy`: every settle that leaves the key's messages unfinished counts until the key finishes a run, and a bounce escalates its keys at once, because a budgeted retry would wait out the same budget again.
+  - `stalled_key`: only a settle in which the key finished nothing counts, and a settle in which it finished something resets the count. A bounce counts once, and its keys go out again with their budget after `INGESTION_PARKED_RETRY_INTERVAL_MS`. A request that waits its whole budget for a worker's pipeline slot comes back with nothing finished, so a bounce usually means a saturated worker, not a slow key. The bounce that uses up the attempts resends at once. A bounce never moves the stall clock, and while bounced keys wait out the delay, the freed slots go to other keys. So once half of `CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS` has passed without progress, or during a shutdown drain, a bounce escalates its keys at once, as under `legacy`.
+  - Under both rules a failed request neither counts nor resets the count. The resend rides in a request that holds only such keys, ahead of budgeted replays.
 - A revoke drops the pending messages of the revoked partitions, because the new owner replays them.
 - Pending work with nothing in flight and nothing accepted for `CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS` fails the consumer, which restarts and replays.
 
@@ -104,13 +129,15 @@ The batcher state machine in `src/batcher/` orders runs and places them on worke
 | `INGESTION_RUN_CAP_EVENTS` | `0` | The most events one key's run holds, which is the most of its backlog a key sends per round trip. With both run caps at `0`, the pack targets cap runs. When either is set, the run caps replace them, and a `0` cap leaves that dimension uncapped. |
 | `INGESTION_RUN_CAP_BYTES` | `0` | One key's run stops growing once it holds this many key-plus-value bytes. Works with `INGESTION_RUN_CAP_EVENTS`. |
 | `INGESTION_PACK_LATENCY_BUDGET_MS` | `0` | Once a slot is free, wait this long for ready events below the target to reach it. `0` waits for nothing: each free slot gets what is ready, packed up to the target. Replays never wait, because they already waited out a retry delay or a worker's time budget. |
-| `INGESTION_REQUEST_SOFT_BUDGET_MS` | `0` | How long a worker may spend on one request before it stops starting work and acks what finished as partial. The rest goes out again at once. `0` sends no budget. A request split into several frames goes without one. Startup fails if it is below `100` or above `2147483647`, if it times `INGESTION_WORKER_CONCURRENT_BATCHES` reaches `INGESTION_WORKER_STREAM_ACK_TIMEOUT_MS`, or if it plus `INGESTION_PACK_LATENCY_BUDGET_MS` reaches `CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS`. |
-| `INGESTION_REQUEST_BUDGET_ATTEMPTS` | `3` | How many budgeted attempts may leave a key's messages unfinished, since the key last finished a run, before it resends without a budget. At least 1, or startup fails. Only read when `INGESTION_REQUEST_SOFT_BUDGET_MS` is set. |
-| `INGESTION_PARKED_RETRY_INTERVAL_MS` | `200` | The delay before a failed send retries, and how often a request with no routable worker tries again. |
+| `INGESTION_REQUEST_SOFT_BUDGET_MS` | `0` | How long a worker may spend on one request before it stops starting work and acks what finished as partial. The rest goes out again at once. `0` sends no budget. A request split into several frames goes without one. Startup fails if it is below `100` or above `2147483647`, if it times `INGESTION_WORKER_CONCURRENT_BATCHES` reaches `INGESTION_WORKER_STREAM_ACK_TIMEOUT_MS`, or if it plus `INGESTION_PACK_LATENCY_BUDGET_MS` reaches `CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS`. Under `INGESTION_BUDGET_ESCALATION_RULE=stalled_key` that last bound is half of `CONSUMER_DEFERRED_FLUSH_TIMEOUT_MS`, and the sum also includes `INGESTION_PARKED_RETRY_INTERVAL_MS`, because a bounce must come back in the second half of the stall window to escalate in time. |
+| `INGESTION_REQUEST_BUDGET_ATTEMPTS` | `3` | How many counted settles a key may reach before it resends without a budget. `INGESTION_BUDGET_ESCALATION_RULE` picks which settles count. At least 1, or startup fails. Only read when `INGESTION_REQUEST_SOFT_BUDGET_MS` is set. |
+| `INGESTION_BUDGET_ESCALATION_RULE` | `legacy` | `legacy` counts every settle that leaves a key's messages unfinished until the key finishes a run, and escalates a bounce at once. `stalled_key` counts only settles in which the key finished nothing, resets the count on progress, and resends a bounce with its budget after `INGESTION_PARKED_RETRY_INTERVAL_MS`. Only read when `INGESTION_REQUEST_SOFT_BUDGET_MS` is set. |
+| `INGESTION_PARKED_RETRY_INTERVAL_MS` | `200` | The delay before a failed send retries, and how often a request with no routable worker tries again. Under `INGESTION_BUDGET_ESCALATION_RULE=stalled_key`, also the delay before a bounce resends. |
 | `INGESTION_GOVERNOR_ADAPTATION` | `off` | `off` keeps the governor observing: it measures request round-trip time and reports the permit pool it would run, while free worker slots size each pass. `on` sizes the pass by free permits too. |
 | `INGESTION_GOVERNOR_LATENCY_BUDGET_MS` | `0` | A round-trip average above this shrinks the permit pool by one per step. `0` never shrinks. Startup fails when adaptation is on without it, when it reaches `INGESTION_REQUEST_SOFT_BUDGET_MS`, because a saturated worker answers partial at about the soft budget and a budget above it never shrinks on saturation, or when it reaches `INGESTION_WORKER_STREAM_ACK_TIMEOUT_MS`. |
 | `INGESTION_GOVERNOR_MIN_PERMITS_PER_WORKER` | `1` | The permit pool never shrinks below this many permits per routable worker. Startup fails below `1`, above `INGESTION_WORKER_CONCURRENT_BATCHES`, or at it when adaptation is on, because the pool could not move. |
 | `INGESTION_GOVERNOR_STEP_INTERVAL_MS` | `1000` | The least time between two permit steps. Startup fails below `100`. |
+| `INGESTION_GOVERNOR_SAMPLE_UNBUDGETED` | `true` | `false` leaves the resends of keys that escalated out of the round-trip average, because they run for as long as their messages take. Requests on a lane with no soft budget still feed it. The pool moves only on a sample, so while almost every settled request is such a resend, the pool keeps its size. |
 
 Metrics:
 
@@ -118,8 +145,9 @@ Metrics:
 - `ingestion_consumer_request_events` and `ingestion_consumer_request_bytes` record each request as sent. They show whether requests reach the pack target.
 - `ingestion_consumer_request_queue_wait_seconds{kind=fresh|replay}` records how long a request's oldest message waited, including the pack budget.
 - `ingestion_consumer_batcher_packed_requests_total{reason=target|deadline|replay|shutdown}` counts why the packer built each request: at the target, at the budget deadline, as a replay, or at shutdown.
-- `ingestion_consumer_request_budget_partials_total` counts partial acks, and `ingestion_consumer_request_budget_unfinished_messages_total` counts the messages they left unfinished.
-- `ingestion_consumer_request_budget_escalations_total` counts keys that resend without a budget, after their budgeted attempts or after a partial ack that finished nothing. A steady rate means the budget is too tight for the lane, or that the workers are saturated: a frame that waits out its budget for a pipeline slot comes back as a partial ack with nothing finished, and the worker counts it in `ingestion_api_grpc_admission_expired_total`.
+- `ingestion_consumer_request_budget_partials_total` counts partial acks, and `ingestion_consumer_request_budget_unfinished_messages_total` counts the messages they left unfinished. `ingestion_consumer_request_budget_bounces_total` counts the partial acks that finished nothing, one per request.
+- `ingestion_consumer_request_duration_seconds{budgeted=true|false,outcome=accepted|partial|failed}` records the time from the send of each request to its settlement. `budgeted=false` is a resend without a budget, or any request on a lane with no soft budget. A request that the transport splits into frames counts as budgeted, although its frames carry no budget. The time includes the wait for a worker slot, so a budgeted request can take longer than the soft budget.
+- `ingestion_consumer_request_budget_escalations_total{reason=attempts|bounce,progressed=true|false}` counts keys that resend without a budget: `reason=attempts` after their budgeted attempts, and `reason=bounce` when a bounce used up the attempts: the first bounce under `legacy`; under `stalled_key` the last attempt, or any bounce late in the stall window or during a drain. `progressed=true` means the key finished at least one message in a budgeted attempt since it last finished a run. A steady rate means the budget is too tight for the lane, or that the workers are saturated: a frame that waits out its budget for a pipeline slot comes back as a partial ack with nothing finished, and the worker counts it in `ingestion_api_grpc_admission_expired_total`.
 - The `ingestion_consumer_batcher_*` gauges report keys, queued messages and bytes, claimed and waiting keys, unplaced work, and in-flight requests.
 - `ingestion_consumer_governor_permits`, `ingestion_consumer_governor_ceiling` and `ingestion_consumer_governor_free_permits` report the permit pool, its ceiling, which is every slot on the routable workers, and the permits no request on a routable worker holds. With adaptation off the pool is the shadow pool.
 - `ingestion_consumer_request_rtt_seconds` is the round-trip average the governor steps on.
@@ -135,6 +163,7 @@ The ingestion control plane UI consumes these endpoints to render the consumer's
 `debug_recorder.rs` keeps a bounded in-memory buffer of structured lifecycle events, recorded at the same points that emit metrics, and it never influences routing: poll dispatch, completion, commit submission and failure; every request the batcher sends (`RequestSent`) and how it settled (`RequestResolved`, with the unfinished count of a partial ack, or `RequestFailed` with its cause); worker health and membership.
 A poll and a request both carry their assignment epoch and their offsets per topic-partition as runs of consecutive offsets, which is how the control plane UI matches a request to exactly the polls it carries, because a request can merge messages from several polls.
 Routing keys never enter the payload, because they hold distinct ids.
+A poll's completion (`PollCompleted`) is recorded when every offset that the poll charged has settled. Polls complete in any order, so the polling strategy counts each poll's settled offsets and does not read the partition frontier. It keeps these counts only when the debug API is enabled.
 
 - `/debug/load` — cheap JSON snapshot (worker health with each worker's in-flight requests and messages, plus the batcher's key-table counts), safe to poll fast. The batcher task answers the snapshot itself between two actions, so the hot path pays nothing when nobody asks; a task that does not answer within a second yields only the totals it last published.
 - `/debug/state` — the same plus the retained event backlog.
@@ -167,13 +196,18 @@ A message a worker permanently rejects (a nack on every delivery) has no dead-le
 Needs a design pass: DLQ topic, retry budget before giving up, the per-key ordering caveat (DLQ-ing one message then delivering later ones for the same person), and replay ownership.
 Non-UTF-8 payloads — currently nulled when a poll adds the message, with no metric — should route to the same DLQ as malformed input; a bytes-preserving wire format is not worth it while the producer (capture) guarantees UTF-8 JSON.
 
-### 4. Revoke-aware partition handoff
+### 4. Stall deadline per partition
 
-The batcher's key queues are per-process.
-During a consumer-group rebalance another instance can start a partition from the last commit while this instance still has uncommitted in-flight work — duplicates and possible cross-pod interleaving per key (`second_consumer_joining_the_group_preserves_all_messages` asserts no loss only, deliberately).
-Fix: on partition revoke (cooperative-sticky callback, via the same `ConsumerContext` as item 2), finish and commit in-flight batches for the revoked partitions before acknowledging the revoke.
+The batcher's no-progress bound covers the pod, not a partition: it resets whenever a worker accepts a request.
+A partition whose frontier stops moving while other partitions make progress pauses at its budget and stays paused, and nothing fails.
+The signals are the partition's kminion lag and a paused-partitions gauge that stays above zero.
+A deadline per partition, reset when its frontier moves, would fail the process for such a partition.
+It needs a decision together with item 3, because a poison message would then restart the pod again and again instead of holding one partition.
 
 ### Smaller items
 
 - Probe timeout is hardcoded to `probe_interval / 2`; a slow-but-serving worker's `/_ready` can flap it unhealthy. Make it independently configurable.
 - Non-UTF-8 payload/header nulling has no metric — add a counter and a rate-limited warning even before the DLQ work lands.
+- An unkeyed message gets a synthetic key and its own group. A keyless lane per partition can remove that overhead.
+- Partition affinity can be a packing hint. Measure first how much one partition's frontier holds back another's.
+- A ledger violation stops the consumer, and the restart replays from the last commit. A seek back to the partition's last commit would keep the pod running. It needs the revoke path for one partition and the offset of the last submitted commit, which nothing tracks. It is worth building only if violations occur in practice.
