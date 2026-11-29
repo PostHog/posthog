@@ -69,7 +69,9 @@ app dashboard, under that district's **Data Sources** tab in the **API Token** s
 [Clever API overview](https://dev.clever.com/docs/api-overview) for details.
 
 Each token is scoped to a single district — connect a separate source per district you want to sync.
-Rostering data beyond districts requires the district's Clever Secure Sync (Clever Complete) subscription.""",
+Rostering data beyond districts requires the district's Clever Secure Sync (Clever Complete) subscription.
+The resource tables (`Resources`, `ResourceUsers`, `CourseResources` and `SectionResources`) also need extra
+scopes on your Clever app. Ask Clever support to add them.""",
             iconPath="/static/services/clever.png",
             docsUrl="https://posthog.com/docs/cdp/sources/clever",
             fields=cast(
@@ -132,10 +134,11 @@ Rostering data beyond districts requires the district's Clever Secure Sync (Clev
         return SourceResponse(
             name=resource.name,
             items=lambda: resource,
-            primary_keys=["id"],
+            primary_keys=endpoint_config.primary_keys,
             column_hints=resource.column_hints,
             partition_mode="datetime" if endpoint_config.partition_key else None,
             partition_format="month" if endpoint_config.partition_key else None,
             partition_keys=[endpoint_config.partition_key] if endpoint_config.partition_key else None,
-            sort_mode="asc",
+            # A fan-out reads one series per parent, so its rows are not in one ascending order.
+            sort_mode=None if endpoint_config.fanout else "asc",
         )

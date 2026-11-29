@@ -51,6 +51,10 @@ class TestCleverSource:
             ("Courses", False, False),
             ("Terms", False, False),
             ("Contacts", False, False),
+            ("Resources", False, False),
+            ("ResourceUsers", False, False),
+            ("CourseResources", False, False),
+            ("SectionResources", False, False),
             # /events is a real delta feed with a stable id cursor.
             ("Events", True, True),
         ]
@@ -115,18 +119,27 @@ class TestCleverSource:
 
     @parameterized.expand(
         [
-            ("Districts", None),
-            ("Schools", "created"),
-            ("Users", "created"),
-            ("Sections", "created"),
-            ("Courses", None),
-            ("Terms", None),
-            ("Contacts", "created"),
-            ("Events", "created"),
+            ("Districts", None, ["id"], "asc"),
+            ("Schools", "created", ["id"], "asc"),
+            ("Users", "created", ["id"], "asc"),
+            ("Sections", "created", ["id"], "asc"),
+            ("Courses", None, ["id"], "asc"),
+            ("Terms", None, ["id"], "asc"),
+            ("Contacts", "created", ["id"], "asc"),
+            ("Events", "created", ["id"], "asc"),
+            ("Resources", "created", ["id"], "asc"),
+            # One child row can belong to many parents, so the parent id is part of the key.
+            ("ResourceUsers", "created", ["resource", "id"], None),
+            ("CourseResources", "created", ["course", "id"], None),
+            ("SectionResources", "created", ["section", "id"], None),
         ]
     )
     def test_source_for_pipeline_partitions_on_the_stable_created_field(
-        self, endpoint: str, expected_partition_key: str | None
+        self,
+        endpoint: str,
+        expected_partition_key: str | None,
+        expected_primary_keys: list[str],
+        expected_sort_mode: str | None,
     ) -> None:
         result = self._driver().run(endpoint, [ScriptedResponse(json={"data": [], "links": []})])
 
@@ -134,6 +147,8 @@ class TestCleverSource:
         response = result.response
         assert response is not None
         assert response.name == endpoint
+        assert response.primary_keys == expected_primary_keys
+        assert response.sort_mode == expected_sort_mode
         if expected_partition_key is None:
             assert response.partition_keys is None
             assert response.partition_mode is None

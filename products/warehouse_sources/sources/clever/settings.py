@@ -1,7 +1,12 @@
 from dataclasses import field
 from typing import Optional
 
-from products.warehouse_sources.sources.sdk import IncrementalField, IncrementalFieldType, frozen
+from products.warehouse_sources.sources.sdk import (
+    DependentEndpointConfig,
+    IncrementalField,
+    IncrementalFieldType,
+    frozen,
+)
 
 CLEVER_API_VERSION_V3_0 = "v3.0"
 CLEVER_API_VERSION_V3_1 = "v3.1"
@@ -30,6 +35,16 @@ class CleverEndpointConfig:
     # Stable creation timestamp to partition on. Left unset for endpoints whose object has no
     # `created`/`last_modified` field (Districts, Courses, Terms), per Clever's data model docs.
     partition_key: Optional[str] = None
+    # Set for tables read once per parent row. The parent id lands in `parent_key`, which joins the
+    # child's own `id` in the primary key, because one child row can belong to many parents.
+    fanout: Optional[DependentEndpointConfig] = None
+    parent_key: Optional[str] = None
+    page_size: int = CLEVER_PAGE_SIZE
+    default_incremental_field: Optional[str] = None
+
+    @property
+    def primary_keys(self) -> list[str]:
+        return [self.parent_key, "id"] if self.parent_key else ["id"]
 
     @property
     def incremental_fields(self) -> list[IncrementalField]:
@@ -61,6 +76,48 @@ CLEVER_ENDPOINTS: dict[str, CleverEndpointConfig] = {
     # only 30 days of events, so a sync gap longer than that needs a full re-sync of the
     # entity endpoints above to catch up.
     "Events": CleverEndpointConfig(name="Events", path="/events", incremental=True, partition_key="created"),
+    "Resources": CleverEndpointConfig(name="Resources", path="/resources", partition_key="created"),
+    # Resource objects carry their own `resource_id` (the app's id for the resource), so the parent
+    # columns follow Clever's naming for related ids (`district`, `school`, `course`) to avoid a clash.
+    "ResourceUsers": CleverEndpointConfig(
+        name="ResourceUsers",
+        path="/resources/{id}/users",
+        partition_key="created",
+        fanout=DependentEndpointConfig(
+            parent_name="Resources",
+            resolve_param="id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "resource"},
+        ),
+        parent_key="resource",
+    ),
+    "CourseResources": CleverEndpointConfig(
+        name="CourseResources",
+        path="/courses/{id}/resources",
+        partition_key="created",
+        fanout=DependentEndpointConfig(
+            parent_name="Courses",
+            resolve_param="id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "course"},
+        ),
+        parent_key="course",
+    ),
+    "SectionResources": CleverEndpointConfig(
+        name="SectionResources",
+        path="/sections/{id}/resources",
+        partition_key="created",
+        fanout=DependentEndpointConfig(
+            parent_name="Sections",
+            resolve_param="id",
+            resolve_field="id",
+            include_from_parent=["id"],
+            parent_field_renames={"id": "section"},
+        ),
+        parent_key="section",
+    ),
 }
 
 
