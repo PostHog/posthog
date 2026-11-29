@@ -499,15 +499,22 @@ def survey_flags_should_be_active(survey: "Survey") -> bool:
 
 
 def sync_survey_flags_active_state(survey: "Survey", user: User) -> None:
-    should_be_active = survey_flags_should_be_active(survey)
+    flag_ids = {
+        flag_field: getattr(survey, f"{flag_field}_id") for flag_field in ("targeting_flag", "internal_targeting_flag")
+    }
     with transaction.atomic():
-        for flag_field in ("targeting_flag", "internal_targeting_flag"):
-            cached_flag = getattr(survey, flag_field)
-            if cached_flag is None:
-                continue
-            # The cached flag may predate a concurrent targeting edit. The activity log diffs the saved
-            # instance against the stored row, so a stale instance would log a rollback of that edit.
-            flag = FeatureFlag._base_manager.select_for_update().get(id=cached_flag.id)
+        # Lock the flags before reading the survey's lifecycle fields. The sync that takes the locks last then sees
+        # every start, end or archive write committed before it, so racing lifecycle changes converge on the
+        # survey's latest state. Fresh rows also keep the activity log, which diffs against the stored row, from
+        # logging a rollback of a concurrent targeting edit.
+        locked_flags = {
+            flag_field: FeatureFlag._base_manager.select_for_update().get(id=flag_id)
+            for flag_field, flag_id in flag_ids.items()
+            if flag_id is not None
+        }
+        stored_survey = Survey._base_manager.only("start_date", "end_date", "archived").get(id=survey.id)
+        should_be_active = survey_flags_should_be_active(stored_survey)
+        for flag_field, flag in locked_flags.items():
             setattr(survey, flag_field, flag)
             # A database constraint keeps an archived flag disabled, and a person archived it on purpose.
             if flag.archived or flag.active == should_be_active:

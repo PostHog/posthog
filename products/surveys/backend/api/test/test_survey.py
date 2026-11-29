@@ -8389,6 +8389,21 @@ class TestSurveyLifecycleActions(APIBaseTest):
         )
         self.assertEqual(activation.user, self.user)
 
+    def test_flag_sync_follows_a_lifecycle_change_committed_after_the_survey_loaded(self):
+        targeting_flag = FeatureFlag.objects.create(
+            team=self.team, key="survey-targeting-concurrent-stop", created_by=self.user, active=True
+        )
+        self.survey.start_date = datetime(2024, 1, 1, tzinfo=UTC)
+        self.survey.targeting_flag = targeting_flag
+        self.survey.save()
+        stale_survey = Survey.objects.select_related("targeting_flag").get(id=self.survey.id)
+        Survey.objects.filter(id=self.survey.id).update(end_date=datetime(2024, 2, 1, tzinfo=UTC))
+
+        sync_survey_flags_active_state(stale_survey, self.user)
+
+        targeting_flag.refresh_from_db()
+        self.assertFalse(targeting_flag.active)
+
     def test_flag_sync_keeps_filters_written_after_the_flags_loaded(self):
         targeting_flag = FeatureFlag.objects.create(
             team=self.team, key="survey-targeting-stale", created_by=self.user, active=False
