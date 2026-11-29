@@ -22,7 +22,7 @@ export const AdventShareCard = forwardRef<HTMLDivElement, AdventShareCardProps>(
         <div ref={ref} className="AdventShare" style={adventPaletteStyle()} data-attr="advent-share-card">
             <div className="AdventShare__sheet">
                 <div className="AdventPicture AdventShare__picture">
-                    <AdventPictureBackdrop graph={graph} hasTracks />
+                    <AdventPictureBackdrop graph={graph} />
                     <AdventPictureCast graph={graph} />
                 </div>
                 <div className="AdventShare__plaque">
