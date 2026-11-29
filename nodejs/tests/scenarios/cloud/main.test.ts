@@ -1383,12 +1383,24 @@ describe('cloud controller', () => {
         expect(cloud.schedules.size).toBe(2)
     })
 
-    it.each([
-        ['AWS Backup', { 'aws:backup:source-resource': 'vol-0' }],
-        ['Data Lifecycle Manager', { 'aws:dlm:lifecycle-policy-id': 'policy-0', 'dlm:managed': 'true' }],
-    ])('judges a run whose host volume %s snapshotted, and names the snapshot', async (maker, tags) => {
+    it('judges a run whose host volume an outside schedule snapshotted, without counting the snapshot as left behind', async () => {
         const { controller } = prepare({ env: api.credentials })
-        cloud.hostVolumeSnapshots.push(tags)
+        cloud.hostVolumeSnapshots.push({})
+
+        await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(0)
+
+        expect(cloud.billable()).toEqual([expect.stringMatching(/^AWS::EC2::Snapshot snap-/)])
+        expect(cloud.schedules.size).toBe(0)
+        expect(released(leasedRunId())).toBe(1)
+        expect(published()).toMatchObject({ status: 'passed', teardown_clean: true, teardown_leftovers: [] })
+    })
+
+    it.each([
+        ['AWS Backup', { 'aws:backup:source-resource': 'i-0' }],
+        ['Data Lifecycle Manager', { 'aws:dlm:lifecycle-policy-id': 'policy-0', 'dlm:managed': 'true' }],
+    ])('judges a run whose host %s snapshotted with the run tag, and names the snapshot', async (maker, tags) => {
+        const { controller } = prepare({ env: api.credentials })
+        cloud.hostInstanceSnapshots.push(tags)
 
         await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(0)
 
@@ -1402,7 +1414,7 @@ describe('cloud controller', () => {
 
     it('keeps the schedules while a snapshot with a tag anyone can set stays, and cleanup releases the run once it is gone', async () => {
         const { controller } = prepare({ env: api.credentials })
-        cloud.hostVolumeSnapshots.push({ 'aws:backup:source-resource': 'vol-0' }, { 'dlm:managed': 'true' })
+        cloud.hostInstanceSnapshots.push({ 'aws:backup:source-resource': 'i-0' }, { 'dlm:managed': 'true' })
 
         await expect(main(['run', profilePath(), FAILOVER_CARD], controller)).resolves.toBe(2)
 
