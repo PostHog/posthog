@@ -60,7 +60,13 @@ from posthog.models.activity_logging.activity_log import Change, Detail, Trigger
 from posthog.models.comment import Comment
 from posthog.models.person.person import Person
 from posthog.models.person.util import get_person_by_distinct_id, get_persons_by_distinct_ids
-from posthog.permissions import APIScopePermission, is_scout_sandbox_request, is_service_auth, request_subject
+from posthog.permissions import (
+    APIScopePermission,
+    filter_visible_project_objects,
+    is_scout_sandbox_request,
+    is_service_auth,
+    request_subject,
+)
 from posthog.personhog_client.caller_tag import personhog_caller_tag
 from posthog.rate_limit import (
     ComposeTicketBurstThrottle,
@@ -1631,7 +1637,8 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         if not self.team.conversations_enabled:
             return Response({"count": 0})
 
-        is_restricted = self._ticket_access_is_restricted()
+        uac = self.user_access_control
+        is_restricted = bool(uac.blocked_resource_ids_by_scope.get("ticket")) or not uac.has_resource_access("ticket")
 
         if not is_restricted:
             cached_count = get_cached_unread_count(team_id)
@@ -1641,7 +1648,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         # Query database - only non-resolved tickets with unread messages
         queryset = Ticket.objects.filter(team_id=team_id).exclude(status="resolved").filter(unread_team_count__gt=0)
         if is_restricted:
-            queryset = self.user_access_control.filter_queryset_by_access_level(queryset)
+            queryset = uac.filter_queryset_by_access_level(queryset)
 
         count = queryset.aggregate(total=Sum("unread_team_count"))["total"] or 0
 
@@ -1649,11 +1656,6 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
             set_cached_unread_count(team_id, count)
 
         return Response({"count": count})
-
-    def _ticket_access_is_restricted(self) -> bool:
-        """Whether access rules hide some of the team's tickets from the caller, so a query must apply them."""
-        uac = self.user_access_control
-        return bool(uac.blocked_resource_ids_by_scope.get("ticket")) or not uac.has_resource_access("ticket")
 
     @extend_schema(
         summary="List ticket tags",
@@ -1675,8 +1677,10 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         other resources, such as insights or dashboards, are left out.
         """
         tickets = Ticket.objects.filter(team_id=self.team_id)
-        if self._ticket_access_is_restricted():
-            tickets = self.user_access_control.filter_queryset_by_access_level(tickets)
+        # The ticket list's access filter, so a tag only on tickets the caller can't open stays
+        # hidden. As in the list, service credentials are gated by their scopes alone.
+        if not is_service_auth(request):
+            tickets = filter_visible_project_objects(tickets, team_id=self.team_id, include_all_if_admin=False)
 
         # Tags belong to the project's root team, which every environment's tickets share,
         # so the EXISTS keeps the tags this team's own tickets carry.
