@@ -43,6 +43,7 @@ import {
     getFunnelDropoffReason,
     getMetricIncompleteReason,
     getSessionLinkabilityEventNames,
+    hasFreeExperimentRule,
     isEvenlyDistributed,
     isLegacyExperiment,
     isLegacyExperimentQuery,
@@ -502,7 +503,13 @@ describe('checkFeatureFlagEligibility', () => {
                         { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
                     ],
                     null,
-                    'Every experiment rule of this flag already has an experiment. Add an experiment rule to the flag, or pick another flag.',
+                    'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.',
+                ],
+                [
+                    'the picked rule is no longer on the flag',
+                    [],
+                    'removed-rule',
+                    'This rule is no longer on the flag. Pick another rule.',
                 ],
                 [
                     'an experiment on the flag runs on no rule',
@@ -512,6 +519,41 @@ describe('checkFeatureFlagEligibility', () => {
                 ],
             ])('explains the rule when %s', (_, experiments, ruleId, expected) => {
                 expect(experimentRuleError(withExperiments(twoRules, experiments), ruleId)).toEqual(expected)
+            })
+
+            it.each([
+                [
+                    'no rule has enough variants',
+                    withRules(experimentRule('a', ['control'])),
+                    'No experiment rule of this flag has 2 to 20 variants. Change the variants of a rule, or pick another flag.',
+                ],
+                [
+                    'the only rule with enough variants has an experiment',
+                    withExperiments(withRules(experimentRule('a', ['control']), experimentRule('b', ['old', 'new'])), [
+                        { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                    ]),
+                    'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.',
+                ],
+            ])('says why no rule is free when %s', (_, flag, expected) => {
+                expect(experimentRuleError(flag)).toEqual(expected)
+            })
+
+            it.each([
+                ['a rule is free', [{ id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' }], true],
+                [
+                    'every rule has an experiment',
+                    [
+                        { id: 30, name: 'Pro plan', feature_flag_rule_id: 'a' },
+                        { id: 31, name: 'Everyone else', feature_flag_rule_id: 'b' },
+                    ],
+                    false,
+                ],
+            ])('can start another experiment on the flag when %s', (_, experiments, expected) => {
+                expect(hasFreeExperimentRule(withExperiments(twoRules, experiments))).toEqual(expected)
+            })
+
+            it('has no free rule on a flag without rules', () => {
+                expect(hasFreeExperimentRule(withVariants(['control', 'test']))).toEqual(false)
             })
 
             it('has no rule error for a flag without rules', () => {

@@ -152,6 +152,11 @@ export function experimentRuleUnavailableReason(
     return experimentRuleIneligibleReason(rule) ?? (experiment ? `Used by the experiment "${experiment.name}".` : null)
 }
 
+/** Whether a new experiment can run on one of the flag's experiment rules. False for a flag without rules. */
+export function hasFreeExperimentRule(flag: FeatureFlagBasicType | FeatureFlagType | null | undefined): boolean {
+    return getFlagExperimentRules(flag).some((rule) => experimentRuleUnavailableReason(flag, rule) === null)
+}
+
 /** The rule `ruleId` names, else the first rule a new experiment can run on, else the first that can back one. */
 export function getFlagExperimentRule(
     flag: FeatureFlagBasicType | FeatureFlagType | null | undefined,
@@ -179,10 +184,13 @@ export function experimentRuleError(
     if (rules.length === 0 || !reason) {
         return null
     }
-    if (rules.some((candidate) => experimentRuleUnavailableReason(flag, candidate) === null)) {
+    if (hasFreeExperimentRule(flag)) {
         return `${reason} Pick another rule.`
     }
-    return 'Every experiment rule of this flag already has an experiment. Add an experiment rule to the flag, or pick another flag.'
+    if (rules.every((candidate) => experimentRuleIneligibleReason(candidate) !== null)) {
+        return `No experiment rule of this flag has 2 to ${MAX_EXPERIMENT_VARIANTS} variants. Change the variants of a rule, or pick another flag.`
+    }
+    return 'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.'
 }
 
 /**

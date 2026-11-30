@@ -132,9 +132,14 @@ EXPERIMENT_MAX_VARIANTS = 20
 
 def experiment_eligibility_error(variants: list[dict[str, Any]] | None) -> str | None:
     """Why these flag variants can't back an experiment, or None when they can."""
-    if not variants or len(variants) < EXPERIMENT_MIN_VARIANTS:
+    return experiment_variant_count_error(len(variants or []))
+
+
+def experiment_variant_count_error(variant_count: int) -> str | None:
+    """Why a flag or an experiment rule with this many variants can't back an experiment, or None when it can."""
+    if variant_count < EXPERIMENT_MIN_VARIANTS:
         return "Feature flag must have at least 2 variants (a baseline and at least one test variant)"
-    if len(variants) > EXPERIMENT_MAX_VARIANTS:
+    if variant_count > EXPERIMENT_MAX_VARIANTS:
         return f"Feature flag must have at most {EXPERIMENT_MAX_VARIANTS} variants"
     return None
 
@@ -469,7 +474,7 @@ class FeatureFlag(Taggable, FileSystemSyncMixin, ModelActivityMixin, RootTeamMix
             variant_counts = experiment_rule_variant_counts(self.filters or {})
         except (ConfigFormatError, ExperimentRuleError):
             return False
-        return any(EXPERIMENT_MIN_VARIANTS <= count <= EXPERIMENT_MAX_VARIANTS for count in variant_counts)
+        return any(experiment_variant_count_error(count) is None for count in variant_counts)
 
     @property
     def usage_dashboard_has_enriched_insights(self) -> bool:

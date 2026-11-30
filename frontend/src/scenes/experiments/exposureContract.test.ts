@@ -217,6 +217,17 @@ describe('exposureContract', () => {
             null,
         ],
         [
+            'the $experiment_exposure event',
+            {
+                exposure_config: {
+                    kind: NodeKind.ExperimentEventExposureConfig,
+                    event: '$experiment_exposure',
+                    properties: [],
+                },
+            },
+            null,
+        ],
+        [
             'a custom event',
             { exposure_config: { kind: NodeKind.ExperimentEventExposureConfig, event: '$pageview', properties: [] } },
             expect.stringContaining('custom exposure'),
@@ -225,6 +236,18 @@ describe('exposureContract', () => {
             'an action',
             { exposure_config: { kind: NodeKind.ActionsNode, id: 42 } },
             expect.stringContaining('custom exposure'),
+        ],
+        [
+            'a warehouse query',
+            {
+                exposure_config: {
+                    kind: NodeKind.ExperimentWarehouseNativeExposureConfig,
+                    connection_id: 'x',
+                    query: 'SELECT 1',
+                    unit: { unit_type: 'customer', id_namespace: 'billing_customer_id' },
+                },
+            },
+            expect.stringContaining('warehouse query'),
         ],
         ['an activation event', { activation_config: activationConfig }, expect.stringContaining('activation event')],
     ])('checks %s against an experiment on a flag rule', (_name, exposureCriteria, expectedError) => {

@@ -772,7 +772,7 @@ function getVariantRolloutSum(variants: MultivariateFlagVariant[] = []): number 
 
 // Absorbs float drift (0.01/64.04/35.95 adds up to 100.00000000000001) while staying below the
 // 0.01 this form can express. Mirrored by products/feature_flags/backend/variant_rollout.py.
-const ROLLOUT_SUM_TOLERANCE = 1e-9
+export const ROLLOUT_SUM_TOLERANCE = 1e-9
 
 /** Reason string when variant rollouts do not add up, otherwise undefined.
  * Boolean flags carry no variants and are exempt. */

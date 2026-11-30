@@ -888,6 +888,9 @@ describe('experimentWizardLogic', () => {
                 ],
             },
         } as FeatureFlagType
+        // The mode decides whether the variants check counts an existing key as taken
+        const variantsMode = (): 'create' | 'link' =>
+            variantsPanelLogic({ experiment: { ...NEW_EXPERIMENT }, disabled: false }).values.mode
 
         beforeEach(() => {
             localStorage.clear()
@@ -1013,6 +1016,7 @@ describe('experimentWizardLogic', () => {
         it('removing the linked flag clears the rule', async () => {
             logic.actions.setLinkedFeatureFlag(flagWithRules)
             logic.actions.setFeatureFlagConfig({ feature_flag_key: 'flag-with-rules', feature_flag_rule_id: 'rule-b' })
+            expect(variantsMode()).toEqual('link')
 
             render(
                 <BindLogic logic={experimentWizardLogic} props={{}}>
@@ -1024,6 +1028,19 @@ describe('experimentWizardLogic', () => {
             expect(logic.values.linkedFeatureFlag).toBeNull()
             expect(logic.values.experiment.feature_flag_key).toEqual('')
             expect(logic.values.experiment.feature_flag_rule_id).toBeUndefined()
+            expect(variantsMode()).toEqual('create')
+        })
+
+        it.each([
+            ['a save', (wizard: typeof logic): void => wizard.actions.saveExperimentSuccess()],
+            ['a reset', (wizard: typeof logic): void => wizard.actions.resetWizard()],
+        ])('checks the key of the next new flag again after %s', (_, finish) => {
+            logic.actions.setLinkedFeatureFlag(flagWithRules)
+            expect(variantsMode()).toEqual('link')
+
+            finish(logic)
+
+            expect(variantsMode()).toEqual('create')
         })
 
         it('renaming the experiment keeps the key of the linked flag', async () => {
@@ -1094,6 +1111,7 @@ describe('experimentWizardLogic', () => {
             await waitFor(() => expect(posts).toEqual(2))
 
             expect(toastError).not.toHaveBeenCalledWith('Please fix variants configuration')
+            toastError.mockRestore()
         })
 
         describe('when experiments already run on its rules', () => {
@@ -1130,7 +1148,7 @@ describe('experimentWizardLogic', () => {
                 logic.actions.setFeatureFlagConfig(linkedFlagConfig(flag))
 
                 expect(logic.values.stepValidationErrors.about).toEqual([
-                    'Every experiment rule of this flag already has an experiment. Add an experiment rule to the flag, or pick another flag.',
+                    'Every experiment rule of this flag that can run an experiment already has one. Add an experiment rule to the flag, or pick another flag.',
                 ])
                 expect(logic.values.saveDisabledReason).toBeTruthy()
             })
