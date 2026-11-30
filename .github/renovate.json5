@@ -15,7 +15,7 @@
   prHourlyLimit: 0,
   // Renovate opens groups in a fixed order, so a limit below the number of groups holds back the same groups every week.
   // A PR approved on the dashboard also counts toward the limit
-  prConcurrentLimit: 40,
+  prConcurrentLimit: 10,
   enabledManagers: [
     'pep621',
     'npm',
@@ -152,9 +152,9 @@
       ],
       minimumReleaseAge: null,
     },
-    // One PR per area each week, so that the number of PRs stays the same when the number of releases changes.
-    // These rules override the preset monorepo groups, which would otherwise open one PR per upstream repository.
-    // The first four rules cover the root pnpm and uv workspaces, every cargo workspace and every Go module
+    // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
+    // stays the same when the number of releases changes. These rules override the preset monorepo groups,
+    // which would otherwise open one PR per upstream repository
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
@@ -175,94 +175,29 @@
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
     },
-    // Directories outside the root workspace with their own lock file. Each has few updates, so they share one PR per manager.
+    // The dependency proof in `tools/change-prover` covers a pnpm update only when its lock file has a
+    // `pnpm-workspace.yaml` beside it and no version makes a breaking change. One refused file leaves the whole PR
+    // without a proof, so the npm updates that the proof refuses get a second PR.
     // `matchFileNames` also tests the lock file of each package file, and these patterns do not match a lock file at the root
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       matchFileNames: ['*/**/pnpm-lock.yaml', '*/**/package-lock.json'],
-      groupName: 'npm standalone packages non-major',
+      groupName: 'npm unproven non-major',
     },
-    {
-      matchManagers: ['pep621'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['*/**/uv.lock'],
-      groupName: 'python standalone packages non-major',
-    },
-    // Products with their own pnpm workspace and lock file. These rules come after the rule above so that their groupName wins
+    // Nested pnpm workspaces that the proof covers. This rule comes after the rule above so that its groupName wins
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['products/desktop/**'],
-      groupName: 'desktop non-major',
+      matchFileNames: ['packages/agent/**', 'products/desktop/**', 'products/mobile/**', 'tools/hedgebox-dummy/**'],
+      groupName: 'npm non-major',
     },
-    {
-      matchManagers: ['npm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['products/mobile/**'],
-      groupName: 'mobile non-major',
-    },
-    {
-      matchManagers: ['npm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['packages/agent/**'],
-      groupName: 'agent non-major',
-    },
-    {
-      matchManagers: ['npm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['products/canvas/packages/canvas_builder/**'],
-      groupName: 'canvas builder non-major',
-    },
-    // A 0.x minor can break its API, so these get one PR per manager, apart from the safer updates of each area
+    // The proof counts a 0.x minor as a breaking change
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor'],
       matchCurrentVersion: '/^v?0\\./',
-      groupName: 'npm 0.x minor',
-    },
-    {
-      matchManagers: ['pep621'],
-      matchUpdateTypes: ['minor'],
-      matchCurrentVersion: '/^v?0\\./',
-      groupName: 'python 0.x minor',
-    },
-    {
-      matchManagers: ['cargo'],
-      matchUpdateTypes: ['minor'],
-      matchCurrentVersion: '/^v?0\\./',
-      groupName: 'cargo 0.x minor',
-    },
-    {
-      matchManagers: ['gomod'],
-      matchUpdateTypes: ['minor'],
-      matchCurrentVersion: '/^v?0\\./',
-      groupName: 'go 0.x minor',
-    },
-    // Families that release many packages at once get their own PR, so that one release
-    // does not fill the PR of its area. These rules come after the area and 0.x rules so that their groupName wins
-    {
-      extends: ['monorepo:tiptap'],
-      matchUpdateTypes: ['minor', 'patch'],
-      groupName: 'tiptap monorepo',
-    },
-    {
-      extends: ['monorepo:aws-sdk-js-v3'],
-      matchUpdateTypes: ['minor', 'patch'],
-      groupName: 'aws-sdk-js-v3 monorepo',
-    },
-    {
-      extends: ['monorepo:expo'],
-      matchUpdateTypes: ['minor', 'patch'],
-      groupName: 'expo monorepo',
-    },
-    // Dagster libraries require exact versions of each other, so they update together.
-    // Some of them are 0.x, and this rule comes after the 0.x rule so that they stay in the group
-    {
-      matchManagers: ['pep621'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchPackageNames: ['dagster*'],
-      groupName: 'python dagster non-major',
+      groupName: 'npm unproven non-major',
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
     // and `pnpm install` then fails for every package in the same PR. A person ports the patch with the bump.
