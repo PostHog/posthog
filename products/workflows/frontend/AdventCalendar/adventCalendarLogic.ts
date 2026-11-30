@@ -34,7 +34,7 @@ import {
     reachableProgress,
     storedProgressByUser,
 } from './adventProgressStorage'
-import { adventOpenedOnItsDay } from './adventTickets'
+import { adventDayHasPassed, adventOpenedOnItsDay } from './adventTickets'
 import { adventPicksDay, adventToday } from './adventToday'
 
 // pinned: analytics event names and property keys. Usage insights query them, so a rename breaks them.
@@ -141,7 +141,9 @@ export interface adventCalendarLogicValues {
     graph: AdventGraph
     isLive: boolean
     localDate: number
+    missedTicketDays: number[]
     openCount: number
+    pendingOpenDays: number[]
     pollReply: {
         read: number
         results: AdventCalendarResultsApi | null
@@ -293,6 +295,13 @@ export interface adventCalendarLogicMeta {
         ) => number[]
         tickets: (ticketDays: number[], serverTicketDays: number[] | null, isLive: boolean) => number | null
         ticketsShown: (tickets: number | null, ticketDays: number[], ticketFlight: number | null) => number | null
+        missedTicketDays: (
+            graph: AdventGraph,
+            serverTicketDays: number[] | null,
+            pendingOpenDays: number[],
+            localDate: number,
+            isLive: boolean
+        ) => number[]
         selectedDoor: (graph: AdventGraph, selectedDoorId: string | null) => AdventDoor | null
         revealingDoor: (graph: AdventGraph, revealingDoorId: string | null) => AdventDoor | null
     }
@@ -396,6 +405,14 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 openDoor: (state, { day, isLive, isOnTime }) => (isLive && isOnTime ? day : state),
                 receiveOpen: (state, { day }) => (state === day ? null : state),
                 dropOpen: (state, { day }) => (state === day ? null : state),
+            },
+        ],
+        pendingOpenDays: [
+            [] as number[],
+            {
+                openDoor: (state, { day, isLive }) => (isLive ? withDay(state, day) : state),
+                receiveOpen: (state, { day }) => state.filter((pending) => pending !== day),
+                dropOpen: (state, { day }) => state.filter((pending) => pending !== day),
             },
         ],
         previewProgress: [
@@ -534,6 +551,26 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 tickets === null
                     ? null
                     : tickets - (ticketFlight !== null && ticketDays.includes(ticketFlight) ? 1 : 0),
+        ],
+        missedTicketDays: [
+            (s) => [s.graph, s.serverTicketDays, s.pendingOpenDays, s.localDate, s.isLive],
+            (
+                graph: adventCalendarLogicValues['graph'],
+                serverTicketDays: adventCalendarLogicValues['serverTicketDays'],
+                pendingOpenDays: adventCalendarLogicValues['pendingOpenDays'],
+                localDate: adventCalendarLogicValues['localDate'],
+                isLive: adventCalendarLogicValues['isLive']
+            ): number[] =>
+                !isLive || serverTicketDays === null
+                    ? []
+                    : openDoors(graph)
+                          .map((door) => door.day)
+                          .filter(
+                              (day) =>
+                                  adventDayHasPassed(day, localDate) &&
+                                  !serverTicketDays.includes(day) &&
+                                  !pendingOpenDays.includes(day)
+                          ),
         ],
         selectedDoor: [
             (s) => [s.graph, s.selectedDoorId],
@@ -683,6 +720,7 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 }
             },
             openDoor: ({ userUuid, day, isLive, isOnTime }) => {
+                actions.refreshClock()
                 captureLive(isLive, EVENTS.doorOpened, { day, on_time: isOnTime })
                 if (isLive) {
                     sendOpen(day, -new Date().getTimezoneOffset(), userUuid)

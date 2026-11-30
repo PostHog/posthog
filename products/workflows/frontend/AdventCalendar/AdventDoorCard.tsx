@@ -1,5 +1,6 @@
 import './AdventCalendar.scss'
 
+import { useValues } from 'kea'
 import { CSSProperties, HTMLAttributes } from 'react'
 
 import { IconX } from '@posthog/icons'
@@ -7,6 +8,7 @@ import { LemonButton } from '@posthog/lemon-ui'
 
 import { cn } from 'lib/utils/css-classes'
 
+import { adventCalendarLogic } from './adventCalendarLogic'
 import { ADVENT_CARD_EDGE_GAP, ADVENT_CARD_INSET, adventCardPlacement } from './adventCardPlacement'
 import { ADVENT_LAST_DAY, ADVENT_TIPS } from './adventContent'
 import { AdventDoorAnswer } from './AdventDoorAnswer'
@@ -101,6 +103,7 @@ function headline(door: AdventDoor): { title: string; detail: string | null } {
 
 function AdventCardText({ door, withRaffle }: { door: AdventDoor; withRaffle: boolean }): JSX.Element {
     const { title, detail } = headline(door)
+    const { missedTicketDays } = useValues(adventCalendarLogic)
     const labelId = `advent-door-card-title-${door.day}`
     return (
         <div
@@ -128,6 +131,11 @@ function AdventCardText({ door, withRaffle }: { door: AdventDoor; withRaffle: bo
                     )}
                 >
                     {detail}
+                </span>
+            )}
+            {door.status === 'open' && missedTicketDays.includes(door.day) && (
+                <span className="mt-1 text-xs font-semibold leading-snug" data-attr="advent-door-missed-ticket">
+                    This door adds no raffle ticket. Open each door on its day to collect one.
                 </span>
             )}
             {withRaffle && <AdventRaffleDetails />}
