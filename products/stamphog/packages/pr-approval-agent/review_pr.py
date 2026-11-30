@@ -238,12 +238,19 @@ def _inline_path(path: str) -> str:
 def _proven_by_ci(
     attestations: tuple[Attestation, ...], check_runs: list[dict], file_paths: list[str], reviewed: ReviewedHead
 ) -> list[dict]:
-    """Each category that a check lifted, with the check's name and the files it lifted the category for."""
+    """Each category that a check lifted, with the check's name, the files it proved and their companions.
+
+    A `sibling_files` companion is lifted beside a proven file, but the check never vouched for its content.
+    """
     proven = []
     for attestation in attestations:
         lifted = lifted_files([attestation], check_runs, file_paths, reviewed)
         for category, files in sorted(lifted.items()):
-            proven.append({"category": category, "check": attestation.check, "files": sorted(files)})
+            checked = sorted(path for path in files if covers(attestation, path))
+            companions = sorted(path for path in files if not covers(attestation, path))
+            proven.append(
+                {"category": category, "check": attestation.check, "files": checked, "companions": companions}
+            )
     return proven
 
 

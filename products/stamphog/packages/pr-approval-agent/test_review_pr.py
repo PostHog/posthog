@@ -1013,3 +1013,24 @@ def test_reviewer_engine_switch_selects_the_reviewer(
     pipeline = Pipeline(pr_number=1, repo="PostHog/posthog")
 
     assert type(pipeline._new_reviewer(tmp_path)).__name__ == expected_class
+
+
+def test_proven_by_ci_keeps_sibling_files_apart_from_proven_ones() -> None:
+    # The check vouches only for the files its marker names, so a sibling it lifts must not read as proven.
+    migration_risk = next(a for a in review_pr.POLICY.attestations if a.check == "Migration risk")
+    migration = "posthog/migrations/0999_add_col.py"
+    sibling = "posthog/migrations/max_migration.txt"
+    check = {
+        "name": "Migration risk",
+        "app": {"id": migration_risk.app_id},
+        "status": "completed",
+        "conclusion": "success",
+        "output": {"summary": f'<!-- stamphog:v1 ["{migration}"] -->'},
+    }
+    reviewed = review_pr.ReviewedHead(pr_number=1, head_sha="abc123", merge_base_sha="")
+
+    proven = review_pr._proven_by_ci((migration_risk,), [check], [migration, sibling], reviewed)
+
+    assert proven == [
+        {"category": "migrations", "check": "Migration risk", "files": [migration], "companions": [sibling]}
+    ]

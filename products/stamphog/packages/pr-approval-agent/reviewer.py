@@ -881,7 +881,12 @@ class Reviewer:
         for entry in proven:
             # Every file is listed: the guidance exempts only the files named here.
             shown = ", ".join(f"`{_proven_path(path)}`" for path in entry["files"])
-            lines.append(f"  - {entry['category']}, proven by the `{entry['check']}` check: {shown}")
+            line = f"  - {entry['category']}, proven by the `{entry['check']}` check: {shown}"
+            companions = entry.get("companions") or []
+            if companions:
+                listed = ", ".join(f"`{_proven_path(path)}`" for path in companions)
+                line += f"; companion files lifted with them but not proven: {listed}"
+            lines.append(line)
         return "\n".join(lines)
 
     def _format_reactions(self, reactions: list[dict] | None) -> str:
