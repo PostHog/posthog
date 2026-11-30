@@ -2,7 +2,7 @@ import { BindLogic, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useMemo, useRef } from 'react'
 
-import { Spinner } from '@posthog/quill'
+import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
 
 import { useChartTheme } from 'lib/charts/hooks'
@@ -14,6 +14,7 @@ import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStat
 import { organizationLogic } from 'scenes/organizationLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
@@ -24,7 +25,9 @@ import { SaveStatus } from '../dashboard/saved/SaveStatus'
 import { ANALYTICS_FILTER_TYPES } from '../filters/analytics/analyticsFilterTypes'
 import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
+import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
+import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -34,6 +37,15 @@ import {
     dashboardSceneLogic,
 } from './dashboardSceneLogic'
 
+// TODO(2026-11-27): Remove with the kitchen sink fixture. It shows a host coloring a tile from the chart's data.
+const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => {
+    if (panel.title !== 'Percentage') {
+        return null
+    }
+    const latest = frames[0]?.fields.find((field) => field.type === 'number')?.values.at(-1)
+    return typeof latest === 'number' && latest > 0.5 ? ACCENT_COLORS.red.css : ACCENT_COLORS.green.css
+}
+
 export const scene: SceneExport = {
     component: DashboardScene,
     logic: dashboardSceneLogic,
@@ -42,25 +54,31 @@ export const scene: SceneExport = {
 
 export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
     return (
-        <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARDS_V2} fallback={<NotFound object="page" />}>
-            <BindLogic logic={savedDashboardLogic} props={savedDashboardLogicProps({ uid })}>
-                <DashboardV2 />
-            </BindLogic>
+        // The boards API needs both flags, so the scene does too.
+        <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARD_V2} fallback={<NotFound object="page" />}>
+            <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARD_V2_USERS} fallback={<NotFound object="page" />}>
+                <BindLogic logic={savedDashboardLogic} props={savedDashboardLogicProps({ uid })}>
+                    {/* Keyed, so one board's closed sections and open slideshow do not carry over to the next. */}
+                    <DashboardV2 key={uid} />
+                </BindLogic>
+            </FlaggedFeature>
         </FlaggedFeature>
     )
 }
 
 function DashboardV2(): JSX.Element {
     const { dashboard, disabledReasonFor, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
-    const { undo, redo } = useActions(savedDashboardLogic)
-    const { activeTabId } = useValues(dashboardSceneLogic)
+    const { undo, redo, loadBoard } = useActions(savedDashboardLogic)
+    const { activeTabId, activeTab } = useValues(dashboardSceneLogic)
     const { applyDashboardEdit, setActiveTab } = useActions(dashboardSceneLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
     const { currentTeamId, timezone } = useValues(teamLogic)
-    const tabRef = useRef(activeTabId)
-    tabRef.current = activeTabId
+    // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
+    const shownTabId = activeTab?.id ?? activeTabId
+    const tabRef = useRef(shownTabId)
+    tabRef.current = shownTabId
     const { currentOrganization } = useValues(organizationLogic)
     const organizationRef = useRef(currentOrganization)
     organizationRef.current = currentOrganization
@@ -89,7 +107,11 @@ function DashboardV2(): JSX.Element {
                           ),
                   })
                 : runSampleQuery
-        return [createChartPanel({ runQuery, sampleData }), markdownPanel, KITCHEN_SINK_CUSTOM_PANEL]
+        return [
+            createChartPanel({ runQuery, sampleData, backgroundColor: kitchenSinkBackgroundColor }),
+            markdownPanel,
+            KITCHEN_SINK_CUSTOM_PANEL,
+        ]
     }, [runsRealQueries, currentTeamId, sampleData])
     // TODO(2026-11-25): Offer filters with real queries once the query batch request carries them; until then only the
     // sample runner applies them, so a filter bar there would narrow nothing.
@@ -99,7 +121,24 @@ function DashboardV2(): JSX.Element {
     })
     if (!dashboard) {
         return unavailable ? (
-            <DashboardUnavailable problem={unavailable} />
+            <DashboardUnavailable
+                problem={unavailable}
+                actions={
+                    unavailable === 'error' ? (
+                        <Button variant="outline" onClick={() => loadBoard()} data-attr="dashboard-v2-load-retry">
+                            Try again
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="outline"
+                            onClick={() => router.actions.push(urls.dashboards())}
+                            data-attr="dashboard-v2-unavailable-dashboards-link"
+                        >
+                            Go to dashboards
+                        </Button>
+                    )
+                }
+            />
         ) : (
             <div className="flex justify-center p-8">
                 <Spinner />

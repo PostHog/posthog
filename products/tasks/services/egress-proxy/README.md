@@ -166,7 +166,9 @@ When `route_git_reads` is enabled, the flag also requires a payload naming each 
 
 Every field must match the same entry.
 Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile, read-only Git access and one private repository.
-Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and custom images are excluded.
+Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and explicitly selected custom images are excluded.
+For a selected Git run already eligible for the Modal VM runtime, the worker uses the plain VM base instead of the organization's default custom image.
+This does not require an actor-wide VM image override. Nonmatching runs and enrollment without Git routing keep their existing image; explicit run or environment images are not replaced.
 The workflow must support Git routing before enrollment starts.
 The payload narrows the rollout; existing actor, repository and credential authorization still applies.
 Enrollment without Git routing retains its existing selection behavior.
@@ -535,6 +537,15 @@ A delayed rotation cannot overwrite a newer version.
 Execution revocation, replacement and sandbox cleanup erase the payload.
 Expiry denies access even when cleanup has not run; an abandoned row can retain expired ciphertext until cleanup.
 Registration metadata lookups do not load or return the credential.
+
+`publish_repositories` replaces a complete set of up to ten repository credentials under one version.
+Each repository has its own token and expiry; lookup returns only the exact repository named in the service JWT.
+Duplicate repositories, empty sets and invalid lifetimes are refused before the stored set changes.
+Reordering an identical retry is safe. Omitting a repository removes its grant; a stale publisher cannot add it back.
+The proxy can retain previously fetched authority until its existing lease expires.
+Single-repository publication keeps the existing stored format and lookup response.
+Deploy these readers before adding workers that publish multiple repositories; older readers refuse the new format.
+The current worker and enrollment cohort still accept only one repository. This storage support does not enable multi-repository runs or GitHub API access.
 
 The grant endpoint has its own `posthog:agent_egress_credentials` audience and `AGENT_EGRESS_CREDENTIALS_JWT_SECRETS` key list, newest first.
 Provision separate values per region; there is no default or fallback to the registration key.

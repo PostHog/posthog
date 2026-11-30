@@ -234,5 +234,5 @@ console.register_moved_action(
 console.register_moved_page(
     old_path="admin/posthog/organization/<uuid:pk>/model-counts/",
     title="Child model counts",
-    url="/admin/console/tools/organization-data/?organization={pk}",
+    url="/admin/console/organizations/{pk}/tools/organization-data/",
 )

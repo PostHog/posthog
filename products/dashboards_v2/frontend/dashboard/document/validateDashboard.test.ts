@@ -14,7 +14,7 @@ import { MAX_SECTION_DEPTH, validateDashboard } from './validateDashboard'
 const SPECS = [
     definePanelSpec(chartSpec(BUILT_IN_VIZ_SPECS)),
     definePanelSpec(markdownSpec),
-    definePanelSpec(customSpec([kitchenSinkContents], [])),
+    definePanelSpec(customSpec([kitchenSinkContents])),
 ]
 const FILTER_SPECS = [selectFilterSpec([]), propertyFilterSpec([])]
 const withTiles = (tiles: unknown[]): unknown => ({
@@ -106,7 +106,7 @@ describe('validateDashboard', () => {
             expected: [
                 {
                     path: 'tabs[0].tiles[0].place',
-                    message: 'This markdown tile is at least 3 columns wide and 4 rows tall',
+                    message: 'This markdown tile is at least 3 columns wide and 3 rows tall',
                 },
             ],
         },
@@ -211,7 +211,7 @@ describe('validateDashboard', () => {
             expected: [
                 {
                     path: 'tabs[0].tiles[0].place',
-                    message: 'This markdown tile is at least 3 columns wide and 4 rows tall',
+                    message: 'This markdown tile is at least 3 columns wide and 3 rows tall',
                 },
             ],
         },

@@ -9,6 +9,7 @@ class ObservationRequestSource(models.TextChoices):
     USER = "user", "User"
     PROJECT_SECRET_API_KEY = "project_secret_api_key", "Project secret API key"
     WORKFLOW = "workflow", "Workflow"
+    ASSISTANT = "assistant", "PostHog AI"
 
 
 class ReplayObservationRequest(TeamScopedRootMixin, UUIDModel):

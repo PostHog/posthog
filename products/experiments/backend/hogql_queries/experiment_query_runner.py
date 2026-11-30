@@ -140,7 +140,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         experiment: Optional[Experiment] = None,
         team_experiments_config: Optional[TeamExperimentsConfig] = None,
         **kwargs,
-    ):
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.user_facing = user_facing
         self.max_execution_time = max_execution_time if max_execution_time is not None else MAX_EXECUTION_TIME
@@ -165,7 +165,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             self.experiment = experiment
         else:
             try:
-                self.experiment = Experiment.objects.get(id=self.query.experiment_id, team=self.team)
+                self.experiment = Experiment.objects.on_exact_team(self.team.id).get(id=self.query.experiment_id)
             except Experiment.DoesNotExist:
                 raise ValidationError(f"Experiment with id {self.query.experiment_id} not found")
 

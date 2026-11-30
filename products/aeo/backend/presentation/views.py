@@ -152,6 +152,7 @@ from products.aeo.backend.facade.contracts import (
     RankedPage,
     SuggestedCompetitor,
     VisibilityDashboard,
+    is_findable_brand_name,
 )
 from products.authorization.backend.facade import api as authorization
 from products.authorization.backend.facade.contracts import Resource
@@ -168,6 +169,15 @@ DEFAULT_BRANDS_PAGE_SIZE = 100
 DEFAULT_COMPETITOR_CANDIDATES = 20
 MAX_COMPETITOR_CANDIDATES = 100
 MAX_BRAND_ALIASES = 20
+
+
+def _validate_findable_brand_name(value: str) -> None:
+    if not is_findable_brand_name(value):
+        raise ValidationError(
+            "Use at least two characters, including a letter or a number, so answers can be searched for this name."
+        )
+
+
 MAX_CHECKS_PAGE_SIZE = 100
 STATS_DAYS = 30
 DATE_FORMAT_HELP = (
@@ -243,7 +253,7 @@ def topic_errors() -> Iterator[None]:
 
 
 class AEOPromptChecksPagination(PrecountedLimitOffsetPagination):
-    # Each check carries up to 8,000 characters of answer text, so pages stay small and bounded.
+    # Each check carries up to 60,000 characters of answer text, so pages stay small and bounded.
     default_limit = DEFAULT_CHECKS_PAGE_SIZE
     max_limit = MAX_CHECKS_PAGE_SIZE
 
@@ -508,7 +518,7 @@ MENTIONED_HELP = (
 )
 
 
-AVG_POSITION_HELP = "Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain."
+AVG_POSITION_HELP = "Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview."
 
 
 class AEOPromptEngineStatsSerializer(DataclassSerializer):
@@ -852,6 +862,12 @@ class AEOPromptSetOverviewSerializer(DataclassSerializer):
             },
             "non_branded_answers": {
                 "help_text": "Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers."
+            },
+            "avg_mention_place": {
+                "help_text": "The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text."
+            },
+            "tracked_competitors": {
+                "help_text": "Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1."
             },
         }
 
@@ -1419,6 +1435,7 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
         required=False,
         allow_blank=True,
         max_length=BRAND_NAME_MAX_LENGTH,
+        validators=[_validate_findable_brand_name],
         help_text="Brand name as people say it. Guessed from the domain when empty.",
     )
     kind = serializers.ChoiceField(
@@ -1426,7 +1443,11 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
         help_text="What the brand is to the project: 'own' (the project's site, counted as us in citations), 'competitor', 'publisher' or 'unknown'.",
     )
     aliases = serializers.ListField(
-        child=serializers.CharField(max_length=BRAND_NAME_MAX_LENGTH, help_text="One other name for the brand."),
+        child=serializers.CharField(
+            max_length=BRAND_NAME_MAX_LENGTH,
+            validators=[_validate_findable_brand_name],
+            help_text="One other name for the brand.",
+        ),
         required=False,
         max_length=MAX_BRAND_ALIASES,
         help_text="Other names for the brand, used to find it in answer text. Names are trimmed, and repeated names are dropped.",
@@ -1435,7 +1456,10 @@ class AEOBrandCreateRequestSerializer(serializers.Serializer):
 
 class AEOBrandUpdateRequestSerializer(serializers.Serializer):
     name = serializers.CharField(
-        required=False, max_length=BRAND_NAME_MAX_LENGTH, help_text="Brand name as people say it."
+        required=False,
+        max_length=BRAND_NAME_MAX_LENGTH,
+        validators=[_validate_findable_brand_name],
+        help_text="Brand name as people say it.",
     )
     kind = serializers.ChoiceField(
         choices=BrandKind.choices,
@@ -1448,7 +1472,11 @@ class AEOBrandUpdateRequestSerializer(serializers.Serializer):
         help_text="'confirmed' to accept the brand, 'ignored' to hide it, 'suggested' to put it back for review.",
     )
     aliases = serializers.ListField(
-        child=serializers.CharField(max_length=BRAND_NAME_MAX_LENGTH, help_text="One other name for the brand."),
+        child=serializers.CharField(
+            max_length=BRAND_NAME_MAX_LENGTH,
+            validators=[_validate_findable_brand_name],
+            help_text="One other name for the brand.",
+        ),
         required=False,
         max_length=MAX_BRAND_ALIASES,
         help_text="Replaces the brand's other names. Names are trimmed, and repeated names are dropped.",

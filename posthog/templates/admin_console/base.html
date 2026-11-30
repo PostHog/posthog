@@ -105,7 +105,7 @@
                                                         <a class="quill-button quill-button--variant-default quill-button--size-row justify-start group/button flex w-full min-w-0 items-center whitespace-nowrap pl-6 aria-[current=page]:bg-[var(--fill-selected)] aria-[current=page]:font-bold"
                                                            href="{{ tool_url }}"
                                                            title="{{ nav_tool.description|default:nav_tool.title }}"
-                                                           {% if request.path == tool_url %}aria-current="page"{% endif %}><span class="truncate">{{ nav_tool.title }}</span></a>
+                                                           {% if tool.key == nav_tool.key %}aria-current="page"{% endif %}><span class="truncate">{{ nav_tool.title }}</span></a>
                                                     </li>
                                                 {% endfor %}
                                             </ul>
