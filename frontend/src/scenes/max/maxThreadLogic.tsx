@@ -3017,13 +3017,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
             }
         }
 
-        if (values.inAppPromptMode !== null) {
-            actions.setAgentMode(values.inAppPromptMode.mode)
-        }
-        const { ask, chat, task, mode } = router.values.searchParams
-        if (props.panelId !== SIDE_PANEL_PANEL_ID && ask && !chat && !task && typeof mode === 'string') {
-            actions.setAgentMode(agentModeFromParam(mode, values.featureFlags))
-        }
+        applyHandoffAgentMode(logic)
 
         // Check for URL-based mode from side panel options (e.g., #panel=max:mode=research:question)
         // This must be done in maxThreadLogic's afterMount to ensure the correct instance sets the mode
@@ -3151,6 +3145,16 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
         },
     })),
 ])
+
+function applyHandoffAgentMode({ actions, values, props }: BuiltLogic<maxThreadLogicType>): void {
+    if (values.inAppPromptMode !== null) {
+        actions.setAgentMode(values.inAppPromptMode.mode)
+    }
+    const { ask, chat, task, mode } = router.values.searchParams
+    if (props.panelId !== SIDE_PANEL_PANEL_ID && ask && !chat && !task && typeof mode === 'string') {
+        actions.setAgentMode(agentModeFromParam(mode, values.featureFlags))
+    }
+}
 
 /**
  * Enhances AssistantMessages with tool call completion status by matching
