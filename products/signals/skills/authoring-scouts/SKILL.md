@@ -14,6 +14,7 @@ description: >
   "message me when a scout finds X",
   "leave a note for / give feedback to a scout".
 metadata:
+  audience: customer
   owner_team: signals
 ---
 
