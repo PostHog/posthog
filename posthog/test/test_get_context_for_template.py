@@ -439,9 +439,9 @@ class TestGetContextForTemplate(APIBaseTest):
         vite_app = ViteApp(
             entry="static/vite/index-S0000000000.js",
             asset_prefix="static/vite/",
-            imports={"static/vite/chunk-a.js": "static/vite/chunk-S1111111111.js"},
+            file_by_placeholder={"static/vite/chunk-a.js": "static/vite/chunk-S1111111111.js"},
             logged_out_specifiers=frozenset(),
-            eager_css_urls=("static/vite/assets/index-AAAA.css",),
+            eager_css_urls_in_cascade_order=("static/vite/assets/index-AAAA.css",),
             preload_js_urls=("static/vite/index-S0000000000.js",),
             authenticated_preload_js_urls=("static/vite/chunk-S2222222222.js",),
             preload_css_urls=(),

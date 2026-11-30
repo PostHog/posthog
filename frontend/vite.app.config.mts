@@ -44,7 +44,6 @@ export default defineConfig(async (env): Promise<UserConfig> => {
         // frontend/public. The dev server avoids this with a copy in src/assets. The build reads
         // frontend/public as source instead.
         publicDir: false,
-        // The plugins of the dev server config that write into dist/ and src/assets/ apply to `serve` only.
         plugins: [textFilesPlugin(), zodEnLocaleOnlyPlugin(), ...(base.plugins ?? []), chunkGraphPlugin()],
         resolve: {
             ...base.resolve,
