@@ -1,18 +1,23 @@
 import uuid
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest import mock
 
+from django.test import SimpleTestCase
 from django.utils import timezone
 
 from parameterized import parameterized
 
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.data_warehouse.backend.temporal.health_checks.webhook_subscription_stale import (
+    DeliveryStall,
+    SyncRun,
     WebhookSubscriptionStaleCheck,
+    WebhookTable,
 )
+from products.warehouse_sources.backend.facade.models import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
@@ -79,20 +84,44 @@ class TestWebhookSubscriptionStaleCheck(BaseTest):
         source: ExternalDataSource,
         name: str,
         table: DataWarehouseTable | None = None,
-        synced_days_ago: int | None = None,
-        status: str | None = None,
         sync_type: str = ExternalDataSchema.SyncType.WEBHOOK,
     ) -> ExternalDataSchema:
-        return ExternalDataSchema.objects.create(
+        schema = ExternalDataSchema.objects.create(
             name=name,
             team=self.team,
             source=source,
             sync_type=sync_type,
             should_sync=True,
             table=table,
-            status=status,
-            last_synced_at=None if synced_days_ago is None else timezone.now() - timedelta(days=synced_days_ago),
         )
+        ExternalDataSchema.objects.filter(pk=schema.pk).update(created_at=timezone.now() - timedelta(days=30))
+        return schema
+
+    def _create_job(self, schema: ExternalDataSchema, days_ago: float, rows_synced: int) -> None:
+        job = ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=schema.source,
+            schema=schema,
+            status=ExternalDataJob.Status.COMPLETED,
+            rows_synced=rows_synced,
+            schema_snapshot={"sync_type": schema.sync_type, "sync_type_config": {}, "initial_sync_complete": True},
+        )
+        ExternalDataJob.objects.filter(pk=job.pk).update(created_at=timezone.now() - timedelta(days=days_ago))
+
+    def _create_stalled_source(self, webhook_delivery_days_ago: int | None) -> ExternalDataSource:
+        source = self._create_webhook_source()
+        customer = self._create_webhook_schema(source, "customer", table=self._table_with_rows("customer_tbl", 5))
+        self._create_job(customer, days_ago=0.5, rows_synced=0)
+        if webhook_delivery_days_ago is not None:
+            self._create_job(customer, days_ago=webhook_delivery_days_ago, rows_synced=3)
+        event = self._create_webhook_schema(
+            source,
+            "event",
+            table=self._table_with_rows("event_tbl", 5),
+            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
+        )
+        self._create_job(event, days_ago=0.5, rows_synced=8)
+        return source
 
     def _detect(self, source_impl: _FakeStripeSource) -> list[dict]:
         registry = mock.Mock()
@@ -155,51 +184,11 @@ class TestWebhookSubscriptionStaleCheck(BaseTest):
 
         assert self._detect(_FakeStripeSource(None, exists=False, error="cannot read webhook endpoint")) == []
 
-    @parameterized.expand(
-        [
-            ("deliveries_stopped_while_polled_table_syncs", 10, None, 5, None, 1, True),
-            ("delivery_landed_recently", 2, None, 5, None, 1, False),
-            ("other_webhook_table_still_receives", 10, 2, 5, None, 1, False),
-            ("polled_table_also_quiet", 10, None, 5, None, 10, False),
-            ("no_polled_table", 10, None, 5, None, None, False),
-            ("never_loaded_rows", 10, None, 0, None, 1, False),
-            ("already_failed", 10, None, 5, ExternalDataSchema.Status.FAILED, 1, False),
-            ("paused", 10, None, 5, ExternalDataSchema.Status.PAUSED, 1, False),
-        ]
-    )
-    def test_flags_webhook_tables_that_stopped_receiving_deliveries(
-        self,
-        _name: str,
-        webhook_days_ago: int,
-        other_webhook_days_ago: int | None,
-        webhook_rows: int,
-        webhook_status: str | None,
-        polled_days_ago: int | None,
-        flagged: bool,
+    @parameterized.expand([("no_delivery", None, True), ("recent_delivery", 2, False)])
+    def test_flags_source_whose_webhook_stopped_delivering(
+        self, _name: str, webhook_delivery_days_ago: int | None, flagged: bool
     ) -> None:
-        source = self._create_webhook_source()
-        self._create_webhook_schema(
-            source,
-            "customer",
-            table=self._table_with_rows("customer_tbl", webhook_rows),
-            synced_days_ago=webhook_days_ago,
-            status=webhook_status,
-        )
-        if other_webhook_days_ago is not None:
-            self._create_webhook_schema(
-                source,
-                "invoice",
-                table=self._table_with_rows("invoice_tbl", 5),
-                synced_days_ago=other_webhook_days_ago,
-            )
-        if polled_days_ago is not None:
-            self._create_webhook_schema(
-                source,
-                "event",
-                table=self._table_with_rows("event_tbl", 5),
-                synced_days_ago=polled_days_ago,
-                sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
-            )
+        source = self._create_stalled_source(webhook_delivery_days_ago)
 
         payloads = self._detect(_FakeStripeSource(["*"]))
 
@@ -210,31 +199,149 @@ class TestWebhookSubscriptionStaleCheck(BaseTest):
                     "pipeline_id": str(source.pk),
                     "pipeline_name": "Stripe",
                     "source_type": "Stripe",
-                    "affected_schemas": [],
-                    "missing_events": [],
+                    "problem": "deliveries_stopped",
                     "stalled_schemas": ["customer"],
                 }
             ]
         else:
             assert payloads == []
 
-    def test_reports_subscription_gap_and_stalled_tables_as_one_issue(self) -> None:
-        source = self._create_webhook_source()
-        self._create_webhook_schema(source, "charge", synced_days_ago=10)
-        self._create_webhook_schema(
-            source, "customer", table=self._table_with_rows("customer_tbl", 5), synced_days_ago=10
-        )
-        self._create_webhook_schema(
-            source,
-            "event",
-            table=self._table_with_rows("event_tbl", 5),
-            synced_days_ago=1,
-            sync_type=ExternalDataSchema.SyncType.INCREMENTAL,
-        )
+    def test_subscription_gap_and_stopped_deliveries_are_separate_issues(self) -> None:
+        source = self._create_stalled_source(webhook_delivery_days_ago=None)
+        self._create_webhook_schema(source, "charge")
 
         payloads = self._detect(_FakeStripeSource(["customer.created"]))
 
-        assert len(payloads) == 1
-        assert payloads[0]["affected_schemas"] == ["charge"]
-        assert payloads[0]["missing_events"] == ["charge.succeeded"]
-        assert payloads[0]["stalled_schemas"] == ["customer"]
+        assert sorted(payload.get("problem", "subscription_gap") for payload in payloads) == [
+            "deliveries_stopped",
+            "subscription_gap",
+        ]
+        gap = next(payload for payload in payloads if "problem" not in payload)
+        assert gap["missing_events"] == ["charge.succeeded"]
+
+
+NOW = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+ROUTINE: dict[str, Any] = {"sync_type": "webhook", "sync_type_config": {}, "initial_sync_complete": True}
+
+
+def _table(
+    schema_id: str = "customer",
+    created_days_ago: int = 30,
+    has_rows: bool = True,
+    reportable: bool = True,
+    sync_interval: timedelta | None = timedelta(hours=6),
+) -> WebhookTable:
+    return WebhookTable(
+        schema_id=schema_id,
+        name=schema_id,
+        created_at=NOW - timedelta(days=created_days_ago),
+        has_rows=has_rows,
+        reportable=reportable,
+        sync_interval=sync_interval,
+    )
+
+
+def _run(
+    days_ago: float, rows: int = 0, schema_id: str = "customer", snapshot: dict[str, Any] | None = None
+) -> SyncRun:
+    return SyncRun(
+        schema_id=schema_id,
+        created_at=NOW - timedelta(days=days_ago),
+        rows_synced=rows,
+        snapshot=ROUTINE if snapshot is None else snapshot,
+    )
+
+
+QUIET_RUNS = [_run(days_ago) for days_ago in (0.2, 1, 3, 6, 9)]
+ACTIVE_POLL = [NOW - timedelta(days=1)]
+
+
+class TestDeliveryStall(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("no_delivery_while_poll_active", [_table()], QUIET_RUNS, ACTIVE_POLL, ["customer"]),
+            ("recent_delivery", [_table()], [*QUIET_RUNS, _run(2, rows=3)], ACTIVE_POLL, []),
+            (
+                "other_webhook_table_delivers",
+                [_table(), _table("invoice")],
+                [*QUIET_RUNS, _run(2, rows=3, schema_id="invoice")],
+                ACTIVE_POLL,
+                [],
+            ),
+            ("poll_quiet_in_window", [_table()], QUIET_RUNS, [NOW - timedelta(days=9)], []),
+            ("no_poll_activity", [_table()], QUIET_RUNS, [], []),
+            ("table_never_loaded_rows", [_table(has_rows=False)], QUIET_RUNS, ACTIVE_POLL, []),
+            ("table_already_reported", [_table(reportable=False)], QUIET_RUNS, ACTIVE_POLL, []),
+            ("table_newer_than_window", [_table(created_days_ago=3)], QUIET_RUNS, ACTIVE_POLL, []),
+            (
+                "monthly_table_delivered_within_two_intervals",
+                [_table(sync_interval=timedelta(days=30))],
+                [_run(1), _run(20, rows=3)],
+                ACTIVE_POLL,
+                [],
+            ),
+            (
+                "monthly_table_without_delivery_for_two_intervals",
+                [_table(created_days_ago=90, sync_interval=timedelta(days=30))],
+                [_run(1), _run(31), _run(61)],
+                ACTIVE_POLL,
+                ["customer"],
+            ),
+            ("own_schedule_stalled", [_table()], [_run(5), _run(9)], ACTIVE_POLL, []),
+            (
+                "resync_rows_are_not_deliveries",
+                [_table()],
+                [*QUIET_RUNS, _run(2, rows=50, snapshot={**ROUTINE, "sync_type_config": {"reset_pipeline": True}})],
+                ACTIVE_POLL,
+                ["customer"],
+            ),
+            (
+                "first_import_rows_are_not_deliveries",
+                [_table()],
+                [*QUIET_RUNS, _run(2, rows=50, snapshot={**ROUTINE, "initial_sync_complete": False})],
+                ACTIVE_POLL,
+                ["customer"],
+            ),
+            (
+                "no_enabled_webhook_polls_instead",
+                [_table()],
+                [*QUIET_RUNS, _run(2, rows=4, snapshot={**ROUTINE, "webhook_fallback": "incremental"})],
+                ACTIVE_POLL,
+                [],
+            ),
+        ]
+    )
+    def test_stalled_tables(
+        self,
+        _name: str,
+        tables: list[WebhookTable],
+        webhook_runs: list[SyncRun],
+        polled_activity: list[datetime],
+        expected: list[str],
+    ) -> None:
+        assert DeliveryStall.stalled_tables(tables, webhook_runs, polled_activity, NOW) == expected
+
+    @parameterized.expand(
+        [
+            ("routine_incremental_with_rows", {"sync_type": "incremental"}, 5, True),
+            ("routine_append_with_rows", {"sync_type": "append"}, 5, True),
+            ("no_rows", {"sync_type": "incremental"}, 0, False),
+            ("full_refresh", {"sync_type": "full_refresh"}, 5, False),
+            ("webhook", {"sync_type": "webhook"}, 5, False),
+            ("reset", {"sync_type": "incremental", "sync_type_config": {"reset_pipeline": True}}, 5, False),
+            ("first_import", {"sync_type": "incremental", "initial_sync_complete": False}, 5, False),
+            ("scheduled_full_refresh", {"sync_type": "incremental", "scheduled_full_refresh": True}, 5, False),
+            (
+                "lookback_rereads_rows",
+                {"sync_type": "incremental", "sync_type_config": {"incremental_field_lookback_seconds": 3600}},
+                5,
+                False,
+            ),
+        ]
+    )
+    def test_is_polled_activity(
+        self, _name: str, snapshot_overrides: dict[str, Any], rows: int, expected: bool
+    ) -> None:
+        run = _run(1, rows=rows, schema_id="event", snapshot={**ROUTINE, **snapshot_overrides})
+
+        assert DeliveryStall.is_polled_activity(run) is expected

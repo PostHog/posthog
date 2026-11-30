@@ -1,4 +1,7 @@
-from datetime import timedelta
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any
 
 from django.db.models import Q
 from django.utils import timezone
@@ -11,26 +14,115 @@ from posthog.temporal.health_checks.detectors import HealthExecutionPolicy
 from posthog.temporal.health_checks.framework import AlertContent, HealthCheck, Remediation
 from posthog.temporal.health_checks.models import HealthCheckResult
 
-from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore
 
 logger = structlog.get_logger(__name__)
 
 _MAX_LISTED = 20
-# How long every webhook table on a source can go without a landed delivery, while a polled table on
-# the same source still loads rows, before we call the webhook broken rather than quiet.
+DELIVERIES_STOPPED = "deliveries_stopped"
+# How long a webhook source can go without a delivery, while a polled table on it still loads new
+# rows, before we call the webhook broken rather than quiet.
 DELIVERY_GAP = timedelta(days=7)
+# A webhook table with no run this recent has a stalled schedule, which is reported elsewhere.
+_MIN_RECENT_RUN = timedelta(days=1)
 _NOT_STALLED_STATUSES = (
     ExternalDataSchema.Status.FAILED,
     ExternalDataSchema.Status.PAUSED,
     ExternalDataSchema.Status.BILLING_LIMIT_REACHED,
     ExternalDataSchema.Status.BILLING_LIMIT_TOO_LOW,
 )
+_POLLED_ACTIVITY_SYNC_TYPES = (ExternalDataSchema.SyncType.INCREMENTAL, ExternalDataSchema.SyncType.APPEND)
+# Mirrors `WEBHOOK_FALLBACK_SNAPSHOT_KEY` in warehouse_sources: a webhook run adds it to its job's
+# `schema_snapshot` when it polled the API because the source has no enabled webhook.
+_WEBHOOK_FALLBACK_KEY = "webhook_fallback"
+
+
+@dataclass(frozen=True, slots=True)
+class SubscriptionGap:
+    source: ExternalDataSource
+    affected_schemas: list[str]
+    missing_events: set[str]
+
+
+@dataclass(frozen=True, slots=True)
+class WebhookTable:
+    schema_id: str
+    name: str
+    created_at: datetime
+    has_rows: bool
+    reportable: bool
+    sync_interval: timedelta | None
+
+
+@dataclass(frozen=True, slots=True)
+class SyncRun:
+    schema_id: str
+    created_at: datetime
+    rows_synced: int
+    snapshot: Mapping[str, Any]
+
+
+class DeliveryStall:
+    """Decides from completed sync runs whether a source's webhook stopped delivering."""
+
+    @staticmethod
+    def is_routine_run(snapshot: Mapping[str, Any]) -> bool:
+        # A first import, a reset or a scheduled full refresh reads every row from the API, so the
+        # rows it loads say nothing about new activity or about webhook deliveries.
+        config = snapshot.get("sync_type_config") or {}
+        return (
+            snapshot.get("initial_sync_complete") is True
+            and not config.get("reset_pipeline")
+            and not snapshot.get("scheduled_full_refresh")
+        )
+
+    @classmethod
+    def is_polled_activity(cls, run: SyncRun) -> bool:
+        config = run.snapshot.get("sync_type_config") or {}
+        return (
+            run.rows_synced > 0
+            and run.snapshot.get("sync_type") in _POLLED_ACTIVITY_SYNC_TYPES
+            and not config.get("incremental_field_lookback_seconds")
+            and cls.is_routine_run(run.snapshot)
+        )
+
+    @staticmethod
+    def window(tables: Iterable[WebhookTable]) -> timedelta:
+        # A table that syncs weekly or monthly takes in its deliveries only that often.
+        return max([DELIVERY_GAP, *(2 * table.sync_interval for table in tables if table.sync_interval)])
+
+    @classmethod
+    def stalled_tables(
+        cls,
+        tables: list[WebhookTable],
+        webhook_runs: list[SyncRun],
+        polled_activity: list[datetime],
+        now: datetime,
+    ) -> list[str]:
+        window_start = now - cls.window(tables)
+        runs_in_window = [run for run in webhook_runs if run.created_at >= window_start]
+
+        if any(_WEBHOOK_FALLBACK_KEY in run.snapshot for run in runs_in_window):
+            # No enabled webhook, so the runs poll the API and the tables keep updating.
+            return []
+        if any(run.rows_synced > 0 and cls.is_routine_run(run.snapshot) for run in runs_in_window):
+            return []
+        if not any(at >= window_start for at in polled_activity):
+            return []
+
+        stalled: list[str] = []
+        for table in tables:
+            if not table.has_rows or not table.reportable or table.created_at > window_start:
+                continue
+            recent_start = now - max(_MIN_RECENT_RUN, 2 * (table.sync_interval or timedelta(0)))
+            if any(run.schema_id == table.schema_id and run.created_at >= recent_start for run in runs_in_window):
+                stalled.append(table.name)
+        return stalled
 
 
 class WebhookSubscriptionStaleCheck(HealthCheck):
-    """Flag a webhook source that silently receives nothing because its provider endpoint is
-    subscribed to too narrow a set of events.
+    """Flag a webhook source whose tables silently get no webhook data.
 
     A webhook endpoint created before its source's resource-to-event map grew keeps its original,
     narrower ``enabled_events`` forever, because the reconcile that would widen it only runs when a
@@ -38,10 +130,10 @@ class WebhookSubscriptionStaleCheck(HealthCheck):
     source-creation date, with no error anywhere. This check flags a webhook-synced schema that has
     never landed data and whose own mapped events are entirely absent from the endpoint.
 
-    It also flags a source whose webhook tables loaded rows in the first import but have landed no
-    delivery since, while a polled table on the same source still loads new rows. That catches a
-    webhook that stopped delivering for any reason (a deleted or disabled endpoint, a missing or
-    wrong signing secret), not only a narrow subscription.
+    It also flags, as a separate issue, a source whose webhook tables loaded rows but got no delivery
+    for a week while a polled table on the same source kept loading new rows. That catches a webhook
+    that stopped delivering for any reason (a deleted or disabled endpoint, a missing or wrong signing
+    secret), not only a narrow subscription.
     """
 
     name = "webhook_subscription_stale"
@@ -64,21 +156,22 @@ class WebhookSubscriptionStaleCheck(HealthCheck):
         """,
         agent="""
             Confirm the gap with `external-data-sources-retrieve` and the source's webhook info, which
-            lists the endpoint's enabled events against the events the source wants. `missing_events`
-            in the payload means the subscription is too narrow; `stalled_schemas` means the tables
-            got no delivery for a week while a polled table on the source kept syncing, so check that
-            the endpoint exists, is enabled, and has its signing secret set. Have the user fix or
-            recreate the webhook from the Webhook tab (webhook subscriptions can't be changed over the
-            API). Then trigger a full refresh on the affected schemas with
-            `external-data-schemas-resync` to backfill what webhooks can't redeliver. The check clears
-            once a delivery lands and the schema syncs.
+            lists the endpoint's enabled events against the events the source wants. An issue with
+            `missing_events` means the subscription is too narrow. An issue with `problem` set to
+            `deliveries_stopped` means the `stalled_schemas` got no delivery for a week while a polled
+            table on the source kept loading new rows, so check that the endpoint exists, is enabled,
+            and has its signing secret set. Have the user fix or recreate the webhook from the Webhook
+            tab (webhook subscriptions can't be changed over the API). Then trigger a full refresh on
+            the affected schemas with `external-data-schemas-resync` to backfill what webhooks can't
+            redeliver. A full refresh alone does not clear the issue: it clears once a webhook delivery
+            lands and the schema syncs it.
         """,
     )
 
     @classmethod
     def render_alert(cls, issue: HealthIssue) -> AlertContent:
         name = issue.payload.get("pipeline_name") or issue.payload.get("source_type", "a webhook source")
-        if not issue.payload.get("missing_events") and issue.payload.get("stalled_schemas"):
+        if issue.payload.get("problem") == DELIVERIES_STOPPED:
             return AlertContent(
                 title="Webhook source stopped receiving data",
                 summary=f"{name} has webhook tables that have received no data for over a week",
@@ -90,87 +183,7 @@ class WebhookSubscriptionStaleCheck(HealthCheck):
             link="/health/pipeline-status",
         )
 
-    def detect(self, team_ids: list[int]) -> dict[int, list[HealthCheckResult]]:
-        subscription_gaps = self._detect_subscription_gaps(team_ids)
-        stalled = self._detect_stalled_deliveries(team_ids)
-
-        issues: dict[int, list[HealthCheckResult]] = {}
-        for source_pk in sorted(subscription_gaps.keys() | stalled.keys()):
-            source = (subscription_gaps.get(source_pk) or stalled[source_pk])[0]
-            _, affected_schemas, missing_events = subscription_gaps.get(source_pk, (source, [], set()))
-            _, stalled_schemas = stalled.get(source_pk, (source, []))
-            payload: dict = {
-                "pipeline_type": "external_data_webhook",
-                "pipeline_id": source_pk,
-                "pipeline_name": source.prefix or source.source_type,
-                "source_type": source.source_type,
-                "affected_schemas": sorted(affected_schemas)[:_MAX_LISTED],
-                "missing_events": sorted(missing_events)[:_MAX_LISTED],
-            }
-            if stalled_schemas:
-                payload["stalled_schemas"] = sorted(stalled_schemas)[:_MAX_LISTED]
-            issues.setdefault(source.team_id, []).append(
-                HealthCheckResult(
-                    severity=HealthIssue.Severity.WARNING,
-                    payload=payload,
-                    hash_keys=["pipeline_type", "pipeline_id"],
-                )
-            )
-
-        return issues
-
-    def _detect_stalled_deliveries(self, team_ids: list[int]) -> dict[str, tuple[ExternalDataSource, list[str]]]:
-        # A webhook run only moves `last_synced_at` when it loads rows, so it marks the last landed delivery.
-        cutoff = timezone.now() - DELIVERY_GAP
-        webhook_schemas = ExternalDataSchema.objects.filter(
-            team_id__in=team_ids,
-            deleted=False,
-            should_sync=True,
-            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
-            source__deleted=False,
-        ).select_related("source", "table")
-
-        schemas_by_source: dict[str, list[ExternalDataSchema]] = {}
-        for schema in webhook_schemas:
-            schemas_by_source.setdefault(str(schema.source_id), []).append(schema)
-
-        candidates: dict[str, tuple[ExternalDataSource, list[str]]] = {}
-        for source_pk, schemas in schemas_by_source.items():
-            if any(schema.last_synced_at is not None and schema.last_synced_at >= cutoff for schema in schemas):
-                continue
-            # Zero-row tables are the subscription branch's job, and failed or paused ones are
-            # already reported elsewhere.
-            stalled = [
-                schema.name
-                for schema in schemas
-                if schema.table is not None
-                and (schema.table.row_count or 0) > 0
-                and schema.status not in _NOT_STALLED_STATUSES
-            ]
-            if stalled:
-                candidates[source_pk] = (schemas[0].source, stalled)
-
-        if not candidates:
-            return {}
-
-        # Without a polled table that still loads rows, a quiet vendor account looks the same as a
-        # broken webhook, so only flag sources where something else proves there is activity.
-        active_sources = {
-            str(source_id)
-            for source_id in ExternalDataSchema.objects.filter(
-                source_id__in=list(candidates.keys()),
-                deleted=False,
-                should_sync=True,
-                last_synced_at__gte=cutoff,
-            )
-            .exclude(sync_type=ExternalDataSchema.SyncType.WEBHOOK)
-            .values_list("source_id", flat=True)
-        }
-        return {source_pk: value for source_pk, value in candidates.items() if source_pk in active_sources}
-
-    def _detect_subscription_gaps(
-        self, team_ids: list[int]
-    ) -> dict[str, tuple[ExternalDataSource, list[str], set[str]]]:
+    def _detect_subscription_gaps(self, team_ids: list[int]) -> dict[str, SubscriptionGap]:
         from products.cdp.backend.facade.models import HogFunction
         from products.data_warehouse.backend.logic.external_data_source.webhooks import get_webhook_url
         from products.warehouse_sources.backend.facade.source_management import SourceRegistry, WebhookSource
@@ -193,7 +206,7 @@ class WebhookSubscriptionStaleCheck(HealthCheck):
             schemas_by_source.setdefault(str(source.pk), []).append(schema)
             sources[str(source.pk)] = source
 
-        gaps: dict[str, tuple[ExternalDataSource, list[str], set[str]]] = {}
+        gaps: dict[str, SubscriptionGap] = {}
 
         for source_pk, schemas in schemas_by_source.items():
             source = sources[source_pk]
@@ -251,6 +264,104 @@ class WebhookSubscriptionStaleCheck(HealthCheck):
                     missing_events.update(schema_events)
 
             if affected_schemas:
-                gaps[source_pk] = (source, affected_schemas, missing_events)
+                gaps[source_pk] = SubscriptionGap(source, affected_schemas, missing_events)
 
         return gaps
+
+    def _detect_stalled_deliveries(self, team_ids: list[int]) -> dict[str, list[str]]:
+        now = timezone.now()
+        tables_by_source: dict[str, list[WebhookTable]] = {}
+        for row in ExternalDataSchema.objects.filter(
+            team_id__in=team_ids,
+            deleted=False,
+            should_sync=True,
+            sync_type=ExternalDataSchema.SyncType.WEBHOOK,
+            source__deleted=False,
+        ).values("id", "name", "source_id", "created_at", "status", "sync_frequency_interval", "table__row_count"):
+            tables_by_source.setdefault(str(row["source_id"]), []).append(
+                WebhookTable(
+                    schema_id=str(row["id"]),
+                    name=row["name"],
+                    created_at=row["created_at"],
+                    has_rows=(row["table__row_count"] or 0) > 0,
+                    reportable=row["status"] not in _NOT_STALLED_STATUSES,
+                    sync_interval=row["sync_frequency_interval"],
+                )
+            )
+        if not tables_by_source:
+            return {}
+
+        earliest_start = now - max(DeliveryStall.window(tables) for tables in tables_by_source.values())
+        jobs = ExternalDataJob.objects.filter(
+            team_id__in=team_ids,
+            pipeline_id__in=list(tables_by_source.keys()),
+            status=ExternalDataJob.Status.COMPLETED,
+            created_at__gte=earliest_start,
+        ).values("pipeline_id", "schema_id", "created_at", "rows_synced", "schema_snapshot")
+
+        webhook_schema_ids = {table.schema_id for tables in tables_by_source.values() for table in tables}
+        webhook_runs: dict[str, list[SyncRun]] = {}
+        polled_activity: dict[str, list[datetime]] = {}
+        for job in jobs:
+            source_pk = str(job["pipeline_id"])
+            run = SyncRun(
+                schema_id=str(job["schema_id"]),
+                created_at=job["created_at"],
+                rows_synced=job["rows_synced"] or 0,
+                snapshot=job["schema_snapshot"] or {},
+            )
+            if run.schema_id in webhook_schema_ids:
+                webhook_runs.setdefault(source_pk, []).append(run)
+            elif DeliveryStall.is_polled_activity(run):
+                polled_activity.setdefault(source_pk, []).append(run.created_at)
+
+        stalled: dict[str, list[str]] = {}
+        for source_pk, tables in tables_by_source.items():
+            names = DeliveryStall.stalled_tables(
+                tables, webhook_runs.get(source_pk, []), polled_activity.get(source_pk, []), now
+            )
+            if names:
+                stalled[source_pk] = names
+        return stalled
+
+    def detect(self, team_ids: list[int]) -> dict[int, list[HealthCheckResult]]:
+        issues: dict[int, list[HealthCheckResult]] = {}
+
+        for source_pk, gap in self._detect_subscription_gaps(team_ids).items():
+            issues.setdefault(gap.source.team_id, []).append(
+                HealthCheckResult(
+                    severity=HealthIssue.Severity.WARNING,
+                    payload={
+                        "pipeline_type": "external_data_webhook",
+                        "pipeline_id": source_pk,
+                        "pipeline_name": gap.source.prefix or gap.source.source_type,
+                        "source_type": gap.source.source_type,
+                        "affected_schemas": sorted(gap.affected_schemas)[:_MAX_LISTED],
+                        "missing_events": sorted(gap.missing_events)[:_MAX_LISTED],
+                    },
+                    hash_keys=["pipeline_type", "pipeline_id"],
+                )
+            )
+
+        stalled = self._detect_stalled_deliveries(team_ids)
+        if stalled:
+            for source in ExternalDataSource.objects.filter(pk__in=list(stalled.keys())).values(
+                "id", "team_id", "prefix", "source_type"
+            ):
+                source_pk = str(source["id"])
+                issues.setdefault(source["team_id"], []).append(
+                    HealthCheckResult(
+                        severity=HealthIssue.Severity.WARNING,
+                        payload={
+                            "pipeline_type": "external_data_webhook",
+                            "pipeline_id": source_pk,
+                            "pipeline_name": source["prefix"] or source["source_type"],
+                            "source_type": source["source_type"],
+                            "problem": DELIVERIES_STOPPED,
+                            "stalled_schemas": sorted(stalled[source_pk])[:_MAX_LISTED],
+                        },
+                        hash_keys=["pipeline_type", "pipeline_id", "problem"],
+                    )
+                )
+
+        return issues
