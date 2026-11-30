@@ -10,12 +10,12 @@ list was frozen. The list only shrinks:
   - a product that does not pass, missing from the baseline -> fail (a new product, or one that
     stopped passing, must pass the level)
   - a line added relative to the base commit                -> fail, even with DevEx review
-  - a line for a product that passes, or for no product     -> a hint only, the line may stay
+  - a line for a product that passes, or for no product     -> fail (remove it with
+    `hogli product:lint --regenerate-baseline`)
 
-A line that is no longer needed may stay, so that a product that starts to pass the level does not
-force an edit of this DevEx-owned file into an unrelated pull request. The stale line does not let
-the product regress unnoticed: `hoglint check --write-ledger` keeps the product's `level:isolated`
-line and exits 1 when the product stops passing, unless a person passes `--drop-levels`.
+A line must go once its product passes. A stale line would let the product regress later: the
+ledger's `level:isolated` line can be dropped with `--drop-levels`, the ledger has no code owner,
+and Hoglint's growth check does not count level lines. Equality keeps that regression visible here.
 
 The added-line check reads the baseline at a base commit. `--base` names that commit, and CI passes
 the pull request's base. A `--base` that git cannot resolve fails the check, so CI fails closed.
@@ -49,8 +49,8 @@ HEADER = """\
 # what `hoglint watched --level isolated` names under the product's reasons.
 # /isolating-product-facade-contracts walks the migration.
 #
-# A product that passes the level may keep its line. To remove the lines of
-# the products that pass, run `hogli product:lint --regenerate-baseline`.
+# A product that starts to pass the level must leave this list in the same
+# pull request: `hogli product:lint --regenerate-baseline` removes its line.
 """
 
 
@@ -125,7 +125,11 @@ def read_base_baseline(base: str | None) -> tuple[set[str] | None, str]:
 
 def baseline_issues(not_passing: set[str], baseline: set[str], base_baseline: set[str] | None) -> list[str]:
     """`base_baseline` is None when no base commit was readable, which skips the added-line check."""
-    issues = []
+    issues = [
+        f"{name} passes Hoglint's Isolated level or is no backend product, so its baseline line must go: "
+        f"`hogli product:lint --regenerate-baseline`"
+        for name in sorted(baseline - not_passing)
+    ]
     for name in sorted(not_passing - baseline):
         issues.append(
             f"{name} does not pass Hoglint's Isolated level and is not in the baseline. A new product, "
@@ -141,10 +145,6 @@ def baseline_issues(not_passing: set[str], baseline: set[str], base_baseline: se
     return issues
 
 
-def removable_lines(not_passing: set[str], baseline: set[str]) -> list[str]:
-    return sorted(baseline - not_passing)
-
-
 def check_baseline(base: str | None) -> BaselineCheck:
     not_passing = set(products_not_passing())
     baseline = read_baseline()
@@ -152,11 +152,7 @@ def check_baseline(base: str | None) -> BaselineCheck:
     issues = baseline_issues(not_passing, baseline, base_baseline)
     if base_issue:
         issues.append(base_issue)
-    hints = [
-        f"{name} passes the Isolated level or is no backend product, so its line can go: "
-        f"`hogli product:lint --regenerate-baseline`"
-        for name in removable_lines(not_passing, baseline)
-    ]
+    hints = []
     if base_baseline is None and not base_issue:
         hints.append(
             f"{DEFAULT_BASE} is not available, so added baseline lines were not checked. The pull request's CI run checks them"

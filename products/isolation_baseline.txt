@@ -11,8 +11,8 @@
 # what `hoglint watched --level isolated` names under the product's reasons.
 # /isolating-product-facade-contracts walks the migration.
 #
-# A product that passes the level may keep its line. To remove the lines of
-# the products that pass, run `hogli product:lint --regenerate-baseline`.
+# A product that starts to pass the level must leave this list in the same
+# pull request: `hogli product:lint --regenerate-baseline` removes its line.
 
 access_control
 ai_observability

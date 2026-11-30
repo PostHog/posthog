@@ -187,7 +187,7 @@ Hoglint derives the watched files from the tree; `hoglint watched --level isolat
 `products/isolation_baseline.txt` lists the backend products that did not pass the level when the list was frozen, and the list only shrinks.
 `hogli product:lint --all` fails on a backend product that does not pass the level and is not on the list, and on a line that a pull request adds, even with DevEx review.
 So a new product, or one that stops passing, must pass the level.
-A product that starts to pass may keep its line, and `product:lint` only prints a hint for it.
+A product that starts to pass must leave the list in the same pull request, so it cannot regress later behind a stale line.
 To remove the lines of the products that pass, run:
 
 ```bash

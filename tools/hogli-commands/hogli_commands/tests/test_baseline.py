@@ -16,7 +16,7 @@ class TestIsolationBaseline:
             pytest.param({"alerts", "canvas"}, {"alerts"}, {"alerts"}, 1, id="not_passing_missing_from_baseline"),
             pytest.param({"alerts", "canvas"}, {"alerts", "canvas"}, {"alerts"}, 1, id="line_added"),
             pytest.param(
-                {"alerts"}, {"alerts", "wizard"}, {"alerts", "wizard"}, 0, id="stale_line_for_passing_product"
+                {"alerts"}, {"alerts", "wizard"}, {"alerts", "wizard"}, 1, id="stale_line_for_passing_product"
             ),
             pytest.param({"alerts"}, {"alerts"}, {"alerts", "wizard"}, 0, id="line_removed"),
             pytest.param({"alerts", "canvas"}, {"alerts", "canvas"}, None, 0, id="no_base_skips_added_check"),
