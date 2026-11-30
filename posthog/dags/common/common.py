@@ -217,8 +217,8 @@ def run_in_processes[T, R](fn: Callable[[T], R], items: Sequence[T]) -> list[R]:
     Dagster+ bills one credit per op execution. A job that needs one process per CPU-bound shard
     runs the shards here, inside one op, instead of mapping one op over each shard. `fn` must be a
     module-level function, and items and results must pickle. Each process runs `django.setup()`
-    before its item. Every item runs to the end even when another fails, and the first failure is
-    raised after all of them finish.
+    before its item. Every item runs to the end even when another fails or exits, and the first
+    failure is raised after all of them finish.
 
     Under tests the items run in this process, because a spawned process does not use the test
     database.
@@ -226,11 +226,21 @@ def run_in_processes[T, R](fn: Callable[[T], R], items: Sequence[T]) -> list[R]:
     if django_settings.TEST or len(items) <= 1:
         return [fn(item) for item in items]
 
-    with ProcessPoolExecutor(
-        max_workers=len(items), mp_context=multiprocessing.get_context("spawn"), initializer=django.setup
-    ) as pool:
-        futures = [pool.submit(fn, item) for item in items]
+    # One single-worker pool per item, because a process that exits abruptly breaks its whole pool.
+    spawn = multiprocessing.get_context("spawn")
+    pools = [ProcessPoolExecutor(max_workers=1, mp_context=spawn, initializer=django.setup) for _ in items]
+    try:
+        futures = [pool.submit(fn, item) for pool, item in zip(pools, items, strict=True)]
         wait(futures)
+    except BaseException:
+        # Dagster cancels an op by interrupting this process only. Without this, shutdown would wait
+        # for every child to finish its item.
+        for pool in pools:
+            pool.terminate_workers()
+        raise
+    finally:
+        for pool in pools:
+            pool.shutdown(wait=True)
 
     for future in futures:
         error = future.exception()

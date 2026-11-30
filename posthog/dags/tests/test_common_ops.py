@@ -1,4 +1,6 @@
 import os
+from concurrent.futures.process import BrokenProcessPool
+from pathlib import Path
 
 import pytest
 
@@ -75,6 +77,12 @@ def _square_with_pid(value: int) -> dict[str, int]:
     return {"square": value * value, "pid": os.getpid()}
 
 
+def _touch_or_exit(path: str) -> None:
+    if path.endswith("exit"):
+        os._exit(1)
+    Path(path).touch()
+
+
 class TestRunInProcesses:
     def test_runs_each_item_in_a_spawned_process_in_item_order(self) -> None:
         with override_settings(TEST=False):
@@ -82,3 +90,12 @@ class TestRunInProcesses:
 
         assert [result["square"] for result in results] == [1, 4, 9]
         assert os.getpid() not in {result["pid"] for result in results}
+
+    def test_an_abrupt_exit_does_not_stop_the_other_items(self, tmp_path: Path) -> None:
+        paths = [str(tmp_path / "first"), str(tmp_path / "exit"), str(tmp_path / "last")]
+
+        with override_settings(TEST=False), pytest.raises(BrokenProcessPool):
+            run_in_processes(_touch_or_exit, paths)
+
+        assert (tmp_path / "first").exists()
+        assert (tmp_path / "last").exists()
