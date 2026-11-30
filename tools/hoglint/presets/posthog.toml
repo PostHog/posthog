@@ -639,6 +639,12 @@ module    = "products/{product}/backend/facade/today_highlights.py"
 attribute = "HIGHLIGHT_SOURCES"
 lifecycle = "on-demand"
 
+[registries.today_seasonal]
+loader    = "posthog.products.load_product_modules"
+module    = "products/{product}/backend/facade/today_seasonal.py"
+attribute = "SEASONAL_FACTS"
+lifecycle = "on-demand"
+
 [registries.data_catalog_digest]
 loader    = "posthog.products.load_product_modules"
 module    = "products/{product}/backend/facade/data_catalog_digest.py"
