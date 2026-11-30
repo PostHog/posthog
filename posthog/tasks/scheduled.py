@@ -27,6 +27,7 @@ from posthog.tasks.hypercache_verification import (
 )
 from posthog.tasks.integrations import expire_unverified_email_senders, refresh_integrations
 from posthog.tasks.js_snippet_versioning import sync_js_snippet_manifest
+from posthog.tasks.mcp_analytics_usage_report import send_mcp_analytics_usage_reports
 from posthog.tasks.proxy import reconcile_managed_proxies
 from posthog.tasks.quota_migration import schedule_quota_redis_comparison
 from posthog.tasks.remote_config import (
@@ -638,6 +639,13 @@ def setup_periodic_tasks(sender: Celery, **kwargs: Any) -> None:
         crontab(hour="4", minute="15"),
         send_ai_observability_usage_reports.s(),
         name="send llm analytics usage reports",
+    )
+
+    # Send MCP analytics usage reports daily at 4:45 AM UTC, after the AI observability run
+    sender.add_periodic_task(
+        crontab(hour="4", minute="45"),
+        send_mcp_analytics_usage_reports.s(),
+        name="send mcp analytics usage reports",
     )
 
     # Sync the community skills catalog from GitHub hourly

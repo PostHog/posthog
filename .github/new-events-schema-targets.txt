@@ -93,6 +93,7 @@ posthog/models/person/test/test_point_in_time_properties_integration.py
 posthog/models/team/test_production_event_activation.py
 posthog/models/test/test_deletion_targets.py
 posthog/tasks/test/test_ai_observability_usage_report.py
+posthog/tasks/test/test_mcp_analytics_usage_report.py
 posthog/tasks/test/test_team_event_volume.py
 posthog/tasks/test/test_usage_report.py
 posthog/temporal/tests/test_clickhouse.py

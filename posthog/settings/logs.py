@@ -159,6 +159,7 @@ LOGGING: dict[str, Any] = {
         "posthog.tasks.email": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "products.exports.backend.tasks": {"level": "INFO", "handlers": ["console"], "propagate": False},
         "posthog.tasks.ai_observability_usage_report": {"level": "INFO", "handlers": ["console"], "propagate": False},
+        "posthog.tasks.mcp_analytics_usage_report": {"level": "INFO", "handlers": ["console"], "propagate": False},
         # Hypercache verify-and-fix can emit expected high-volume INFO bursts.
         # Keep those off stderr so stream-based collectors don't relabel them as errors.
         "posthog.tasks.hypercache_verification": {
