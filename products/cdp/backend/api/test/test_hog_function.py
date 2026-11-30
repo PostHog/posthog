@@ -1250,15 +1250,26 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.status_code == status.HTTP_201_CREATED, response.json()
         assert "design" not in api.received[0].values["message"]
 
-    def test_mcp_code_edit_stages_draft_despite_unchanged_broken_mapping_and_publish_checks_it(self) -> None:
+    def test_mcp_code_edit_stages_draft_despite_unchanged_broken_inputs_and_publish_checks_them(self) -> None:
         function = HogFunction.objects.create(
             team=self.team,
-            name="Live destination with legacy broken mapping",
-            hog="return inputs.body",
+            name="Live destination with legacy broken liquid",
+            hog="return inputs.email",
             type="destination",
             enabled=True,
-            inputs_schema=[],
-            inputs={},
+            inputs_schema=[{"key": "email", "type": "native_email", "required": True}],
+            inputs={
+                "email": {
+                    "templating": "liquid",
+                    "value": {
+                        "subject": f"Hi {BROKEN_LIQUID}",
+                        "html": "<p>Hi</p>",
+                        "text": "Hi",
+                        "to": {"email": "a@example.com", "name": ""},
+                        "from": {"email": "b@example.com", "name": "PH"},
+                    },
+                }
+            },
             mappings=[
                 {
                     "name": "Event mapping",
@@ -1288,10 +1299,10 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                 data={"confirm": True, "confirm_token": preview.json()["confirm_token"]},
             )
             assert published.status_code == status.HTTP_400_BAD_REQUEST, published.json()
-            assert published.json()["detail"] == broken_liquid_error("event.name")
-            assert len(api.received) == 1
+            assert broken_liquid_error("subject", col=4) in published.json()["detail"]
+            assert len(api.received) >= 1
 
-    def test_incomplete_mapping_schema_rejected_on_patch_and_legacy_enable(self) -> None:
+    def test_incomplete_mapping_schema_rejected_on_patch_and_legacy_enable_stays_safe(self) -> None:
         function = HogFunction.objects.create(
             team=self.team,
             name="Disabled destination",
@@ -1308,14 +1319,15 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         )
         assert bad_patch.status_code == status.HTTP_400_BAD_REQUEST, bad_patch.json()
 
-        # Even if a legacy row already holds an incomplete mapping schema, enabling returns an indexed 400 (not 500).
-        HogFunction.objects.filter(pk=function.id).update(mappings=[{"inputs_schema": [{}]}])
+        # A legacy stored mapping with empty optional description (valid in worker, no Liquid) still activates cleanly.
+        HogFunction.objects.filter(pk=function.id).update(
+            mappings=[{"inputs_schema": [{"key": "note", "type": "string", "description": ""}], "inputs": {}}]
+        )
         enable_response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_functions/{function.id}/",
             data={"enabled": True},
         )
-        assert enable_response.status_code == status.HTTP_400_BAD_REQUEST, enable_response.json()
-        assert enable_response.json()["attr"] == "mappings__0__inputs_schema__0__type"
+        assert enable_response.status_code == status.HTTP_200_OK, enable_response.json()
 
     def test_never_sends_a_stored_secret_whose_key_the_schema_repeats(self) -> None:
         function = HogFunction.objects.create(

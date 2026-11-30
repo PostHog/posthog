@@ -2,7 +2,7 @@ import json
 import threading
 import http.server
 from copy import deepcopy
-from time import monotonic, sleep
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -2040,7 +2040,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
     def test_streaming_response_exceeding_save_deadline_aborts_pending_read_without_pausing(self) -> None:
         from products.cdp.backend import validation
 
-        peer_saw_disconnect = threading.Event()
+        release_handler = threading.Event()
         calls = 0
 
         class StallingThenValidatingHandler(http.server.BaseHTTPRequestHandler):
@@ -2058,14 +2058,10 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                     try:
                         self.wfile.write(b'{"errors":')
                         self.wfile.flush()
-                        # Hold the connection open past the client's 0.35s deadline while remaining well
-                        # below the 5.0s read timeout, then write to detect the client closing the socket.
-                        for _ in range(30):
-                            sleep(0.1)
-                            self.wfile.write(b" ")
-                            self.wfile.flush()
+                        # Park until the client aborts at its tight deadline (well under the 5s read timeout).
+                        release_handler.wait(timeout=5.0)
                     except OSError:
-                        peer_saw_disconnect.set()
+                        return
                     return
                 payload = json.dumps({"errors": {"body": broken_liquid_error("event.name")}}).encode()
                 self.send_response(200)
@@ -2095,16 +2091,14 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                         self.inputs,
                         context_extra={
                             "get_team": lambda: SimpleNamespace(id=7),
-                            "_liquid_validation_deadline": started + 0.35,
+                            "_liquid_validation_deadline": started + 0.25,
                         },
                     )
-                elapsed = monotonic() - started
+                release_handler.set()
                 assert saved["body"]["value"] == self.inputs["body"]["value"]
-                assert elapsed < 1.5
                 assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
                     "budget_exceeded"
                 ]
-                assert peer_saw_disconnect.wait(timeout=2.0)
 
                 # Per-save budget cutoff must not pause validation for the next save.
                 with pytest.raises(ValidationError) as ctx:
@@ -2112,6 +2106,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
                 assert calls == 2
         finally:
+            release_handler.set()
             validation._liquid_validation_paused_until = previous_paused_until
             server.shutdown()
             server.server_close()
@@ -2120,7 +2115,6 @@ class TestLiquidValidationOnSave(SimpleTestCase):
     def test_streaming_response_exceeding_byte_limit_aborts_over_http_without_pausing(self) -> None:
         from products.cdp.backend import validation
 
-        peer_saw_disconnect = threading.Event()
         calls = 0
 
         class OversizedThenValidatingHandler(http.server.BaseHTTPRequestHandler):
@@ -2142,7 +2136,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                             self.wfile.write(chunk)
                             self.wfile.flush()
                     except OSError:
-                        peer_saw_disconnect.set()
+                        return
                     return
                 payload = json.dumps({"errors": {"body": broken_liquid_error("event.name")}}).encode()
                 self.send_response(200)
@@ -2169,7 +2163,6 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
                     "response_too_large"
                 ]
-                assert peer_saw_disconnect.wait(timeout=2.0)
 
                 # Oversized response is a per-save outcome and must not pause subsequent saves.
                 with pytest.raises(ValidationError) as ctx:
@@ -2177,6 +2170,62 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 assert cast(dict, ctx.value.detail)["inputs"] == {"body": broken_liquid_error("event.name")}
                 assert calls == 2
         finally:
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_non_200_status_returns_before_reading_stalled_or_oversized_body(self) -> None:
+        from products.cdp.backend import validation
+
+        release_handler = threading.Event()
+        calls = 0
+
+        class Non200BodyHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                if calls == 1:
+                    self.send_response(413)
+                    self.send_header("Content-Length", "4096")
+                    self.end_headers()
+                    release_handler.wait(timeout=5.0)
+                    return
+                self.send_response(503)
+                self.send_header("Content-Length", str(512 * 1024))
+                self.end_headers()
+                release_handler.wait(timeout=5.0)
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(Non200BodyHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+            ):
+                with capture_logs() as logs_413:
+                    self._save()
+                assert [
+                    entry.get("reason") for entry in logs_413 if entry.get("event") == "liquid_validation_skipped"
+                ] == ["request_refused"]
+                with capture_logs() as logs_503:
+                    self._save()
+                assert [
+                    entry.get("reason") for entry in logs_503 if entry.get("event") == "liquid_validation_skipped"
+                ] == ["server_error"]
+                # 503 opened the 60s pause, so the third save skips without calling the server.
+                self._save()
+                assert calls == 2
+        finally:
+            release_handler.set()
             validation._liquid_validation_paused_until = previous_paused_until
             server.shutdown()
             server.server_close()

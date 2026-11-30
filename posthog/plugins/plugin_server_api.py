@@ -348,6 +348,9 @@ def validate_liquid_templates(
         stream=True,
     )
     if getattr(response, "_content", None) is False:
+        if response.status_code != 200:
+            response.close()
+            return response
         chunks: list[bytes] = []
         total = 0
         try:

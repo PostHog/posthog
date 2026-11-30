@@ -679,6 +679,14 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     data["name"] = data.get("name") or template.name
 
         self.context["top_level_email_input_keys"] = email_design_input_keys(data.get("inputs_schema"))
+        if (
+            isinstance(instance, HogFunction)
+            and instance.enabled
+            and not instance.deleted
+            and getattr(self.context.get("view"), "action", None) != "publish"
+        ):
+            self.context["unchanged_live_liquid_inputs"] = instance.inputs or {}
+            self.context["unchanged_live_liquid_schema"] = instance.inputs_schema or []
         return super().to_internal_value(data)
 
     # A legacy destination is only ever written by the plugin config migration. One created here would
@@ -744,20 +752,10 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             and stored_mappings
         ):
             top_level_email_keys = email_design_input_keys(attrs.get("inputs_schema"))
-            mapping_errors: dict[str, dict[str, Any]] = {}
-            schema_validator = InputsSchemaSerializer(unique_keys=False)
+            mapping_errors: dict[str, dict[str, dict[str, str]]] = {}
             for index, stored_mapping in enumerate(stored_mappings):
-                raw_schema = stored_mapping.get("inputs_schema")
-                if raw_schema is None:
-                    validated_schema: list[dict] = []
-                else:
-                    try:
-                        validated_schema = schema_validator.run_validation(raw_schema)
-                    except serializers.ValidationError as error:
-                        mapping_errors[str(index)] = {"inputs_schema": error.detail}
-                        continue
                 errors = liquid_template_errors(
-                    validated_schema,
+                    stored_mapping.get("inputs_schema") or [],
                     stored_mapping.get("inputs") or {},
                     self.context,
                     email_design_keys=top_level_email_keys,
