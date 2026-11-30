@@ -46,6 +46,7 @@ from products.access_control.backend.presentation.access_control import (
 from products.exports.backend.asset_access import can_user_view_exported_asset
 from products.exports.backend.facade.exporters import get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
+    CREDENTIAL_DENIED_SCOPES_KEY,
     ExportedAsset,
     get_content_response,
     is_valid_session_recording_id,
@@ -187,7 +188,7 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
 
         export_context = data.get("export_context") or {}
         self._validate_image_size(export_context, data["export_format"])
-        for internal_key in ("limit_context", "execution_mode", "kind"):
+        for internal_key in ("limit_context", "execution_mode", "kind", CREDENTIAL_DENIED_SCOPES_KEY):
             if internal_key in export_context:
                 raise ValidationError({"export_context": [f"{internal_key} is not supported for exports."]})
         if export_context.get("path") and (

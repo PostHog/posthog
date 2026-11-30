@@ -108,6 +108,40 @@ class TestExporterTask(APIBaseTest):
             else:
                 assert "$update_person_last_seen_at" not in call.kwargs["properties"]
 
+    def test_export_keeps_its_creating_credentials_table_denials(self, mock_uuid: MagicMock) -> None:
+        from posthog.hogql.database.database import credential_denied_scopes
+        from posthog.hogql.errors import TableAccessDeniedError
+
+        source = {"kind": "HogQLQuery", "query": "select name from posthog.trace_spans"}
+        # Created by a request whose credential lacks `tracing:read`; the export then runs with no request.
+        with credential_denied_scopes({"tracing"}):
+            asset = ExportedAsset.objects.create(
+                team=self.team, created_by=self.user, export_format="text/csv", export_context={"source": source}
+            )
+
+        with (
+            patch("posthog.hogql.query.sync_execute", return_value=([["GET /api"]], [("name", "String")])),
+            self.assertRaisesMessage(TableAccessDeniedError, "posthog.trace_spans"),
+        ):
+            exporter.export_asset_direct(asset)
+        asset.refresh_from_db()
+
+        assert "GET /api" not in bytes(asset.content or b"").decode()
+
+    def test_a_client_cannot_set_the_credential_denials_on_an_export(self, mock_uuid: MagicMock) -> None:
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports/",
+            {
+                "export_format": "text/csv",
+                "export_context": {
+                    "source": {"kind": "HogQLQuery", "query": "select 1"},
+                    "credential_denied_scopes": [],
+                },
+            },
+            format="json",
+        )
+        assert response.status_code == 400, response.content
+
     @patch("products.exports.backend.tasks.image_exporter.export_image")
     def test_exporter_rechecks_typed_export_scopes(self, mock_export: MagicMock, mock_uuid: MagicMock) -> None:
         personal_api_key = PersonalAPIKey.objects.create(
