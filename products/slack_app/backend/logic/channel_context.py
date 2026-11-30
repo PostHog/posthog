@@ -48,6 +48,9 @@ def _description_lines(slack_workspace_id: str, slack_channel_id: str) -> list[s
             slack_workspace_id=slack_workspace_id,
             slack_channel_id=slack_channel_id,
             description_refreshed_at__gte=timezone.now() - DESCRIPTION_MAX_AGE,
+            # Only a channel that was shown the notice, and did not turn the notes off, gives its description.
+            context_enrolled_at__isnull=False,
+            context_opted_out_at__isnull=True,
         )
         .only("purpose", "topic", "owner_groups")
         .first()

@@ -167,6 +167,40 @@ class TestRefreshChannelMetadata:
         channel = SlackChannel.objects.get(slack_channel_id="C01")
         assert (channel.topic, channel.owner_groups) == ("", [])
 
+    def test_an_archived_channel_keeps_its_description(self) -> None:
+        SlackChannel.objects.create(slack_workspace_id="T01", slack_channel_id="C01", topic="Replays")
+
+        assert not refresh_channel_metadata(
+            _slack({"is_channel": True, "is_archived": True, "topic": {"value": "Old"}}),
+            slack_workspace_id="T01",
+            slack_channel_id="C01",
+        )
+
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == "Replays"
+
+    def test_turning_the_notes_off_while_slack_answers_keeps_the_description_deleted(self) -> None:
+        SlackChannel.objects.create(slack_workspace_id="T01", slack_channel_id="C01")
+        slack = _slack()
+
+        def turned_off_meanwhile(channel: str) -> dict:
+            SlackChannel.objects.filter(slack_channel_id=channel).update(context_opted_out_at=timezone.now())
+            return {"channel": {"is_channel": True, "topic": {"value": "Replays"}}}
+
+        slack.client.conversations_info.side_effect = turned_off_meanwhile
+
+        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+
+    def test_a_channel_that_turned_the_notes_off_is_not_read(self) -> None:
+        SlackChannel.objects.create(
+            slack_workspace_id="T01", slack_channel_id="C01", context_opted_out_at=timezone.now()
+        )
+        slack = _slack({"is_channel": True, "topic": {"value": "Replays"}})
+
+        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        slack.client.conversations_info.assert_not_called()
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+
     @pytest.mark.parametrize(
         "error,expected_topic",
         [("ratelimited", "Replays"), ("missing_scope", ""), ("channel_not_found", "")],

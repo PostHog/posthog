@@ -18,7 +18,7 @@ from products.slack_app.backend.api import (
     _team_join_onboarding_cache_key,
     route_posthog_code_event_to_relevant_region,
 )
-from products.slack_app.backend.models import SlackSettings
+from products.slack_app.backend.models import SlackChannel, SlackSettings
 from products.slack_app.backend.services.slack_auth import get_cached_auth_state, write_auth_state_ok
 from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOPES
 
@@ -108,6 +108,19 @@ class TestMemberJoinedChannelRouting(_SlackRoutingTestBase):
         assert captured["event"] == "slack app bot joined channel"
         assert captured["properties"]["channel_id"] == self.CHANNEL_ID
         assert captured["properties"]["slack_user_id"] == "U_INVITER"
+
+    @patch("products.slack_app.backend.tasks.refresh_slack_channel_metadata.delay")
+    @patch("products.slack_app.backend.api.SlackIntegration")
+    def test_bot_joining_a_channel_queues_its_description_refresh(self, slack_cls, refresh_delay):
+        self._mock_slack(slack_cls)
+        self.integration.config = {"scope": ",".join(sorted({*REQUIRED_SLACK_SCOPES, "channels:read"}))}
+        self.integration.save()
+
+        route_posthog_code_event_to_relevant_region(self._request(), self._event(), self.SLACK_TEAM_ID)
+
+        refresh_delay.assert_called_once_with(
+            team_id=self.team.id, integration_id=self.integration.id, slack_channel_id=self.CHANNEL_ID
+        )
 
     @parameterized.expand(
         [
@@ -318,3 +331,29 @@ class TestTeamJoinRouting(_SlackRoutingTestBase):
 
         assert result == ROUTE_HANDLED_LOCALLY
         assert cache.get(_team_join_onboarding_cache_key(self.SLACK_TEAM_ID, self.JOINER_ID)) is None
+
+
+@override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
+class TestChannelLifecycleRouting(_SlackRoutingTestBase):
+    @parameterized.expand([("channel_deleted",), ("channel_shared",)])
+    def test_a_deleted_or_shared_channel_loses_its_description(self, event_type):
+        SlackChannel.objects.create(slack_workspace_id=self.SLACK_TEAM_ID, slack_channel_id="C01", topic="Replays")
+
+        result = route_posthog_code_event_to_relevant_region(
+            self._request(), {"type": event_type, "channel": "C01", "user": "U01"}, self.SLACK_TEAM_ID
+        )
+
+        assert result == ROUTE_HANDLED_LOCALLY
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+
+    @patch("products.slack_app.backend.api.cross_region_routing_enabled", return_value=True)
+    @patch("products.slack_app.backend.api._proxy_event_to_region")
+    def test_a_gone_channel_is_forgotten_in_both_regions(self, proxy, _cross_region):
+        SlackChannel.objects.create(slack_workspace_id=self.SLACK_TEAM_ID, slack_channel_id="C01", topic="Replays")
+
+        route_posthog_code_event_to_relevant_region(
+            self._request(), {"type": "channel_deleted", "channel": "C01"}, self.SLACK_TEAM_ID
+        )
+
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+        assert proxy.call_args.args[1] == "eu.posthog.com"

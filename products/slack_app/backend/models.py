@@ -396,6 +396,16 @@ class SlackChannel(UUIDModel):
         blank=True,
         help_text="When the topic, purpose and owner groups were last read from Slack. Other saves leave it alone.",
     )
+    context_enrolled_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When the channel was told that PostHog keeps notes about it in the organization's context wiki.",
+    )
+    context_opted_out_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When someone in the channel turned the notes off. PostHog reads nothing from the channel while set.",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

@@ -119,7 +119,10 @@ from products.slack_app.backend.services import (
     slack_welcome_messages,
     turn_feedback,
 )
-from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
+from products.slack_app.backend.services.channel_metadata import (
+    clear_stored_description,
+    schedule_channel_metadata_refresh,
+)
 from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
 from products.slack_app.backend.services.commands import SLASH_COMMAND_PREFIX, mention_command_redirect
 from products.slack_app.backend.services.integration_resolver import (
@@ -211,6 +214,9 @@ from products.slack_app.backend.temporal.slack_app_mention_processing import Sla
 
 logger = structlog.get_logger(__name__)
 
+# A deleted channel and a channel shared beyond the workspace both stop being readable by the whole organization.
+CHANNEL_GONE_EVENT_TYPES = frozenset({"channel_deleted", "channel_shared"})
+
 HANDLED_EVENT_TYPES = [
     "app_mention",
     "link_shared",
@@ -222,6 +228,7 @@ HANDLED_EVENT_TYPES = [
     "app_home_opened",
     "app_uninstalled",
     "reaction_added",
+    *sorted(CHANNEL_GONE_EVENT_TYPES),
 ]
 
 # The notifications Slack app (`slack`) install carries every scope the coding-agent flow
@@ -3320,6 +3327,9 @@ def route_posthog_code_event_to_relevant_region(
             is_ext_shared_channel=is_ext_shared_channel,
         )
 
+    if event_type in CHANNEL_GONE_EVENT_TYPES:
+        return _route_channel_gone(request, event, slack_team_id)
+
     if event_type == "team_join":
         return _route_team_join(
             request,
@@ -3669,6 +3679,20 @@ def _count_session_thread_messages(
         return None
 
 
+def _route_channel_gone(request: HttpRequest, event: dict[str, Any], slack_team_id: str) -> str:
+    """Forget the description of a deleted or newly shared channel now.
+
+    A workspace connected in both regions stores the channel in each, so the event is cleared here and forwarded
+    once to the other region, the same way as `app_uninstalled`.
+    """
+    channel_id = event.get("channel") if isinstance(event.get("channel"), str) else None
+    if channel_id:
+        clear_stored_description(slack_team_id, channel_id)
+    if not was_proxied(request) and cross_region_routing_enabled():
+        _proxy_event_to_region(request, other_region_domain(request.get_host()))
+    return ROUTE_HANDLED_LOCALLY
+
+
 def _route_member_joined_channel(
     request: HttpRequest,
     event: dict[str, Any],
@@ -3723,6 +3747,9 @@ def _route_member_joined_channel(
     # Anyone outside the home workspace would see the welcome message.
     if is_ext_shared_channel:
         return ROUTE_HANDLED_LOCALLY
+
+    # Joining is one of the two ways a channel enters context collection; a mention is the other.
+    schedule_channel_metadata_refresh(integration, channel_id)
 
     # The onboarding flow has its own messaging for the inbox channel — skip the generic welcome here.
     if inbox_channel.is_inbox_channel(integration, channel_id):
