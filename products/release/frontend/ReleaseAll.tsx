@@ -46,6 +46,8 @@ const SCROLL_PREFETCH_MARGIN = '1200px 0px'
 const rowId = (row: ReleaseAllRow): string => row.key
 const rowHoverGroup = (): string => 'group/row'
 
+const listFormat = new Intl.ListFormat('en', { type: 'conjunction' })
+
 function ReleaseAllContent(): JSX.Element {
     const { displayRows, filters, searchInput, hasMore, loading, stale, failedTypes, listState } =
         useValues(releaseAllLogic)
@@ -195,8 +197,7 @@ function ReleaseAllContent(): JSX.Element {
                 {listState === 'ready' && failedTypes.length > 0 && (
                     <div className="flex flex-wrap items-center gap-2" role="alert">
                         <Text size="sm" variant="destructive">
-                            {/* oxlint-disable-next-line react-doctor/js-hoist-intl */}
-                            {`${new Intl.ListFormat('en', { type: 'conjunction' }).format(
+                            {`${listFormat.format(
                                 failedTypes.map((type) => RELEASE_ALL_TYPE_INFO[type].pluralLabel)
                             )} didn’t load, so this list may be incomplete.`}
                         </Text>
