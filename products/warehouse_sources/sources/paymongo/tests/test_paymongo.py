@@ -225,6 +225,7 @@ def test_links_use_new_api_and_reject_truncation(has_more: bool) -> None:
     if has_more:
         assert isinstance(result.raised, ValueError)
         assert "more payment links" in str(result.raised)
+        assert any(pattern in str(result.raised) for pattern in PaymongoSource().get_non_retryable_errors())
     else:
         assert result.raised is None
         assert result.rows[0]["id"] == "link_one"
@@ -278,6 +279,7 @@ def test_ledger_transactions_walk_bare_arrays_until_short_page() -> None:
     "bodies,message",
     [
         ([ledger_page(*["ltx_same"] * 10)] * 2, "repeated"),
+        ([[*ledger_page(*(f"ltx_{index}" for index in range(9))), {"object": "ledger_transaction"}]], "no id"),
         ([{"data": ledger_page("ltx_one")}], "list response"),
     ],
 )

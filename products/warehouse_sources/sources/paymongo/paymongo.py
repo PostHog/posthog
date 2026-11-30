@@ -75,8 +75,11 @@ class PaymongoLedgerPaginator(JSONResponseCursorPaginator):
         if len(rows) < PAGE_SIZE:
             self._has_next_page = False
             return
-        cursor = rows[-1].get("id")
-        if not cursor or cursor == self._cursor_value:
+        last = rows[-1]
+        cursor = last.get("id") if isinstance(last, dict) else None
+        if not isinstance(cursor, str) or not cursor:
+            raise ValueError("PayMongo returned a ledger page whose last row has no id. The sync cannot continue.")
+        if cursor == self._cursor_value:
             raise ValueError("PayMongo repeated a pagination cursor. The sync cannot continue safely.")
         self._cursor_value = cursor
         self._has_next_page = True
