@@ -55,6 +55,8 @@ def _description_lines(slack_workspace_id: str, slack_channel_id: str) -> list[s
     if row is None:
         return []
     purpose, topic, owner_groups = row
+    # One line each, so a value cannot start a line that reads like the prompt's own text.
+    purpose, topic = " ".join(purpose.split()), " ".join(topic.split())
     handles = [f"@{group['handle']}" for group in owner_groups or [] if isinstance(group, dict) and group.get("handle")]
     lines = [f"- Purpose: {purpose}" if purpose else "", f"- Topic: {topic}" if topic else ""]
     if handles:
