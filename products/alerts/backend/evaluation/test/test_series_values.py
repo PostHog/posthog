@@ -42,7 +42,6 @@ from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesBuildError
 from products.product_analytics.backend.facade.models import Insight
-from products.product_analytics.backend.facade.queries import precomputed_series_values
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
@@ -333,26 +332,20 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
     def test_the_build_and_the_read_run_inside_the_slot_the_comparison_is_given(self) -> None:
         alert = self._alert(detector=None)
-        slots_held: list[bool] = []
-        held_when_the_shadow_query_starts: list[bool] = []
+        jobs_while_held: list[tuple[int, int]] = []
 
         @contextmanager
         def query_slot() -> Iterator[None]:
-            slots_held.append(True)
-            try:
-                yield
-            finally:
-                slots_held.pop()
+            taken_with = self._jobs()
+            yield
+            jobs_while_held.append((taken_with, self._jobs()))
 
-        def build_and_read(*args: Any, **kwargs: Any) -> Any:
-            held_when_the_shadow_query_starts.append(bool(slots_held))
-            return precomputed_series_values(*args, **kwargs)
-
-        with self._enrolled(), patch(f"{_SHADOW}.precomputed_series_values", side_effect=build_and_read):
+        with self._enrolled():
             _platform_check(alert, query_slot)
 
-        assert held_when_the_shadow_query_starts == [True]
-        assert slots_held == []
+        [(taken_with, released_with)] = jobs_while_held
+        assert taken_with == 0
+        assert released_with > 0
 
     def test_a_full_query_pool_skips_the_comparison(self) -> None:
         alert = self._alert(detector=None)
