@@ -4,12 +4,12 @@
     'config:best-practices',
     ':dependencyDashboardApproval',
   ],
-  // Wednesdays from 10:00 to 11:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The hosted Renovate app runs several times an hour, and each run in the window can rebuild an open PR
-  // whose updates changed, which restarts its CI. Two hours leave room for every group to open
-  schedule: ['* 10-11 * * 3'],
-  // A PR does not change between its review and its merge. To rebase a conflicted PR outside
-  // the window, tick the rebase box in the PR body
+  // Wednesdays from 10:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
+  // The hosted Renovate app can leave about three hours between two runs, and Renovate's documentation
+  // asks for a window of at least three to four hours
+  schedule: ['* 10-13 * * 3'],
+  // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
+  // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
   // The schedule bounds the volume, and the default of 2 PRs an hour cannot open every group inside the window
   prHourlyLimit: 0,
@@ -114,9 +114,12 @@
       matchUpdateTypes: ['major', 'minor', 'patch'],
       minimumReleaseAge: '7 days',
     },
-    // Keep in sync with minimumReleaseAgeExclude in pnpm-workspace.yaml
+    // Keep in sync with the names without a version in minimumReleaseAgeExclude in the root pnpm-workspace.yaml.
+    // `matchFileNames` limits the rule to the root lock file, because each nested workspace has its own list,
+    // and pnpm fails the install of a release that Renovate exempts and its workspace does not
     {
       matchDatasources: ['npm'],
+      matchFileNames: ['pnpm-lock.yaml'],
       matchPackageNames: [
         'posthog-js',
         'posthog-js-lite',
@@ -126,7 +129,6 @@
         'typebox',
         '@oxfmt/*',
         '@shadcn/react',
-        'kea-typegen',
         'shiki',
         'shadcn',
         '@shikijs/*',
@@ -174,30 +176,6 @@
       matchManagers: ['gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       groupName: 'go non-major',
-    },
-    // The dependency proof in `tools/change-prover` covers a pnpm update only when its lock file has a
-    // `pnpm-workspace.yaml` beside it and no version makes a breaking change. One refused file leaves the whole PR
-    // without a proof, so the npm updates that the proof refuses get a second PR.
-    // `matchFileNames` also tests the lock file of each package file, and these patterns do not match a lock file at the root
-    {
-      matchManagers: ['npm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['*/**/pnpm-lock.yaml', '*/**/package-lock.json'],
-      groupName: 'npm unproven non-major',
-    },
-    // Nested pnpm workspaces that the proof covers. This rule comes after the rule above so that its groupName wins
-    {
-      matchManagers: ['npm'],
-      matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['packages/agent/**', 'products/desktop/**', 'products/mobile/**', 'tools/hedgebox-dummy/**'],
-      groupName: 'npm non-major',
-    },
-    // The proof counts a 0.x minor as a breaking change
-    {
-      matchManagers: ['npm'],
-      matchUpdateTypes: ['minor'],
-      matchCurrentVersion: '/^v?0\\./',
-      groupName: 'npm unproven non-major',
     },
     // Each of these packages has a patch that pnpm applies to one exact version. A bump leaves the patch unused,
     // and `pnpm install` then fails for every package in the same PR. A person ports the patch with the bump.
