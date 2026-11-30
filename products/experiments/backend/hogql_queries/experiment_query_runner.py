@@ -2,7 +2,7 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cached_property
-from typing import Optional
+from typing import Any, Optional
 
 import structlog
 import posthoganalytics
@@ -131,7 +131,7 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
 
     def __init__(
         self,
-        *args,
+        *args: Any,
         as_of: Optional[datetime] = None,
         user_facing: bool = True,
         max_execution_time: Optional[int] = None,
@@ -139,8 +139,8 @@ class ExperimentQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
         error_event_context: Optional[str] = "ui",
         experiment: Optional[Experiment] = None,
         team_experiments_config: Optional[TeamExperimentsConfig] = None,
-        **kwargs,
-    ):
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         self.user_facing = user_facing
         self.max_execution_time = max_execution_time if max_execution_time is not None else MAX_EXECUTION_TIME
