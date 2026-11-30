@@ -28,15 +28,17 @@ logger = structlog.get_logger(__name__)
 _shared_lock = threading.Lock()
 _shared_s3: Any = None
 
-# A body that S3 closed before the declared length arrived. s3fs retries ClientPayloadError inside one
-# call, so one of these reaching us means those retries are spent. The object is intact, so a new read
-# after a short pause usually succeeds.
-_TRUNCATED_READ_ERRORS = (
+# A body that S3 closed early or stopped sending before the declared length arrived. HTTPClientError
+# covers a dropped connection (ResponseStreamingError, ConnectionClosedError) and a stalled body
+# (ReadTimeoutError), but not SSLError or a failed connect. s3fs retries these inside one call, so one
+# of them reaching us means those retries are spent. The object is intact, so a new read after a short
+# pause usually succeeds.
+_TRANSIENT_READ_ERRORS = (
     ClientPayloadError,
-    botocore.exceptions.ResponseStreamingError,
+    botocore.exceptions.HTTPClientError,
     botocore.exceptions.IncompleteReadError,
 )
-_TRUNCATED_READ_RETRY_DELAY_SECONDS = 1.0
+_TRANSIENT_READ_RETRY_DELAY_SECONDS = 1.0
 
 
 def _get_shared_s3() -> Any:
@@ -129,16 +131,16 @@ def _with_shared_s3(read: Callable[[Any, str], pa.Table], s3_path: str) -> pa.Ta
         logger.warning("parquet_read_client_rebuilt", s3_path=s3_path, error=str(e))
         _discard_shared_s3(s3)
         return read(_get_shared_s3(), s3_path_without_protocol)
-    except _TRUNCATED_READ_ERRORS as e:
-        logger.warning("parquet_read_truncated_retrying", s3_path=s3_path, error=str(e))
+    except _TRANSIENT_READ_ERRORS as e:
+        logger.warning("parquet_read_transient_error_retrying", s3_path=s3_path, error=str(e))
 
     # The retry runs after the except block, so the first error's traceback is released before the
     # second read. A new client also drops a pooled connection that the failed read can leave broken.
     _discard_shared_s3(s3)
-    time.sleep(_TRUNCATED_READ_RETRY_DELAY_SECONDS)
+    time.sleep(_TRANSIENT_READ_RETRY_DELAY_SECONDS)
     try:
         return read(_get_shared_s3(), s3_path_without_protocol)
-    except _TRUNCATED_READ_ERRORS as retry_error:
+    except _TRANSIENT_READ_ERRORS as retry_error:
         # NonReportable, so the batch consumer still retries the batch but a long outage does not
         # open an error tracking issue when the batch uses all of its attempts.
         raise TransientObjectStoreError(OBJECT_STORE_TRANSIENT_MESSAGE) from retry_error
