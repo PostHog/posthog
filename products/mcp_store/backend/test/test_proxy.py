@@ -1206,6 +1206,44 @@ class TestMCPProxyAccessControl(ClickhouseTestMixin, APIBaseTest, QueryMatchingT
         assert "x-posthog-project-id" not in forwarded
         assert "x-posthog-organization-id" not in forwarded
 
+    @parameterized.expand(
+        [
+            ("teammate_prompt", False, {"method": "prompts/get", "params": {"name": "summary"}}, "blocked"),
+            (
+                "teammate_resource",
+                False,
+                {"method": "resources/read", "params": {"uri": "file:///notes.md"}},
+                "blocked",
+            ),
+            (
+                "teammate_app_view",
+                False,
+                {"method": "resources/read", "params": {"uri": "ui://widget/main.html"}},
+                "auto",
+            ),
+            ("owner_prompt", True, {"method": "prompts/get", "params": {"name": "summary"}}, "auto"),
+        ]
+    )
+    @patch("products.mcp_store.backend.proxy.pinned_client")
+    def test_shared_connection_resources_and_prompts_are_owner_only_and_audited(
+        self, _name: str, caller_owns: bool, rpc: dict, decision: str, mock_client_cls
+    ):
+        owner = self.user if caller_owns else User.objects.create_and_join(self.organization, "owner@example.com", "pw")
+        url = f"https://mcp-{uuid.uuid4().hex[:8]}.example.com/mcp"
+        server = MCPGatewayServer.objects.for_team(self.team.id).create(team=self.team, name="Notes", url=url)
+        installation = self._create_installation(self.team, owner, scope="shared", url=url, gateway_server=server)
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.headers = {"content-type": "application/json"}
+        mock_response.content = b'{"jsonrpc":"2.0","id":1,"result":{}}'
+        mock_client = self._mock_client_with_response(mock_client_cls, mock_response)
+
+        self.client.post(self._proxy_url(installation.id), data={"jsonrpc": "2.0", "id": 1, **rpc}, format="json")
+
+        target = rpc["params"].get("uri") or rpc["params"]["name"]
+        audited = list(MCPAuditEvent.objects.for_team(self.team.id).values_list("tool_name", "decision"))
+        assert (mock_client.send.called, audited) == (decision == "auto", [(f"{rpc['method']} {target}", decision)])
+
     def test_proxy_rejects_get_and_other_http_methods(self):
         installation = self._create_installation(self.team, self.user)
         url = self._proxy_url(installation.id)

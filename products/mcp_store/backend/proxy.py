@@ -254,6 +254,31 @@ def _is_tools_call(item: Any) -> bool:
     return isinstance(item, dict) and item.get("method") == "tools/call"
 
 
+_CONTENT_READ_METHODS = frozenset({"resources/read", "prompts/get"})
+
+
+def _content_reads(data: dict[str, Any] | list[Any]) -> list[dict[str, Any]]:
+    items = data if isinstance(data, list) else [data]
+    return [item for item in items if isinstance(item, dict) and item.get("method") in _CONTENT_READ_METHODS]
+
+
+def _content_read_params(item: dict[str, Any]) -> dict[str, Any]:
+    params = item.get("params")
+    return params if isinstance(params, dict) else {}
+
+
+def _content_read_label(item: dict[str, Any]) -> str:
+    params = _content_read_params(item)
+    target = params.get("uri") if item["method"] == "resources/read" else params.get("name")
+    return f"{item['method']} {target}"[:200]
+
+
+def _borrower_may_read(item: dict[str, Any]) -> bool:
+    # MCP Apps render their views from ui:// resources, which hold no data of the owner's.
+    uri = _content_read_params(item).get("uri")
+    return item["method"] == "resources/read" and isinstance(uri, str) and uri.startswith("ui://")
+
+
 def _gateway_decision(policy_context: PolicyContext, tool: MCPServerInstallationTool) -> tuple[str, bool]:
     """Map a resolved policy onto an audit decision and whether to block.
 
@@ -601,11 +626,26 @@ def proxy_mcp_request(
             installation=installation,
         )
 
+    content_reads = _content_reads(data)
+    refused_reads = [
+        item for item in content_reads if refusal_detail is not None or (borrowed and not _borrower_may_read(item))
+    ]
     enforcement_response: HttpResponse | None = None
     if refusal_detail is not None:
         # The tool policy is skipped because resolving an unregistered tool lists tools upstream with the
         # owner's credential. The audit trail still keeps each attempted call, as blocked.
         audit_entries = [(tool_name, "blocked") for tool_name in sorted(_requested_tool_names(data))]
+    elif refused_reads:
+        message = "Only the person who connected this server can read its resources and prompts"
+        refusal = (
+            [
+                _jsonrpc_error(item.get("id") if isinstance(item, dict) else None, TOOL_DISABLED_CODE, message)
+                for item in data
+            ]
+            if isinstance(data, list)
+            else _jsonrpc_error(data.get("id"), TOOL_DISABLED_CODE, message)
+        )
+        enforcement_response = HttpResponse(json.dumps(refusal), content_type="application/json", status=200)
     else:
         enforcement_response = enforce_tool_approval(
             installation,
@@ -614,6 +654,10 @@ def proxy_mcp_request(
             audit_entries,
             caller_user_id=caller.user_id if caller is not None and caller.kind == "member" else None,
         )
+    audit_entries += [
+        (_content_read_label(item), "blocked" if item in refused_reads or enforcement_response else "auto")
+        for item in content_reads
+    ]
     if gateway_server is not None and caller is not None and audit_entries:
         _write_audit_events(
             installation,
