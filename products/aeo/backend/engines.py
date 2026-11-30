@@ -852,7 +852,8 @@ def _gateway_configured() -> bool:
     return resolve_ai_gateway_config() is not None
 
 
-# Display order. The no-search variants cost a gateway call each, so they start off.
+# Display order. Perplexity, Exa and the no-search variants start off, and settings no longer offers them:
+# a project runs one only while its saved setting turns it on.
 ENGINE_SPECS: tuple[EngineSpec, ...] = (
     EngineSpec(
         engine=CLAUDE_WEB_SEARCH,
@@ -871,14 +872,14 @@ ENGINE_SPECS: tuple[EngineSpec, ...] = (
     EngineSpec(
         engine=PERPLEXITY_WEB_SEARCH,
         mode=CheckMode.WEB_SEARCH,
-        default_enabled=True,
+        default_enabled=False,
         build=PerplexityWebSearchEngine,
         is_configured=lambda: settings.AEO_PERPLEXITY_ENABLED and _gateway_configured(),
     ),
     EngineSpec(
         engine=EXA_ANSWER,
         mode=CheckMode.WEB_SEARCH,
-        default_enabled=True,
+        default_enabled=False,
         build=ExaAnswerEngine,
         is_configured=lambda: bool(settings.EXA_API_KEY),
     ),

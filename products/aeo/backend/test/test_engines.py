@@ -28,7 +28,6 @@ from products.aeo.backend.engines import (
     PerplexityWebSearchEngine,
     _SharedBackoff,
     anthropic_truncated_error,
-    available_engines,
     build_check_fields,
     gateway_post_json,
     is_target_url,
@@ -974,9 +973,9 @@ def test_perplexity_engine_registers_only_with_the_gateway_and_the_flag(
         override_settings(AEO_PERPLEXITY_ENABLED=enabled, EXA_API_KEY=""),
         patch("products.aeo.backend.engines.resolve_ai_gateway_config", return_value=gateway),
     ):
-        names = [engine.name for engine in available_engines()]
+        configured = ENGINE_SPECS_BY_ID["perplexity-web-search"].is_configured()
 
-    assert ("perplexity-web-search" in names) is registered
+    assert configured is registered
 
 
 @parameterized.expand(
