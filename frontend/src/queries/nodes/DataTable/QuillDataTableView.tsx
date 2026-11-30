@@ -1,3 +1,5 @@
+import './DataTable.scss'
+
 import { type ColumnDef, type SortingState } from '@tanstack/react-table'
 import { isValidElement, useCallback, useMemo } from 'react'
 

@@ -153,11 +153,11 @@ describe('DataTable', () => {
             />
         )
 
-        expect(screen.getAllByRole('button', { name: 'Show details' })).toHaveLength(1)
-        fireEvent.click(screen.getByRole('button', { name: 'Show details' }))
+        expect(screen.getAllByLabelText('Show details')).toHaveLength(1)
+        fireEvent.click(screen.getByLabelText('Show details'))
         expect(screen.getByText('Details of Ada')).toBeTruthy()
 
-        fireEvent.click(screen.getByRole('button', { name: 'Hide details' }))
+        fireEvent.click(screen.getByLabelText('Hide details'))
         expect(screen.queryByText('Details of Ada')).toBeNull()
     })
 
