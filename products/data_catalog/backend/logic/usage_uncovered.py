@@ -48,8 +48,8 @@ from .usage_proposed_metrics import (
     fetch_chart_names,
     fetch_shape_sources,
 )
-from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow, usage_snapshot_window, write_payload_sections
-from .usage_suggested_metrics import build_suggested_metrics, write_suggested_metrics
+from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, UsageWindow, usage_snapshot_window
+from .usage_suggested_metrics import build_suggested_metrics, write_uncovered_sections
 
 logger = structlog.get_logger(__name__)
 
@@ -753,8 +753,7 @@ async def find_uncovered_into_snapshot(
     heartbeat()
     suggested = await asyncio.to_thread(build_suggested_metrics, uncovered, proposed)
     heartbeat()
-    await database_sync_to_async(write_payload_sections, thread_sensitive=False)(
-        team_id, snapshot_id, uncovered=uncovered, proposed_metrics=proposed
+    await database_sync_to_async(write_uncovered_sections, thread_sensitive=False)(
+        team_id, snapshot_id, uncovered=uncovered, proposed_metrics=proposed, suggested_metrics=suggested
     )
-    await database_sync_to_async(write_suggested_metrics, thread_sensitive=False)(team_id, snapshot_id, suggested)
     return len(uncovered)

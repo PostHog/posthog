@@ -1,8 +1,11 @@
 """The Suggested list of a usage scan: proposals and uncovered measures, ranked when the scan writes them."""
 
+import hashlib
 import dataclasses
 from collections.abc import Iterable, Sequence
 from uuid import UUID
+
+from django.db import transaction
 
 from pydantic import TypeAdapter
 
@@ -11,7 +14,7 @@ from posthog.dataclasses import frozen
 from ..facade.contracts import ProposedMetric, SuggestedMetric, UncoveredGroup
 from ..facade.enums import ShapeOutcome
 from ..models import UsageSnapshot
-from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, tables_named
+from .usage_snapshots import STORED_SAMPLE_SQL_CHARS, tables_named, write_payload_sections
 
 # A read hides the rows that the reader may not see, and the next rows take their place, so the scan keeps
 # more rows than the list shows.
@@ -26,9 +29,14 @@ class _Candidate:
     source: ProposedMetric | UncoveredGroup
 
 
+def _proposal_key(proposal: ProposedMetric) -> str:
+    # The drafter can give two proposals one name, and the definition keeps them apart.
+    return f"proposal-{proposal.name}-{hashlib.sha256(proposal.definition.encode()).hexdigest()[:8]}"
+
+
 def _proposal_row(proposal: ProposedMetric) -> SuggestedMetric:
     return SuggestedMetric(
-        key=f"proposal-{proposal.name}",
+        key=_proposal_key(proposal),
         is_proposal=True,
         name=proposal.name,
         measure=None,
@@ -46,11 +54,12 @@ def _proposal_row(proposal: ProposedMetric) -> SuggestedMetric:
         other_charts=proposal.other_charts,
         surfaces=proposal.surfaces,
         agents=proposal.agents,
+        proposal_key=None,
         tables=None,
     )
 
 
-def _group_row(group: UncoveredGroup) -> SuggestedMetric:
+def _group_row(group: UncoveredGroup, proposal_key: str | None) -> SuggestedMetric:
     return SuggestedMetric(
         key=group.fingerprint_digest,
         is_proposal=False,
@@ -70,6 +79,7 @@ def _group_row(group: UncoveredGroup) -> SuggestedMetric:
         other_charts=0,
         surfaces=[],
         agents=None,
+        proposal_key=proposal_key,
         tables=None,
     )
 
@@ -97,11 +107,13 @@ def _proposal_tables(proposal: ProposedMetric, groups: dict[str, UncoveredGroup]
     if not members or len(members) < len(proposal.fingerprint_digests):
         return None
     tables = _tables_of_all([proposal.definition])
+    if tables is None:
+        return None
     for member in members:
         member_tables = _group_tables(member)
-        if tables is None or member_tables is None:
+        if member_tables is None:
             return None
-        tables = tables | member_tables
+        tables |= member_tables
     return tables
 
 
@@ -113,10 +125,13 @@ def build_suggested_metrics(
     The rows are proposals and every measure that no catalog metric covers. Each row carries the tables
     its SQL names, so a read can filter the rows for a reader without parsing SQL.
     """
+    proposal_keys = {
+        digest: _proposal_key(proposal) for proposal in proposed_metrics for digest in proposal.fingerprint_digests
+    }
     candidates = [
         *(_Candidate(row=_proposal_row(proposal), source=proposal) for proposal in proposed_metrics),
         *(
-            _Candidate(row=_group_row(group), source=group)
+            _Candidate(row=_group_row(group, proposal_keys.get(group.fingerprint_digest)), source=group)
             for group in uncovered
             if group.outcome != ShapeOutcome.COVERED
         ),
@@ -134,12 +149,8 @@ def build_suggested_metrics(
     stored = candidates[:STORED_SUGGESTED_METRICS]
     # A read shows a merged measure on its own only when the reader may not see its proposal. A proposal can
     # rank below its measures, so each stored measure's proposal is stored too, even past the cut.
-    merged_names = {candidate.row.name for candidate in stored if not candidate.row.is_proposal and candidate.row.name}
-    stored += [
-        candidate
-        for candidate in candidates[STORED_SUGGESTED_METRICS:]
-        if candidate.row.is_proposal and candidate.row.name in merged_names
-    ]
+    merged_into = {candidate.row.proposal_key for candidate in stored if candidate.row.proposal_key}
+    stored += [candidate for candidate in candidates[STORED_SUGGESTED_METRICS:] if candidate.row.key in merged_into]
     groups = {group.fingerprint_digest: group for group in uncovered}
     rows = []
     for candidate in stored:
@@ -156,3 +167,20 @@ def write_suggested_metrics(team_id: int, snapshot_id: UUID, rows: list[Suggeste
     UsageSnapshot.objects.for_team(team_id).filter(id=snapshot_id).update(
         suggested_metrics=_ROWS_ADAPTER.dump_python(rows, mode="json")
     )
+
+
+def write_uncovered_sections(
+    team_id: int,
+    snapshot_id: UUID,
+    *,
+    uncovered: list[UncoveredGroup],
+    proposed_metrics: list[ProposedMetric],
+    suggested_metrics: list[SuggestedMetric],
+) -> None:
+    """Write the uncovered and proposed sections and the Suggested list built from them, all or none.
+
+    A read takes a scan with no list for one whose list was never built, so the list must not fail alone.
+    """
+    with transaction.atomic():
+        write_payload_sections(team_id, snapshot_id, uncovered=uncovered, proposed_metrics=proposed_metrics)
+        write_suggested_metrics(team_id, snapshot_id, suggested_metrics)

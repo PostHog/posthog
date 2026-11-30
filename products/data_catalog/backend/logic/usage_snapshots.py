@@ -87,7 +87,11 @@ def is_usage_enabled(user: User, team: Team) -> bool:
 
 
 def usage_snapshot_history(team_id: int) -> list[UsageSnapshotSummary]:
-    rows = UsageSnapshot.objects.for_team(team_id).defer("payload").order_by("-created_at")[:USAGE_HISTORY_LIMIT]
+    rows = (
+        UsageSnapshot.objects.for_team(team_id)
+        .defer("payload", "suggested_metrics")
+        .order_by("-created_at")[:USAGE_HISTORY_LIMIT]
+    )
     return [summary_of(row) for row in rows]
 
 

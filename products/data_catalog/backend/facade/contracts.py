@@ -223,6 +223,8 @@ class SuggestedMetric:
     other_charts: int
     surfaces: list[SurfaceSource]
     agents: AgentSource | None
+    # For a measure that a proposal merges, the key of that proposal. A read hides the measure when it shows the proposal.
+    proposal_key: str | None
     # Every table that the row's stored SQL names, and for a proposal also the SQL of each measure it merges.
     # None when some of that SQL does not parse or was cut, so a reader with a denied table never sees the row.
     tables: list[str] | None

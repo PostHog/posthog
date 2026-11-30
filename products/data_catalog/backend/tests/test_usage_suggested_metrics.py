@@ -9,11 +9,14 @@ from django.test import SimpleTestCase
 
 from parameterized import parameterized
 
-from products.data_catalog.backend.facade.contracts import ProposedMetric, UncoveredGroup
+from products.data_catalog.backend.facade.contracts import ProposedMetric, SuggestedMetric, UncoveredGroup
 from products.data_catalog.backend.facade.enums import ShapeOutcome, UsageSnapshotStatus
 from products.data_catalog.backend.logic import usage_suggested_metrics
 from products.data_catalog.backend.logic.usage_snapshots import STORED_SAMPLE_SQL_CHARS
-from products.data_catalog.backend.logic.usage_suggested_metrics import build_suggested_metrics, write_suggested_metrics
+from products.data_catalog.backend.logic.usage_suggested_metrics import (
+    build_suggested_metrics,
+    write_uncovered_sections,
+)
 from products.data_catalog.backend.models import UsageSnapshot
 
 _EVENTS_SQL = "SELECT count() FROM events"
@@ -67,6 +70,10 @@ def _proposal(
     )
 
 
+def _label(row: SuggestedMetric) -> str:
+    return f"proposal-{row.name}" if row.is_proposal else row.key
+
+
 class TestBuildSuggestedMetrics(SimpleTestCase):
     def test_ranks_proposals_and_measures_together_without_covered_measures_up_to_the_stored_rows(self) -> None:
         uncovered = [
@@ -81,7 +88,7 @@ class TestBuildSuggestedMetrics(SimpleTestCase):
         with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 4):
             rows = build_suggested_metrics(uncovered, proposed)
 
-        assert [(row.key, row.is_proposal) for row in rows] == [
+        assert [(_label(row), row.is_proposal) for row in rows] == [
             ("uncovered", False),
             ("proposal-revenue", True),
             ("merged", False),
@@ -99,7 +106,25 @@ class TestBuildSuggestedMetrics(SimpleTestCase):
         with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 2):
             rows = build_suggested_metrics(uncovered, proposed)
 
-        assert [row.key for row in rows] == ["merged_a", "merged_b", "proposal-revenue"]
+        assert [_label(row) for row in rows] == ["merged_a", "merged_b", "proposal-revenue"]
+
+    def test_proposals_that_share_a_name_get_their_own_keys_and_measures(self) -> None:
+        uncovered = [
+            _group("a", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+            _group("b", complexity=3, draft_name="revenue", draft_definition=_CHARGES_SQL),
+        ]
+        proposed = [
+            _proposal("revenue", definition=_EVENTS_SQL, digests=["a"]),
+            _proposal("revenue", definition=_CHARGES_SQL, digests=["b"]),
+        ]
+
+        with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 1):
+            rows = build_suggested_metrics(uncovered, proposed)
+
+        [measure, proposal] = rows
+        assert proposal.key == measure.proposal_key
+        assert proposal.sql == _EVENTS_SQL
+        assert len({row.key for row in build_suggested_metrics(uncovered, proposed)}) == 4
 
     @parameterized.expand(
         [
@@ -144,7 +169,7 @@ class TestBuildSuggestedMetrics(SimpleTestCase):
         key: str,
         expected: list[str] | None,
     ) -> None:
-        rows = {row.key: row for row in build_suggested_metrics(uncovered, proposed)}
+        rows = {_label(row): row for row in build_suggested_metrics(uncovered, proposed)}
 
         assert rows[key].tables == expected
 
@@ -158,17 +183,24 @@ class TestWriteSuggestedMetrics(BaseTest):
             window_end=_WINDOW_END,
         )
 
-    def test_stores_the_rows_as_json_on_the_scan_it_names(self) -> None:
+    def test_stores_the_sections_and_the_list_on_the_scan_it_names(self) -> None:
         computing = self._snapshot(UsageSnapshotStatus.COMPUTING)
         finished = self._snapshot(UsageSnapshotStatus.DONE)
         matched = uuid4()
         group = dataclasses.replace(_group("a", outcome=ShapeOutcome.SLICE), matched_metric_id=matched)
 
-        write_suggested_metrics(self.team.id, computing.id, build_suggested_metrics([group], []))
+        write_uncovered_sections(
+            self.team.id,
+            computing.id,
+            uncovered=[group],
+            proposed_metrics=[],
+            suggested_metrics=build_suggested_metrics([group], []),
+        )
 
         computing.refresh_from_db()
         finished.refresh_from_db()
         assert finished.suggested_metrics is None
+        assert [section["fingerprint_digest"] for section in computing.payload["uncovered"]] == ["a"]
         assert [
             (row["key"], row["outcome"], row["matched_metric_id"], row["tables"])
             for row in computing.suggested_metrics or []
