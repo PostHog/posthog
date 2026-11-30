@@ -9,6 +9,7 @@ from django.db.migrations.state import ProjectState
 from posthog.management.migration_analysis.alter_field_sql import AlterFieldSql
 from posthog.management.migration_analysis.models import OperationRisk
 from posthog.management.migration_analysis.utils import (
+    StateRemoval,
     VolatileFunctionDetector,
     find_state_removal,
     sql_run_at_migration_time,
@@ -1285,10 +1286,12 @@ class SafeDropTableAnalyzer(OperationAnalyzer):
 
     def analyze(self, op, migration=None, loader=None) -> OperationRisk:
         tables = [table.lower() for table in op.tables]
-        state_removals = [
-            find_state_removal("table", table, migration, loader) if migration and loader else None for table in tables
-        ]
-        staged = all(state_removal is not None for state_removal in state_removals)
+        state_removals: list[StateRemoval] = []
+        for table in tables:
+            state_removal = find_state_removal("table", table, migration, loader) if migration and loader else None
+            if state_removal is not None:
+                state_removals.append(state_removal)
+        staged = len(state_removals) == len(tables)
         if staged and all(state_removal_on_base_branch(state_removal, loader) for state_removal in state_removals):
             return OperationRisk(
                 type=self.operation_type,

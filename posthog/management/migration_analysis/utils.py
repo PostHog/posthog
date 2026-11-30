@@ -7,6 +7,8 @@ from django.apps import apps
 from django.db.migrations.loader import MigrationLoader
 from django.db.migrations.state import ProjectState
 
+from posthog.dataclasses import frozen
+
 if TYPE_CHECKING:
     from posthog.management.migration_analysis.models import OperationRisk
 
@@ -232,7 +234,15 @@ class OperationCategorizer:
         return ", ".join(f"#{idx + 1} {op.type}" for idx, op in ops)
 
 
-def state_removal_on_base_branch(state_removal: tuple[str, str], loader: Any) -> bool:
+@frozen
+class StateRemoval:
+    """The earlier migration that removed a dropped table or column from Django state."""
+
+    app_label: str
+    migration_name: str
+
+
+def state_removal_on_base_branch(state_removal: StateRemoval, loader: Any) -> bool:
     """True when the migration that removed the model or field from state is already applied.
 
     CI builds its database from the base branch's schema and then lists the unapplied migrations,
@@ -242,12 +252,12 @@ def state_removal_on_base_branch(state_removal: tuple[str, str], loader: Any) ->
     applied = getattr(loader, "applied_migrations", None)
     if not isinstance(applied, dict):
         return False
-    return state_removal in applied
+    return (state_removal.app_label, state_removal.migration_name) in applied
 
 
 def find_state_removal(
     target_type: str, table_name: str, migration: Any, loader: Any, field_name: Optional[str] = None
-) -> Optional[tuple[str, str]]:
+) -> Optional[StateRemoval]:
     """
     Find the earlier migration that removed a dropped table or column from state.
 
@@ -259,8 +269,7 @@ def find_state_removal(
         field_name: Column name (required for target_type="column", e.g., "prompt")
 
     Returns:
-        The (app_label, name) key of the migration that removed the target from state,
-        or None when no earlier migration did
+        The migration that removed the target from state, or None when no earlier migration did
 
     Patterns checked:
     - For "table": SeparateDatabaseAndState with DeleteModel for the model
@@ -311,7 +320,7 @@ def find_state_removal(
 
         # Check if this migration removed the target from state
         if _migration_removed_from_state(parent_migration, target_type, model_name, field_name):
-            return dependency_key
+            return StateRemoval(app_label=dependency_key[0], migration_name=dependency_key[1])
 
         # Continue walking back through dependencies
         if hasattr(parent_migration, "dependencies"):
