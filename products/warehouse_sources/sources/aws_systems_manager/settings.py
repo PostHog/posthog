@@ -19,6 +19,8 @@ class SystemsManagerEndpoint:
     list_item_timestamps: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Endpoint whose rows supply the required identifiers for each request to this one.
     parent: str | None = None
+    # Hard stop for the pages read for one parent row, so one large parent cannot hold the sync.
+    max_pages_per_parent: int | None = None
 
 
 ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
@@ -152,7 +154,7 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         operation="ListCommands",
         result_key="Commands",
         primary_key=("region", "command_id"),
-        description="Run Command requests from the past 30 days with the document, targets, status, and counts of targeted, completed, and failed nodes.",
+        description="Run Command requests from the past 30 days with the document, targets, status, and counts of targeted, completed, and failed nodes. The parameters include the script text of shell commands, so this table is off by default.",
         timestamps=("requested_date_time", "expires_after"),
         json_columns=("Parameters",),
     ),
@@ -160,7 +162,7 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         operation="ListCommandInvocations",
         result_key="CommandInvocations",
         primary_key=("region", "command_id", "instance_id"),
-        description="Run Command results from the past 30 days for each target node, with status and the start, end, response code, and output of each plugin.",
+        description="Run Command results from the past 30 days for each target node, with status and the start, end, response code, and output of each plugin. The output can include values that scripts print, so this table is off by default.",
         timestamps=("requested_date_time",),
         list_item_timestamps=(("CommandPlugins", ("ResponseStartDateTime", "ResponseFinishDateTime")),),
     ),
@@ -180,11 +182,13 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         timestamps=("execution_start_time", "execution_end_time"),
         json_columns=("Inputs", "Outputs", "OverriddenParameters", "FailureDetails"),
         parent="automation_executions",
+        max_pages_per_parent=100,
     ),
 }
 
-# One request series for each Automation execution in the 30-day history makes this table slow for busy accounts.
-OFF_BY_DEFAULT = frozenset({"automation_step_executions"})
+# Command parameters and output can hold script text and printed secrets. Step executions send one request
+# series for each Automation execution in the 30-day history, which is slow for busy accounts.
+OFF_BY_DEFAULT = frozenset({"commands", "command_invocations", "automation_step_executions"})
 
 # Ended sessions first, so a session that ends between the two requests cannot appear twice under one key.
 SESSION_STATES = ("History", "Active")

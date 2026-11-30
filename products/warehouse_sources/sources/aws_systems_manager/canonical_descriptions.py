@@ -250,7 +250,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "expires_after": "Time after which pending invocations of the command change to DeliveryTimedOut.",
             "status": "Status of the command.",
             "status_details": "Detailed status of the command, including states from error and concurrency limits.",
-            "parameters": "JSON of the parameter values inserted in the document when the command ran.",
+            "parameters": "JSON of the parameter values inserted in the document when the command ran, including the script text of shell commands.",
             "instance_ids": "Managed nodes that the command was sent to by identifier.",
             "targets": "Tag or resource group targets of the command.",
             "target_count": "Number of targets of the command.",

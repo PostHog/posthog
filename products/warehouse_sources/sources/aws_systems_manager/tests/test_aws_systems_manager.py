@@ -1,5 +1,6 @@
 import json
 import datetime as dt
+import dataclasses
 from collections.abc import Generator, Iterable, Iterator
 from typing import Any, cast
 
@@ -9,8 +10,12 @@ from unittest.mock import MagicMock, patch
 import requests
 import structlog
 from botocore.credentials import Credentials
+from structlog.testing import capture_logs
 
-from products.warehouse_sources.sources.aws_systems_manager import aws_systems_manager as transport
+from products.warehouse_sources.sources.aws_systems_manager import (
+    aws_systems_manager as transport,
+    settings,
+)
 from products.warehouse_sources.sources.aws_systems_manager._config import AwsSystemsManagerSourceConfig
 from products.warehouse_sources.sources.aws_systems_manager.aws_systems_manager import (
     SystemsManagerClient,
@@ -475,17 +480,6 @@ def test_command_plugin_times_become_iso_strings(
 
 
 @pytest.mark.parametrize(
-    "schema,expected",
-    [("automation_step_executions", False), ("automation_executions", True), ("compliance_items", True)],
-)
-def test_only_automation_steps_are_off_by_default(
-    config: AwsSystemsManagerSourceConfig, schema: str, expected: bool
-) -> None:
-    schemas = {item.name: item for item in AwsSystemsManagerSource().get_schemas(config, team_id=1)}
-    assert schemas[schema].should_sync_default is expected
-
-
-@pytest.mark.parametrize(
     "schema,result_key,item_id,key,column,data",
     [
         (
@@ -848,6 +842,59 @@ def test_fan_out_requests_each_parent_row_and_skips_vanished_parents(
     keys = {tuple(row[column] for column in result.response.primary_keys or []) for row in result.rows}
     assert len(keys) == len(result.rows) and all(None not in key for key in keys)
     assert result.final_state == SystemsManagerResumeConfig(completed=True)
+
+
+EXECUTION_A = "aaaaaaaa-0000-0000-0000-000000000000"
+EXECUTION_B = "bbbbbbbb-0000-0000-0000-000000000000"
+
+
+@pytest.mark.parametrize("last_token,capped", [(None, False), ("more", True)])
+def test_step_pages_stop_at_cap_for_each_execution(
+    config: AwsSystemsManagerSourceConfig, monkeypatch: pytest.MonkeyPatch, last_token: str | None, capped: bool
+) -> None:
+    monkeypatch.setitem(
+        settings.ENDPOINTS,
+        "automation_step_executions",
+        dataclasses.replace(settings.ENDPOINTS["automation_step_executions"], max_pages_per_parent=2),
+    )
+    script = [
+        ScriptedResponse(
+            json={
+                "AutomationExecutionMetadataList": [
+                    {"AutomationExecutionId": EXECUTION_A},
+                    {"AutomationExecutionId": EXECUTION_B},
+                ]
+            }
+        ),
+        ScriptedResponse(json={"StepExecutions": [{"StepExecutionId": "a-1"}], "NextToken": "a-next"}),
+        ScriptedResponse(json={"StepExecutions": [{"StepExecutionId": "a-2"}], "NextToken": last_token}),
+        ScriptedResponse(json={"StepExecutions": [{"StepExecutionId": "b-1"}]}),
+    ]
+    with capture_logs() as logs:
+        result = driver(config).run("automation_step_executions", script)
+    assert result.raised is None
+    assert [request.json().get("AutomationExecutionId") for request in result.requests] == [
+        None,
+        EXECUTION_A,
+        EXECUTION_A,
+        EXECUTION_B,
+    ]
+    assert [row["step_execution_id"] for row in result.rows] == ["a-1", "a-2", "b-1"]
+    assert result.final_state == SystemsManagerResumeConfig(completed=True)
+    warnings = [log for log in logs if log["event"] == "aws_systems_manager_page_cap_reached"]
+    assert warnings == (
+        [
+            {
+                "event": "aws_systems_manager_page_cap_reached",
+                "log_level": "warning",
+                "operation": "DescribeAutomationStepExecutions",
+                "page_cap": 2,
+                "parent": {"AutomationExecutionId": EXECUTION_A},
+            }
+        ]
+        if capped
+        else []
+    )
 
 
 def test_fan_out_resumes_inside_nested_parent_without_rereading_done_children(

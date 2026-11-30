@@ -7,6 +7,7 @@ from collections.abc import Iterator, Sequence
 from typing import Any
 
 import requests
+import structlog
 from botocore.awsrequest import AWSRequest
 from botocore.credentials import Credentials
 from botocore.serialize import create_serializer
@@ -29,10 +30,13 @@ from products.warehouse_sources.sources.sdk import (
     SourceResponse,
     aws_redact_values,
     flatten_nested,
+    from_epoch,
     frozen,
     make_tracked_session,
     sign_aws_request,
 )
+
+logger = structlog.get_logger(__name__)
 
 TRANSPORT_RETRY = BoundedRetry(
     total=3,
@@ -222,10 +226,8 @@ def page_child_payloads(
     ]
 
 
-def _epoch_to_datetime(value: Any) -> Any:
-    if isinstance(value, int | float) and not isinstance(value, bool):
-        return dt.datetime.fromtimestamp(value, tz=dt.UTC)
-    return value
+def _is_epoch(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
 
 
 def _iso_timestamps(value: Any, names: tuple[str, ...]) -> Any:
@@ -234,9 +236,8 @@ def _iso_timestamps(value: Any, names: tuple[str, ...]) -> Any:
         return value
     converted = dict(value)
     for name in names:
-        time = _epoch_to_datetime(value.get(name))
-        if isinstance(time, dt.datetime):
-            converted[name] = time.isoformat()
+        if _is_epoch(value.get(name)):
+            converted[name] = from_epoch(value[name]).isoformat()
     return converted
 
 
@@ -249,8 +250,8 @@ def normalize_row(item: dict[str, Any], endpoint: SystemsManagerEndpoint, region
     row = flatten_nested({key: json.dumps(value) if key in json_columns else value for key, value in item.items()})
     row["region"] = region
     for name in endpoint.timestamps:
-        if name in row:
-            row[name] = _epoch_to_datetime(row[name])
+        if _is_epoch(row.get(name)):
+            row[name] = from_epoch(row[name])
     return row
 
 
@@ -380,10 +381,20 @@ class SystemsManagerWalk:
         if level == len(self._chain) - 1:
             token = state.next_token if state else None
             resumed = token is not None
+            pages = 0
             while True:
                 body, token = self._fetch(endpoint, payload, token, resumed=resumed, child=level > 0)
                 resumed = False
                 next_token = _next_token(body, token)
+                pages += 1
+                if next_token is not None and endpoint.max_pages_per_parent and pages >= endpoint.max_pages_per_parent:
+                    logger.warning(
+                        "aws_systems_manager_page_cap_reached",
+                        operation=endpoint.operation,
+                        page_cap=endpoint.max_pages_per_parent,
+                        parent={name: value for name, value in payload.items() if name != "MaxResults"},
+                    )
+                    next_token = None
                 rows = page_rows(endpoint, body, payload, self._client.region)
                 yield (
                     rows,
