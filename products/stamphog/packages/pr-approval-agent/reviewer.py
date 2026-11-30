@@ -285,7 +285,8 @@ _AUDIT_HEAD = textwrap.dedent(
       diff's behavior enters, each with the file and one sentence of evidence.
       Judge from behavior, not from file paths or keywords. When you cannot
       tell whether a change is risky or reversible, list it (the policy's
-      when-in-doubt rule). Empty list if none.
+      when-in-doubt rule). Leave out a category that the Proven by CI block
+      lists, for the files listed with it. Empty list if none.
     - reviews_on_current_head: reviews (human or agent reviewer) on the current
       head that are APPROVED or COMMENTED with no unresolved concerns over the
       risky part. List reviewer and state. Approvals on older commits,

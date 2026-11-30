@@ -858,7 +858,9 @@ class Pipeline:
 
     def _check_deny_list(self) -> tuple[bool, str]:
         deny = self.classification["deny_categories"]
-        if not deny:
+        risky = self.classification.get("manifest_script_changes", [])
+        # A script edit refuses even when an owner exemption took deps_toolchain out of deny.
+        if not deny and not risky:
             return True, "no deny categories matched"
         deny_files = self.classification.get("deny_files") or {}
         awaited = self.classification.get("deny_awaited_checks") or {}
@@ -869,8 +871,7 @@ class Pipeline:
         for category, checks in awaited.items():
             described = _describe_deny_category(category, deny_files.get(category))
             parts.append(f"waiting on the {_awaited_check_names(checks)} check: {described}")
-        message = "; ".join(parts)
-        risky = self.classification.get("manifest_script_changes", [])
+        message = "; ".join(parts) or "matches:"
         if risky:
             risky_names = ", ".join(manifest_basenames(risky))
             return False, f"{message} (scripts/hooks changed in {risky_names})"

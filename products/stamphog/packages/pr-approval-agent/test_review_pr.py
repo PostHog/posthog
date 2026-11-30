@@ -535,6 +535,17 @@ def test_manifest_scripts_edit_hard_denies(monkeypatch: pytest.MonkeyPatch) -> N
     assert pipeline.classification["manifest_script_changes"] == ["frontend/package.json"]
 
 
+def test_manifest_scripts_edit_refuses_after_an_owner_exemption() -> None:
+    # An owner exemption can take deps_toolchain out of deny, and the script edit must still refuse.
+    pipeline = Pipeline(pr_number=1, repo="PostHog/posthog")
+    pipeline.classification = {"deny_categories": [], "manifest_script_changes": ["frontend/package.json"]}
+
+    passed, message = pipeline._check_deny_list()
+
+    assert not passed
+    assert "scripts/hooks changed in package.json" in message
+
+
 @pytest.mark.parametrize(
     "files, expected_flags",
     [
