@@ -4,7 +4,7 @@ import decimal
 import datetime
 import functools
 import contextlib
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Generic
 
 from django.conf import settings
@@ -172,6 +172,14 @@ def should_coalesce_tables(
     return resume_manager is None and not is_webhook and not is_cdc
 
 
+# A resumable source commits its cursor only after a write, and a write waits for a full chunk. A
+# source that yields a few small rows a second (a fan-out with one request per parent) fills no
+# chunk for hours, so it has no durable progress: every worker shutdown or OOM restarts it from the
+# first row, and a run longer than the gap between shutdowns never ends. Past this interval the
+# pipeline writes the rows it holds and commits the cursor confirmed with them.
+RESUME_FLUSH_INTERVAL_SECONDS = 10 * 60
+
+
 class StagedSchemeWithoutResetError(Exception):
     """The attempt took the partition scheme of a new table, and then did not delete the old table."""
 
@@ -227,6 +235,7 @@ class PipelineV3(Generic[ResumableData]):
     _kept_rows_synced: int | None = None
     # Set once the run handed its replace scope to the loader.
     _replace_scope_ref: ReplaceScopeRef | None = None
+    _clock: Callable[[], float] = staticmethod(time.monotonic)
 
     def __init__(
         self,
@@ -799,6 +808,15 @@ class PipelineV3(Generic[ResumableData]):
             self._release_held_batches()
         await asyncio.to_thread(self._resumable_source_manager.commit)
 
+    def _resume_flush_due(self, last_write_at: float) -> bool:
+        """Whether the run should write the rows it holds so that the confirmed cursor can commit."""
+        manager = self._resumable_source_manager
+        return (
+            manager is not None
+            and manager.has_staged_state()
+            and self._clock() - last_write_at >= RESUME_FLUSH_INTERVAL_SECONDS
+        )
+
     def _confirm_resume_state(self) -> None:
         """Make the cursors the source saved so far ready to commit.
 
@@ -1042,6 +1060,7 @@ class PipelineV3(Generic[ResumableData]):
             safe_point_scope = self._activate_safe_point(items)
             source_items = self._source_items(items, source_type)
             awaiting_source = True
+            last_write_at = self._clock()
             try:
                 async for item in source_items:
                     awaiting_source = False
@@ -1085,6 +1104,12 @@ class PipelineV3(Generic[ResumableData]):
                     # it would skip rows that never landed, and after the shutdown check it would never land.
                     if wrote_chunk:
                         await self._commit_resume_state()
+                        last_write_at = self._clock()
+                    elif self._resume_flush_due(last_write_at):
+                        # The source is suspended at the yield of this item, so the cursor confirmed
+                        # above covers no row it holds back, as after a full chunk.
+                        await stage_remaining_rows()
+                        last_write_at = self._clock()
 
                     if handoff_gate.may_hand_off():
                         if self._shutdown_monitor.is_worker_shutdown() and (

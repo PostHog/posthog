@@ -60,6 +60,7 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import (
+    RESUME_FLUSH_INTERVAL_SECONDS,
     PipelineV3,
     StagedSchemeWithoutResetError,
     should_coalesce_tables,
@@ -2270,19 +2271,31 @@ class TestResumeCursorCommit:
         # The next attempt reads after the committed cursor, so every row lands exactly once.
         assert expected_written + ids[ids.index(committed[-1]) + 1 :] == ids
 
+    @pytest.mark.parametrize(
+        "seconds_per_item,expected_written,expected_committed",
+        [
+            pytest.param(1.0, [], [], id="held_rows_inside_the_flush_interval"),
+            # A source that yields a few rows a second fills no chunk for hours. Past the interval the
+            # held rows are written, so the cursor commits and a hand-off continues from it.
+            pytest.param(RESUME_FLUSH_INTERVAL_SECONDS, ["a", "b"], ["a"], id="held_rows_past_the_flush_interval"),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_cursor_not_persisted_for_rows_the_batcher_still_holds(self) -> None:
+    async def test_cursor_not_persisted_for_rows_the_batcher_still_holds(
+        self, seconds_per_item: float, expected_written: list[str], expected_committed: list[str]
+    ) -> None:
         redis = MagicMock()
         manager = _manager()
+        now = [0.0]
 
         def items():
-            yield [{"id": "a"}]
-            manager.save_state(_Cursor("a"))
-            yield [{"id": "b"}]
-            manager.save_state(_Cursor("b"))
-            yield [{"id": "c"}]
+            for row_id in ["a", "b", "c"]:
+                now[0] += seconds_per_item
+                yield [{"id": row_id}]
+                manager.save_state(_Cursor(row_id))
 
         pipeline = _runnable_pipeline(manager, items)
+        pipeline._clock = lambda: now[0]
         shutdown = WorkerShuttingDownError("id", "type", "queue", 1, "workflow", "workflow_type")
         cast(MagicMock, pipeline._shutdown_monitor).raise_if_is_worker_shutdown.side_effect = _raise_on_second_call(
             shutdown
@@ -2290,8 +2303,8 @@ class TestResumeCursorCommit:
 
         await _run_expecting(pipeline, redis, WorkerShuttingDownError)
 
-        cast(AsyncMock, pipeline._process_batch).assert_not_awaited()
-        redis.set.assert_not_called()
+        assert _staged_ids(pipeline) == expected_written
+        assert [json.loads(call.args[1])["id"] for call in redis.set.call_args_list] == expected_committed
 
     @pytest.mark.asyncio
     async def test_rows_buffered_when_the_source_raises_are_staged_with_their_cursor(self) -> None:
