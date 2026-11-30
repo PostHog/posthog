@@ -123,6 +123,10 @@ function errorTrackingSourceFilters(
 }
 
 // Optimistic `new_` placeholder rows have nothing to write to until the reload lands.
+function configList(config: SignalSourceConfig | null | undefined): SignalSourceConfig[] {
+    return config ? [config] : []
+}
+
 function persistedConfigs(configs: SignalSourceConfig[]): SignalSourceConfig[] | null {
     return configs.length > 0 && configs.every((config) => !config.id.startsWith('new_')) ? configs : null
 }
@@ -935,7 +939,7 @@ export function AgentsRoster(): JSX.Element {
                     loading: state.loading,
                     requiresSetup: state.requiresSetup,
                     syncStatus: state.config?.status,
-                    steeringConfigs: state.config ? [state.config] : [],
+                    steeringConfigs: configList(state.config),
                     blockedReason: state.blockedReason,
                 }
             }
@@ -959,7 +963,7 @@ export function AgentsRoster(): JSX.Element {
                         loading: isConversationsToggling,
                         requiresSetup: false,
                         syncStatus: conversationsConfig?.status,
-                        steeringConfigs: conversationsConfig ? [conversationsConfig] : [],
+                        steeringConfigs: configList(conversationsConfig),
                     }
                 case 'replay_vision':
                     return {
@@ -978,7 +982,7 @@ export function AgentsRoster(): JSX.Element {
                         loading: isEvalReportsToggling,
                         requiresSetup: false,
                         syncStatus: null,
-                        steeringConfigs: evalReportsConfig ? [evalReportsConfig] : [],
+                        steeringConfigs: configList(evalReportsConfig),
                     }
                 case 'analytics':
                     return {
@@ -987,7 +991,7 @@ export function AgentsRoster(): JSX.Element {
                         loading: isAnomalyInvestigationToggling,
                         requiresSetup: false,
                         syncStatus: anomalyInvestigationConfig?.status,
-                        steeringConfigs: anomalyInvestigationConfig ? [anomalyInvestigationConfig] : [],
+                        steeringConfigs: configList(anomalyInvestigationConfig),
                     }
                 case 'health_checks':
                     return {
@@ -996,7 +1000,7 @@ export function AgentsRoster(): JSX.Element {
                         loading: isHealthChecksToggling,
                         requiresSetup: false,
                         syncStatus: healthChecksConfig?.status,
-                        steeringConfigs: healthChecksConfig ? [healthChecksConfig] : [],
+                        steeringConfigs: configList(healthChecksConfig),
                     }
                 case 'engineering_analytics':
                     return {
