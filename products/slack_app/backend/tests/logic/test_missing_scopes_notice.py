@@ -2,18 +2,96 @@ from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
 
 from django.core.cache import cache
+from django.test import SimpleTestCase
 
 from parameterized import parameterized
 from slack_sdk.errors import SlackApiError
+from structlog.testing import capture_logs
 
 from posthog.models.integration import Integration, SlackIntegration
 
-from products.slack_app.backend.api import _queue_missing_scopes_admin_notice
+from products.slack_app.backend.logic.missing_scopes_notice import (
+    notify_missing_scopes,
+    queue_missing_scopes_admin_notice,
+)
 from products.slack_app.backend.models import SlackUserProfileCache
 
 MENTION = {"type": "app_mention", "channel": "C001", "user": "U123", "ts": "1234.5678", "text": "hi"}
 MISSING = frozenset({"channels:history"})
 PERMALINK = "https://example.slack.com/archives/C001/p12345678"
+
+
+class TestNotifyMissingScopes(SimpleTestCase):
+    def setUp(self):
+        cache.clear()
+
+    def _slack(self, history: list[dict], refusing: set[str]) -> tuple[MagicMock, list[tuple[str, str, str | None]]]:
+        delivered: list[tuple[str, str, str | None]] = []
+
+        def post_message(*, channel, text, thread_ts=None):
+            if ("dm" if channel == "U123" else "thread") in refusing:
+                raise Exception("not_in_channel")
+            delivered.append(("message", channel, thread_ts))
+            return {"ok": True}
+
+        def post_ephemeral(*, channel, user, text, thread_ts=None):
+            if "ephemeral" in refusing:
+                raise Exception("not_in_channel")
+            delivered.append(("ephemeral", channel, thread_ts))
+
+        slack = MagicMock()
+        slack.integration = MagicMock(id=1, team_id=2)
+        slack.client.conversations_history.return_value = {"messages": history}
+        slack.client.chat_postMessage.side_effect = post_message
+        slack.client.chat_postEphemeral.side_effect = post_ephemeral
+        return slack, delivered
+
+    @parameterized.expand(
+        [
+            # Slack can leave a top-level mention posted a moment ago out of conversations.history,
+            # which skips the thread reply as if the mention had been deleted.
+            ("mention_not_in_history", [], set(), "ephemeral", [("ephemeral", "C001", None)]),
+            (
+                "channel_refuses_posts",
+                [{"ts": "1234.5678"}],
+                {"thread", "ephemeral"},
+                "dm",
+                [("message", "U123", None)],
+            ),
+            ("no_surface_works", [{"ts": "1234.5678"}], {"thread", "ephemeral", "dm"}, None, []),
+        ]
+    )
+    def test_top_level_mention_notice_reaches_a_surface_that_takes_it(
+        self, _name, history, refusing, expected_surface, expected_delivered
+    ):
+        slack, delivered = self._slack(history, refusing)
+
+        with capture_logs() as logs:
+            surface = notify_missing_scopes(slack, MENTION, frozenset({"channels:history"}))
+
+        assert surface == expected_surface
+        assert delivered == expected_delivered
+        undelivered = any(log["event"] == "slack_app_missing_scopes_notice_undelivered" for log in logs)
+        assert undelivered is (expected_surface is None)
+
+    @parameterized.expand(
+        [
+            ("first_delivered", set(), "throttled", [("message", "C001", "1234.5678")]),
+            # A notice that reached nobody leaves the interval unused, so the next mention tries again.
+            ("first_undelivered", {"thread", "ephemeral", "dm"}, None, []),
+        ]
+    )
+    def test_second_mention_in_the_interval_gets_the_notice_only_if_the_first_missed(
+        self, _name, refusing, expected_second, expected_delivered
+    ):
+        slack, delivered = self._slack([{"ts": "1234.5678"}], refusing)
+        missing = frozenset({"channels:history"})
+
+        notify_missing_scopes(slack, MENTION, missing)
+        second = notify_missing_scopes(slack, {**MENTION, "ts": "1234.9999"}, missing)
+
+        assert second == expected_second
+        assert delivered == expected_delivered
 
 
 class TestMissingScopesAdminNotice(BaseTest):
@@ -76,7 +154,7 @@ class TestMissingScopesAdminNotice(BaseTest):
         for slack_user_id, is_owner, is_admin in profiles:
             self._cache_profile(slack_user_id, is_owner=is_owner, is_admin=is_admin)
 
-        _queue_missing_scopes_admin_notice(SlackIntegration(self.integration), MENTION, MISSING)
+        queue_missing_scopes_admin_notice(SlackIntegration(self.integration), MENTION, MISSING)
 
         assert [channel for channel, _ in self.posted] == ([expected_recipient] if expected_recipient else [])
         if expected_recipient:
@@ -96,9 +174,9 @@ class TestMissingScopesAdminNotice(BaseTest):
         slack = SlackIntegration(self.integration)
 
         self.post_error = first_error
-        _queue_missing_scopes_admin_notice(slack, MENTION, MISSING)
+        queue_missing_scopes_admin_notice(slack, MENTION, MISSING)
         self.post_error = None
-        second_queued = _queue_missing_scopes_admin_notice(slack, {**MENTION, "ts": "1234.9999"}, MISSING)
+        second_queued = queue_missing_scopes_admin_notice(slack, {**MENTION, "ts": "1234.9999"}, MISSING)
 
         assert second_queued is expected_second_queued
         assert len(self.posted) == expected_posts
