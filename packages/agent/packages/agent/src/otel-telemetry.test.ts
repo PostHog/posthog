@@ -808,7 +808,7 @@ describe("OtelRunTelemetry", () => {
           _meta: { claudeCode: { toolName: "mcp__posthog__exec" } },
           rawInput: {
             command:
-              'call task-context-wiki-page-retrieve {"path": "projects/2/slack-channels/C0123ABCD.md"}',
+              'call task-context-wiki-page-retrieve --json {"path": "projects/2/slack-channels/C0123ABCD.md"} --confirm',
           },
         });
         tool("project-folder", "other", "completed", [], [], {

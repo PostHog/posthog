@@ -65,6 +65,9 @@ const WIKI_READ_TOOL_KINDS = new Set(["read", "search", "execute"]);
 const WIKI_PAGE_RETRIEVE_TOOL = /^(?:task-)?context-wiki-page-retrieve$/;
 // The PostHog MCP `exec` tool takes `call [--flags] <tool> <json input>`.
 const MCP_EXEC_CALL = /^\s*call\s+(?:--\S+\s+)*(\S+)\s*([\s\S]*)$/;
+// `exec` also takes `--json` and `--confirm` after the tool name or the JSON body.
+const MCP_EXEC_BODY_FLAGS =
+  /^(?:\s*--(?:json|confirm)(?=\s|$))+|(?:\s+--(?:json|confirm))+\s*$/g;
 const SHELL_PATH_END = "[^\\s'\"`;|&<>()]+";
 
 /**
@@ -117,7 +120,9 @@ function mcpRetrievedPagePath(
   const call = MCP_EXEC_CALL.exec(asString(input?.command) ?? "");
   if (!call || !WIKI_PAGE_RETRIEVE_TOOL.test(call[1])) return undefined;
   try {
-    return asString(asRecord(JSON.parse(call[2]))?.path);
+    return asString(
+      asRecord(JSON.parse(call[2].replace(MCP_EXEC_BODY_FLAGS, "")))?.path,
+    );
   } catch {
     return undefined;
   }
