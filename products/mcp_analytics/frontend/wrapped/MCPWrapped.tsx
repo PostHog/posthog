@@ -59,8 +59,9 @@ function WrappedTeaser(): JSX.Element | null {
                     </Button>
                 </div>
             </div>
-            {/* Pinned to the corner at the card's full height, so it fills the space beside the text at any text length. */}
-            <div className="MCPWrapped__pop absolute -bottom-3 -right-2 h-[96%]">
+            {/* Sized from the card's height and run off its bottom edge, so it fills the space beside the text at any
+                text length and the card crops its feet and shadow. */}
+            <div className="MCPWrapped__pop absolute -bottom-[22%] -right-4 h-[125%]">
                 <Hoggie className="relative h-full w-auto" loading="eager" />
             </div>
         </div>
