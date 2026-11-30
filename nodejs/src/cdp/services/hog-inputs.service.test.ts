@@ -310,6 +310,21 @@ describe('Hog Inputs', () => {
             expect(inputs.hog_templated).toMatchInlineSnapshot(`"event: "test""`)
         })
 
+        it('keeps the template text of a broken secret liquid input out of the error', async () => {
+            const withSecret = createHogFunction({
+                ...hogFunction,
+                inputs: {},
+                encrypted_inputs: { token: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                inputs_schema: [],
+            })
+
+            const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
+
+            expect(error).toBeInstanceOf(HogConfigurationError)
+            expect(error.message).toBe('Liquid template in secret input token could not be rendered')
+            expect(error.cause.message).not.toContain('hunter2')
+        })
+
         const passedDeadline = (): AbortController => {
             const deadline = new AbortController()
             deadline.abort(new DOMException('The verification deadline passed', 'TimeoutError'))

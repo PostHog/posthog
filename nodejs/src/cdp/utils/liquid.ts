@@ -380,10 +380,32 @@ const formatLeafPath = (node: LeafPath | null): string => {
     return segments.reverse().join('')
 }
 
-export const findLiquidTemplateError = (value: unknown): string | undefined => {
+export class LiquidCheckBudgetExceeded extends Error {}
+
+// Parsing is synchronous on the shared event loop, so one request gets one budget across all of its values.
+export class LiquidCheckBudget {
+    private chars = LIQUID_PARSE_LIMIT_CHARS
+    private nodes = 100_000
+
+    charge(value: unknown): void {
+        this.nodes -= 1
+        if (typeof value === 'string' && value.length <= LIQUID_PARSE_LIMIT_CHARS) {
+            this.chars -= value.length
+        }
+        if (this.nodes < 0 || this.chars < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+    }
+}
+
+export const findLiquidTemplateError = (
+    value: unknown,
+    budget: LiquidCheckBudget = new LiquidCheckBudget()
+): string | undefined => {
     const stack: { value: unknown; path: LeafPath | null }[] = [{ value, path: null }]
     while (stack.length > 0) {
         const { value, path } = stack.pop()!
+        budget.charge(value)
         if (typeof value === 'string') {
             try {
                 LiquidRenderer.parse(value)

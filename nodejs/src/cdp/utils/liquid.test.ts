@@ -3,7 +3,13 @@ import * as path from 'path'
 
 import { parseJSON } from '../../common/utils/json-parse'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
-import { LiquidRenderBudget, LiquidRenderer, findLiquidTemplateError } from './liquid'
+import {
+    LiquidCheckBudget,
+    LiquidCheckBudgetExceeded,
+    LiquidRenderBudget,
+    LiquidRenderer,
+    findLiquidTemplateError,
+} from './liquid'
 
 type PostmarkRenderCase = {
     name: string
@@ -159,6 +165,16 @@ describe('LiquidRenderer', () => {
             ['tags the email editor encoded', '{{ event.properties[&quot;$current_url&quot;] }}'],
         ])('accepts %s', (_name, value) => {
             expect(findLiquidTemplateError(value)).toBeUndefined()
+        })
+
+        it.each([
+            ['more leaves than one request may walk', { list: Array(100_001).fill('a') }],
+            ['more characters than one request may parse', { a: 'a'.repeat(3_000_000), b: 'b'.repeat(3_000_000) }],
+        ])('stops on %s across the values that share a budget', (_name, value) => {
+            const budget = new LiquidCheckBudget()
+            expect(() => Object.values(value).forEach((v) => findLiquidTemplateError(v, budget))).toThrow(
+                LiquidCheckBudgetExceeded
+            )
         })
     })
 

@@ -59,6 +59,8 @@ export const isHogVMError = (error: unknown): boolean => findHogVMException(erro
 
 export const isHogLimitError = (error: unknown): boolean => findHogVMException(error)?.kind === 'limit'
 
+export const hogVMErrorKindOf = (error: unknown): KindedError['kind'] | undefined => findHogVMException(error)?.kind
+
 const BYTECODE_CONTRACT = 'bytecodeContract'
 
 /**

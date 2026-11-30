@@ -16,6 +16,7 @@ import { throwIfDeadlinePassed } from '../utils/deadline'
 import { EncryptedFields } from '../utils/encryption-utils'
 import {
     HogConfigurationError,
+    hogVMErrorKindOf,
     isHogLimitError,
     isHogVMErrorKind,
     withBytecodeContract,
@@ -125,7 +126,7 @@ export class HogInputsService {
                     return rendered
                 } catch (error) {
                     throwIfDeadlinePassed(signal)
-                    throw error
+                    throw hogFunction.encrypted_inputs?.[key] ? redactSecretLiquidError(error, key) : error
                 }
             }
             if (templating === 'hog' && input?.bytecode) {
@@ -617,6 +618,20 @@ const isPlainTextKey = (key: string | undefined, plainTextKeys: ReadonlySet<stri
         current = dot === -1 ? undefined : current.slice(0, dot)
     }
     return false
+}
+
+// LiquidJS quotes the template source in its message, and a quoted fragment of a secret cannot be matched for
+// redaction. Only the kind travels, so the caller still classifies the failure.
+const redactSecretLiquidError = (error: unknown, key: string): unknown => {
+    const kind = hogVMErrorKindOf(error)
+    if (!kind) {
+        return error
+    }
+    const message = `Liquid template in secret input ${key} could not be rendered`
+    const cause = new HogVMException(message, kind)
+    return error instanceof HogConfigurationError
+        ? new HogConfigurationError(message, { cause })
+        : new Error(message, { cause })
 }
 
 export const formatLiquidInput = (

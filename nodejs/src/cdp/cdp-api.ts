@@ -158,7 +158,13 @@ import { isHogLimitError, isHogVMError } from './utils/hog-error-classification'
 import { convertToHogFunctionFilterGlobal } from './utils/hog-function-filtering'
 import { buildHogFunctionInvocations } from './utils/invocation-utils'
 import { PosthogJwtAudience } from './utils/jwt-utils'
-import { EMAIL_BODY_TAG_LIMIT, countLiquidTags, findLiquidTemplateError } from './utils/liquid'
+import {
+    EMAIL_BODY_TAG_LIMIT,
+    LiquidCheckBudget,
+    LiquidCheckBudgetExceeded,
+    countLiquidTags,
+    findLiquidTemplateError,
+} from './utils/liquid'
 import { ScopedServiceJwt } from './utils/scoped-service-jwt'
 import { parseWorkflowStepDispatchKey } from './utils/workflow-step-dispatch-key'
 
@@ -714,12 +720,21 @@ export class CdpApi {
             res.status(400).json({ error: 'values must be an object' })
             return
         }
-        const errors: Record<string, string> = {}
-        for (const [key, value] of Object.entries(values)) {
-            const error = findLiquidTemplateError(value)
-            if (error) {
-                errors[key] = error
+        const errors: Record<string, string> = Object.create(null)
+        const budget = new LiquidCheckBudget()
+        try {
+            for (const [key, value] of Object.entries(values)) {
+                const error = findLiquidTemplateError(value, budget)
+                if (error) {
+                    errors[key] = error
+                }
             }
+        } catch (error) {
+            if (!(error instanceof LiquidCheckBudgetExceeded)) {
+                throw error
+            }
+            res.status(413).json({ error: error.message })
+            return
         }
         res.json({ errors })
     }
