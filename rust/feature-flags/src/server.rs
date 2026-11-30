@@ -1282,6 +1282,9 @@ mod tests {
             clients.observation_client.is_some(),
             expected_mode == QuotaLimitingRedisReadMode::Shadow
         );
+        if let Some(observation_client) = &clients.observation_client {
+            assert!(!Arc::ptr_eq(observation_client, &shared));
+        }
     }
 
     #[rstest]
