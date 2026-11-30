@@ -1,3 +1,4 @@
+import time
 import shutil
 import functools
 import threading
@@ -21,6 +22,9 @@ import deltalake
 from parameterized import parameterized
 from stripe import ListObject
 from structlog.types import FilteringBoundLogger
+
+from posthog.integrations import IntegrationRecord
+from posthog.models.integration import Integration, OauthIntegration
 
 from products.warehouse_sources.backend.temporal.data_imports.external_data_job import (
     Any_Source_Errors,
@@ -120,7 +124,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
     NON_PARTITIONED_ENDPOINTS,
     WEBHOOK_ONLY_ENDPOINTS,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import PERMISSIONS, StripeSource
+from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
+    PERMISSIONS,
+    STRIPE_OAUTH_RECONNECT_ERROR,
+    STRIPE_OAUTH_REFRESH_FAILED_ERROR,
+    StripeSource,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.stripe import (
     DEFAULT_LIMIT,
     SUBSCRIPTION_PAGE_LIMIT,
@@ -651,6 +660,98 @@ class TestStripeSource:
         assert message is not None
         assert expected_fragment in message
 
+    @staticmethod
+    def _oauth_integration(*, refreshed_seconds_ago: int, refresh_terminal: bool = False) -> Integration:
+        return Integration(
+            kind="stripe",
+            config={
+                "expires_in": 3600,
+                "refreshed_at": int(time.time()) - refreshed_seconds_ago,
+                "refresh_terminal": refresh_terminal,
+            },
+            sensitive_config={"access_token": "old-token", "refresh_token": "refresh-token"},
+        )
+
+    def _get_oauth_api_key(self, integration: Integration, fake_refresh: Callable[..., IntegrationRecord]) -> str:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        with (
+            mock.patch.object(self.source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh),
+        ):
+            return self.source._get_api_key(config, team_id=1)
+
+    @pytest.mark.parametrize(
+        "refreshed_seconds_ago,refresh_terminal,terminal_after_refresh,expect_refresh,expected_error",
+        [
+            pytest.param(60, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_fresh_token"),
+            pytest.param(7200, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_expired_token"),
+            pytest.param(7200, False, True, True, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_after_failed_refresh"),
+            pytest.param(7200, False, False, True, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="failed_refresh_not_terminal"),
+        ],
+    )
+    def test_unusable_oauth_integration_raises(
+        self,
+        refreshed_seconds_ago: int,
+        refresh_terminal: bool,
+        terminal_after_refresh: bool,
+        expect_refresh: bool,
+        expected_error: str,
+    ) -> None:
+        integration = self._oauth_integration(
+            refreshed_seconds_ago=refreshed_seconds_ago, refresh_terminal=refresh_terminal
+        )
+        refreshes: list[bool] = []
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            refreshes.append(True)
+            if terminal_after_refresh:
+                oauth.integration.config["refresh_terminal"] = True
+            return oauth.integration
+
+        with pytest.raises(ValueError) as exc_info:
+            self._get_oauth_api_key(integration, fake_refresh)
+
+        assert str(exc_info.value) == expected_error
+        assert bool(refreshes) is expect_refresh
+
+    @pytest.mark.parametrize(
+        "refreshed_seconds_ago,expected_token",
+        [
+            pytest.param(60, "old-token", id="fresh_token"),
+            pytest.param(7200, "new-token", id="expired_token_refreshed"),
+        ],
+    )
+    def test_live_oauth_integration_returns_current_token(
+        self, refreshed_seconds_ago: int, expected_token: str
+    ) -> None:
+        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago)
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            oauth.integration.sensitive_config["access_token"] = "new-token"
+            oauth.integration.config["refreshed_at"] = int(time.time())
+            return oauth.integration
+
+        assert self._get_oauth_api_key(integration, fake_refresh) == expected_token
+
+    @pytest.mark.parametrize(
+        "webhook_on", [pytest.param(True, id="webhook_run"), pytest.param(False, id="polling_run")]
+    )
+    def test_terminal_oauth_integration_stops_only_runs_that_call_stripe(self, webhook_on: bool) -> None:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        integration = self._oauth_integration(refreshed_seconds_ago=60, refresh_terminal=True)
+        customer = {"id": "cus_1", "object": "customer", "created": 1700000000}
+        webhook_files = [[_event_row("evt_1", "customer.updated", 1700000100, customer)]] if webhook_on else None
+
+        with mock.patch.object(self.source, "get_oauth_integration", return_value=integration):
+            result = SourceDriver(self.source, config, webhook_files=webhook_files).run(CUSTOMER_RESOURCE_NAME, [])
+
+        assert result.requests == []
+        if webhook_on:
+            assert result.raised is None
+            assert [row["id"] for row in pa.concat_tables(result.items).to_pylist()] == ["cus_1"]
+        else:
+            assert str(result.raised) == STRIPE_OAUTH_RECONNECT_ERROR
+
     @pytest.mark.parametrize(
         "other_error",
         [
@@ -712,7 +813,14 @@ class TestStripeSource:
         assert ok is False
         assert message == expected_message
 
-    def test_delete_webhook_skips_gracefully_when_integration_deleted(self):
+    @pytest.mark.parametrize(
+        "error,expected_reason",
+        [
+            pytest.param("Integration not found: 42", "no longer available", id="integration_deleted"),
+            pytest.param(STRIPE_OAUTH_REFRESH_FAILED_ERROR, "couldn't be refreshed", id="refresh_failed"),
+        ],
+    )
+    def test_delete_webhook_skips_gracefully_when_key_is_unavailable(self, error: str, expected_reason: str) -> None:
         # Webhook cleanup runs when a source is deleted, by which point the OAuth integration may
         # already be gone and `get_oauth_integration` raises "Integration not found". delete_webhook
         # must report the skip: raising leaves the caller's hog function enabled and captures noise
@@ -720,13 +828,12 @@ class TestStripeSource:
         # which reaches the API response.
         config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=42))
 
-        with mock.patch.object(
-            self.source, "get_oauth_integration", side_effect=ValueError("Integration not found: 42")
-        ):
+        with mock.patch.object(self.source, "get_oauth_integration", side_effect=ValueError(error)):
             result = self.source.delete_webhook(config, "https://example.com/webhook", team_id=1)
 
         assert result.success is False
         assert "42" not in (result.error or "")
+        assert expected_reason in (result.error or "")
 
     def test_parse_config_reads_flat_oauth_auth_method(self):
         # The source API accepts a flat payload, so an OAuth connection arrives as
