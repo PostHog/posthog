@@ -140,3 +140,49 @@ def filter_group_error(filter_group: Any) -> str | None:
     if filter_group_has_oversized_value(filter_group):
         return f"filter_group contains a value longer than {MAX_FILTER_GROUP_VALUE_LENGTH} characters."
     return None
+
+
+# Keep aligned with `lookupRecordValue` in `nodejs/src/logs/sampling/filter-group-match.ts`
+# and `SupportedPropertyOperator` in `property-filter-match.ts`.
+LOG_RECORD_LEAF_TYPES = frozenset({"log", "log_attribute", "log_resource_attribute"})
+LOG_RECORD_OPERATORS = frozenset(
+    {
+        "exact",
+        "is_not",
+        "is_set",
+        "is_not_set",
+        "icontains",
+        "not_icontains",
+        "starts_with",
+        "not_starts_with",
+        "ends_with",
+        "not_ends_with",
+        "regex",
+        "not_regex",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "in",
+        "not_in",
+    }
+)
+
+
+def log_record_filter_group_error(node: Any) -> str | None:
+    """Rejects leaves the log record matcher can't evaluate. Call after `filter_group_error` bounds the tree."""
+    if not isinstance(node, dict):
+        return None
+    values = node.get("values")
+    if isinstance(values, list) and node.get("type") in ("AND", "OR"):
+        for child in values:
+            error = log_record_filter_group_error(child)
+            if error:
+                return error
+        return None
+    if node.get("type") not in LOG_RECORD_LEAF_TYPES:
+        return f"Filter type '{node.get('type')}' is not supported on log records."
+    operator = node.get("operator")
+    if operator is not None and operator not in LOG_RECORD_OPERATORS:
+        return f"Operator '{operator}' is not supported on log records."
+    return None

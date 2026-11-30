@@ -4510,6 +4510,45 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 status.HTTP_400_BAD_REQUEST,
                 None,
             ),
+            ("string_filter_group_rejected", {"filter_group": "bad"}, status.HTTP_400_BAD_REQUEST, None),
+            (
+                "null_leaf_rejected",
+                {"filter_group": {"type": "AND", "values": [None]}},
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "non_log_leaf_type_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "email", "operator": "exact", "value": "a", "type": "person"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "unsupported_operator_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [{"key": "level", "operator": "is_date_before", "value": "x", "type": "log"}],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
             (
                 "malformed_filter_group_rejected",
                 {"filter_group": {"type": "AND", "values": [{"key": "service.name", "value": "api"}]}},

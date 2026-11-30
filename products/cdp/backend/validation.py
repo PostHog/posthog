@@ -23,7 +23,11 @@ from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import email_domain
 from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
-from posthog.models.property.filter_group_validation import filter_group_error, filter_group_has_leaf
+from posthog.models.property.filter_group_validation import (
+    filter_group_error,
+    filter_group_has_leaf,
+    log_record_filter_group_error,
+)
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
@@ -1466,11 +1470,14 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
                     "Use filter_group to match log records instead."
                 )
             filter_group = data.get("filter_group")
-            if not filter_group_has_leaf(filter_group):
+            if filter_group is None:
                 return {}
-            error = filter_group_error(filter_group)
+            # Validate before the empty check: a malformed group must not fall through to "match every record".
+            error = filter_group_error(filter_group) or log_record_filter_group_error(filter_group)
             if error:
                 raise serializers.ValidationError({"filter_group": error})
+            if not filter_group_has_leaf(filter_group):
+                return {}
             # Event filter fields don't apply to log records; ingestion matches filter_group directly.
             return {"filter_group": filter_group}
 
