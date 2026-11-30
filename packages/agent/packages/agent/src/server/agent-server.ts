@@ -4945,6 +4945,7 @@ export class AgentServer {
 
   private getCloudTaskPrompt(): CloudTaskPrompt {
     return new CloudTaskPrompt({
+      actionButtons: this.productSession.actionButtons ?? true,
       apiUrl: this.config.apiUrl,
       baseBranch: this.config.baseBranch,
       createPr: this.config.createPr,

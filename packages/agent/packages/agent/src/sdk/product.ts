@@ -23,6 +23,8 @@ export interface SessionBehavior {
   closingInstructions?: string;
   /** Surface that shows the agent replies. Sets the output formatting rules. */
   replySurface?: string;
+  /** Whether the reply surface draws `show_actions` buttons. Defaults to true. */
+  actionButtons?: boolean;
   /** Pull request settings for the session. */
   pullRequests?: PullRequestOptions;
   /** Handles questions that the agent asks. */

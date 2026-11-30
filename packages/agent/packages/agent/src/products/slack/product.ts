@@ -111,6 +111,7 @@ export function slackProduct(): AgentProduct {
         deliveryInstructions: buildSlackDeliveryInstructions(promptOptions),
         closingInstructions,
         replySurface: slackReply ? SLACK_ORIGIN : undefined,
+        actionButtons: slackReply ? false : undefined,
         pullRequests: {
           autoPublish: slackOrigin,
           existingUrl: launchOptions.slack_notified_pr_url,

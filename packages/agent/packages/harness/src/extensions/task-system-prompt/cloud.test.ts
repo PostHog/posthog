@@ -82,3 +82,60 @@ describe("auto-published security fixes", () => {
     },
   );
 });
+
+describe("GitHub access offer", () => {
+  const buildPrompt = (hasGithubToken: boolean, actionButtons?: boolean) =>
+    new CloudTaskPrompt({
+      actionButtons,
+      apiUrl: "https://example.com",
+      projectId: 1,
+      taskId: "task",
+      taskRepositories: [],
+      hasGithubToken,
+      repositoryAttached: false,
+      shouldAutoPublish: true,
+      storeSkills: [] as never,
+    }).buildCloudSystemPrompt(null, "footer");
+  const settingsUrl =
+    "https://example.com/project/1/settings/user-personal-integrations";
+
+  it("makes no offer when the session has GitHub access", () => {
+    expect(buildPrompt(true)).not.toContain(settingsUrl);
+  });
+
+  it.each([undefined, true, false])(
+    "keeps data questions free of the offer and requires an answer beside it (buttons: %s)",
+    (actionButtons) => {
+      const prompt = buildPrompt(false, actionButtons);
+      expect(prompt).toContain(settingsUrl);
+      expect(prompt).toContain(
+        "Answer them with PostHog data, and do not mention GitHub or a connection in the answer.",
+      );
+      expect(prompt).toContain(
+        "Only when the user explicitly asks for a code change, a pull request, or a read of source code",
+      );
+      expect(prompt).toContain(
+        "A message that only points at a link or a button is not an answer.",
+      );
+    },
+  );
+
+  it.each([
+    [undefined, true],
+    [true, true],
+    [false, false],
+  ])(
+    "offers the button only where the surface draws it (buttons: %s)",
+    (actionButtons, offersButton) => {
+      const prompt = buildPrompt(false, actionButtons);
+      expect(prompt.includes("call `show_actions` with one `compose`")).toBe(
+        offersButton,
+      );
+      expect(
+        prompt.includes(
+          "Do not call `show_actions`, and do not refer to a button.",
+        ),
+      ).toBe(!offersButton);
+    },
+  );
+});
