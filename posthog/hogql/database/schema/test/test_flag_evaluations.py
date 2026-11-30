@@ -337,7 +337,7 @@ class TestFlagEvaluationsTable(ClickhouseTestMixin, BaseTest):
     ):
         return self._execute(columns, where, row_uuids=row_uuids, placeholders=placeholders).results
 
-    def _print_and_run(self, query: ast.SelectQuery) -> tuple[str, list]:
+    def _print_and_run(self, query: ast.SelectQuery | ast.SelectSetQuery) -> tuple[str, list]:
         # HogQL refuses a `%` in an identifier, and execute_hogql_query also prints the HogQL text. This prints only the
         # ClickHouse SQL.
         context = HogQLContext(
