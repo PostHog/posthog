@@ -21,6 +21,10 @@ from products.experiments.backend.hogql_queries.experiment_metric_values import 
 # The value column goes into the statement as an identifier. BigQuery escapes a quoted identifier
 # with backslashes, so a plain name is the only form that needs no escaping at all.
 _PLAIN_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# A BigQuery error names a line and a column of the statement it ran, as "at [8:20]".
+_STATEMENT_POSITION = re.compile(r"at \[(\d+):(\d+)\]")
+# The BigQuery client appends the error's reason, location and message to the message, so the message reads twice.
+_CLIENT_ERROR_DETAILS = re.compile(r";\s*reason: .*$", re.DOTALL)
 
 
 def _source_cte(name: str, query: str, label: str) -> str:
@@ -353,6 +357,37 @@ FROM {counts}
 QUALIFY {counts}.reason != 'unknown_variant'
     OR ROW_NUMBER() OVER (PARTITION BY {counts}.reason ORDER BY {counts}.row_count DESC) <= {max_unknown}
 ORDER BY 3 DESC"""
+
+    def explain_error(self, statement: str, message: str) -> str:
+        """The message of a BigQuery error on `statement`, worded for the person who wrote the queries in it. The
+        position in the message points into the statement, which they never see, so it becomes a position in their
+        query. A position outside their queries says so, because then the statement itself is wrong."""
+        message = _CLIENT_ERROR_DETAILS.sub("", message).strip()
+        spans = self._embedded_query_lines(statement)
+
+        def in_customer_query(match: re.Match[str]) -> str:
+            line, column = int(match.group(1)), int(match.group(2))
+            for label, first_line, last_line in spans:
+                if first_line <= line <= last_line:
+                    # A customer's query starts on its own line, without indentation, so the column holds.
+                    return f"at [{line - first_line + 1}:{column}] of the {label}"
+            return f"{match.group(0)} of the statement PostHog built around your queries"
+
+        return _STATEMENT_POSITION.sub(in_customer_query, message)
+
+    def _embedded_query_lines(self, statement: str) -> list[tuple[str, int, int]]:
+        """The first and last line of each customer query in the statement, by the label the errors use."""
+        queries = [("exposure query", self.exposure.query)]
+        queries.extend((f"{name} query", source.query) for name, source in self._sources.items())
+        lines: list[tuple[str, int, int]] = []
+        for label, query in queries:
+            embedded = nestable_direct_statement(ensure_read_only_raw_bigquery_statement(query), dialect="bigquery")
+            start = statement.find(embedded)
+            if start < 0:
+                continue
+            first_line = statement.count("\n", 0, start) + 1
+            lines.append((label, first_line, first_line + embedded.count("\n")))
+        return lines
 
     def build(self) -> str:
         if self.metric is None:

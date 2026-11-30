@@ -703,11 +703,19 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
             date_to=self.date_range_query.date_to(),
             multiple_variant_handling=multiple_variant_handling,
         )
-        response = self._run_in_warehouse(builder.build_exposures(self.team.timezone), connection_id)
+
+        def run(statement: str) -> HogQLQueryResponse:
+            try:
+                return self._run_in_warehouse(statement, connection_id)
+            except ExposedHogQLError as error:
+                # The same class, so a timeout or an outage still classifies as one.
+                raise type(error)(builder.explain_error(statement, str(error))) from error
+
+        response = run(builder.build_exposures(self.team.timezone))
         # A second pass over the exposure query, so a wrong total comes with the rows it left out and why. The counts
         # only explain the totals, so a timeout or an outage on this statement leaves them unknown and keeps the totals.
         try:
-            left_out = self._run_in_warehouse(builder.build_exposure_rows_left_out(), connection_id)
+            left_out = run(builder.build_exposure_rows_left_out())
         except ExposedHogQLError as error:
             # The type, not the message: BigQuery can put a row's contents into an error message.
             logger.warning(

@@ -235,6 +235,39 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
         )
         assert (left_out.status, response.health_findings) == (ExperimentExposureHealthCheckStatus.NOT_CHECKED, [])
 
+    def test_a_warehouse_error_names_the_customers_query(self):
+        connection = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="bigquery",
+            source_type="BigQuery",
+            access_method=ExternalDataSource.AccessMethod.DIRECT,
+            job_inputs={},
+        )
+        query = self._warehouse_native_query(str(connection.id))
+        assert query.exposure_criteria is not None and query.exposure_criteria.exposure_config is not None
+        customer_query = query.exposure_criteria.exposure_config.query
+
+        def fail_on_the_customers_line(**kwargs: Any) -> None:
+            line = kwargs["query"].split("\n").index(customer_query) + 1
+            raise DirectQueryTimeoutError(
+                f"Unrecognized name: variant at [{line}:8]; reason: invalidQuery, location: query"
+            )
+
+        with (
+            patch(
+                "products.experiments.backend.warehouse_native_sources.bigquery_direct_query_enabled",
+                return_value=True,
+            ),
+            patch(
+                "products.experiments.backend.hogql_queries.experiment_exposures_query_runner.execute_hogql_query",
+                side_effect=fail_on_the_customers_line,
+            ),
+        ):
+            with self.assertRaises(DirectQueryTimeoutError) as raised:
+                ExperimentExposuresQueryRunner(team=self.team, query=query).calculate()
+
+        assert str(raised.exception) == "Unrecognized name: variant at [1:8] of the exposure query"
+
     def test_publishing_and_shared_links_need_access_to_the_connection(self):
         connection = ExternalDataSource.objects.create(
             team=self.team,

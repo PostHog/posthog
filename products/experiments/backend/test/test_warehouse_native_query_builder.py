@@ -268,6 +268,40 @@ class TestWarehouseNativeQueryBuilder(SimpleTestCase):
         # is outside the window, which bounds the scan.
         assert {(reason, value, int(count)) for reason, value, count, _ in rows} == expected
 
+    @parameterized.expand(
+        [
+            ("the third line of the exposure query", "SELECT 2", "at [3:8] of the exposure query"),
+            ("the metric query", "SELECT * FROM purchases", "at [1:8] of the metric query"),
+            (
+                "a line of the statement itself",
+                "SELECT",
+                "at [{line}:8] of the statement PostHog built around your queries",
+            ),
+        ]
+    )
+    def test_a_bigquery_error_points_into_the_customers_query(self, _name: str, line_text: str, expected: str) -> None:
+        builder = WarehouseNativeQueryBuilder(
+            exposure=ExperimentWarehouseNativeExposureConfig(
+                connection_id="connection", query="SELECT * FROM exposure_log\nUNION ALL\nSELECT 2", unit=UNIT
+            ),
+            metric=ExperimentMeanMetric(source=_source()),
+            variants=("control", "test"),
+            date_from=datetime(2026, 1, 1, tzinfo=UTC),
+            date_to=datetime(2026, 2, 1, tzinfo=UTC),
+            multiple_variant_handling=MultipleVariantHandling.EXCLUDE,
+        )
+        statement = builder.build()
+        line = statement.split("\n").index(line_text) + 1
+        # The client repeats the message after the reason, as google-cloud-bigquery builds it.
+        message = (
+            f"Unrecognized name: x at [{line}:8]; reason: invalidQuery, location: query, "
+            f"message: Unrecognized name: x at [{line}:8]; "
+        )
+
+        self.assertEqual(
+            builder.explain_error(statement, message), f"Unrecognized name: x {expected.format(line=line)}"
+        )
+
     def test_the_cap_on_unknown_values_keeps_their_total(self) -> None:
         self.warehouse.execute("CREATE TABLE exposure_text (entity_id VARCHAR, variant VARCHAR, timestamp TIMESTAMP)")
         self.warehouse.executemany(
