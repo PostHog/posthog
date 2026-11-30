@@ -238,6 +238,30 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         }
     )
 
+    it('reads the entry medium for loaded sessions once the placement flag resolves, whichever load lands last', async () => {
+        const issuedQueries: string[] = []
+        const pending: (() => void)[] = []
+        useQueryMocks((query) => {
+            issuedQueries.push(query)
+            const row = query.includes('$entry_utm_medium') ? [...S1_BASE_ROW, 'email'] : S1_BASE_ROW
+            return new Promise((resolve) => pending.push(() => resolve({ results: [row] })))
+        })
+
+        logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
+        await waitFor(() => expect(issuedQueries).toHaveLength(1))
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip' })
+        await waitFor(() => expect(issuedQueries).toHaveLength(2))
+
+        await expectLogic(logic, () => pending[1]()).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $entry_utm_medium: 'email' })
+
+        await expectLogic(logic, () => pending[0]()).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({
+            $browser: 'Chrome',
+            $entry_utm_medium: 'email',
+        })
+    })
+
     it('reads the replay placement experiment without counting the viewer as exposed', async () => {
         // A page reports a flag's exposure once, so load fresh modules that have reported nothing yet.
         await jest.isolateModulesAsync(async () => {
@@ -341,12 +365,12 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
 
-        // cached values survive the fallback and the failed pin reads as complete (null), so no refetch loop
+        // cached values survive the fallback, the failed pin stays unread, and the remembered pin set stops a refetch loop
         expect(logic.values.recordingPropertiesById['s1']).toMatchObject({
             $browser: 'Chrome',
             $channel_type: 'Paid Search',
-            $entry_utm_medium: null,
         })
+        expect(logic.values.recordingPropertiesById['s1']).not.toHaveProperty('$entry_utm_medium')
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
         }).toNotHaveDispatchedActions(['loadPropertiesForSessions'])
@@ -358,6 +382,44 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
         expect(issuedQueries).toHaveLength(queriesSoFar + 1)
         expect(issuedQueries[issuedQueries.length - 1]).not.toContain('$entry_utm_medium')
+    })
+
+    it('asks again for a pinned property a failed query left unread once the failing pin is dropped', async () => {
+        useQueryMocks((query) => {
+            if (query.includes('$entry_utm_medium')) {
+                return [400, { detail: 'unknown field' }]
+            }
+            return { results: [query.includes('$channel_type') ? [...S1_BASE_ROW, 'Paid Search'] : S1_BASE_ROW] }
+        })
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type', '$entry_utm_medium'])
+        await expectLogic(logic, () => {
+            logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type'])
+        await expectLogic(logic, () => {
+            logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
+        }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+        expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $channel_type: 'Paid Search' })
+    })
+
+    it('reads the entry medium for experiment viewers when a pinned property fails to query', async () => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.XPM_REPLAY_PLACEMENT]: 'player_chip' })
+        useQueryMocks((query) => {
+            if (query.includes('$channel_type')) {
+                return [400, { detail: 'unknown field' }]
+            }
+            const row = query.includes("'s2'") ? S2_BASE_ROW : S1_BASE_ROW
+            return { results: [query.includes('$entry_utm_medium') ? [...row, 'email'] : row] }
+        })
+        sessionRecordingPinnedPropertiesLogic.actions.setPinnedProperties(['$channel_type'])
+
+        for (const session of mockSessons.slice(0, 2)) {
+            await expectLogic(logic, () => {
+                logic.actions.maybeLoadPropertiesForSessions([session])
+            }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
+            expect(logic.values.recordingPropertiesById[session.id]).toMatchObject({ $entry_utm_medium: 'email' })
+        }
     })
 
     it('retries the extended query after a transient failure', async () => {
@@ -386,7 +448,6 @@ describe('sessionRecordingsListPropertiesLogic', () => {
             logic.actions.loadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])
 
-        // the fallback keeps what was already loaded and leaves the unread column unset
         expect(logic.values.recordingPropertiesById['s1']).toMatchObject({ $channel_type: 'Paid Search' })
         expect(logic.values.recordingPropertiesById['s1']).not.toHaveProperty('$entry_utm_medium')
 
@@ -399,7 +460,6 @@ describe('sessionRecordingsListPropertiesLogic', () => {
         expect(issuedQueries[issuedQueries.length - 1]).toContain('$entry_utm_medium')
         expect(logic.values.recordingPropertiesById['s2']).toMatchObject({ $entry_utm_medium: 'paid' })
 
-        // the session that fell back is fetched again, rather than kept with its extra columns unread
         await expectLogic(logic, () => {
             logic.actions.maybeLoadPropertiesForSessions([mockSessons[0]])
         }).toDispatchActions(['loadPropertiesForSessionsSuccess'])

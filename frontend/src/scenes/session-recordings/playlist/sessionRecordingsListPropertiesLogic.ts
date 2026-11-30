@@ -1,5 +1,6 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
 import { loaders } from 'kea-loaders'
+import { subscriptions } from 'kea-subscriptions'
 import posthog from 'posthog-js'
 
 import api, { ApiError } from 'lib/api'
@@ -175,6 +176,7 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                         return values.recordingProperties
                     }
                     const inFlight: Map<string, string[]> = (cache.inFlight ??= new Map())
+                    const experimentProperties = experimentSessionProperties(values.featureFlags)
                     const extraSessionProperties = values.extraSessionProperties
                     sessionIds.forEach((id) => inFlight.set(id, extraSessionProperties))
                     try {
@@ -196,24 +198,30 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                                 QUERY_TAGS
                             )
                         } catch (e) {
-                            if (!extraSessionProperties.length) {
+                            if (extraSessionProperties.length === experimentProperties.length) {
                                 posthog.captureException(e)
                                 return values.recordingProperties
                             }
                             try {
                                 response = await api.queryHogQL(
-                                    buildPropertiesQuery(sessionIds, oldestTimestamp, newestTimestamp, []),
+                                    buildPropertiesQuery(
+                                        sessionIds,
+                                        oldestTimestamp,
+                                        newestTimestamp,
+                                        experimentProperties
+                                    ),
                                     QUERY_TAGS
                                 )
                             } catch (fallbackError) {
                                 posthog.captureException(fallbackError)
                                 return values.recordingProperties
                             }
+                            // keep what is cached and leave the rest unset, so a later load can ask for them again
+                            readExtraColumns = false
                             if (e instanceof ApiError && e.status === 400) {
-                                actions.markExtraPropertiesUnqueryable(extraSessionProperties)
-                            } else {
-                                // keep what is cached and leave the rest unset, so the next load asks for them again
-                                readExtraColumns = false
+                                actions.markExtraPropertiesUnqueryable(
+                                    extraSessionProperties.slice(experimentProperties.length)
+                                )
                             }
                         }
                         const loadTimeMs = performance.now() - startTime
@@ -227,11 +235,9 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                                 properties[property] = row[index + 1]
                             })
                             extraSessionProperties.forEach((property, index) => {
-                                const value = readExtraColumns
-                                    ? (row[BASE_PROPERTIES.length + 1 + index] ?? cachedProperties?.[property] ?? null)
-                                    : cachedProperties?.[property]
-                                if (value !== undefined) {
-                                    properties[property] = value
+                                if (readExtraColumns || index < experimentProperties.length) {
+                                    properties[property] =
+                                        row[BASE_PROPERTIES.length + 1 + index] ?? cachedProperties?.[property] ?? null
                                 }
                             })
                             return { id: row[0], properties }
@@ -255,7 +261,7 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                     const newState = { ...state }
                     recordingProperties.forEach((properties) => {
                         if (properties.properties) {
-                            newState[properties.id] = properties.properties
+                            newState[properties.id] = { ...state[properties.id], ...properties.properties }
                         }
                     })
 
@@ -279,27 +285,28 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
                 unqueryableExtraProperties: string[] | null,
                 featureFlags: FeatureFlagsSet
             ): string[] => {
-                const extras = [
-                    ...new Set([
-                        ...pinnedSessionProperties(pinnedProperties),
-                        ...experimentSessionProperties(featureFlags),
-                    ]),
-                ]
+                // the fallback query reads the experiment's columns too, so they never count as unqueryable
+                const experimentProperties = experimentSessionProperties(featureFlags)
+                const pins = pinnedSessionProperties(pinnedProperties).filter(
+                    (property) => !experimentProperties.includes(property)
+                )
                 // while the pin set that failed to query is unchanged, don't retry it
                 if (
                     unqueryableExtraProperties &&
-                    extras.length === unqueryableExtraProperties.length &&
-                    extras.every((property, index) => property === unqueryableExtraProperties[index])
+                    pins.length === unqueryableExtraProperties.length &&
+                    pins.every((property, index) => property === unqueryableExtraProperties[index])
                 ) {
-                    return []
+                    return experimentProperties
                 }
-                return extras
+                return [...experimentProperties, ...pins]
             },
         ],
     }),
 
     listeners(({ actions, values, cache }) => ({
         maybeLoadPropertiesForSessions: ({ sessions }) => {
+            const knownSessions: Map<string, SessionRecordingType> = (cache.knownSessions ??= new Map())
+            sessions.forEach((session) => knownSessions.set(session.id, session))
             const wantedSessionProperties = values.extraSessionProperties
             const inFlight: Map<string, string[]> | undefined = cache.inFlight
             const newSessions = sessions.filter((session) => {
@@ -313,6 +320,17 @@ export const sessionRecordingsListPropertiesLogic = kea<sessionRecordingsListPro
 
             if (newSessions.length > 0) {
                 actions.loadPropertiesForSessions(newSessions)
+            }
+        },
+    })),
+    subscriptions(({ actions, cache }) => ({
+        // the flags can answer after sessions loaded, and those sessions still lack the experiment's columns
+        featureFlags: (featureFlags: FeatureFlagsSet, oldFeatureFlags?: FeatureFlagsSet) => {
+            if (
+                oldFeatureFlags &&
+                experimentSessionProperties(featureFlags).length > experimentSessionProperties(oldFeatureFlags).length
+            ) {
+                actions.maybeLoadPropertiesForSessions([...(cache.knownSessions?.values() ?? [])])
             }
         },
     })),
