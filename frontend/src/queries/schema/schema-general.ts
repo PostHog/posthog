@@ -9346,6 +9346,10 @@ export interface MarketingAnalyticsRecommendationsSource {
     customerAssetTable?: string
     /** Google Ads assets linked to each campaign, used to count its own sitelinks and callouts. */
     campaignAssetTable?: string
+    /** Google Ads campaign criteria, used to read the negative keywords of each campaign. */
+    campaignCriterionTable?: string
+    /** Google Ads ad group criteria, used to read the negative keywords of each ad group. */
+    adGroupCriterionTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
     campaignConversionActionTable?: string
     /** Google Ads daily search term conversions split by conversion action. */
@@ -9395,6 +9399,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'auto_apply'
     | 'ad_assets'
     | 'review_ad_group'
+    | 'blocked_keywords'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 

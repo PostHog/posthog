@@ -21,6 +21,7 @@ CAMPAIGN_RULES = frozenset(
         Rule.SCALE_CAMPAIGN,
         Rule.SEARCH_SETTINGS,
         Rule.AD_ASSETS,
+        Rule.BLOCKED_KEYWORDS,
     }
 )
 # The ad group id is the subject, so a renamed ad group keeps its resolution.
