@@ -67,6 +67,7 @@ from posthog.utils import get_ip_address, get_short_user_agent
 
 logger = structlog.get_logger(__name__)
 oidc_logger = structlog.get_logger("posthog.auth.oidc")
+OIDC_LOGIN_CONFIG_ATTR = "oidc_login_config"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -209,7 +210,7 @@ def log_login_activity(
         user_agent=get_short_user_agent(request),
         reauth=reauth,
     )
-    oidc_config = getattr(request, "oidc_login_config", None)
+    oidc_config = getattr(request, OIDC_LOGIN_CONFIG_ATTR, None)
     if login_method == "OIDC" and isinstance(oidc_config, IdentityProviderConfig):
         # Login rows belong to the user's current organization, which can differ from the provider's.
         if oidc_config.organization_id == organization_id:

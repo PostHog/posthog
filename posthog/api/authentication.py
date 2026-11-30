@@ -2038,7 +2038,11 @@ def social_login_notification(
         return
 
     if backend.name == "oidc":
-        strategy.request.oidc_login_config = cast("MultitenantOIDCAuth", backend).identity_provider_config
+        setattr(
+            strategy.request,
+            signal_handlers.OIDC_LOGIN_CONFIG_ATTR,
+            cast("MultitenantOIDCAuth", backend).identity_provider_config,
+        )
 
     if strategy.session_get("reauth") == "true":
         return

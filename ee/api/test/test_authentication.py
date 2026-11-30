@@ -410,6 +410,7 @@ class TestOIDCAuthentication(APILicensedTest):
         login_activity = ActivityLog.objects.filter(
             organization_id=self.organization.id, user=self.user, scope="User", activity="logged_in"
         ).latest("created_at")
+        assert login_activity.detail is not None
         self.assertEqual(login_activity.detail["context"]["identity_provider_config_id"], str(self.config.id))
         self.assertEqual(login_activity.detail["context"]["issuer_url"], self.config.oidc_issuer_url)
         self.assertTrue(
@@ -669,6 +670,7 @@ class TestOIDCAuthentication(APILicensedTest):
             activity="logged_in",
             detail__context__reauth=True,
         )
+        assert login_activity.detail is not None
         self.assertEqual(login_activity.detail["context"]["identity_provider_config_id"], str(self.config.id))
         self.assertEqual(login_activity.detail["context"]["issuer_url"], self.config.oidc_issuer_url)
 
