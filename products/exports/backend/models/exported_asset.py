@@ -62,6 +62,10 @@ class ExportedAssetManager(models.Manager):
         return super().get_queryset().filter(Q(expires_after__gte=now()) | Q(expires_after__isnull=True))
 
 
+# Set by the server when the creating request's credential lacks a product read scope; never by a client.
+CREDENTIAL_DENIED_SCOPES_KEY = "credential_denied_scopes"
+
+
 class ExportedAsset(models.Model):
     class SourceAuthentication(models.TextChoices):
         SESSION = "session"
@@ -156,6 +160,14 @@ class ExportedAsset(models.Model):
         ]
 
     def save(self, *args, **kwargs):
+        if self._state.adding:
+            # Deferred: the hogql database module is heavy for a model module.
+            from posthog.hogql.database.database import current_credential_denied_scopes  # noqa: PLC0415
+
+            # The export runs later in a worker with no request, so a scoped credential's table denials,
+            # such as a personal API key without `tracing:read`, travel with the asset.
+            if denied := current_credential_denied_scopes():
+                self.export_context = {**(self.export_context or {}), CREDENTIAL_DENIED_SCOPES_KEY: sorted(denied)}
         if not self.expires_after:
             self.expires_after = self.compute_expires_after(self.export_format)
 
