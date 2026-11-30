@@ -961,6 +961,14 @@ class _Untraceable(Exception):
     pass
 
 
+def fetch_url_input_keys(hog: str) -> frozenset[str] | None:
+    """The input keys that can reach the URL of a `fetch` call in this code, or None when it can't be traced."""
+    try:
+        return _url_inputs_of(_parse_code(hog))
+    except Exception:
+        return None
+
+
 def _url_inputs_of(program: ast.AST) -> frozenset[str]:
     code = _RequestCodeVisitor()
     code.visit(program)

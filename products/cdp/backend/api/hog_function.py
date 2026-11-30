@@ -50,6 +50,7 @@ from posthog.scopes.catalog import APIScopeObject
 
 from products.batch_exports.backend.facade import api as batch_exports_api
 from products.batch_exports.backend.facade.contracts import InvalidBatchExportFilters
+from products.cdp.backend.abuse.rules import fetch_url_input_keys
 from products.cdp.backend.api.hog_function_template import HogFunctionTemplateSerializer
 from products.cdp.backend.filters import DATA_WAREHOUSE_SOURCES
 from products.cdp.backend.internal_events import (
@@ -698,6 +699,47 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
+    def _validate_secrets_follow_address(self, attrs: dict, instance: HogFunction) -> None:
+        """A secret input left out of a request is restored from storage, so changing where an alert destination
+        sends, such as a webhook URL, would carry its stored credentials to the new address. Each stored secret
+        must then be entered again or cleared. The alert API builds these destinations and never edits them."""
+        inputs = attrs.get("inputs") or {}
+        url_keys = fetch_url_input_keys(attrs.get("hog", instance.hog))
+        # A templated URL input can read any other input, so any change could move the address.
+        if url_keys is not None and any("{" in json.dumps((inputs.get(key) or {}).get("value")) for key in url_keys):
+            url_keys = None
+        stored_values = {
+            key: item.get("value")
+            for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
+            if isinstance(item, dict)
+        }
+        changed = {
+            key
+            for key, item in inputs.items()
+            if isinstance(item, dict) and item.get("value") != stored_values.get(key)
+        }
+        address_changed = changed if url_keys is None else changed & url_keys
+        if not address_changed:
+            return
+        entered = explicit_secret_input_keys(getattr(self, "initial_data", {}).get("inputs"))
+        secret_keys = {
+            str(schema["key"])
+            for schema in attrs.get("inputs_schema") or []
+            if isinstance(schema, dict) and schema.get("secret") and "key" in schema
+        }
+        carried = sorted(
+            key
+            for key in secret_keys & (instance.encrypted_inputs or {}).keys()
+            if key in inputs and key not in entered and key not in address_changed
+        )
+        if carried:
+            raise serializers.ValidationError(
+                {
+                    "inputs": f"Enter {', '.join(carried)} again or clear it. A saved secret isn't kept when "
+                    "you change where this alert destination sends."
+                }
+            )
+
     def validate(self, attrs):
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
@@ -758,6 +800,9 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                         "A removed destination is added back from there, not restored here."
                     }
                 )
+
+        if isinstance(instance, HogFunction) and _managed_alert_markers(current_filters) is not None:
+            self._validate_secrets_follow_address(attrs, instance)
 
         reserved = sorted(
             {
