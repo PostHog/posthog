@@ -32,33 +32,48 @@ export function PlatformAlertDrawerContent({
             </LemonDrawer.Header>
             <LemonDrawer.Content>
                 {configuration ? (
-                    <LemonTabs
-                        activeKey={activeTab}
-                        onChange={setActiveTab}
-                        data-attr="platform-alert-drawer-tabs"
-                        tabs={[
-                            {
-                                key: 'overview',
-                                label: 'Overview',
-                                content: <PlatformAlertDrawerOverview configuration={configuration} />,
-                            },
-                            {
-                                key: 'configuration',
-                                label: 'Configuration',
-                                content: <PlatformAlertDrawerConfiguration configuration={configuration} />,
-                            },
-                            {
-                                key: 'notifications',
-                                label: 'Notifications',
-                                content: <PlatformAlertDrawerNotifications configuration={configuration} />,
-                            },
-                            {
-                                key: 'history',
-                                label: 'History',
-                                content: <PlatformAlertDrawerHistory configuration={configuration} />,
-                            },
-                        ]}
-                    />
+                    <>
+                        {configurationError && !configurationLoading ? (
+                            <LemonBanner
+                                type="error"
+                                className="mb-2"
+                                action={{
+                                    children: 'Retry',
+                                    onClick: () => loadConfiguration(),
+                                    'data-attr': 'platform-alert-drawer-refresh-retry',
+                                }}
+                            >
+                                Couldn't refresh this alert, so it shows what loaded last. Try again.
+                            </LemonBanner>
+                        ) : null}
+                        <LemonTabs
+                            activeKey={activeTab}
+                            onChange={setActiveTab}
+                            data-attr="platform-alert-drawer-tabs"
+                            tabs={[
+                                {
+                                    key: 'overview',
+                                    label: 'Overview',
+                                    content: <PlatformAlertDrawerOverview configuration={configuration} />,
+                                },
+                                {
+                                    key: 'configuration',
+                                    label: 'Configuration',
+                                    content: <PlatformAlertDrawerConfiguration configuration={configuration} />,
+                                },
+                                {
+                                    key: 'notifications',
+                                    label: 'Notifications',
+                                    content: <PlatformAlertDrawerNotifications configuration={configuration} />,
+                                },
+                                {
+                                    key: 'history',
+                                    label: 'History',
+                                    content: <PlatformAlertDrawerHistory configuration={configuration} />,
+                                },
+                            ]}
+                        />
+                    </>
                 ) : configurationError && !configurationLoading ? (
                     <LemonBanner
                         type="error"

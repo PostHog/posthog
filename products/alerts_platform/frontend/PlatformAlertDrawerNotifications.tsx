@@ -11,9 +11,11 @@ export function PlatformAlertDrawerNotifications({
 }: {
     configuration: PlatformAlertConfigurationApi
 }): JSX.Element {
-    // A source-owned alert's product keeps its destinations, and the platform's destinations route answers 409.
-    if (configuration.owner !== PlatformAlertOwnerEnumApi.Platform) {
-        const sourceLabel = SOURCE_KINDS[configuration.source_kind].label
+    // The platform's destinations route answers 409 unless the platform owns the alert and its kind keeps
+    // destinations there. Logs keeps them as HogFunctions even for an alert the platform owns.
+    const sourceKind = SOURCE_KINDS[configuration.source_kind]
+    if (configuration.owner !== PlatformAlertOwnerEnumApi.Platform || !sourceKind.platformDestinations) {
+        const sourceLabel = sourceKind.label
         const sourceUrl = sourceAlertUrl(configuration)
         return (
             <PlatformAlertDrawerSection title="Destinations">
