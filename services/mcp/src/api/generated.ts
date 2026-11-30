@@ -39825,6 +39825,14 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
+    export type Type = typeof Type[keyof typeof Type];
+
+
+    export const Type = {
+      Human: 'human',
+      ServiceAccount: 'service_account',
+    } as const;
+
     export interface UserBasicType {
       distinct_id: string;
       email: string;
@@ -39834,6 +39842,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
+      type?: Type | null;
       uuid: string;
     }
 
