@@ -141,10 +141,6 @@ ENABLE_WITH_OPEN_DRAFT_MESSAGE = (
     "This function has config staged for review. Publish or discard it before enabling, so you don't "
     "turn on config nobody looked at."
 )
-CREATE_ENABLED_MESSAGE = (
-    "Create destinations disabled: test with an invocation first, then enable with a separate update "
-    "once the config looks right."
-)
 
 # The confirm token makes the publish preview structurally unskippable: only the preview mints it,
 # and it signs both sides of the publish, so a valid token proves the caller saw what publishing
@@ -1006,7 +1002,9 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
 
 class HogFunctionInvocationSerializer(serializers.Serializer):
     configuration = HogFunctionSerializer(
-        write_only=True, required=False, help_text="Full function configuration to test. Omit when use_draft is true."
+        write_only=True,
+        required=False,
+        help_text="Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft.",
     )
     use_draft = serializers.BooleanField(
         default=False,
@@ -1545,7 +1543,7 @@ class HogFunctionViewSet(
         responses={200: HogFunctionInvocationSerializer},
     )
     @action(detail=True, methods=["POST"])
-    def invocations(self, request: Request, *args, **kwargs):
+    def invocations(self, request: Request, *args, **kwargs) -> Response:
         try:
             hog_function = self.get_object()
         except Exception:
@@ -1555,13 +1553,14 @@ class HogFunctionViewSet(
         if data.get("use_draft"):
             data = {**data, "configuration": self._draft_test_configuration(hog_function)}
         elif "configuration" not in data:
-            raise exceptions.ValidationError({"configuration": "Required unless use_draft is true."})
+            if hog_function is None:
+                raise exceptions.ValidationError({"configuration": "Required to test an unsaved function."})
+            data = {**data, "configuration": self.get_serializer(hog_function).data}
 
         serializer = HogFunctionInvocationSerializer(
             data=data, context={**self.get_serializer_context(), "instance": hog_function}
         )
-        if not serializer.is_valid():
-            return Response(serializer.errors, status=400)
+        serializer.is_valid(raise_exception=True)
 
         configuration = serializer.validated_data["configuration"]
         # Remove the team from the config
@@ -1688,7 +1687,7 @@ class HogFunctionViewSet(
             and (serializer.validated_data.get("type") or HogFunctionType.DESTINATION) == HogFunctionType.DESTINATION
             and self._is_agent_request(self.request)
         ):
-            raise exceptions.ValidationError({"enabled": CREATE_ENABLED_MESSAGE})
+            serializer.validated_data["enabled"] = False
         serializer.save()
         # No transaction with the save, because its post_save signal tells the workers to reload at once.
         # A config edit that lands first writes revision 1 itself, so this must not fail on a duplicate.
