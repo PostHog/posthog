@@ -2419,12 +2419,15 @@ filters:
         - 'products/feature_flags/backend/**'
         - products/access_control/backend/property_access_control.py
         - products/access_control/backend/facade/user_access_control.py
+        - products/access_control/backend/facade/property_access.py
         - products/access_control/backend/facade/contracts.py
         - 'products/access_control/backend/models/**'
         - 'products/data_modeling/backend/models/**'
         - products/data_modeling/backend/facade/models.py
+        - products/data_modeling/backend/logic/incremental_filter.py
         - 'products/data_tools/backend/models/**'
         - 'products/revenue_analytics/backend/views/**'
+        - '!products/revenue_analytics/backend/views/**/test/**'
         - 'products/mcp_analytics/backend/facade/**'
         - products/mcp_analytics/backend/custom_harnesses.py
         - products/mcp_analytics/backend/mcp_harness.py
@@ -2445,6 +2448,8 @@ filters:
         - products/warehouse_sources/backend/facade/credential_auth_types.py
         - products/warehouse_sources/backend/facade/credential_kinds.py
         - products/warehouse_sources/backend/facade/contracts.py
+        - products/warehouse_sources/backend/temporal/data_imports/pipelines/helpers.py
+        - products/warehouse_sources/backend/temporal/data_imports/naming_convention.py
         - posthog/shared_link_user.py
         - posthog/synthetic_user.py
         - posthog/helpers/encrypted_fields.py
