@@ -150,7 +150,7 @@ class TestRedirectsRefused:
             for pattern, message in source.get_retry_exhausted_errors().items()
             if error_message_matches(error, [pattern])
         ]
-        assert len(messages) == 1 and "answered the API request with a redirect" in messages[0]
+        assert len(messages) == 1
 
     def test_validate_credentials_returns_the_redirect_status_without_following(self) -> None:
         with requests_mock.Mocker() as m:

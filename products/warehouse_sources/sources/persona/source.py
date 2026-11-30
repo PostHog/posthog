@@ -107,8 +107,7 @@ Sandbox and production environments use separate API keys — use the one for th
         return set(self.get_retry_exhausted_errors())
 
     def get_retry_exhausted_errors(self) -> dict[str, str]:
-        # A refused redirect stays retryable (#101797): it is a vendor edge condition the customer
-        # cannot fix, so it must not disable the schema. This only replaces the raw error text.
+        # The customer cannot fix a vendor redirect, so it must not disable the schema.
         return {
             "Persona redirected the API request to": "Persona answered the API request with a redirect. PostHog does not follow redirects, so your API key is only sent to Persona's API host. This is usually temporary, and the next scheduled sync will try again. If it keeps happening, contact Persona support.",
         }
