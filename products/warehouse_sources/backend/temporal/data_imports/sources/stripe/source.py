@@ -424,6 +424,9 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             "401 Client Error: Unauthorized for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "403 Client Error: Forbidden for url: https://api.stripe.com": "Your Stripe credentials do not have permissions to access endpoint. Please check your configuration and permissions in Stripe, then try again.",
             "Expired API Key provided": "Your Stripe credentials have expired. If you connected with OAuth, reconnect your Stripe account. If you use an API key, create a new key and update the source.",
+            # Stripe's generic 401, with none of the detail "Invalid"/"Expired API Key provided"
+            # carry and no named cause. Surface Stripe's own text (None) instead of asserting one.
+            "The request does not have valid authentication credentials": None,
             "Invalid API Key provided": None,
             # Stripe rejects the request when the restricted key has an IP allowlist that doesn't
             # include PostHog's egress IPs. This is a customer-side key configuration that retrying
@@ -437,10 +440,16 @@ If automatic creation failed with a permissions error, the fix depends on how yo
             # Publishable keys can't authenticate any of the read endpoints we sync, so every retry
             # fails identically — match Stripe's stable rejection text (the request id varies).
             "This API call cannot be made with a publishable API key": "Your Stripe API key is a publishable key, which cannot be used to sync data. Please use a secret or restricted key instead, then reconnect.",
+            # Stripe's API v2 endpoints (the money management tables in V2_LIST_PATHS) refuse a full
+            # access secret key (sk_...), while the v1 tables accept it. Every retry sends the same key,
+            # so it fails identically. The message `str(stripe.PermissionError)` gives inside the
+            # activity has no class name, so the "PermissionError" catch-all below does not match it.
+            "Full access secret keys aren't allowed for this API": "Stripe's Money Management tables (OutboundPayment, PayoutIntent, ReceivedCredit, and InboundTransfer) don't accept a full access secret key, so syncing for this table was turned off. To sync it, reconnect the source with a restricted API key, then turn syncing back on.",
             # The customer pasted an Organization API key, which Stripe scopes to no single account —
-            # every request needs a target account via a Stripe-Context header, which we never send.
-            # Every endpoint we sync fails identically, so retrying can't help; Stripe's own text is
-            # stable (no request id or account id embedded).
+            # every request needs a target account via a Stripe-Context header. Only the v2 money-
+            # management lists send one, and only when an "Account id" is configured (_stripe_v2_client),
+            # so every v1 endpoint this source syncs still fails identically; retrying can't help, and
+            # Stripe's own text is stable (no request id or account id embedded).
             "Please include the Stripe-Context header with your target account when using an Organization API key": "Your Stripe API key is an Organization API key, which isn't supported. Please use a secret or restricted API key scoped to a single Stripe account instead, then reconnect.",
             # A non-Connect key was sent with a `stripe_account` header (the source's "Account id"),
             # so Stripe rejects the whole request for the account rather than a specific scope.

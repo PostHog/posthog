@@ -22,6 +22,10 @@ from parameterized import parameterized
 from stripe import ListObject
 from structlog.types import FilteringBoundLogger
 
+from products.warehouse_sources.backend.temporal.data_imports.external_data_job import (
+    Any_Source_Errors,
+    _non_retryable_error_message,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import table_from_py_list
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.fanout_telemetry import (
@@ -360,6 +364,48 @@ class TestStripeApiVersionDispatch:
         assert isinstance(result.raised, StripeUnsupportedVersionError)
         assert result.requests == []
 
+    def test_v2_list_scopes_a_connected_account_with_stripe_context_not_stripe_account(self):
+        # v1 lists (test_v1_list_sends_the_resolved_version) scope a connected account with
+        # Stripe-Account; v2's money-management lists reject that header and need Stripe-Context
+        # instead (see _stripe_v2_client). A request carrying the wrong one 401s every time.
+        driver = SourceDriver(
+            StripeSource(),
+            StripeSourceConfig(
+                auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test"),
+                stripe_account_id="acct_connected",
+            ),
+        )
+        pages: dict[str | None, dict[str, Any]] = {
+            None: {"data": [{"id": "obp_1"}], "next_page_url": None, "previous_page_url": None}
+        }
+
+        result = driver.run(OUTBOUND_PAYMENT_RESOURCE_NAME, _v2_list_api(pages), api_version=STRIPE_API_VERSION_ENDIVE)
+
+        assert result.raised is None
+        assert {request.headers.get("stripe-context") for request in result.requests} == {"acct_connected"}
+        assert all("stripe-account" not in request.headers for request in result.requests)
+
+    def test_v2_generic_401_is_recognised_as_non_retryable(self):
+        # The error-tracking issue this source's "does not have valid authentication credentials"
+        # entry guards against: Stripe's generic 401 body, carrying none of the "Invalid"/"Expired
+        # API Key provided" detail, raised on the v2 money-management list path.
+        unauthorized = ScriptedResponse(
+            status=401,
+            json={
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "The request does not have valid authentication credentials.",
+                }
+            },
+        )
+
+        result = self._driver().run(
+            OUTBOUND_PAYMENT_RESOURCE_NAME, [unauthorized], api_version=STRIPE_API_VERSION_ENDIVE
+        )
+
+        assert isinstance(result.raised, stripe_lib.AuthenticationError)
+        assert error_message_matches(str(result.raised), StripeSource().get_non_retryable_errors())
+
     @parameterized.expand(
         [
             ("acacia", STRIPE_API_VERSION_ACACIA, False),
@@ -563,55 +609,47 @@ class TestStripeSource:
         non_retryable_errors = self.source.get_non_retryable_errors()
         assert any(key in observed_error for key in non_retryable_errors)
 
-    def test_account_access_rejection_keeps_its_actionable_message(self):
-        # The finalization activity shows the first matching pattern's message, and matches against
-        # a message Temporal prefixes with the failing exception class. The generic "PermissionError"
-        # key therefore matches this failure too, and ordering it first left the customer Stripe's
-        # raw text — which echoes their key and account id back at them — instead of the guidance.
-        observed_error = (
-            "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
-            "'acct_example' (or that account does not exist). Application access may have been revoked."
+    @pytest.mark.parametrize(
+        "observed_error,expected_fragment",
+        [
+            # The finalization activity matches against a message Temporal prefixes with the failing
+            # exception class, so the generic "PermissionError" key matches this failure too. The
+            # customer must still get the guidance, not Stripe's raw text, which echoes their key and
+            # account id back at them.
+            (
+                "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
+                "'acct_example' (or that account does not exist). Application access may have been revoked.",
+                "isn't authorized for the configured Stripe account",
+            ),
+            # Stripe's own text names no fix a customer can act on. The guidance has to say what will,
+            # which is removing the 'Account id' or switching to a platform key, since the rejection is
+            # about the key/account combination and surfaces on any endpoint the sync calls, not one table.
+            (
+                "Request req_abc123: You cannot access the connected accounts of your platform's connected accounts.",
+                "Account id",
+            ),
+            # Stripe's own text doesn't say which key type the customer should use instead, so the
+            # guidance has to name it. Every call with an Organization key fails identically, since
+            # it never carries the Stripe-Context header these keys require.
+            (
+                "Please include the Stripe-Context header with your target account when using an Organization API key.",
+                "secret or restricted API key",
+            ),
+            # Stripe's own text doesn't say that only the API v2 money management tables need a
+            # restricted key. The class prefix also makes the "PermissionError" catch-all match.
+            (
+                "PermissionError: Request req_abc123: Full access secret keys aren't allowed for this API. "
+                "Create a new key with limited access permissions instead.",
+                "OutboundPayment",
+            ),
+        ],
+    )
+    def test_rejection_shows_actionable_message(self, observed_error, expected_fragment):
+        message = _non_retryable_error_message(
+            {**Any_Source_Errors, **self.source.get_non_retryable_errors()}, observed_error
         )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "isn't authorized for the configured Stripe account" in messages[0]
-
-    def test_connect_account_topology_rejection_has_actionable_message(self):
-        # Stripe's own text names no fix a customer can act on — the guidance has to say what will,
-        # which is removing the 'Account id' or switching to a platform key, since the rejection is
-        # about the key/account combination and surfaces on any endpoint the sync calls, not one table.
-        observed_error = (
-            "Request req_abc123: You cannot access the connected accounts of your platform's connected accounts."
-        )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "Account id" in messages[0]
-
-    def test_organization_api_key_rejection_has_actionable_message(self):
-        # Stripe's own text doesn't say which key type the customer should use instead, so the
-        # guidance has to name it — every call with an Organization key fails identically, since
-        # it never carries the Stripe-Context header these keys require.
-        observed_error = (
-            "Please include the Stripe-Context header with your target account when using an Organization API key."
-        )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "secret or restricted API key" in messages[0]
+        assert message is not None
+        assert expected_fragment in message
 
     @pytest.mark.parametrize(
         "other_error",
