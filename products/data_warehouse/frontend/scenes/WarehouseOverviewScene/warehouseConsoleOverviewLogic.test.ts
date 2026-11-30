@@ -97,6 +97,19 @@ describe('warehouseConsoleOverviewLogic', () => {
         expect(logic.values.overviewUsage).toEqual(USAGE)
         expect(mockWorkload).toHaveBeenCalledTimes(2)
     })
+
+    it('flags a failed workload refresh and keeps the last snapshot', async () => {
+        logic.mount()
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.workloadFailed).toBe(false)
+
+        mockWorkload.mockRejectedValueOnce(new Error('nope'))
+        logic.actions.loadWorkload()
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(logic.values.workloadFailed).toBe(true)
+        expect(logic.values.workload).toEqual({ running: 2, queued: 1 })
+    })
 })
 
 describe('workloadCounts', () => {

@@ -53,6 +53,9 @@ export interface UsageChartData {
 /** The cap must stay at or above the smallest value the API accepts. */
 export const MIN_SCAN_CAP_GIB = 1
 
+/** The budget must stay at or above the smallest value the API accepts. */
+export const MIN_BUDGET_USD = 0.01
+
 export function buildMeter(used: number, free: number): UsageMeter {
     return {
         used,
@@ -91,6 +94,12 @@ export function parseSpendControls(
     if (budgetText !== '') {
         if (!/^\d{1,10}(\.\d{1,2})?$/.test(budgetText)) {
             return { field: 'budget', message: 'Enter a dollar amount with up to two decimals.' }
+        }
+        if (parseDecimal(budgetText) < MIN_BUDGET_USD) {
+            return {
+                field: 'budget',
+                message: `Enter at least $${MIN_BUDGET_USD.toFixed(2)}, or leave it empty for no budget.`,
+            }
         }
         monthlyBudget = parseDecimal(budgetText).toFixed(2)
     }

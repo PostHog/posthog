@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import date, datetime, time, timedelta
-from typing import TYPE_CHECKING, Literal, TypedDict
+from typing import Literal, TypedDict
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from django.db.models import Count, Q, QuerySet
+from django.db.models import Count, F, Q
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 
@@ -20,15 +21,16 @@ from products.managed_warehouse.backend.facade.contracts import (
     ManagedWarehouseTeamMembership,
 )
 from products.managed_warehouse.backend.facade.team_state import team_backfill_membership
-from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.api import redact_source_error_messages
+from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema
 from products.warehouse_sources.backend.facade.types import (
     ExternalDataJobStatus,
     ExternalDataSchemaStatus,
     ExternalDataSourceAccessMethod,
 )
 
-if TYPE_CHECKING:
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
+# Resolves which of the given schemas the caller may view, through each schema's table or source.
+ReadableSchemaIds = Callable[[list[ExternalDataSchema]], set[UUID]]
 
 ReadinessState = Literal[
     "not_configured",
@@ -150,6 +152,19 @@ def _event_historical_partition_count(backfill: ManagedWarehouseTeamMembership) 
     return len(historical_backfill_months(backfill.earliest_event_date))
 
 
+def _current_month_has_missing_days(completed_rows: list[ManagedWarehouseBackfillPartition]) -> bool:
+    # The daily scheduler owns every day of the current month up to yesterday, so a complete monthly history
+    # alone does not prove the current month has landed. Yesterday is not expected yet: its run starts some
+    # time after midnight UTC, and counting it would mark every project as behind once a day.
+    today = timezone.now().date()
+    loaded_days = {
+        row.period_start
+        for row in completed_rows
+        if row.granularity == ManagedWarehouseBackfillPartition.Granularity.DAY and row.period_start is not None
+    }
+    return any(today.replace(day=1) + timedelta(days=offset) not in loaded_days for offset in range(today.day - 2))
+
+
 def dataset_status(
     *,
     dataset: Literal["events", "persons"],
@@ -253,7 +268,9 @@ def dataset_status(
     elif not completed_rows:
         landing_state = "not_in_warehouse"
     elif readiness_state == "up_to_date":
-        landing_state = "in_sync"
+        landing_state = (
+            "behind" if dataset == "events" and _current_month_has_missing_days(completed_rows) else "in_sync"
+        )
     else:
         landing_state = "behind"
 
@@ -292,7 +309,7 @@ def source_table_readiness(state: ManagedWarehouseSourceJobRecord | None) -> tup
 
 
 def _landing_state(
-    *, should_sync: bool, state: ManagedWarehouseSourceJobRecord | None, last_synced_at: datetime | None
+    *, should_sync: bool, state: ManagedWarehouseSourceJobRecord | None, data_synced_at: datetime | None
 ) -> LandingState:
     if not should_sync:
         return "paused"
@@ -303,33 +320,35 @@ def _landing_state(
         return "not_in_warehouse"
     if state is not None and state.status == ManagedWarehouseSourceJobStatus.RUNNING:
         return "behind"
-    if last_synced_at is not None and last_synced_at > last_applied_at:
+    if data_synced_at is not None and data_synced_at > last_applied_at:
         return "behind"
     return "in_sync"
 
 
 def _pending_since(
-    *, should_sync: bool, last_synced_at: datetime | None, last_applied_at: datetime | None
+    *, should_sync: bool, data_synced_at: datetime | None, last_applied_at: datetime | None
 ) -> datetime | None:
-    if not should_sync or last_synced_at is None:
+    if not should_sync or data_synced_at is None:
         return None
-    if last_applied_at is None or last_synced_at > last_applied_at:
-        return last_synced_at
+    if last_applied_at is None or data_synced_at > last_applied_at:
+        return data_synced_at
     return None
 
 
-def _visible_schemas_queryset(
-    team_id: int, *, user_access_control: UserAccessControl, source_id: str | None = None
-) -> QuerySet[ExternalDataSchema]:
-    source_filter: dict[str, object] = {
-        "team_id": team_id,
-        "deleted": False,
-        "access_method": ExternalDataSourceAccessMethod.WAREHOUSE,
-    }
+def _visible_schemas(
+    team_id: int, *, readable_schema_ids: ReadableSchemaIds, source_id: str | None = None
+) -> list[ExternalDataSchema]:
+    queryset = ExternalDataSchema.objects.filter(
+        team_id=team_id,
+        deleted=False,
+        source__deleted=False,
+        source__access_method=ExternalDataSourceAccessMethod.WAREHOUSE,
+    ).select_related("source", "table")
     if source_id is not None:
-        source_filter["id"] = source_id
-    sources = user_access_control.filter_queryset_by_access_level(ExternalDataSource.objects.filter(**source_filter))
-    return ExternalDataSchema.objects.filter(team_id=team_id, deleted=False, source__in=sources)
+        queryset = queryset.filter(source_id=source_id)
+    schemas = list(queryset)
+    readable = readable_schema_ids(schemas)
+    return [schema for schema in schemas if schema.id in readable]
 
 
 def _latest_sync_rows(team_id: int, schema_ids: list[UUID]) -> dict[UUID, int | None]:
@@ -340,14 +359,36 @@ def _latest_sync_rows(team_id: int, schema_ids: list[UUID]) -> dict[UUID, int | 
         ExternalDataJob.objects.filter(
             team_id=team_id, schema_id__in=schema_ids, status=ExternalDataJobStatus.COMPLETED
         )
-        .order_by("schema_id", "-finished_at", "-created_at")
+        .order_by("schema_id", F("finished_at").desc(nulls_last=True), "-created_at")
         .distinct("schema_id")
     )
     return dict(latest.values_list("schema_id", "rows_synced"))
 
 
+def _latest_data_sync_finishes(team_id: int, schema_ids: list[UUID]) -> dict[UUID, datetime]:
+    """When each schema's most recent completed import that moved rows finished, in one query.
+
+    A run that finds nothing new advances `last_synced_at` but never reaches the warehouse copy, so only
+    an import with rows can leave a batch waiting to land. The copy starts after the job finishes, so the
+    finish time, not the start, orders the batch against the last applied copy.
+    """
+    if not schema_ids:
+        return {}
+    latest = (
+        ExternalDataJob.objects.filter(
+            team_id=team_id, schema_id__in=schema_ids, status=ExternalDataJobStatus.COMPLETED, rows_synced__gt=0
+        )
+        .order_by("schema_id", "-created_at")
+        .distinct("schema_id")
+    )
+    return {
+        schema_id: finished_at or created_at
+        for schema_id, finished_at, created_at in latest.values_list("schema_id", "finished_at", "created_at")
+    }
+
+
 def _schema_table_statuses(
-    team_id: int, *, user_access_control: UserAccessControl, source_id: str | None = None
+    team_id: int, *, readable_schema_ids: ReadableSchemaIds, source_id: str | None = None
 ) -> list[SourceTableStatus]:
     """Per-schema readiness, optionally scoped to one source.
 
@@ -355,24 +396,30 @@ def _schema_table_statuses(
     per-source detail lookup (one source's schemas, for the drill-down modal) so the readiness
     computation and the visibility rules never drift between the two views.
     """
-    schemas = list(
-        _visible_schemas_queryset(team_id, user_access_control=user_access_control, source_id=source_id).select_related(
-            "source"
-        )
-    )
+    schemas = _visible_schemas(team_id, readable_schema_ids=readable_schema_ids, source_id=source_id)
     latest_jobs_by_schema = {
         state.schema_id: state
         for state in source_jobs.list_latest_source_jobs(team_id=team_id, schema_ids=[schema.id for schema in schemas])
     }
 
-    last_sync_rows_by_schema = _latest_sync_rows(team_id, [schema.id for schema in schemas])
+    schema_ids = [schema.id for schema in schemas]
+    data_sync_finishes = _latest_data_sync_finishes(team_id, schema_ids)
+    # Only the per-source drill-down returns row counts, so the status poll skips this lookup.
+    last_sync_rows_by_schema = _latest_sync_rows(team_id, schema_ids) if source_id is not None else {}
+    sync_errors = redact_source_error_messages(
+        team_id,
+        [
+            (schema.source_id, schema.latest_error if schema.status in FAILING_SYNC_STATUSES else None)
+            for schema in schemas
+        ],
+    )
 
     tables: list[SourceTableStatus] = []
-    for schema in schemas:
+    for schema, sync_error in zip(schemas, sync_errors, strict=True):
         state = latest_jobs_by_schema.get(schema.id)
         last_applied_at = state.last_completed_at if state else None
+        data_synced_at = data_sync_finishes.get(schema.id, schema.last_synced_at)
         workflow_failed = state is not None and state.status == ManagedWarehouseSourceJobStatus.FAILED
-        sync_failing = schema.status in FAILING_SYNC_STATUSES
         if schema.should_sync:
             readiness_state, detail = source_table_readiness(state)
         else:
@@ -396,17 +443,17 @@ def _schema_table_statuses(
                 "last_applied_at": state.last_completed_at if state else None,
                 "last_synced_at": schema.last_synced_at,
                 "landing_state": _landing_state(
-                    should_sync=schema.should_sync, state=state, last_synced_at=schema.last_synced_at
+                    should_sync=schema.should_sync, state=state, data_synced_at=data_synced_at
                 ),
                 "pending_since": _pending_since(
                     should_sync=schema.should_sync,
-                    last_synced_at=schema.last_synced_at,
+                    data_synced_at=data_synced_at,
                     last_applied_at=last_applied_at,
                 ),
                 "workflow_finished_at": state.finished_at if state else None,
                 "workflow_error": state.latest_error if state is not None and workflow_failed else None,
                 "sync_status": schema.status,
-                "sync_error": schema.latest_error if sync_failing else None,
+                "sync_error": sync_error,
                 "last_sync_rows": last_sync_rows_by_schema.get(schema.id),
             }
         )
@@ -414,11 +461,11 @@ def _schema_table_statuses(
 
 
 def get_source_schema_statuses(
-    team_id: int, source_id: str, *, user_access_control: UserAccessControl
+    team_id: int, source_id: str, *, readable_schema_ids: ReadableSchemaIds
 ) -> list[SourceTableStatus]:
     """Per-schema detail for one imported source — backs the Overview tab's drill-down modal."""
     return sort_source_tables(
-        _schema_table_statuses(team_id, user_access_control=user_access_control, source_id=source_id)
+        _schema_table_statuses(team_id, readable_schema_ids=readable_schema_ids, source_id=source_id)
     )
 
 
@@ -527,8 +574,8 @@ def sort_source_tables(tables: list[SourceTableStatus]) -> list[SourceTableStatu
     )
 
 
-def _sources_status(team_id: int, *, user_access_control: UserAccessControl) -> SourcesStatus:
-    tables = _schema_table_statuses(team_id, user_access_control=user_access_control)
+def _sources_status(team_id: int, *, readable_schema_ids: ReadableSchemaIds) -> SourcesStatus:
+    tables = _schema_table_statuses(team_id, readable_schema_ids=readable_schema_ids)
     if not tables:
         return {
             "readiness_state": "not_configured",
@@ -557,7 +604,7 @@ def _roll_up_state(states: list[ReadinessState]) -> ReadinessState:
 
 
 def get_managed_warehouse_data_status(
-    team_id: int, *, user_access_control: UserAccessControl
+    team_id: int, *, readable_schema_ids: ReadableSchemaIds
 ) -> ManagedWarehouseDataStatus:
     # A status read degrades to None (reported not_configured) when the control plane
     # can't answer; it must never 500.
@@ -577,7 +624,7 @@ def get_managed_warehouse_data_status(
         backfill=backfill,
         partitions=[row for row in partitions if row.dataset == ManagedWarehouseBackfillPartition.Dataset.PERSONS],
     )
-    sources = _sources_status(team_id, user_access_control=user_access_control)
+    sources = _sources_status(team_id, readable_schema_ids=readable_schema_ids)
     return {
         "overall_readiness_state": _roll_up_state(
             [events["readiness_state"], persons["readiness_state"], sources["readiness_state"]]
@@ -597,7 +644,7 @@ def _project_timezone(timezone_name: str | None) -> ZoneInfo:
 
 
 def get_managed_warehouse_landing_history(
-    team_id: int, *, days: int, timezone_name: str | None, user_access_control: UserAccessControl
+    team_id: int, *, days: int, timezone_name: str | None, readable_schema_ids: ReadableSchemaIds
 ) -> LandingHistory:
     """Per-day counts of finished warehouse source attempts and backfill partitions, oldest day first."""
     tz = _project_timezone(timezone_name)
@@ -607,9 +654,7 @@ def get_managed_warehouse_landing_history(
     end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=tz)
 
     source_counts: dict[date, tuple[int, int]] = {}
-    schema_ids = list(
-        _visible_schemas_queryset(team_id, user_access_control=user_access_control).values_list("id", flat=True)
-    )
+    schema_ids = [schema.id for schema in _visible_schemas(team_id, readable_schema_ids=readable_schema_ids)]
     for count in source_jobs.count_finished_source_jobs_by_day(
         team_id=team_id, schema_ids=schema_ids, start=start, end=end, tz=tz
     ):

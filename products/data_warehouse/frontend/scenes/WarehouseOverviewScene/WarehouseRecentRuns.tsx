@@ -18,7 +18,7 @@ import { warehouseOverviewLogic } from './warehouseOverviewLogic'
 
 function runUrl(run: PipelineActivityRowApi): string | null {
     if (run.source_id) {
-        return urls.dataWarehouseSource(run.source_id, 'schemas')
+        return urls.dataWarehouseSource(`managed-${run.source_id}`, 'schemas')
     }
     return run.type === 'Materialized view' ? urls.models() : null
 }

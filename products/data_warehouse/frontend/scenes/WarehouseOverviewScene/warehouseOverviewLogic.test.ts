@@ -74,7 +74,7 @@ describe('warehouseOverviewLogic', () => {
         initKeaTests()
     })
 
-    it('resolves an empty team to unfinished steps, no runs and only warehouse issues, most severe first', async () => {
+    it('resolves an empty team to unfinished steps, no runs and only warehouse issues (webhook failures included), most severe first', async () => {
         useWarehouseOverviewMocks()
         const logic = warehouseOverviewLogic()
         logic.mount()
@@ -85,9 +85,9 @@ describe('warehouseOverviewLogic', () => {
             recentRuns: [],
             healthIssuesFailed: false,
         })
-        expect(logic.values.warehouseIssues?.map((issue) => issue.id)).toEqual(['2', '1'])
+        expect(logic.values.warehouseIssues?.map((issue) => issue.id)).toEqual(['2', '3', '1'])
         expect(logic.values.issueCountsByStatus).toEqual([
-            ['failed', 1],
+            ['failed', 2],
             ['degraded', 1],
         ])
     })
@@ -140,7 +140,7 @@ describe('warehouseOverviewLogic', () => {
         running = []
         setVisibility('hidden')
         await expectLogic(logic).toFinishAllListeners()
-        expect(logic.values.warehouseIssues?.map((issue) => issue.id)).toEqual(['2', '1'])
+        expect(logic.values.warehouseIssues?.map((issue) => issue.id)).toEqual(['2', '3', '1'])
 
         setVisibility('visible')
         await expectLogic(logic).toFinishAllListeners()
@@ -205,7 +205,7 @@ describe('warehouseOverviewLogic', () => {
         expect(logic.values.runSuccess).toEqual({ value: '90%', detail: '9 of 10 runs' })
         expect(logic.values.syncTile).toEqual({ value: '6', detail: '1 failed' })
         expect(logic.values.viewTile).toEqual({ value: '4', detail: '1 running' })
-        expect(logic.values.attentionTile).toMatchObject({ value: '2', detail: '1 failed, 1 degraded', danger: true })
+        expect(logic.values.attentionTile).toMatchObject({ value: '3', detail: '2 failed, 1 degraded', danger: true })
 
         await expectLogic(logic, () => logic.actions.setJobStatsDays(30)).toFinishAllListeners()
         expect(requestedDays).toEqual(['7', '30'])

@@ -194,6 +194,7 @@ describe('warehouse usage', () => {
         it.each([
             ['a budget with three decimals', '1.234', '', 'budget'],
             ['a budget that is not a number', 'lots', '', 'budget'],
+            ['a zero budget', '0.00', '', 'budget'],
             ['a cap below the 1 GiB minimum', '', '0.5', 'scanCap'],
             ['a cap in exponent notation', '', '1e3', 'scanCap'],
             ['a cap in hex', '', '0x10', 'scanCap'],

@@ -15,7 +15,9 @@ import { WarehouseRevealedPasswordDialog } from './WarehouseRevealedPasswordDial
 
 /** The logins section. Mounted only for organization admins. */
 export function WarehouseLoginsPanel(): JSX.Element {
-    const { isCreating } = useValues(warehouseLoginsLogic)
+    const { isCreating, busyUsername, isResettingPassword } = useValues(warehouseLoginsLogic)
+    // One password reveal exists at a time, so a second change waits for the first.
+    const changeInFlight = busyUsername !== null || isResettingPassword
     const { openNewLogin } = useActions(warehouseLoginsLogic)
 
     return (
@@ -28,6 +30,8 @@ export function WarehouseLoginsPanel(): JSX.Element {
                     <Button
                         variant="primary"
                         loading={isCreating}
+                        disabled={changeInFlight}
+                        title={changeInFlight ? 'Wait for the current change to finish' : undefined}
                         onClick={() => {
                             posthog.capture('warehouse access new login clicked')
                             openNewLogin()

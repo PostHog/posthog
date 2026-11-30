@@ -11,6 +11,7 @@ import {
 } from '../DataOpsScene/tabs/managedWarehouseTrinoMonitoringLogic'
 import { formatDuration } from '../WarehouseConsole/warehouseConsoleFormat'
 import { type SegmentedOption, WarehouseSegmentedControl } from '../WarehouseConsole/WarehouseSegmentedControl'
+import { WarehouseStaleNotice } from '../WarehouseConsole/WarehouseStaleNotice'
 import { WarehousePerformanceChart } from './WarehousePerformanceChart'
 
 // pinned: the data-attr values and analytics event names in this file feed autocapture and dashboards, so renaming them breaks both.
@@ -80,6 +81,10 @@ export function WarehousePerformance(): JSX.Element {
                     Refresh
                 </Button>
             </div>
+
+            {monitoringSeriesError && monitoringSeries.length > 0 && (
+                <WarehouseStaleNotice onRetry={refreshMonitoring} data-attr="warehouse-performance-stale-retry" />
+            )}
 
             <section aria-labelledby="warehouse-performance-health" className="flex flex-col gap-2">
                 <Heading render={<h2 id="warehouse-performance-health" />} size="base" className="m-0">

@@ -1,20 +1,18 @@
 from datetime import UTC, date, datetime, timedelta
-from typing import cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import time_machine
 
-from django.db.models import QuerySet
 from django.test import SimpleTestCase, TestCase
 
 from parameterized import parameterized
 
 from posthog.models import Organization, Team
 
-from products.access_control.backend.facade.user_access_control import UserAccessControl
 from products.data_warehouse.backend.facade.contracts import LandingHistory, LandingHistoryBucket
 from products.data_warehouse.backend.logic.managed_warehouse_data_status import (
     LandingState,
+    ReadableSchemaIds,
     ReadinessState,
     SourceTableStatus,
     _rollup_sources,
@@ -34,26 +32,27 @@ from products.managed_warehouse.backend.facade.contracts import (
     ManagedWarehouseTeamMembership,
 )
 from products.managed_warehouse.backend.facade.testing import record_source_job_state
-from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSchema, ExternalDataSource
+from products.warehouse_sources.backend.facade.models import (
+    DataWarehouseTable,
+    ExternalDataJob,
+    ExternalDataSchema,
+    ExternalDataSource,
+)
 
 Granularity = ManagedWarehouseBackfillPartition.Granularity
 LifecycleState = ManagedWarehouseBackfillPartition.LifecycleState
 
 
-class _AllowAllSourceAccess:
-    def filter_queryset_by_access_level(self, queryset: QuerySet[ExternalDataSource]) -> QuerySet[ExternalDataSource]:
-        return queryset
+def ALLOW_ALL_SCHEMAS(schemas: list[ExternalDataSchema]) -> set[UUID]:
+    return {schema.id for schema in schemas}
 
 
-ALLOW_ALL_SOURCE_ACCESS = cast(UserAccessControl, _AllowAllSourceAccess())
+def _deny_objects(*denied_ids: UUID) -> ReadableSchemaIds:
+    # Mirrors the view's resolver: a schema resolves through its table, or through its source before the first sync.
+    def readable(schemas: list[ExternalDataSchema]) -> set[UUID]:
+        return {schema.id for schema in schemas if (schema.table or schema.source).id not in denied_ids}
 
-
-class _DenySourcesAccess:
-    def __init__(self, denied_source_ids: list) -> None:
-        self.denied_source_ids = denied_source_ids
-
-    def filter_queryset_by_access_level(self, queryset: QuerySet[ExternalDataSource]) -> QuerySet[ExternalDataSource]:
-        return queryset.exclude(id__in=self.denied_source_ids)
+    return readable
 
 
 class TestSourceTableReadiness(SimpleTestCase):
@@ -203,9 +202,16 @@ class TestDatasetStatus(SimpleTestCase):
             ("running_partition", True, [("1_2026-03", LifecycleState.RUNNING)], "behind"),
             ("history_incomplete", True, [("1_2026-03", LifecycleState.COMPLETED)], "behind"),
             (
-                "history_complete",
+                "history_complete_but_a_current_month_day_is_missing",
                 True,
                 [(f"1_2026-0{month}", LifecycleState.COMPLETED) for month in (3, 4, 5, 6)],
+                "behind",
+            ),
+            (
+                "history_complete_and_only_yesterday_is_missing",
+                True,
+                [(f"1_2026-0{month}", LifecycleState.COMPLETED) for month in (3, 4, 5, 6)]
+                + [(f"1_2026-07-{day:02d}", LifecycleState.COMPLETED) for day in range(1, 12)],
                 "in_sync",
             ),
         ]
@@ -216,7 +222,8 @@ class TestDatasetStatus(SimpleTestCase):
         partitions = [
             self._partition(
                 partition_key=key,
-                granularity=Granularity.MONTH,
+                granularity=Granularity.DAY if key.count("-") == 2 else Granularity.MONTH,
+                period_start=date.fromisoformat(key.split("_")[1] + ("-01" if key.count("-") == 1 else "")),
                 lifecycle_state=lifecycle,
                 completed_at=datetime(2026, 7, 12, tzinfo=UTC) if lifecycle == LifecycleState.COMPLETED else None,
             )
@@ -658,7 +665,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         )
         schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source)
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
 
         assert result["schema_id"] == str(schema.id)
         assert result["readiness_state"] == "waiting"
@@ -679,7 +686,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         _record_source_workflow(team=team, schema=schema_a)
         _record_source_workflow(team=team, schema=schema_b)
 
-        result = get_source_schema_statuses(team.id, str(source_a.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS)
+        result = get_source_schema_statuses(team.id, str(source_a.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
 
         assert [row["schema_id"] for row in result] == [str(schema_a.id)]
 
@@ -693,7 +700,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         paused_schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source, should_sync=False)
         _record_source_workflow(team=team, schema=paused_schema)
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
 
         assert result["readiness_state"] == "sync_paused"
         assert result["applied"] is True
@@ -706,7 +713,7 @@ class TestGetSourceSchemaStatuses(TestCase):
         deleted_schema = ExternalDataSchema.objects.create(team=team, name="charges", source=source, deleted=True)
         _record_source_workflow(team=team, schema=deleted_schema)
 
-        result = get_source_schema_statuses(team.id, str(source.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS)
+        result = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
 
         assert result == []
 
@@ -723,7 +730,7 @@ class TestGetSourceSchemaStatuses(TestCase):
             started_at=datetime(2026, 7, 14, 11, 59, tzinfo=UTC),
         )
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
 
         assert result["readiness_state"] == "up_to_date"
         assert result["last_applied_at"] == applied_at
@@ -744,7 +751,7 @@ class TestGetSourceSchemaStatuses(TestCase):
             started_at=applied_at + timedelta(minutes=1),
         )
 
-        [result] = get_source_schema_statuses(team.id, str(source.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS)
+        [result] = get_source_schema_statuses(team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
 
         assert result["readiness_state"] == "needs_attention"
         assert result["workflow_status"] == ManagedWarehouseSourceJobStatus.FAILED
@@ -760,9 +767,7 @@ class TestSchemaLandingFacts(TestCase):
         )
 
     def _schema_status(self, schema: ExternalDataSchema) -> SourceTableStatus:
-        [result] = get_source_schema_statuses(
-            self.team.id, str(self.source.id), user_access_control=ALLOW_ALL_SOURCE_ACCESS
-        )
+        [result] = get_source_schema_statuses(self.team.id, str(self.source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
         assert result["schema_id"] == str(schema.id)
         return result
 
@@ -856,6 +861,98 @@ class TestSchemaLandingFacts(TestCase):
         assert result["sync_error"] == "auth rejected"
         assert result["last_sync_rows"] == 25
 
+    @parameterized.expand(
+        [
+            ("no_change_probe", 60, 61, 0, "in_sync", False),
+            ("rows_moved", 60, 61, 5, "behind", True),
+            ("started_before_the_apply_finished_after_it", -1, 60, 5, "behind", True),
+        ]
+    )
+    def test_a_sync_after_the_last_apply_only_waits_when_it_moved_rows(
+        self,
+        _name: str,
+        created_offset_minutes: int,
+        finished_offset_minutes: int,
+        newer_rows: int,
+        expected_state: str,
+        expects_pending: bool,
+    ) -> None:
+        schema = ExternalDataSchema.objects.create(team=self.team, name="charges", source=self.source)
+        applied_at = _record_source_workflow(team=self.team, schema=schema)
+        timings = [
+            (applied_at - timedelta(hours=1), applied_at - timedelta(minutes=59), 10),
+            (
+                applied_at + timedelta(minutes=created_offset_minutes),
+                applied_at + timedelta(minutes=finished_offset_minutes),
+                newer_rows,
+            ),
+        ]
+        for created_at, finished_at, rows in timings:
+            job = ExternalDataJob.objects.create(
+                team=self.team, pipeline=self.source, schema=schema, status="Completed", rows_synced=rows
+            )
+            ExternalDataJob.objects.filter(id=job.id).update(created_at=created_at, finished_at=finished_at)
+        ExternalDataSchema.objects.filter(id=schema.id).update(last_synced_at=applied_at + timedelta(hours=1))
+
+        result = self._schema_status(schema)
+
+        assert result["landing_state"] == expected_state
+        assert (result["pending_since"] is not None) == expects_pending
+
+    def test_an_unstamped_old_job_does_not_beat_the_latest_finished_job(self) -> None:
+        schema = ExternalDataSchema.objects.create(team=self.team, name="charges", source=self.source)
+        unstamped = ExternalDataJob.objects.create(
+            team=self.team, pipeline=self.source, schema=schema, status="Completed", rows_synced=1
+        )
+        ExternalDataJob.objects.filter(id=unstamped.id).update(created_at=datetime(2026, 6, 1, tzinfo=UTC))
+        ExternalDataJob.objects.create(
+            team=self.team,
+            pipeline=self.source,
+            schema=schema,
+            status="Completed",
+            rows_synced=25,
+            finished_at=datetime(2026, 7, 12, tzinfo=UTC),
+        )
+
+        assert self._schema_status(schema)["last_sync_rows"] == 25
+
+    def test_sync_error_masks_the_sources_stored_secret(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team=self.team,
+            source_id="pg",
+            connection_id="cpg",
+            source_type="Postgres",
+            status="Running",
+            job_inputs={"host": "db.example.com", "user": "svc", "password": "not-a-real-secret", "database": "app"},
+        )
+        ExternalDataSchema.objects.create(
+            team=self.team,
+            name="orders",
+            source=source,
+            status="Failed",
+            latest_error="login failed with not-a-real-secret at postgresql://svc:other-fake-secret@db.example.com/app",
+        )
+
+        [result] = get_source_schema_statuses(self.team.id, str(source.id), readable_schema_ids=ALLOW_ALL_SCHEMAS)
+
+        assert result["sync_error"] is not None
+        assert "not-a-real-secret" not in result["sync_error"]
+        assert "other-fake-secret" not in result["sync_error"]
+
+    def test_a_denied_table_is_hidden_even_when_its_source_is_readable(self) -> None:
+        readable = ExternalDataSchema.objects.create(team=self.team, name="charges", source=self.source)
+        denied = ExternalDataSchema.objects.create(team=self.team, name="refunds", source=self.source)
+        denied_table = DataWarehouseTable.objects.create(
+            team=self.team, name="refunds", external_data_source=self.source
+        )
+        ExternalDataSchema.objects.filter(id=denied.id).update(table=denied_table)
+
+        result = get_source_schema_statuses(
+            self.team.id, str(self.source.id), readable_schema_ids=_deny_objects(denied_table.id)
+        )
+
+        assert [row["schema_id"] for row in result] == [str(readable.id)]
+
     def test_sync_error_is_hidden_while_the_upstream_sync_is_healthy(self) -> None:
         schema = ExternalDataSchema.objects.create(
             team=self.team, name="charges", source=self.source, status="Completed", latest_error="old failure"
@@ -877,12 +974,12 @@ class TestLandingHistory(TestCase):
             team=self.team, source_id="a", connection_id="ca", source_type="Stripe", status="Running"
         )
 
-    def _history(self, days: int = 7, access: object = ALLOW_ALL_SOURCE_ACCESS) -> LandingHistory:
+    def _history(self, days: int = 7, readable: ReadableSchemaIds = ALLOW_ALL_SCHEMAS) -> LandingHistory:
         return get_managed_warehouse_landing_history(
             self.team.id,
             days=days,
             timezone_name=self.team.timezone,
-            user_access_control=cast(UserAccessControl, access),
+            readable_schema_ids=readable,
         )
 
     def _finish_attempt(
@@ -953,6 +1050,13 @@ class TestLandingHistory(TestCase):
         for schema in (readable, deleted, hidden):
             self._finish_attempt(schema, finished, ManagedWarehouseSourceJobStatus.COMPLETED)
 
-        history = self._history(access=_DenySourcesAccess([hidden_source.id]))
+        denied_table_schema = ExternalDataSchema.objects.create(team=self.team, name="refunds", source=self.source)
+        denied_table = DataWarehouseTable.objects.create(
+            team=self.team, name="refunds", external_data_source=self.source
+        )
+        ExternalDataSchema.objects.filter(id=denied_table_schema.id).update(table=denied_table)
+        self._finish_attempt(denied_table_schema, finished, ManagedWarehouseSourceJobStatus.COMPLETED)
+
+        history = self._history(readable=_deny_objects(hidden_source.id, denied_table.id))
 
         assert sum(bucket.source_succeeded for bucket in history.buckets) == 1

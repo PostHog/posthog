@@ -37,12 +37,14 @@ describe('the warehouse section of the Data pane', () => {
     })
 
     it.each([
-        [false, true],
-        [true, false],
-    ])('with the console flag %s, Data ops shows: %s', (consoleOn, dataOpsShown) => {
+        [false, true, true],
+        [true, true, false],
+        [true, false, true],
+    ])('with the console flag %s and data-area %s, Data ops shows: %s', (consoleOn, dataArea, dataOpsShown) => {
         const flags = {
             [FEATURE_FLAGS.DATA_WAREHOUSE_SCENE]: true,
             [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE]: consoleOn,
+            [FEATURE_FLAGS.DATA_AREA]: dataArea,
         }
         expect(shownWarehouseKeys(flags).includes('data_warehouse')).toBe(dataOpsShown)
     })

@@ -73,4 +73,19 @@ describe('warehousePipelineHealthLogic', () => {
         await expectLogic(managedWarehouseDataStatusLogic).toDispatchActions(['loadManagedWarehouseDataStatusFailure'])
         expect(logic.values.statusFailed).toBe(true)
     })
+
+    it('flags a failed status refresh and keeps the last status', async () => {
+        const logic = warehousePipelineHealthLogic()
+        logic.mount()
+        await expectLogic(logic).toDispatchActions(['loadManagedWarehouseDataStatusSuccess'])
+        expect(logic.values.statusRefreshFailed).toBe(false)
+
+        jest.mocked(api.dataWarehouseManagedWarehouseDataStatusRetrieve).mockRejectedValueOnce(new Error('nope'))
+        await expectLogic(logic, () => logic.actions.loadManagedWarehouseDataStatus()).toDispatchActions([
+            'loadManagedWarehouseDataStatusFailure',
+        ])
+
+        expect(logic.values.statusRefreshFailed).toBe(true)
+        expect(logic.values.managedWarehouseDataStatus).toEqual(STATUS)
+    })
 })

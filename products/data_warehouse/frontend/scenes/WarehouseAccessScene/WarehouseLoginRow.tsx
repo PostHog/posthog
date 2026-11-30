@@ -23,10 +23,10 @@ import { warehouseLoginsLogic } from './warehouseLoginsLogic'
 // pinned: the data-attr values and analytics event names in this file feed autocapture and dashboards, so renaming them breaks both.
 
 export function WarehouseLoginRow({ login }: { login: WarehouseLoginApi }): JSX.Element {
-    const { busyUsername, isResettingPassword } = useValues(warehouseLoginsLogic)
+    const { busyUsername, isResettingPassword, isCreating } = useValues(warehouseLoginsLogic)
     const { rotateLogin, setLoginDisabled, requestDeleteLogin, requestResetRoot } = useActions(warehouseLoginsLogic)
     const actions = warehouseLoginActions(login.kind)
-    const busy = busyUsername !== null || isResettingPassword
+    const busy = busyUsername !== null || isResettingPassword || isCreating
     const loading = busyUsername === login.username || (login.kind === 'root' && isResettingPassword)
 
     return (

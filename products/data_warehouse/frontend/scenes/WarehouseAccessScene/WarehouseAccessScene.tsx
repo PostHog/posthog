@@ -7,6 +7,8 @@ import { SceneContent } from '~/layout/scenes/components/SceneContent'
 import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 
+import { HoglakeCredentials } from '../DataOpsScene/tabs/HoglakeCredentials'
+import { MyHoglakeCredentials } from '../DataOpsScene/tabs/MyHoglakeCredentials'
 import { WarehouseConsoleGate } from '../WarehouseConsole/WarehouseConsoleGate'
 import { warehouseConsoleLogic } from '../WarehouseConsole/warehouseConsoleLogic'
 import { WarehouseConsoleState } from '../WarehouseConsole/WarehouseConsoleState'
@@ -18,12 +20,23 @@ export const scene: SceneExport = {
 }
 
 function WarehouseAccessContent(): JSX.Element {
-    const { consoleState } = useValues(warehouseConsoleLogic)
+    const { consoleState, warehouseStatus } = useValues(warehouseConsoleLogic)
 
     if (consoleState !== 'ready') {
         return <WarehouseConsoleState page="access" />
     }
-    return <WarehouseLoginsSection />
+    return (
+        <>
+            <WarehouseLoginsSection />
+            {/* Hoglake credentials reach only a hoglake catalog: a DuckLake one has nothing behind them. */}
+            {warehouseStatus?.trino?.hoglake && (
+                <>
+                    <MyHoglakeCredentials />
+                    <HoglakeCredentials />
+                </>
+            )}
+        </>
+    )
 }
 
 export function WarehouseAccessScene(): JSX.Element {

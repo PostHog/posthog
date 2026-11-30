@@ -289,8 +289,6 @@ export const warehouseOverviewLogic = kea<warehouseOverviewLogicType>([
                     ? null
                     : issues
                           .filter((issue) => WAREHOUSE_ISSUE_TYPES.includes(issue.type))
-                          // A webhook table is pushed to on the vendor's schedule, so it cannot have stopped syncing.
-                          .filter((issue) => issue.sync_type !== 'webhook')
                           .sort((a, b) => severity(a.status) - severity(b.status)),
         ],
         runBuckets: [

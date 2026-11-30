@@ -12,13 +12,14 @@ import { WarehouseConsoleGate } from '../WarehouseConsole/WarehouseConsoleGate'
 import { warehouseConsoleLogic } from '../WarehouseConsole/warehouseConsoleLogic'
 import { WarehouseConsoleState } from '../WarehouseConsole/WarehouseConsoleState'
 import { WarehouseResourceError } from '../WarehouseConsole/WarehouseResourceError'
+import { WarehouseStaleNotice } from '../WarehouseConsole/WarehouseStaleNotice'
 import { warehousePipelineHealthLogic } from './warehousePipelineHealthLogic'
 
 // pinned: the data-attr values in this file feed autocapture and dashboards, so renaming them breaks both.
 
 /** Mounts the page logic once the warehouse is ready, and shows the body only after the status has loaded. */
 function WarehousePipelineStatusGate({ children }: { children: React.ReactNode }): JSX.Element {
-    const { managedWarehouseDataStatus, statusFailed } = useValues(warehousePipelineHealthLogic)
+    const { managedWarehouseDataStatus, statusFailed, statusRefreshFailed } = useValues(warehousePipelineHealthLogic)
     const { loadManagedWarehouseDataStatus } = useActions(warehousePipelineHealthLogic)
 
     if (!managedWarehouseDataStatus) {
@@ -32,7 +33,17 @@ function WarehousePipelineStatusGate({ children }: { children: React.ReactNode }
             <Skeleton className="h-40 w-full" />
         )
     }
-    return <>{children}</>
+    return (
+        <>
+            {statusRefreshFailed && (
+                <WarehouseStaleNotice
+                    onRetry={() => loadManagedWarehouseDataStatus()}
+                    data-attr="warehouse-pipeline-health-stale-retry"
+                />
+            )}
+            {children}
+        </>
+    )
 }
 
 function WarehousePipelineBody({ page, children }: { page: string; children: React.ReactNode }): JSX.Element {

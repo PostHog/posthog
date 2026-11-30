@@ -19,6 +19,7 @@ import { urls } from 'scenes/urls'
 import type { ManagedWarehouseSourceTableStatusApi } from '../../generated/api.schemas'
 import { formatCount } from '../WarehouseConsole/warehouseConsoleFormat'
 import { WarehouseResourceError } from '../WarehouseConsole/WarehouseResourceError'
+import { WarehouseStaleNotice } from '../WarehouseConsole/WarehouseStaleNotice'
 import { WarehouseTime } from '../WarehouseConsole/WarehouseTime'
 import { humanizeStatus } from './pipelineHealthStats'
 import { WarehouseLandingCell } from './WarehouseLandingCell'
@@ -108,13 +109,21 @@ export function WarehousePipelineSourceTables(): JSX.Element {
                     This source has no tables yet.
                 </Text>
             ) : (
-                <DataTable
-                    columns={COLUMNS}
-                    data={expandedSourceSchemas}
-                    size="sm"
-                    fullWidth
-                    getRowId={(row) => row.schema_id}
-                />
+                <div className="flex flex-col gap-2">
+                    {schemasFailed[sourceId] && !schemasLoading[sourceId] && (
+                        <WarehouseStaleNotice
+                            onRetry={() => retrySourceSchemas(sourceId)}
+                            data-attr="warehouse-pipeline-health-schemas-stale-retry"
+                        />
+                    )}
+                    <DataTable
+                        columns={COLUMNS}
+                        data={expandedSourceSchemas}
+                        size="sm"
+                        fullWidth
+                        getRowId={(row) => row.schema_id}
+                    />
+                </div>
             )
     } else if (schemasFailed[sourceId] && !schemasLoading[sourceId]) {
         content = (

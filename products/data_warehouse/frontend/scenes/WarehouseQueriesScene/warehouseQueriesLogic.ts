@@ -89,6 +89,7 @@ export interface warehouseQueriesLogicValues {
     history: QueryHistoryResponseApi | null
     historyFailed: boolean
     historyFilterKey: string
+    historyExtended: boolean
     historyFrom: string
     historyLoading: boolean
     historyRows: QueryHistoryRowApi[]
@@ -378,6 +379,14 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                 loadRunningFailure: () => true,
             },
         ],
+        // True once a later page is appended, so a background reload does not drop the rows the user scrolled to.
+        historyExtended: [
+            false,
+            {
+                loadHistory: () => false,
+                loadMoreHistorySuccess: () => true,
+            },
+        ],
         historyFailed: [
             false,
             {
@@ -522,7 +531,7 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                     .sort((a, b) => a.label.localeCompare(b.label)),
         ],
     }),
-    listeners(({ actions, values, cache }) => {
+    listeners(({ actions, values, cache, selectors }) => {
         // The disposable pauses while the tab is hidden, so the page polls only while it is visible.
         const ensureLoaded = (): void => {
             if (values.consoleState !== 'ready') {
@@ -613,7 +622,17 @@ export const warehouseQueriesLogic = kea<warehouseQueriesLogicType>([
                     actions.loadRunning()
                 }
             },
-            loadRunningSuccess: scheduleRunningPoll,
+            loadRunningSuccess: (_, __, ___, previousState) => {
+                // A query that left the running list now belongs in the history, so refresh its first page.
+                const currentIds = new Set(values.running?.queries.map((query) => query.query_id))
+                const finished = (selectors.running(previousState)?.queries ?? []).some(
+                    (query) => !currentIds.has(query.query_id)
+                )
+                if (finished && values.history && !values.historyLoading && !values.historyExtended) {
+                    actions.loadHistory()
+                }
+                scheduleRunningPoll()
+            },
             loadRunningFailure: scheduleRunningPoll,
             loadWarehouseStatusSuccess: () => ensureLoaded(),
             ensureLoaded: () => ensureLoaded(),

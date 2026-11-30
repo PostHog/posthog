@@ -4,6 +4,7 @@ import { Skeleton } from '@posthog/quill'
 
 import { WarehouseResourceError } from '../WarehouseConsole/WarehouseResourceError'
 import { WarehouseRunBars } from '../WarehouseConsole/WarehouseRunBars'
+import { WarehouseStaleNotice } from '../WarehouseConsole/WarehouseStaleNotice'
 import { WarehouseStatStrip } from '../WarehouseConsole/WarehouseStatStrip'
 import { WarehouseStatTile } from '../WarehouseConsole/WarehouseStatTile'
 import { warehouseOverviewLogic } from './warehouseOverviewLogic'
@@ -66,26 +67,31 @@ export function WarehousePipelineStats(): JSX.Element {
     }
 
     return (
-        <WarehouseStatStrip>
-            {runTiles}
-            {attentionTile ? (
-                <WarehouseStatTile
-                    label="Needs attention"
-                    value={attentionTile.value}
-                    detail={attentionTile.detail}
-                    tone={attentionTile.danger ? 'danger' : 'default'}
-                    data-attr="warehouse-overview-stat-attention"
-                />
-            ) : healthIssuesFailed ? (
-                <WarehouseStatTile
-                    label="Needs attention"
-                    value="-"
-                    detail="Couldn't load health"
-                    data-attr="warehouse-overview-stat-attention"
-                />
-            ) : (
-                <Skeleton className="h-24 w-full" />
+        <div className="flex flex-col gap-2">
+            {jobStatsFailed && jobStats && (
+                <WarehouseStaleNotice onRetry={retryJobStats} data-attr="warehouse-overview-stats-stale-retry" />
             )}
-        </WarehouseStatStrip>
+            <WarehouseStatStrip>
+                {runTiles}
+                {attentionTile ? (
+                    <WarehouseStatTile
+                        label="Needs attention"
+                        value={attentionTile.value}
+                        detail={attentionTile.detail}
+                        tone={attentionTile.danger ? 'danger' : 'default'}
+                        data-attr="warehouse-overview-stat-attention"
+                    />
+                ) : healthIssuesFailed ? (
+                    <WarehouseStatTile
+                        label="Needs attention"
+                        value="-"
+                        detail="Couldn't load health"
+                        data-attr="warehouse-overview-stat-attention"
+                    />
+                ) : (
+                    <Skeleton className="h-24 w-full" />
+                )}
+            </WarehouseStatStrip>
+        </div>
     )
 }

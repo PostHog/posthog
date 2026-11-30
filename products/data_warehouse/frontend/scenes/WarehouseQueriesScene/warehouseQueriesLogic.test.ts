@@ -186,4 +186,20 @@ describe('warehouseQueriesLogic', () => {
         expect(mockHistory.mock.calls[1][1]).toMatchObject({ cursor: 'c2' })
         expect(logic.values.sourceOptions).toEqual([{ value: 's', label: 'Source' }])
     })
+
+    it('reloads the first history page when a running query finishes', async () => {
+        const logic = mountAs(OrganizationMembershipLevel.Admin)
+        mockHistory
+            .mockResolvedValueOnce({ queries: [historyRow(1)], next_cursor: null })
+            .mockResolvedValueOnce({ queries: [historyRow(2), historyRow(1)], next_cursor: null })
+        await expectLogic(logic, () => logic.actions.loadHistory()).toFinishAllListeners()
+
+        logic.actions.loadRunningSuccess(snapshot(['trino-login']))
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.historyRows.map((row) => row.id)).toEqual([1])
+
+        logic.actions.loadRunningSuccess(snapshot([]))
+        await expectLogic(logic).toFinishAllListeners()
+        expect(logic.values.historyRows.map((row) => row.id)).toEqual([2, 1])
+    })
 })

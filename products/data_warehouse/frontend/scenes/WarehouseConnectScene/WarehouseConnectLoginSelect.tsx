@@ -5,6 +5,7 @@ import { Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } 
 
 import { RestrictionScope, useRestrictedArea } from 'lib/components/RestrictedArea'
 import { OrganizationMembershipLevel } from 'lib/constants'
+import { teamLogic } from 'scenes/teamLogic'
 
 import { warehouseLoginsLogic } from '../WarehouseAccessScene/warehouseLoginsLogic'
 
@@ -18,8 +19,12 @@ function WarehouseConnectLoginSelectInner({
     onChange: (username: string) => void
 }): JSX.Element | null {
     const { logins } = useValues(warehouseLoginsLogic)
+    const { currentTeamId } = useValues(teamLogic)
     // Logins come from an admin-only list. Until it loads, or when it fails, the snippets keep the root login.
-    const usernames = (logins ?? []).filter((login) => !login.disabled).map((login) => login.username)
+    // The snippets target this project's schema, so a login limited to another project is left out.
+    const usernames = (logins ?? [])
+        .filter((login) => !login.disabled && (login.team_id === null || login.team_id === currentTeamId))
+        .map((login) => login.username)
 
     if (usernames.length < 2) {
         return null

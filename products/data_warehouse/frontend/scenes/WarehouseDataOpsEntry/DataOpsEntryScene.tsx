@@ -10,7 +10,7 @@ import { ProductKey } from '~/queries/schema/schema-general'
 
 import { DataWarehouseScene } from '../DataOpsScene/DataWarehouseScene'
 import { dataWarehouseSceneLogic } from '../DataOpsScene/dataWarehouseSceneLogic'
-import { dataOpsRedirectTarget } from './dataOpsRedirect'
+import { dataOpsRedirectTarget, shouldRedirectDataOps } from './dataOpsRedirect'
 
 export const scene: SceneExport = {
     component: DataOpsEntryScene,
@@ -18,16 +18,17 @@ export const scene: SceneExport = {
     productKey: ProductKey.DATA_WAREHOUSE,
 }
 
-/** Data ops is not a page once the console is on: its tabs live in Queries, Storage and Settings. */
+/** Data ops is not a page for a Trino organization once the console is on: its tabs live in Queries, Storage and Settings. Both signals are feature flags, so there is no loading state to flash through. */
 export function DataOpsEntryScene(): JSX.Element | null {
     const { featureFlags } = useValues(featureFlagLogic)
-    const consoleOn = !!featureFlags[FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE]
+    const { dataOpsVariant } = useValues(dataWarehouseSceneLogic)
+    const redirect = shouldRedirectDataOps(!!featureFlags[FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE], dataOpsVariant)
 
     useEffect(() => {
-        if (consoleOn) {
+        if (redirect) {
             router.actions.replace(dataOpsRedirectTarget(router.values.searchParams))
         }
-    }, [consoleOn])
+    }, [redirect])
 
-    return consoleOn ? null : <DataWarehouseScene />
+    return redirect ? null : <DataWarehouseScene />
 }

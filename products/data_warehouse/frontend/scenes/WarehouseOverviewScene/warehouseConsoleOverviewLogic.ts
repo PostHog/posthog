@@ -35,6 +35,7 @@ export interface warehouseConsoleOverviewLogicValues {
     overviewUsageLoading: boolean
     storageMeter: UsageMeter | null
     workload: WorkloadCounts | null
+    workloadFailed: boolean
     workloadSnapshot: ManagedWarehouseTrinoMonitoringSnapshotResponseApi | null
     workloadSnapshotLoading: boolean
 }
@@ -109,6 +110,8 @@ export const warehouseConsoleOverviewLogic = kea<warehouseConsoleOverviewLogicTy
     }),
     reducers({
         overviewFailed: [false, { loadOverviewUsage: () => false, loadOverviewUsageFailure: () => true }],
+        // Cleared on success only, so the notice does not flicker on each poll.
+        workloadFailed: [false, { loadWorkloadSuccess: () => false, loadWorkloadFailure: () => true }],
     }),
     loaders(({ values }) => ({
         overviewUsage: [
