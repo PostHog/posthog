@@ -20,7 +20,7 @@ from posthog.hogql.errors import ExposedHogQLError
 from posthog.hogql.parser import parse_select
 from posthog.hogql.visitor import CloningVisitor, TraversingVisitor, clone_expr
 
-from products.data_modeling.backend.facade.contracts import IncrementalFilterError
+from products.data_modeling.backend.facade.contracts import IncrementalFilterError, IncrementalKeyValue
 
 SelectLike = Union[ast.SelectQuery, ast.SelectSetQuery]
 
@@ -35,7 +35,12 @@ WINDOW_START_PLACEHOLDER = "incremental_window_start"
 
 
 def inject_incremental_filter(
-    query: str, *, incremental_key: str, since: Any, until: Any = None, include_null_keys: bool = False
+    query: str,
+    *,
+    incremental_key: str,
+    since: Any,
+    until: IncrementalKeyValue | None = None,
+    include_null_keys: bool = False,
 ) -> SelectLike:
     """Parse ``query`` and return it filtered to rows at or after ``since``, and before ``until`` when given."""
     return apply_incremental_filter(
@@ -48,7 +53,12 @@ def inject_incremental_filter(
 
 
 def apply_incremental_filter(
-    node: SelectLike, *, incremental_key: str, since: Any, until: Any = None, include_null_keys: bool = False
+    node: SelectLike,
+    *,
+    incremental_key: str,
+    since: Any,
+    until: IncrementalKeyValue | None = None,
+    include_null_keys: bool = False,
 ) -> SelectLike:
     """Filter an already-parsed query to the window, which also binds the window start."""
     filtered = narrow_to_incremental_window(
@@ -60,7 +70,12 @@ def apply_incremental_filter(
 
 
 def narrow_to_incremental_window(
-    node: SelectLike, *, incremental_key: str, since: Any, until: Any = None, include_null_keys: bool = False
+    node: SelectLike,
+    *,
+    incremental_key: str,
+    since: Any,
+    until: IncrementalKeyValue | None = None,
+    include_null_keys: bool = False,
 ) -> SelectLike:
     """Bind the window start and AND the key predicate into the query, without the outer guard.
 
@@ -163,7 +178,12 @@ def find_key_expression(select: ast.SelectQuery, incremental_key: str) -> Option
 
 
 def _push_predicate(
-    node: SelectLike, *, incremental_key: str, since: Any, until: Any, include_null_keys: bool
+    node: SelectLike,
+    *,
+    incremental_key: str,
+    since: Any,
+    until: IncrementalKeyValue | None,
+    include_null_keys: bool,
 ) -> SelectLike:
     if isinstance(node, ast.SelectSetQuery):
         # Every branch of a union contributes rows to the same table, so every branch has to
@@ -193,7 +213,9 @@ def _push_predicate(
     return node
 
 
-def _window_predicate(key: ast.Expr, since: Any, until: Any, include_null_keys: bool) -> ast.Expr:
+def _window_predicate(
+    key: ast.Expr, since: Any, until: IncrementalKeyValue | None, include_null_keys: bool
+) -> ast.Expr:
     bounded: ast.Expr = _compare(key, ast.CompareOperationOp.GtEq, since)
     if until is not None:
         bounded = ast.And(exprs=[bounded, _compare(key, ast.CompareOperationOp.Lt, until)])
@@ -209,7 +231,12 @@ def _compare(key: ast.Expr, op: ast.CompareOperationOp, value: Any) -> ast.Compa
 
 
 def wrap_with_incremental_guard(
-    node: SelectLike, *, incremental_key: str, since: Any, until: Any = None, include_null_keys: bool = False
+    node: SelectLike,
+    *,
+    incremental_key: str,
+    since: Any,
+    until: IncrementalKeyValue | None = None,
+    include_null_keys: bool = False,
 ) -> ast.SelectQuery:
     """Re-select ``node`` through ``*`` and filter on the key's output column.
 
