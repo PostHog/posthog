@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { useMemo } from 'react'
 
 import { IconPlus } from '@posthog/icons'
-import { Badge, Button, DataTable, Input, Skeleton, Text } from '@posthog/quill'
+import { Badge, Button, DataTable, InputGroup, InputGroupInput, Skeleton, Text } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
 
@@ -44,14 +44,15 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
     return (
         <div data-quill className="flex flex-col gap-4">
             <div className="flex flex-wrap items-center gap-2">
-                <Input
-                    type="search"
-                    placeholder="Search by name"
-                    aria-label="Search service accounts"
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                    className="max-w-80"
-                />
+                <InputGroup size="sm" className="flex-1 basis-72 max-w-full">
+                    <InputGroupInput
+                        type="search"
+                        placeholder="Search by name"
+                        aria-label="Search service accounts"
+                        value={search}
+                        onChange={(event) => setSearch(event.target.value)}
+                    />
+                </InputGroup>
                 <Button
                     variant="primary"
                     onClick={() => setCreating(true)}

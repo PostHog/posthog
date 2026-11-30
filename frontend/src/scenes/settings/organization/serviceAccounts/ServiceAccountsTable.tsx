@@ -31,7 +31,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                     aria-label="Search service accounts"
                     value={search}
                     onChange={setSearch}
-                    className="max-w-80"
+                    className="flex-1 basis-[min(100%,18rem)]"
                 />
                 <LemonButton
                     type="primary"
