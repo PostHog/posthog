@@ -38,24 +38,19 @@ export interface WrappedCardTheme {
     hoggie: Hoggie
 }
 
-// The story paints its own grounds from the brand palette, the same in light and dark mode, like a poster.
-const deep = (color: string): string => `color-mix(in srgb, ${color} 22%, black)`
-const glow = (color: string, at: string, size = '100% 70%'): string =>
-    `radial-gradient(${size} at ${at}, color-mix(in srgb, ${color} 85%, transparent) 0%, transparent 62%)`
-const fade = (...stops: string[]): string => `linear-gradient(165deg, ${stops.join(', ')})`
-
-// PostHog's dark app ground (--color-bg-3000-dark). The brand palette has no neutral, and the share card sits
-// between dark story cards.
-const POSTHOG_DARK = '#1D1F27'
-// Many brand colors are too light under white text at full strength. A share of the dark ground keeps the hue
-// and brings white text to 4.5:1 or better.
-const rich = (color: string, share: number): string => `color-mix(in srgb, ${color} ${share}%, ${POSTHOG_DARK})`
-const soft = (color: string, at: string, size: string): string =>
-    `radial-gradient(${size} at ${at}, color-mix(in srgb, ${color} 45%, transparent) 0%, transparent 70%)`
-// A card's ground: one color fading down the card, and a related glow low in the corner behind the hedgehog,
-// away from the text.
-const ground = (glowColor: string, from: string, to: string): string =>
-    `${glow(glowColor, '100% 100%', '90% 55%')}, ${fade(from, to)}`
+// Each card is one solid brand color, the same in light and dark mode. Only these shades keep white text readable
+// (4.5:1 or better, darker coral 4.46:1), so the light brand colors (green, teal, lime, lemon, yellow) never fill
+// a card.
+const GROUNDS = {
+    cobalt: colors.cobalt.core,
+    deepCobalt: colors.cobalt.darker,
+    violet: colors.violet.core,
+    deepViolet: colors.violet.darker,
+    purple: colors.purple.core,
+    deepPurple: colors.purple.darker,
+    blue: colors.blue.darker,
+    coral: colors.coral.darker,
+} as const
 
 const hoggies = {
     party: pngHoggie(partyPng),
@@ -97,62 +92,60 @@ export function hoggieReachesEdge(hoggie: Hoggie): boolean {
     return EDGE_TO_EDGE_HOGGIES.has(hoggie)
 }
 
-// Every card takes its color from what it shows. A card with one subject takes its hedgehog's colors, and a card
-// whose data has a mood (time of day, error rate, response time, personality) takes the mood of the data, so the
-// same card reads differently for different servers. Every ground keeps white text at 4.5:1 or better.
+// A card whose data has a mood (time of day, error rate, response time, personality) takes its color from the
+// data, so the same card reads differently for different servers.
 
-/** The sky at the busiest hour: sunrise, daylight, sunset or night. */
+/** The sky at the busiest hour: a red sunrise, a blue day, a purple evening or a deep blue night. */
 export const RUSH_HOUR_THEMES: Record<DayPart, WrappedCardTheme> = {
     morning: {
-        background: ground(colors.lemon.core, rich(colors.yellow.core, 55), rich(colors.tangerine.darker, 60)),
+        background: GROUNDS.coral,
         hoggie: hoggies.coffeeCup,
     },
     day: {
-        background: ground(colors.lemon.lighter, rich(colors.blue.core, 80), rich(colors.blue.darker, 75)),
+        background: GROUNDS.blue,
         hoggie: hoggies.workmaxxing,
     },
     evening: {
-        background: `${glow(colors.yellow.core, '100% 100%', '70% 45%')}, ${glow(colors.tangerine.core, '50% 100%', '120% 55%')}, ${fade(rich(colors.purple.darker, 82), rich(colors.violet.darker, 60))}`,
+        background: GROUNDS.purple,
         hoggie: hoggies.campfire,
     },
     night: {
-        background: `${glow(colors.violet.core, '100% 100%', '90% 55%')}, ${deep(colors.violet.darker)}`,
+        background: GROUNDS.deepCobalt,
         // The agents worked the night shift while you slept. Not the owl, which the Night Owl personality shows.
         hoggie: hoggies.sleepy,
     },
 }
 
-/** Green for a healthy year, amber for a bumpy one, red for a rough one. */
+/** Violet for a healthy year, deep purple for a bumpy one, red for a rough one. */
 export const RELIABILITY_THEMES: Record<ReliabilityTier, WrappedCardTheme> = {
     healthy: {
-        background: ground(colors.green.core, rich(colors.green.darker, 70), rich(colors.green.darker, 55)),
+        background: GROUNDS.violet,
         // A clean bill of health. Not the superhero: the Superhero personality needs a healthy year, so it
         // would show the same hedgehog twice.
         hoggie: hoggies.doctor,
     },
     bumpy: {
-        background: ground(colors.yellow.core, rich(colors.yellow.core, 55), rich(colors.yellow.darker, 50)),
+        background: GROUNDS.deepPurple,
         hoggie: hoggies.construction,
     },
     rough: {
-        background: ground(colors.tangerine.core, rich(colors.coral.core, 80), rich(colors.coral.darker, 66)),
+        background: GROUNDS.coral,
         hoggie: hoggies.panic,
     },
 }
 
-/** Electric blue for quick answers, sky blue for steady ones, orange for slow ones. */
+/** Bright blue for quick answers, a calmer blue for steady ones, deep violet for slow ones. */
 export const SPEED_THEMES: Record<SpeedTier, WrappedCardTheme> = {
     fast: {
-        background: ground(colors['corn-blue'].core, colors.cobalt.core, colors.cobalt.darker),
+        background: GROUNDS.cobalt,
         hoggie: hoggies.marathon,
     },
     steady: {
-        background: ground(colors['corn-blue'].core, rich(colors.blue.core, 80), rich(colors.blue.darker, 75)),
+        background: GROUNDS.blue,
         hoggie: hoggies.coolCar,
     },
-    // Orange, not the bumpy reliability amber, so a slow and bumpy year doesn't show the same card twice.
     slow: {
-        background: ground(colors.yellow.core, rich(colors.tangerine.core, 76), rich(colors.tangerine.darker, 62)),
+        background: GROUNDS.deepViolet,
         hoggie: hoggies.hourglass,
     },
 }
@@ -169,32 +162,30 @@ export const ARCHETYPE_HOGGIES: Record<ArchetypeEnumApi, Hoggie> = {
     all_rounder: hoggies.maestro,
 }
 
-// Each personality's color comes from its hedgehog or sets it off: the star's gold, the superhero's cape, the
-// night sky the red rocket climbs into, the sea green behind the gladiator's bronze.
+// Each personality's color sets off its hedgehog: the superhero's cape, the night sky the owl and the rocket fly in.
 const ARCHETYPE_COLORS: Record<ArchetypeEnumApi, string> = {
-    one_hit_wonder: colors.yellow.core,
-    swiss_army_knife: colors.cobalt.core,
-    night_owl: colors.blue.core,
-    weekend_warrior: colors.teal.core,
-    speed_demon: colors.tangerine.core,
-    rocket: colors.violet.core,
-    superhero: colors.coral.core,
-    all_rounder: colors.purple.core,
+    one_hit_wonder: GROUNDS.purple,
+    swiss_army_knife: GROUNDS.cobalt,
+    night_owl: GROUNDS.deepCobalt,
+    weekend_warrior: GROUNDS.blue,
+    speed_demon: GROUNDS.coral,
+    rocket: GROUNDS.deepViolet,
+    superhero: GROUNDS.deepPurple,
+    all_rounder: GROUNDS.violet,
 }
 
-/** The personality reveal: a dark ground in the personality's color, glowing behind its hedgehog. */
+/** The personality reveal, in the personality's color. */
 export function archetypeTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
-    const color = ARCHETYPE_COLORS[archetype]
     return {
-        background: `${glow(color, '50% 85%', '100% 55%')}, ${deep(color)}`,
+        background: ARCHETYPE_COLORS[archetype],
         hoggie: ARCHETYPE_HOGGIES[archetype],
     }
 }
 
-/** The poster: PostHog's dark ground, lit in the corner by the personality's color, with its hedgehog. */
+/** The poster, in the intro card's violet so the story ends the way it opens, with the personality's hedgehog. */
 export function shareTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
     return {
-        background: `${soft(ARCHETYPE_COLORS[archetype], '95% 5%', '60% 35%')}, ${soft(colors.yellow.core, '50% 38%', '70% 30%')}, ${soft(colors.violet.core, '0% 100%', '70% 40%')}, ${POSTHOG_DARK}`,
+        background: GROUNDS.violet,
         hoggie: ARCHETYPE_HOGGIES[archetype],
     }
 }
@@ -202,31 +193,28 @@ export function shareTheme(archetype: ArchetypeEnumApi): WrappedCardTheme {
 /** The theme for each card when it has no data of its own to pick one, and for the cards with one subject. */
 export const CARD_THEMES: Record<WrappedCardKey, WrappedCardTheme> = {
     intro: {
-        background: `${glow(colors.violet.core, '90% 5%')}, ${glow(colors.tangerine.core, '0% 100%')}, ${deep(colors.violet.darker)}`,
+        background: GROUNDS.violet,
         hoggie: hoggies.party,
     },
-    // A calm sea teal between the violet intro and the cobalt top tool card.
     tool_calls: {
-        background: ground(colors.teal.lighter, rich(colors.teal.darker, 58), rich(colors.teal.darker, 40)),
+        background: GROUNDS.blue,
         hoggie: hoggies.phoneCall,
     },
-    // The most-called tool is the year's top track, so the DJ plays it, in the blue of its hoodie under club lights.
+    // The most-called tool is the year's top track, so the DJ plays it.
     top_tools: {
-        background: ground(colors.purple.core, colors.cobalt.core, colors.cobalt.darker),
+        background: GROUNDS.cobalt,
         hoggie: hoggies.dj,
     },
     apps: {
-        background: ground(colors['corn-blue'].core, colors.violet.core, colors.violet.darker),
+        background: GROUNDS.purple,
         hoggie: hoggies.ipad,
     },
-    // The pink of the flask on the scientist's bench.
     labs: {
-        background: ground(colors.coral.lighter, colors.purple.core, colors.purple.darker),
+        background: GROUNDS.coral,
         hoggie: hoggies.scientist,
     },
-    // The robot's steel, with its lights glowing teal.
     models: {
-        background: ground(colors.teal.core, rich(colors['corn-blue'].darker, 90), rich(colors.blue.darker, 70)),
+        background: GROUNDS.deepViolet,
         hoggie: hoggies.robot,
     },
     rush_hour: RUSH_HOUR_THEMES.evening,
