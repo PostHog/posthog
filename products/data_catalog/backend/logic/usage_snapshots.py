@@ -217,8 +217,7 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
     """The payload without rows that would show a hidden metric or SQL over a denied table.
 
     The scan runs as the system, so it stores what every member of the team computed. Each read
-    filters that down to what the reader may see. The Suggested list has its own read, so this read
-    leaves out the ``uncovered`` and ``proposed_metrics`` sections.
+    filters that down to what the reader may see.
     """
     topics = _visible_topics(payload, reader)
     return dataclasses.replace(
@@ -234,8 +233,6 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
             for source in payload.table_sources
             if not references_denied_table([source.name], set(reader.denied_tables))
         ],
-        uncovered=None,
-        proposed_metrics=None,
         adjusted_runs=None
         if payload.adjusted_runs is None
         else [
@@ -246,13 +243,23 @@ def visible_payload(payload: UsageSnapshotPayload, reader: UsageReader) -> Usage
     )
 
 
+# The Suggested list has its own read, and only a metric's usage shows the adjusted runs. The reads drop the
+# sections that they do not show before they decode the payload, because these sections are the largest.
+_UNSHOWN_SECTIONS = frozenset({"uncovered", "proposed_metrics", "conversations"})
+
+
+def _payload_without(row: UsageSnapshot, sections: frozenset[str]) -> UsageSnapshotPayload:
+    return payload_from_json({key: value for key, value in row.payload.items() if key not in sections})
+
+
 def latest_usage_snapshot(team_id: int, reader: UsageReader) -> UsageSnapshotDetail | None:
     row = _latest_done(team_id)
     if row is None:
         return None
-    detail = _detail(row)
-    # Only a metric's usage shows the adjusted runs, so this read skips them before it checks their SQL.
-    payload = visible_payload(dataclasses.replace(detail.payload, adjusted_runs=None), reader)
+    detail = UsageSnapshotDetail(
+        **dataclasses.asdict(summary_of(row)), payload=_payload_without(row, _UNSHOWN_SECTIONS | {"adjusted_runs"})
+    )
+    payload = visible_payload(detail.payload, reader)
     # `visible_payload` drops hidden topics without a trace, so the read reports how many it dropped.
     hidden_topics = len(detail.payload.topics or []) - len(payload.topics or [])
     return dataclasses.replace(detail, payload=payload, hidden_topics=hidden_topics)
@@ -324,7 +331,7 @@ def metric_usage(team_id: int, metric_id: UUID, reader: UsageReader) -> MetricUs
     row = _latest_done(team_id)
     if row is None:
         return None
-    stored = payload_from_json(row.payload)
+    stored = _payload_without(row, _UNSHOWN_SECTIONS)
     # Select the metric's rows first, so the visibility check parses only this metric's SQL.
     payload = visible_payload(
         dataclasses.replace(
@@ -426,7 +433,3 @@ def summary_of(row: UsageSnapshot) -> UsageSnapshotSummary:
         computed_at=row.computed_at,
         created_at=row.created_at,
     )
-
-
-def _detail(row: UsageSnapshot) -> UsageSnapshotDetail:
-    return UsageSnapshotDetail(**dataclasses.asdict(summary_of(row)), payload=payload_from_json(row.payload))
