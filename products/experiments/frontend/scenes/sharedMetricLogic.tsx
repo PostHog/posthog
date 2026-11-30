@@ -8,22 +8,21 @@ import api from 'lib/api'
 import { billingLogic } from 'lib/logic/billing/billingLogic'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { eventUsageLogic } from 'lib/utils/eventUsageLogic'
+import { getDefaultFunnelMetric } from 'scenes/experiments/utils'
 import { sceneConfigurations } from 'scenes/scenes'
 import { Scene } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { SIDE_PANEL_CONTEXT_KEY, SidePanelSceneContext } from '~/layout/navigation-3000/sidepanel/types'
+import type { FeatureFlagsSet } from '~/lib/logic/featureFlagLogic'
+import type { ExperimentMetricUnion } from '~/queries/schema/schema-general'
 import { AccessControlLevel, ActivityScope, Breadcrumb, ExperimentsTabs } from '~/types'
 import type { UserBasicType } from '~/types'
+import type { BillingType } from '~/types'
 
 import type { ExperimentSavedMetricLinkedExperimentApi } from 'products/experiments/frontend/generated/api.schemas'
 import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
-
-import type { FeatureFlagsSet } from '../../../lib/logic/featureFlagLogic'
-import type { ExperimentMetricUnion } from '../../../queries/schema/schema-general'
-import type { BillingType } from '../../../types'
-import { getDefaultFunnelMetric } from '../utils'
 
 export interface SharedMetricLogicProps {
     sharedMetricId?: number | null

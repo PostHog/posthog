@@ -10,6 +10,8 @@ import { SceneTags } from 'lib/components/Scenes/SceneTags'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { More } from 'lib/lemon-ui/LemonButton/More'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
+import { ExperimentMetricForm } from 'scenes/experiments/ExperimentMetricForm'
+import { getMetricIncompleteReason, isLegacyExperimentQuery } from 'scenes/experiments/utils'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
@@ -37,12 +39,10 @@ import type { ExperimentSavedMetricLinkedExperimentApi } from 'products/experime
 import { openDeleteSharedMetricDialog } from 'products/experiments/frontend/scenes/deleteSharedMetricDialog'
 import { getWarehouseNativeMetricError } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
-import { ExperimentMetricForm } from '../ExperimentMetricForm'
-import { getMetricIncompleteReason, isLegacyExperimentQuery } from '../utils'
 import { SharedMetricLogicProps, sharedMetricLogic } from './sharedMetricLogic'
 
 export const scene: SceneExport<SharedMetricLogicProps> = {
-    component: SharedMetric,
+    component: ExperimentsSharedMetricScene,
     logic: sharedMetricLogic,
     paramsToProps: ({ params: { id, action } }) => ({
         sharedMetricId: id === 'new' ? null : parseInt(id),
@@ -89,7 +89,7 @@ function openSaveWithRunningExperimentsDialog(
     })
 }
 
-export function SharedMetric(): JSX.Element {
+export function ExperimentsSharedMetricScene(): JSX.Element {
     const { sharedMetric, action, metricSaving } = useValues(sharedMetricLogic)
     const sceneMenuBarEnabled = useFeatureFlag('SCENE_MENU_BAR')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
