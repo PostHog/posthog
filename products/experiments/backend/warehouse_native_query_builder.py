@@ -23,7 +23,6 @@ from products.experiments.backend.hogql_queries.experiment_metric_values import 
 # The value column goes into the statement as an identifier. BigQuery escapes a quoted identifier
 # with backslashes, so a plain name is the only form that needs no escaping at all.
 _PLAIN_COLUMN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-# A BigQuery error names a line and a column of the statement it ran, as "at [8:20]".
 _STATEMENT_POSITION = re.compile(r"at \[(\d+):(\d+)\]")
 # The BigQuery client appends the error's reason, location and message to the message, so the message reads twice.
 _CLIENT_ERROR_DETAILS = re.compile(r";\s*reason: .*$", re.DOTALL)

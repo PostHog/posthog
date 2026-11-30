@@ -272,7 +272,6 @@ class TestWarehouseNativeQueryBuilder(SimpleTestCase):
         [
             ("the third line of the exposure query", "SELECT 2", "at [3:8] of the exposure query"),
             ("the metric query", "SELECT * FROM purchases", "at [1:8] of the metric query"),
-            # The first closing line of the statement closes the exposure query, which an unfinished query fails on.
             ("the line that closes the exposure query", "),", "at the end of the exposure query"),
             (
                 "a line of the statement itself",
