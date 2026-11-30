@@ -38,10 +38,14 @@ class TestRedactErrorMessage(SimpleTestCase):
             ("nothing_to_mask", "permission denied for table users", {"hunter22"}, "permission denied for table users"),
             ("short_secret_as_a_word", "password abc rejected", {"abc"}, "password *** rejected"),
             ("short_secret_not_inside_words", "connection failed", {"a"}, "connection failed"),
+            ("short_secret_matching_a_param_name", "GET /x?api_key=abcdef123456", {"key"}, "GET /x?api_***=***"),
         ]
     )
     def test_masks_credentials(self, _name: str, message: str, secrets: set[str], expected: str) -> None:
         assert redact_error_message(message, secrets) == expected
+
+    def test_masks_anywhere_values_inside_words(self) -> None:
+        assert redact_error_message("GET /v1/a1bXYZ/items", set(), masked_anywhere={"a1b"}) == "GET /v1/***XYZ/items"
 
     @parameterized.expand([("none", None), ("empty", "")])
     def test_passes_empty_messages_through(self, _name: str, message: str | None) -> None:

@@ -242,20 +242,34 @@ def get_integration_error_redaction_values(integration: IntegrationRecord | None
     )
 
 
-def redact_error_message(message: str | None, secret_values: Iterable[str]) -> str | None:
+def redact_error_message(
+    message: str | None, secret_values: Iterable[str], masked_anywhere: Iterable[str] = ()
+) -> str | None:
     """Mask credentials in a sync error message before an API response returns it.
 
     Source errors often embed the failed request URL, a connection string or a raw driver message,
     so the source's own stored secrets and common credential patterns are both masked.
+
+    ``masked_anywhere`` are secrets to mask wherever they appear, whatever their length, such as an
+    integration's ``sensitive_config`` values. A short value in ``secret_values`` is masked only as a whole word.
     """
     if not message:
         return message
+    anywhere = frozenset(masked_anywhere)
     # Replace longer values first, so a secret that contains a shorter one is masked whole.
-    for value in sorted(secret_values, key=len, reverse=True):
-        if len(value) < _MIN_REDACTED_SECRET_LENGTH:
-            message = re.sub(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])", REDACTED_VALUE, message)
-        else:
+    values = sorted(set(secret_values) | anywhere, key=len, reverse=True)
+    for value in values:
+        if len(value) >= _MIN_REDACTED_SECRET_LENGTH:
             message = message.replace(value, REDACTED_VALUE)
+    # Short values go after the patterns, because a short value such as `key` can rename a parameter
+    # (`api_key=` to `api_***=`) and stop its pattern from masking the credential after it.
     for pattern, replacement in _ERROR_REDACTION_PATTERNS:
         message = pattern.sub(replacement, message)
+    for value in values:
+        if len(value) >= _MIN_REDACTED_SECRET_LENGTH or not value:
+            continue
+        if value in anywhere:
+            message = message.replace(value, REDACTED_VALUE)
+        else:
+            message = re.sub(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])", REDACTED_VALUE, message)
     return message
