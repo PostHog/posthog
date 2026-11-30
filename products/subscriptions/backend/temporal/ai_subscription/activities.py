@@ -23,6 +23,7 @@ from products.subscriptions.backend.logic.auto_disable import (
     AI_CONSENT_REVOKED_DISABLE_REASON,
     AI_PROMPT_INVALID_DISABLE_REASON,
 )
+from products.subscriptions.backend.logic.subscription_utils import subscription_credential_denials
 from products.subscriptions.backend.models.subscription import Subscription, SubscriptionDelivery
 from products.subscriptions.backend.temporal.ai_subscription.delivery import (
     build_ai_subscription_report,
@@ -329,7 +330,9 @@ async def generate_ai_subscription_report(inputs: GenerateAIReportInputs) -> Gen
         return GenerateAIReportResult(skipped=True, target_type=subscription.target_type)
 
     try:
-        report_result = await build_ai_subscription_report(subscription)
+        # The report runs its queries as the owner, so the denials of the credential that set it up apply.
+        with subscription_credential_denials(subscription):
+            report_result = await build_ai_subscription_report(subscription)
     except PromptRejectedError as exc:
         # Structurally permanent: no creator, prompt now fails sanitization, or the
         # planner returned a malformed plan. Re-firing wastes LLM tokens every cycle.

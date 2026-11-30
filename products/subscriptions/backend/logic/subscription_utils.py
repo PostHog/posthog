@@ -1,4 +1,6 @@
 import datetime
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Union
 
 from django.conf import settings
@@ -42,6 +44,20 @@ SUBSCRIPTION_ASSET_GENERATION_TIMER = Histogram(
     labelnames=["execution_path"],
     buckets=(1, 5, 10, 30, 60, 120, 240, 300, 360, 420, 480, 540, 600, float("inf")),
 )
+
+
+@contextmanager
+def subscription_credential_denials(subscription: "Subscription") -> Iterator[None]:
+    """Applies the table denials of the credential that set up the subscription, for code that runs its queries.
+
+    Deliveries run later as the owner with no request, so without this a personal API key without
+    `tracing:read` could have the owner's access run and deliver what the key itself can't read.
+    """
+    from posthog.hogql.database.database import credential_denied_scopes  # noqa: PLC0415
+
+    config = subscription.delivery_config if isinstance(subscription.delivery_config, dict) else {}
+    with credential_denied_scopes(config.get(CREDENTIAL_DENIED_SCOPES_KEY) or ()):
+        yield
 
 
 def delivery_export_context(delivery_config: dict | None) -> dict:
