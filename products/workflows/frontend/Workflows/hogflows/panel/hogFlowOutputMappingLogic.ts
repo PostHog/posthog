@@ -2,6 +2,7 @@ import { MakeLogicType, actions, connect, kea, key, listeners, path, props, redu
 import { loaders } from 'kea-loaders'
 
 import api from 'lib/api'
+import { objectsEqual } from 'lib/utils/objects'
 
 import type { CyclotronJobInvocationGlobals, HogFunctionTemplateType } from '../../../../../../frontend/src/types'
 import { WorkflowLogicProps, sanitizeWorkflow, workflowLogic } from '../../workflowLogic'
@@ -42,6 +43,41 @@ const RESERVED_AGENT_FIELD_NAMES = new Set([
     'ci_status',
     'commit_push',
 ])
+
+// Results the task returns on its own. Every AI task step keeps one row for each, under a key the author can rename.
+export const AI_TASK_BUILT_IN_RESULTS = [
+    { key: 'final_message', result_path: 'final_message', label: 'Final message' },
+    { key: 'pr_urls', result_path: 'pr_urls', label: 'PR links' },
+]
+const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
+
+function isAiTaskAction(action: HogFlowAction): boolean {
+    return action.type === 'function' && action.config.template_id === 'template-posthog-create-task'
+}
+
+// One key per row: the agent returns a field named after the variable it fills. A row saved with any other
+// result path, such as `final_message.dates` from before agent fields existed, asks the agent for its key instead.
+function toKeyRows(mappings: OutputMapping[], keysOtherStepsWrite: Set<string>): OutputMapping[] {
+    const rows = mappings.map((mapping) =>
+        !mapping.key ||
+        !mapping.result_path ||
+        BUILT_IN_RESULT_PATHS.has(mapping.result_path) ||
+        RESERVED_AGENT_FIELD_NAMES.has(mapping.key)
+            ? mapping
+            : { ...mapping, result_path: `output.${mapping.key}` }
+    )
+    const taken = new Set([...keysOtherStepsWrite, ...rows.map((row) => row.key)])
+    for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
+        if (!rows.some((row) => row.result_path === builtIn.result_path)) {
+            let key = builtIn.key
+            for (let n = 2; taken.has(key); n++) {
+                key = `${builtIn.key}_${n}`
+            }
+            rows.push({ key, result_path: builtIn.result_path })
+        }
+    }
+    return rows
+}
 
 // The tasks API also rejects a leading digit, so an agent field name gets an underscore in front.
 export function sanitizeAgentFieldName(name: string): string {
@@ -308,24 +344,6 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                     updated[index] = { ...updated[index], key }
                     return updated
                 },
-                setAgentField: (state, { index, name }) => {
-                    const path = name ? `output.${name}` : ''
-                    // A new field names its variable too; an existing one keeps the variable later steps read.
-                    const key = state[index].key || name
-                    // Clearing a saved field's name would turn it into a mapping of the whole result.
-                    if ((!name && state[index].key) || RESERVED_AGENT_FIELD_NAMES.has(name)) {
-                        return state
-                    }
-                    const isNew = !state[index].key
-                    const taken = (m: OutputMapping, i: number): boolean =>
-                        i !== index && (m.result_path === path || (isNew && m.key === key))
-                    if (name && state.some(taken)) {
-                        return state
-                    }
-                    const updated = [...state]
-                    updated[index] = { ...updated[index], key, result_path: path }
-                    return updated
-                },
                 addMapping: (state) => [...state, { key: '', result_path: '' }],
                 removeMapping: (state, { index }) => state.filter((_, i) => i !== index),
                 assignPendingPathToMapping: (state) => state,
@@ -381,7 +399,7 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values, props, selectors }) => {
+    listeners(({ actions, values, props }) => {
         const persistMappings = (newMappings: OutputMapping[]): void => {
             const selectedNode = values.selectedNode
             if (!selectedNode) {
@@ -424,7 +442,23 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             setSelectedActionId: () => {
                 const selectedNode = values.selectedNode
                 if (selectedNode) {
-                    actions.initMappings(normalizeOutputVariable(selectedNode.data.output_variable))
+                    const mappings = normalizeOutputVariable(selectedNode.data.output_variable)
+                    if (isAiTaskAction(selectedNode.data)) {
+                        const keysOtherStepsWrite = new Set(
+                            values.workflow.actions
+                                .filter((action) => action.id !== selectedNode.data.id)
+                                .flatMap((action) => normalizeOutputVariable(action.output_variable))
+                                .map((mapping) => mapping.key)
+                        )
+                        const rows = toKeyRows(mappings, keysOtherStepsWrite)
+                        actions.initMappings(rows)
+                        if (!objectsEqual(rows, mappings)) {
+                            rows.forEach((row) => row.key && ensureVariable(row.key, row.key))
+                            persistMappings(rows)
+                        }
+                    } else {
+                        actions.initMappings(mappings)
+                    }
                     actions.loadSuggestions({})
                 }
             },
@@ -441,17 +475,33 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                 }
                 persistMappings(values.mappings)
             },
-            setAgentField: ({ index }, _, __, previousState) => {
-                const mapping = values.mappings[index]
-                if (mapping === selectors.mappings(previousState)[index]) {
-                    return // refused
+            setAgentField: ({ index, name }) => {
+                const row = values.mappings[index]
+                const isBuiltIn = BUILT_IN_RESULT_PATHS.has(row?.result_path)
+                const variables = values.workflow.variables ?? []
+                const refused =
+                    !row ||
+                    !name ||
+                    values.mappings.some((mapping, i) => i !== index && mapping.key === name) ||
+                    (!!row.key && variables.some((variable) => variable.key === name)) ||
+                    (!isBuiltIn && RESERVED_AGENT_FIELD_NAMES.has(name))
+                if (refused || name === row.key) {
+                    return
                 }
-                const key = mapping?.key
-                // Also brings back a variable deleted in the variables tab, so type and description edits land.
-                if (key) {
-                    ensureVariable(key, key)
+                if (row.key && variables.some((variable) => variable.key === row.key)) {
+                    workflowLogic(props).actions.setWorkflowInfo({
+                        variables: variables.map((variable) =>
+                            variable.key === row.key
+                                ? { ...variable, key: name, label: variable.label === row.key ? name : variable.label }
+                                : variable
+                        ),
+                    })
+                } else {
+                    ensureVariable(name, name)
                 }
-                persistMappings(values.mappings)
+                const updated = [...values.mappings]
+                updated[index] = { ...row, key: name, result_path: isBuiltIn ? row.result_path : `output.${name}` }
+                actions.setMappings(updated)
             },
             setVariableType: ({ key, type }) => updateVariable(key, { type }),
             setVariableDescription: ({ key, description }) => updateVariable(key, { description }),

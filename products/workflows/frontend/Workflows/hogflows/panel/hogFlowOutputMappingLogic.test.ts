@@ -556,48 +556,42 @@ describe('hogFlowOutputMappingLogic', () => {
                 ])
             })
 
-            it('renames a field without moving it off the variable later steps read', async () => {
-                const variables = [{ key: 'score', label: 'score', type: 'number', default: '', description: '1-5' }]
-                selectStep('action-rename', variables)
-                logic.actions.initMappings([{ key: 'score', result_path: 'output.score', spread: true }])
+            it.each([
+                ['an agent field', 'output.score', 'output.rating'],
+                ['a built-in result', 'final_message', 'final_message'],
+            ])('renames the key of %s together with its variable', async (_case, path, renamedPath) => {
+                selectStep('action-rename', [
+                    { key: 'score', label: 'score', type: 'number', default: '', description: '1-5' },
+                ])
+                logic.actions.initMappings([{ key: 'score', result_path: path, spread: true }])
 
                 logic.actions.setAgentField(0, 'rating')
 
-                expect(logic.values.mappings).toEqual([{ key: 'score', result_path: 'output.rating', spread: true }])
                 expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-rename')?.output_variable).toEqual({
-                    key: 'score',
-                    result_path: 'output.rating',
+                    key: 'rating',
+                    result_path: renamedPath,
                     spread: true,
                 })
-                expect(wfLogic.values.workflow.variables).toEqual(variables)
-            })
-
-            it('renames one of two saved fields that share a variable', async () => {
-                selectStep('action-shared', [{ key: 'score', label: 'score', type: 'number', default: '' }])
-                logic.actions.initMappings([
-                    { key: 'score', result_path: 'output.score' },
-                    { key: 'score', result_path: 'output.rating' },
+                expect(wfLogic.values.workflow.variables).toEqual([
+                    { key: 'rating', label: 'rating', type: 'number', default: '', description: '1-5' },
                 ])
-
-                logic.actions.setAgentField(1, 'grade')
-
-                expect(logic.values.mappings[1]).toEqual({ key: 'score', result_path: 'output.grade' })
             })
 
             it.each([
-                ['a name another field already uses', 'summary'],
-                ['an empty name on a saved field', ''],
+                ['a key another row already uses', 'summary'],
+                ['an empty name on a saved key', ''],
                 ['a name the task result reserves', 'ci_status'],
+                ['the name of a variable another step writes', 'owner'],
             ])('refuses %s and leaves every variable alone', async (_case, name) => {
-                // Field names differ from their variables, so the check has to compare field names.
                 const variables = [
-                    { key: 'triage_summary', label: 'triage_summary', type: 'string', default: '' },
-                    { key: 'risk_score', label: 'risk_score', type: 'number', default: '' },
+                    { key: 'summary', label: 'summary', type: 'string', default: '' },
+                    { key: 'score', label: 'score', type: 'number', default: '' },
+                    { key: 'owner', label: 'owner', type: 'string', default: '' },
                 ]
                 selectStep('action-collision', variables)
                 const mappings = [
-                    { key: 'triage_summary', result_path: 'output.summary' },
-                    { key: 'risk_score', result_path: 'output.score' },
+                    { key: 'summary', result_path: 'output.summary' },
+                    { key: 'score', result_path: 'output.score' },
                 ]
                 logic.actions.initMappings(mappings)
 
@@ -608,6 +602,49 @@ describe('hogFlowOutputMappingLogic', () => {
                     undefined
                 )
                 expect(wfLogic.values.workflow.variables).toEqual(variables)
+            })
+
+            it('turns old rows into key rows and adds the built-in results when an AI task step opens', async () => {
+                const aiTask = (id: string, outputVariable: HogFlowAction['output_variable']): HogFlowAction =>
+                    ({
+                        ...makeActionNode(id, outputVariable).data,
+                        config: { template_id: 'template-posthog-create-task', inputs: {} },
+                    }) as HogFlowAction
+                const variable = (key: string): Record<string, string> => ({
+                    key,
+                    label: key,
+                    type: 'string',
+                    default: '',
+                })
+                await expectLogic(wfLogic).toFinishAllListeners()
+                wfLogic.actions.setWorkflowInfo({
+                    actions: [
+                        aiTask('first-task', [{ key: 'pr_urls', result_path: 'pr_urls' }]),
+                        aiTask('weekly-report', [
+                            { key: 'report_dates', result_path: 'final_message.dates' },
+                            { key: 'triage_summary', result_path: 'output.summary' },
+                            { key: 'task_final_message', result_path: 'final_message' },
+                        ]),
+                    ],
+                    variables: ['pr_urls', 'report_dates', 'triage_summary', 'task_final_message'].map(variable) as any,
+                })
+                editorLogic.actions.setSelectedNodeId('weekly-report')
+
+                logic.actions.setSelectedActionId('weekly-report')
+
+                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'weekly-report')?.output_variable).toEqual([
+                    { key: 'report_dates', result_path: 'output.report_dates' },
+                    { key: 'triage_summary', result_path: 'output.triage_summary' },
+                    { key: 'task_final_message', result_path: 'final_message' },
+                    { key: 'pr_urls_2', result_path: 'pr_urls' },
+                ])
+                expect(wfLogic.values.workflow.variables?.map((v) => v.key)).toEqual([
+                    'pr_urls',
+                    'report_dates',
+                    'triage_summary',
+                    'task_final_message',
+                    'pr_urls_2',
+                ])
             })
         })
 
