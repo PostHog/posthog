@@ -174,6 +174,8 @@ _SUBSTRING_OPERATORS = frozenset(
     {"icontains", "not_icontains", "starts_with", "not_starts_with", "ends_with", "not_ends_with"}
 )
 
+_PATTERN_OPERATORS = _SUBSTRING_OPERATORS | {"regex", "not_regex"}
+
 _RE2_QUIET = re2.Options()
 _RE2_QUIET.log_errors = False
 
@@ -205,9 +207,18 @@ def _log_record_value_error(key: Any, operator: Any, value: Any) -> str | None:
     if operator not in ("is_set", "is_not_set") and (value is None or value == []):
         # The matcher never matches a missing value, and an empty list matches every record.
         return f"Filter on '{key}' needs a value."
+    if operator in _PATTERN_OPERATORS:
+        return _log_record_pattern_error(key, operator, value)
+    return None
+
+
+def _log_record_pattern_error(key: Any, operator: str, value: Any) -> str | None:
     if operator in _SUBSTRING_OPERATORS and isinstance(value, list) and len(value) > 1:
         # The matcher stringifies a list, so ["a", "b"] would match "a,b" rather than either value.
         return f"Operator '{operator}' takes a single value."
+    if not str(value[0] if isinstance(value, list) else value).strip():
+        # Every string contains "", so an empty pattern matches every record (or none, for the negated forms).
+        return f"Filter on '{key}' needs a non-empty value."
     if operator in ("regex", "not_regex"):
         return _log_record_regex_error(value)
     return None

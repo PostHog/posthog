@@ -4581,6 +4581,24 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
+                "empty_string_substring_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "icontains", "value": "", "type": "log_attribute"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
                 "multi_value_substring_rejected",
                 {
                     "filter_group": {
