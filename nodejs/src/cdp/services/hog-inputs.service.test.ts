@@ -19,9 +19,15 @@ import { EncryptedFields } from '../utils/encryption-utils'
 import { HogConfigurationError, classifyHogError } from '../utils/hog-error-classification'
 import { replaceIntegrationInputsWithRefs, signIntegrationRef } from '../utils/integration-input-refs'
 import { buildHogFunctionInvocations } from '../utils/invocation-utils'
-import { LIQUID_RENDER_LIMIT_MS, LiquidRenderBudget } from '../utils/liquid'
+import { LIQUID_RENDER_LIMIT_MS, LiquidRenderBudget, LiquidRenderer } from '../utils/liquid'
 import { NATIVE_PUSH_TEMPLATE_ID } from '../utils/push-subscription-utils'
-import { HogInputsService, formatHogInput, formatLiquidInput, getAppIdentifierForPush } from './hog-inputs.service'
+import {
+    HogInputsService,
+    formatHogInput,
+    formatLiquidInput,
+    getAppIdentifierForPush,
+    isLiquidRenderTimeout,
+} from './hog-inputs.service'
 import { serializeInvocation } from './job-queue/job-queue-kafka'
 import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { sanitizeInvocationForPersistence } from './job-queue/shared'
@@ -310,19 +316,58 @@ describe('Hog Inputs', () => {
             expect(inputs.hog_templated).toMatchInlineSnapshot(`"event: "test""`)
         })
 
-        it('keeps the template text of a broken secret liquid input out of the error', async () => {
+        it.each<[string, Partial<HogFunctionType>]>([
+            [
+                'stored in encrypted_inputs',
+                {
+                    inputs: {},
+                    encrypted_inputs: { token: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                    inputs_schema: [],
+                },
+            ],
+            [
+                'merged into inputs with a secret schema entry',
+                {
+                    inputs: { token: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                    encrypted_inputs: undefined,
+                    inputs_schema: [{ key: 'token', type: 'string', secret: true, required: false }],
+                },
+            ],
+        ])(
+            'keeps the template text of a broken secret liquid input (%s) out of the error',
+            async (_case, overrides) => {
+                const withSecret = createHogFunction({
+                    ...hogFunction,
+                    ...overrides,
+                })
+
+                const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
+
+                expect(error).toBeInstanceOf(HogConfigurationError)
+                expect(error.message).toBe('Liquid template in secret input token could not be rendered')
+                expect(error.cause.message).not.toContain('hunter2')
+            }
+        )
+
+        it('preserves render timeout classification while redacting a secret liquid input', async () => {
             const withSecret = createHogFunction({
                 ...hogFunction,
-                inputs: {},
-                encrypted_inputs: { token: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
-                inputs_schema: [],
+                inputs: { token: { value: '{{ hunter2 }}', templating: 'liquid' } } as any,
+                encrypted_inputs: undefined,
+                inputs_schema: [{ key: 'token', type: 'string', secret: true, required: false }],
             })
+            const renderSpy = jest.spyOn(LiquidRenderer, 'renderWithHogFunctionGlobals').mockImplementation(() => {
+                throw new Error('template render limit exceeded, line:1, col:1, hunter2')
+            })
+            try {
+                const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
 
-            const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
-
-            expect(error).toBeInstanceOf(HogConfigurationError)
-            expect(error.message).toBe('Liquid template in secret input token could not be rendered')
-            expect(error.cause.message).not.toContain('hunter2')
+                expect(isLiquidRenderTimeout(error)).toBe(true)
+                expect(error.message).not.toContain('hunter2')
+                expect(error.cause.message).not.toContain('hunter2')
+            } finally {
+                renderSpy.mockRestore()
+            }
         })
 
         it('reports the parse error of a public liquid input named like an object property', async () => {

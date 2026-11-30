@@ -2660,6 +2660,14 @@ describe('CDP API', () => {
                 }),
             ],
             ["another team's token", () => ({ Authorization: `Bearer ${mintLiquidToken(team.id + 1)}` })],
+            [
+                'a token without an exp claim',
+                () => ({
+                    Authorization: `Bearer ${jwt.sign({ team_id: team.id }, 'local-dev-cdp-liquid-validate-jwt', {
+                        audience: 'posthog:cdp:liquid_validate',
+                    })}`,
+                }),
+            ],
         ])('rejects a request with %s', async (_desc, headers) => {
             const res = await supertest(app)
                 .post(`/api/projects/${team.id}/liquid/validate`)
@@ -2672,7 +2680,7 @@ describe('CDP API', () => {
         it('fails closed when the key is not provisioned', async () => {
             const unkeyedApi = new CdpApi(
                 { ...hub, CDP_LIQUID_VALIDATE_JWT_SECRET: '' },
-                { ...cdpDeps, emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub) },
+                { ...cdpDeps, emailAttachmentsValkey: null },
                 { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
             )
             const unkeyedApp = setupExpressApp()
@@ -2687,6 +2695,7 @@ describe('CDP API', () => {
                 expect(res.status).toEqual(503)
             } finally {
                 unkeyedServer.close()
+                await unkeyedApi.stop()
             }
         })
     })

@@ -29,18 +29,31 @@ export const EMAIL_BODY_TAG_LIMIT = 10_000
 
 const LIQUID_BLOCK_OPENER = /-?[\s\u180E]*liquid/y
 
-const countStatementLines = (body: string): number => {
+const countStatementLines = (body: string, max?: number): number => {
     let count = 0
-    for (const line of body.split('\n')) {
-        if (line.trim() !== '') {
-            count++
+    let start = 0
+    while (start <= body.length) {
+        const end = body.indexOf('\n', start)
+        const lineEnd = end === -1 ? body.length : end
+        for (let i = start; i < lineEnd; i++) {
+            const code = body.charCodeAt(i)
+            if (code !== 32 && code !== 9 && code !== 13) {
+                count++
+                if (max !== undefined && count >= max) {
+                    return count
+                }
+                break
+            }
         }
+        if (end === -1) {
+            break
+        }
+        start = end + 1
     }
     return count
 }
 
-export const countLiquidTags = (template: string): number => {
-    const parsed = decodeLiquidTags(template)
+const countDecodedLiquidTags = (parsed: string, max?: number): number => {
     let count = 0
     let statementsCountedUntil = 0
     for (let at = parsed.indexOf('{'); at !== -1; at = parsed.indexOf('{', at + 1)) {
@@ -49,16 +62,25 @@ export const countLiquidTags = (template: string): number => {
             continue
         }
         count++
+        if (max !== undefined && count >= max) {
+            return count
+        }
         at++
         LIQUID_BLOCK_OPENER.lastIndex = at + 1
         if (next === '%' && at >= statementsCountedUntil && LIQUID_BLOCK_OPENER.test(parsed)) {
             const end = parsed.indexOf('%}', LIQUID_BLOCK_OPENER.lastIndex)
             statementsCountedUntil = end === -1 ? parsed.length : end
-            count += countStatementLines(parsed.slice(LIQUID_BLOCK_OPENER.lastIndex, statementsCountedUntil))
+            const remaining = max === undefined ? undefined : max - count
+            count += countStatementLines(parsed.slice(LIQUID_BLOCK_OPENER.lastIndex, statementsCountedUntil), remaining)
+            if (max !== undefined && count >= max) {
+                return count
+            }
         }
     }
     return count
 }
+
+export const countLiquidTags = (template: string): number => countDecodedLiquidTags(decodeLiquidTags(template))
 
 export class LiquidRenderBudget {
     private usedMs = 0
@@ -134,6 +156,9 @@ const decodeEncodedSpaces = (tag: string): string => {
 // This is a single forward pass: a regex with a lazy `.*?` rescans to the end of the line for every
 // unmatched opener, which is quadratic on tenant-controlled input.
 const decodeLiquidTags = (template: string): string => {
+    if (!template.includes('&') && !template.includes('%20')) {
+        return template
+    }
     let out = ''
     let cursor = 0
     const exhausted = new Set<string>()
@@ -315,11 +340,15 @@ export class LiquidRenderer {
         return (this._plainTextLiquid ??= createLiquid(undefined))
     }
 
+    static parseDecoded(decoded: string): void {
+        this.liquid.parse(decoded)
+    }
+
     static parse(template: string): void {
         if (template.length > LIQUID_PARSE_LIMIT_CHARS) {
             throw new Error(`liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`)
         }
-        this.liquid.parse(decodeLiquidTags(template))
+        this.parseDecoded(decodeLiquidTags(template))
     }
 
     static renderWithHogFunctionGlobals(
@@ -383,6 +412,7 @@ export class LiquidCheckBudgetExceeded extends Error {}
 export class LiquidCheckBudget {
     private chars = LIQUID_PARSE_LIMIT_CHARS
     private nodes = 100_000
+    private tags = EMAIL_BODY_TAG_LIMIT
 
     charge(value: unknown): void {
         this.nodes -= 1
@@ -393,35 +423,83 @@ export class LiquidCheckBudget {
             throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
         }
     }
-}
 
-export const findLiquidTemplateError = (
-    value: unknown,
-    budget: LiquidCheckBudget = new LiquidCheckBudget()
-): string | undefined => {
-    const stack: { value: unknown; path: LeafPath | null }[] = [{ value, path: null }]
-    while (stack.length > 0) {
-        const { value, path } = stack.pop()!
-        budget.charge(value)
-        if (typeof value === 'string') {
-            try {
-                LiquidRenderer.parse(value)
-            } catch (error) {
-                const message = error instanceof Error ? error.message : String(error)
-                return path
-                    ? `Liquid template error at "${formatLeafPath(path)}": ${message}`
-                    : `Liquid template error: ${message}`
-            }
-        } else if (Array.isArray(value)) {
-            for (let index = value.length - 1; index >= 0; index--) {
-                stack.push({ value: value[index], path: { parent: path, key: index } })
-            }
-        } else if (value !== null && typeof value === 'object') {
-            const entries = Object.entries(value)
-            for (let index = entries.length - 1; index >= 0; index--) {
-                stack.push({ value: entries[index][1], path: { parent: path, key: entries[index][0] } })
-            }
+    chargeTags(decoded: string): void {
+        this.tags -= countDecodedLiquidTags(decoded, this.tags + 1)
+        if (this.tags < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
         }
     }
-    return undefined
+}
+
+type WalkFrame =
+    | { kind: 'array'; value: readonly unknown[]; index: number; path: LeafPath | null }
+    | { kind: 'object'; value: Record<string, unknown>; keys: Generator<string>; path: LeafPath | null }
+
+function* ownKeys(record: Record<string, unknown>): Generator<string> {
+    for (const key in record) {
+        if (Object.hasOwn(record, key)) {
+            yield key
+        }
+    }
+}
+
+const formatTemplateError = (path: LeafPath | null, message: string): string =>
+    path ? `Liquid template error at "${formatLeafPath(path)}": ${message}` : `Liquid template error: ${message}`
+
+export const findLiquidTemplateError = (
+    root: unknown,
+    budget: LiquidCheckBudget = new LiquidCheckBudget()
+): string | undefined => {
+    const frames: WalkFrame[] = []
+
+    const visit = (value: unknown, path: LeafPath | null): string | undefined => {
+        budget.charge(value)
+        if (typeof value === 'string') {
+            if (value.length > LIQUID_PARSE_LIMIT_CHARS) {
+                return formatTemplateError(
+                    path,
+                    `liquid parse length limit exceeded (${LIQUID_PARSE_LIMIT_CHARS} characters)`
+                )
+            }
+            const decoded = decodeLiquidTags(value)
+            budget.chargeTags(decoded)
+            try {
+                LiquidRenderer.parseDecoded(decoded)
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                return formatTemplateError(path, message)
+            }
+            return undefined
+        }
+        if (Array.isArray(value)) {
+            frames.push({ kind: 'array', value, index: 0, path })
+        } else if (value !== null && typeof value === 'object') {
+            const record = value as Record<string, unknown>
+            frames.push({ kind: 'object', value: record, keys: ownKeys(record), path })
+        }
+        return undefined
+    }
+
+    let error = visit(root, null)
+    while (!error && frames.length > 0) {
+        const frame = frames[frames.length - 1]
+        if (frame.kind === 'array') {
+            if (frame.index >= frame.value.length) {
+                frames.pop()
+                continue
+            }
+            const index = frame.index++
+            error = visit(frame.value[index], { parent: frame.path, key: index })
+        } else {
+            const next = frame.keys.next()
+            if (next.done) {
+                frames.pop()
+                continue
+            }
+            const key = next.value
+            error = visit(frame.value[key], { parent: frame.path, key })
+        }
+    }
+    return error
 }

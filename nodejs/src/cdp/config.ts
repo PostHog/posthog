@@ -12,7 +12,7 @@ import {
     KAFKA_MESSAGE_ASSETS,
     KAFKA_WAREHOUSE_SOURCE_WEBHOOKS,
 } from '~/common/config/kafka-topics'
-import { isDevEnv, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
+import { isDevEnv, isHostedCloud, isProdEnv, isTestEnv } from '~/common/utils/env-utils'
 
 import { ClickhouseConfig, getDefaultClickhouseConfig } from '../common/clickhouse-config'
 import {
@@ -640,7 +640,8 @@ export function getDefaultCdpConfig(): CdpConfig {
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_STEP_RESUME_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-workflows-step-resume-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
-        CDP_LIQUID_VALIDATE_JWT_SECRET: isTestEnv() || isDevEnv() ? 'local-dev-cdp-liquid-validate-jwt' : '',
+        CDP_LIQUID_VALIDATE_JWT_SECRET:
+            (isTestEnv() || isDevEnv()) && !isHostedCloud() ? 'local-dev-cdp-liquid-validate-jwt' : '',
         // Dev/test default must match Django's (posthog/settings/data_stores.py).
         WORKFLOWS_TRANSACTIONAL_EMAIL_JWT_SECRET:
             isTestEnv() || isDevEnv() ? 'local-dev-workflows-transactional-email-jwt' : '',

@@ -723,8 +723,12 @@ export class CdpApi {
         const errors: Record<string, string> = Object.create(null)
         const budget = new LiquidCheckBudget()
         try {
-            for (const [key, value] of Object.entries(values)) {
-                const error = findLiquidTemplateError(value, budget)
+            const entries = values as Record<string, unknown>
+            for (const key in entries) {
+                if (!Object.hasOwn(entries, key)) {
+                    continue
+                }
+                const error = findLiquidTemplateError(entries[key], budget)
                 if (error) {
                     errors[key] = error
                 }

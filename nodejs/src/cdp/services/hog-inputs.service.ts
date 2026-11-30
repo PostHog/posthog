@@ -98,8 +98,12 @@ export class HogInputsService {
 
         // Build a lookup of schema types for rendering and post-render coercion
         const schemaTypes: Record<string, string> = {}
+        const secretKeys = new Set<string>()
         for (const schema of hogFunction.inputs_schema ?? []) {
             schemaTypes[schema.key] = schema.type
+            if (schema.secret) {
+                secretKeys.add(schema.key)
+            }
         }
 
         const _formatInput = async (input: CyclotronInputType, key: string): Promise<any> => {
@@ -126,9 +130,10 @@ export class HogInputsService {
                     return rendered
                 } catch (error) {
                     throwIfDeadlinePassed(signal)
-                    throw hogFunction.encrypted_inputs && Object.hasOwn(hogFunction.encrypted_inputs, key)
-                        ? redactSecretLiquidError(error, key)
-                        : error
+                    const isSecret =
+                        secretKeys.has(key) ||
+                        (!!hogFunction.encrypted_inputs && Object.hasOwn(hogFunction.encrypted_inputs, key))
+                    throw isSecret ? redactSecretLiquidError(error, key) : error
                 }
             }
             if (templating === 'hog' && input?.bytecode) {
@@ -627,7 +632,8 @@ const redactSecretLiquidError = (error: unknown, key: string): unknown => {
     if (!kind) {
         return error
     }
-    const message = `Liquid template in secret input ${key} could not be rendered`
+    const detail = isLiquidRenderTimeout(error) ? ' (template render limit exceeded)' : ''
+    const message = `Liquid template in secret input ${key} could not be rendered${detail}`
     const cause = new HogVMException(message, kind)
     return error instanceof HogConfigurationError
         ? new HogConfigurationError(message, { cause })

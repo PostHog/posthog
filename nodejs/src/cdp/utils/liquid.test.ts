@@ -151,6 +151,11 @@ describe('LiquidRenderer', () => {
             ['an array item', { list: ['ok', '{% if x %}'] }, 'Liquid template error at "list[1]":'],
             ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, `Liquid template error at "['a.b'].c":`],
             [
+                'an early leaf inside an array wider than the node budget',
+                ['{% invalid %}', ...Array(100_005).fill(0)],
+                'Liquid template error at "[0]": tag "invalid" not found',
+            ],
+            [
                 'a template over the parse length limit',
                 { body: `{{ x }}${'a'.repeat(5_000_001)}` },
                 'parse length limit exceeded',
@@ -169,12 +174,40 @@ describe('LiquidRenderer', () => {
 
         it.each([
             ['more leaves than one request may walk', { list: Array(100_001).fill('a') }],
+            [
+                'an object wider than one request may walk',
+                { wide: Object.fromEntries(Array.from({ length: 100_001 }, (_, i) => [`k${i}`, 1])) },
+            ],
             ['more characters than one request may parse', { a: 'a'.repeat(3_000_000), b: 'b'.repeat(3_000_000) }],
+            ['more tags than one request may parse', { body: '{{x}}'.repeat(10_001) }],
+            [
+                'more liquid statements than one request may parse',
+                { body: `{% liquid\n${'assign x = 1\n'.repeat(10_001)}%}` },
+            ],
+            [
+                'tags split across values over the request tag budget',
+                { a: '{{x}}'.repeat(6_000), b: '{{x}}'.repeat(6_000) },
+            ],
         ])('stops on %s across the values that share a budget', (_name, value) => {
             const budget = new LiquidCheckBudget()
             expect(() => Object.values(value).forEach((v) => findLiquidTemplateError(v, budget))).toThrow(
                 LiquidCheckBudgetExceeded
             )
+        })
+
+        it('stops walking a wide array once the node budget is spent without reading past the cap', () => {
+            let readPastCap = false
+            const wide = Array(200_000).fill(0)
+            Object.defineProperty(wide, 150_000, {
+                enumerable: true,
+                get: () => {
+                    readPastCap = true
+                    return 0
+                },
+            })
+
+            expect(() => findLiquidTemplateError(wide)).toThrow(LiquidCheckBudgetExceeded)
+            expect(readPastCap).toBe(false)
         })
     })
 
