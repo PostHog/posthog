@@ -1,7 +1,9 @@
 import type { ExperimentExposureQueryResponse } from '~/queries/schema/schema-general'
 
+import { HealthCheckDataEnd } from './HealthCheckDataEnd'
 import { HealthCheckReadSection } from './HealthCheckReadSection'
 import { HealthCheckRuleSection } from './HealthCheckRuleSection'
+import { HealthFindingDailyChart } from './HealthFindingDailyChart'
 import { HealthFindingFixes } from './HealthFindingFixes'
 import { HealthFindingSeverityIcon } from './HealthFindingSeverityIcon'
 import type { HealthPanelCheck } from './healthPanelChecks'
@@ -12,17 +14,19 @@ import { useHealthFindingReporting } from './useHealthFindingReporting'
 export function HealthFindingDetail({
     finding,
     check,
+    splitCheck,
     units,
     exposures,
-    checkedAt,
+    isOutOfDate,
     onActedOn,
 }: {
     finding: HealthPanelFinding
     /** The check that reported the finding. Missing on an exposure answer cached before findings named their check. */
     check: HealthPanelCheck | null
+    splitCheck: HealthPanelCheck | undefined
     units: string
     exposures: ExperimentExposureQueryResponse | null
-    checkedAt: string | null
+    isOutOfDate: boolean
     onActedOn?: () => void
 }): JSX.Element {
     const { reportActedOn } = useHealthFindingReporting({
@@ -31,15 +35,21 @@ export function HealthFindingDetail({
         severity: finding.severity,
         reason: finding.reason ?? undefined,
     })
+    const asOf = check?.as_of ?? null
 
     return (
         <div className="flex flex-col gap-6" data-attr="experiment-health-finding-detail">
-            <h3 className="m-0 flex min-w-0 items-start gap-2 text-xl font-semibold">
-                <span className="flex pt-1">
-                    <HealthFindingSeverityIcon severity={finding.severity} />
-                </span>
-                <span>{finding.title}</span>
-            </h3>
+            <div className="flex flex-col gap-1">
+                <h3 className="m-0 flex min-w-0 items-start gap-2 text-xl font-semibold">
+                    <span className="flex pt-1">
+                        <HealthFindingSeverityIcon severity={finding.severity} />
+                    </span>
+                    <span>{finding.title}</span>
+                </h3>
+                {asOf && (
+                    <HealthCheckDataEnd asOf={asOf} isOutOfDate={isOutOfDate} className="pl-7 text-xs text-secondary" />
+                )}
+            </div>
             <HealthPanelSection title="What we found">
                 <p className="m-0 max-w-prose whitespace-pre-line">{finding.detail}</p>
             </HealthPanelSection>
@@ -53,8 +63,22 @@ export function HealthFindingDetail({
                     }}
                 />
             )}
-            {check && <HealthCheckReadSection check={check} units={units} exposures={exposures} />}
-            {check && <HealthCheckRuleSection check={check} units={units} checkedAt={checkedAt} />}
+            {check && (
+                <HealthCheckReadSection
+                    check={check}
+                    units={units}
+                    exposures={exposures}
+                    chart={
+                        <HealthFindingDailyChart
+                            finding={finding}
+                            splitCheck={splitCheck}
+                            exposures={exposures}
+                            units={units}
+                        />
+                    }
+                />
+            )}
+            {check && <HealthCheckRuleSection check={check} units={units} />}
         </div>
     )
 }

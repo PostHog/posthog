@@ -35,6 +35,7 @@ from posthog.hogql.constants import (
     get_default_limit_for_context,
 )
 from posthog.hogql.cost.fingerprint import fingerprint_query
+from posthog.hogql.cost.read_signature import read_signature
 from posthog.hogql.database.database import Database
 from posthog.hogql.database.direct_sql_table import DirectSQLTable
 from posthog.hogql.database.schema.duckdb_table_functions import (
@@ -138,6 +139,11 @@ TRANSIENT_S3_ERROR_RETRY_DELAY_SECONDS = 1.0
 DESCRIBE_UNREADABLE_COLUMNS_TIMEOUT_SECONDS = 5
 QUERY_AST_LIMIT_SETTINGS = {"max_ast_elements", "max_expanded_ast_elements"}
 MAIN_CLUSTER_WORKLOADS = (Workload.DEFAULT, Workload.ONLINE, Workload.OFFLINE)
+
+SelectRewrite = Callable[[ast.SelectQuery | ast.SelectSetQuery, HogQLContext], ast.SelectQuery | ast.SelectSetQuery]
+# A caller sets this to rewrite the queries it runs, after the executor's own optimizers and before the
+# query is printed. It is a context variable and not a modifier, so a request cannot turn a rewrite on.
+hogql_select_rewrite: ContextVar[SelectRewrite | None] = ContextVar("hogql_select_rewrite", default=None)
 
 
 def _contains_raw_bytes(value: object) -> bool:
@@ -373,6 +379,12 @@ class HogQLQueryExecutor:
                 transformed_node = transformer.visit(self.select_query)
                 if isinstance(transformed_node, ast.SelectQuery) or isinstance(transformed_node, ast.SelectSetQuery):
                     self.select_query = transformed_node
+
+        rewrite = hogql_select_rewrite.get()
+        if rewrite is not None:
+            with self.timings.measure("select_rewrite"):
+                assert self.hogql_context is not None
+                self.select_query = rewrite(self.select_query, self.hogql_context)
 
     @tracer.start_as_current_span("HogQLQueryExecutor._resolve_direct_source")
     def _resolve_direct_source(self) -> Optional["ExternalDataSource"]:
@@ -769,6 +781,13 @@ class HogQLQueryExecutor:
         except Exception:
             return None
 
+    def _read_signature(self) -> str | None:
+        # Advisory for the same reason as the plan fingerprint.
+        try:
+            return read_signature(self.select_query)
+        except Exception:
+            return None
+
     @tracer.start_as_current_span("HogQLQueryExecutor._execute_direct_sql_query")
     def _execute_direct_sql_query(self, adapter: DirectSQLAdapter | None = None) -> None:
         assert self.direct_sql is not None
@@ -1095,6 +1114,8 @@ class HogQLQueryExecutor:
                 hogql_features = extract_hogql_features(self.select_query)
             with self.timings.measure("plan_fingerprint"):
                 plan_fingerprint = self._plan_fingerprint()
+            with self.timings.measure("read_signature"):
+                query_read_signature = self._read_signature()
             self._detect_warehouse_sources()
             tag_queries(
                 team_id=self.team.pk,
@@ -1104,6 +1125,7 @@ class HogQLQueryExecutor:
                 hogql_features=hogql_features,
                 **self.context.read_tags(),
                 plan_fingerprint=plan_fingerprint,
+                read_signature=query_read_signature,
                 timings=timings_dict,
                 modifiers=self._modifiers_tag(),
             )

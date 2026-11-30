@@ -11,14 +11,15 @@ import { keyForInsightLogicProps } from 'lib/insights/sharedUtils'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import type { FeatureFlagsSet } from 'lib/logic/featureFlagLogic'
+import { uuid } from 'lib/utils/dom'
 import { getCurrentTeamId } from 'lib/utils/getAppContext'
 import { isUUIDLike } from 'lib/utils/guards'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { insightDataLogic } from 'scenes/insights/insightDataLogic'
 import { insightLogic } from 'scenes/insights/insightLogic'
 import type { insightLogicValues } from 'scenes/insights/insightLogic'
 import { insightVizDataLogic } from 'scenes/insights/insightVizDataLogic'
 import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
 import { teamLogic } from 'scenes/teamLogic'
 import type { teamLogicValues } from 'scenes/teamLogic'
 import { userLogic } from 'scenes/userLogic'
@@ -595,9 +596,23 @@ export const explainChartLogic: LogicWrapper<explainChartLogicType> = kea<explai
         approveConsent: () => {
             actions.startInvestigation()
         },
-        startInvestigation: () => {
+        startInvestigation: async () => {
             posthog.capture('explain chart investigation started')
-            cache.disposables.add(
+            const disposables = cache.disposables
+            const requestId = uuid()
+            cache.investigationRequestId = requestId
+            const opened = await openAiPrompt(values.investigationPrompt, {
+                isCancelled: () => disposables.isDisposed,
+                requestId,
+            })
+            if (disposables.isDisposed || !values.investigating) {
+                return
+            }
+            if (!opened) {
+                actions.investigationEnded()
+                return
+            }
+            disposables.add(
                 () => {
                     const listenerId = `explain-chart-investigation-${values.insight.short_id}`
                     const endIfOurs = ({ streamKey }: { streamKey: string }): void => {
@@ -608,9 +623,6 @@ export const explainChartLogic: LogicWrapper<explainChartLogicType> = kea<explai
                     toolStreamEventsLogic.actions.registerToolListener(listenerId, {
                         tools: '*',
                         onEvent: (event) => {
-                            if (values.investigationStreamKey === null) {
-                                actions.setInvestigationStream(event.streamKey)
-                            }
                             if (
                                 event.streamKey === values.investigationStreamKey &&
                                 event.toolName === 'explain-chart' &&
@@ -634,10 +646,13 @@ export const explainChartLogic: LogicWrapper<explainChartLogicType> = kea<explai
                 'investigation',
                 { pauseOnPageHidden: false }
             )
-            actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(values.investigationPrompt))
         },
         setActiveCreation: ({ creation }) => {
-            if (values.investigating && values.investigationStreamKey === null) {
+            if (
+                values.investigating &&
+                values.investigationStreamKey === null &&
+                creation.handoffRequestId === cache.investigationRequestId
+            ) {
                 actions.setInvestigationStream(creation.streamKey)
             }
         },

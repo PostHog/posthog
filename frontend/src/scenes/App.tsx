@@ -2,17 +2,16 @@ import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { BindLogic, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
 import React, { Suspense, useContext, useEffect, useLayoutEffect, useState } from 'react'
-import { Slide, ToastContainer } from 'react-toastify'
 
 import { PostHogProvider } from '@posthog/react'
 
 import { MOCK_NODE_PROCESS } from 'lib/constants'
 import { useCancelAnimationsOnUnmount } from 'lib/hooks/useCancelAnimationsOnUnmount'
-import { ToastCloseButton } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner/Spinner'
 import { autofillReleaseLogic } from 'lib/memory/autofillReleaseLogic'
 import { OAuthCallback } from 'lib/oauth/OAuthCallback'
 import { oauthLogic } from 'lib/oauth/oauthLogic'
+import { uiSoundsLogic } from 'lib/uiSounds/uiSoundsLogic'
 import { createSceneRenderedMark, markBootPhase } from 'lib/utils/bootTiming'
 import { lazyWithRetry, retryImport } from 'lib/utils/retryImport'
 import { appLogic } from 'scenes/appLogic'
@@ -22,13 +21,15 @@ import { userLogic } from 'scenes/userLogic'
 
 import { AppLoadError } from '~/layout/AppLoadError'
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
-import { themeLogic } from '~/layout/navigation-3000/themeLogic'
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
 import { useThemedHtml } from '~/layout/useThemedHtml'
 
+import { AppToaster } from './AppToaster'
 import { AuthenticatedShellFallback } from './AuthenticatedShellFallback'
 import { ChunkLoadErrorBoundary } from './ChunkLoadErrorBoundary'
 import { mountSupportRouter } from './mountSupportRouter'
 import { SceneContentFallback, SceneRenderedMarkContext } from './SceneContentFallback'
+import { SceneLoadingFallback } from './SceneLoadingFallback'
 import { useSceneContentReady } from './useSceneContentReady'
 
 const AuthenticatedShell = React.lazy(() => retryImport(() => import('./AuthenticatedShell')))
@@ -96,6 +97,7 @@ export function App(): JSX.Element | null {
 
     useMountedLogic(sceneLogic({ scenes: appScenes }))
     useMountedLogic(autofillReleaseLogic)
+    useMountedLogic(uiSoundsLogic)
 
     // Unconditional so /oauth/callback's urlToAction is registered before routing. Inert in prod
     // (OAuth UI gated on preflight.is_debug); no timers/listeners, so cheap to always mount.
@@ -132,7 +134,7 @@ export function App(): JSX.Element | null {
                             {showingDevTools ? <KeaDevtoolsLoader /> : null}
                         </>
                     ) : (
-                        <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+                        <TodayBootFallback fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />} />
                     )}
                 </BaseTooltip.Provider>
             </PostHogProvider>
@@ -147,7 +149,6 @@ function AppScene(): JSX.Element | null {
     const { activeSceneId, activeExportedScene, activeSceneComponentParams, activeSceneLogicProps, sceneConfig } =
         useValues(sceneLogic)
     const { showingDelayedSpinner } = useValues(appLogic)
-    const { isDarkModeOn } = useValues(themeLogic)
     useSceneContentReady(!!activeExportedScene?.component)
 
     // App mounts this component on the first commit where appLogic's `showApp` is true.
@@ -174,16 +175,6 @@ function AppScene(): JSX.Element | null {
         })
     }, [user])
 
-    const unauthToastContainer = (
-        <ToastContainer
-            autoClose={6000}
-            transition={Slide}
-            closeButton={<ToastCloseButton />}
-            position="bottom-right"
-            theme={isDarkModeOn ? 'dark' : 'light'}
-        />
-    )
-
     let sceneElement: JSX.Element
     if (activeExportedScene?.component) {
         const { component: SceneComponent, emptyState } = activeExportedScene
@@ -195,7 +186,9 @@ function AppScene(): JSX.Element | null {
             <Suspense
                 fallback={
                     <SceneContentFallback>
-                        <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+                        <SceneLoadingFallback
+                            fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />}
+                        />
                     </SceneContentFallback>
                 }
             >
@@ -209,7 +202,7 @@ function AppScene(): JSX.Element | null {
 
         sceneElement = <SceneAnimationRoot key={`scene-${activeSceneId}`}>{resolvedNode}</SceneAnimationRoot>
     } else {
-        sceneElement = <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+        sceneElement = <SceneLoadingFallback fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />} />
     }
 
     const sceneContent = activeExportedScene?.logic ? (
@@ -231,7 +224,7 @@ function AppScene(): JSX.Element | null {
         return sceneConfig?.onlyUnauthenticated || sceneConfig?.allowUnauthenticated ? (
             <>
                 {wrappedSceneElement}
-                {unauthToastContainer}
+                <AppToaster />
             </>
         ) : null
     }

@@ -6,6 +6,7 @@ import posthog from 'posthog-js'
 import api from 'lib/api'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { AI_PROMPT_HANDOFF_KEY } from '~/layout/ai/aiPromptRequest'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { UserType } from '~/types'
@@ -76,6 +77,7 @@ describe('userLogic', () => {
                 }
                 localStorage.setItem('theme', 'dark')
                 sessionStorage.setItem('other-session-state', 'keep')
+                sessionStorage.setItem(AI_PROMPT_HANDOFF_KEY, '{}')
 
                 userLogic.actions.logout(false, nextUrl)
 
