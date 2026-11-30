@@ -163,6 +163,20 @@ function isRecentlySystemPaused(config: SignalScoutConfig, evaluatedAt: Date): b
     )
 }
 
+/** A setting's value as the config-change event carries it, with free text the team wrote reduced to its shape. */
+function scoutConfigSettingForCapture(setting: string, value: unknown): unknown {
+    // A pre-check query can name values from the team's own data, so only whether it is set is sent.
+    if (setting === 'precheck_query') {
+        return Boolean(value)
+    }
+    // Message routes hold the conditions the team wrote and who they message, so only how many is sent.
+    if (setting === 'output_destinations' && value && typeof value === 'object' && 'messages' in value) {
+        const { messages, ...rest } = value as { messages?: unknown[] }
+        return { ...rest, message_route_count: messages?.length ?? 0 }
+    }
+    return value
+}
+
 /**
  * One `Scout config changed` per field the request carried. A schedule switch patches both
  * `run_interval_minutes` and `run_cron_schedule` at once, and collapsing those into a single event
@@ -175,14 +189,12 @@ function captureScoutConfigUpdates(
 ): void {
     for (const [setting, newValue] of Object.entries(updates)) {
         const oldValue = config ? (config as unknown as Record<string, unknown>)[setting] : null
-        // A pre-check query can name values from the team's own data, so only whether it is set is sent.
-        const masked = setting === 'precheck_query'
         captureScoutConfigChanged({
             skillName: config?.skill_name ?? '',
             scoutOrigin: config?.scout_origin ?? null,
             setting,
-            oldValue: masked ? Boolean(oldValue) : oldValue,
-            newValue: masked ? Boolean(newValue) : newValue,
+            oldValue: scoutConfigSettingForCapture(setting, oldValue),
+            newValue: scoutConfigSettingForCapture(setting, newValue),
             success,
         })
     }

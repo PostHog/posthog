@@ -203,11 +203,6 @@ export const sceneConfigurations: Record<Scene | string, SceneConfig> = {
         activityScope: ActivityScope.EXPERIMENT,
         iconType: 'experiment',
     },
-    [Scene.ExperimentsSharedMetric]: {
-        projectBased: true,
-        name: '',
-        activityScope: ActivityScope.EXPERIMENT,
-    },
     [Scene.ExperimentsSharedMetrics]: {
         projectBased: true,
         name: 'Shared metrics',
@@ -838,6 +833,7 @@ export const routes: Record<string, [Scene | string, string]> = {
     [urls.dataWarehouseManagedViewsets()]: [Scene.DataManagement, 'dataWarehouseManagedViewsets'],
     [urls.coreEvents()]: [Scene.DataManagement, 'coreEvents'],
     [urls.eventDefinitions()]: [Scene.DataManagement, 'eventDefinitions'],
+    [urls.tagDefinitions()]: [Scene.DataManagement, 'tagDefinitions'],
     [urls.eventDefinition(':id')]: [Scene.EventDefinition, 'eventDefinition'],
     [urls.eventDefinitionEdit(':id')]: [Scene.EventDefinitionEdit, 'eventDefinitionEdit'],
     [urls.propertyDefinitions()]: [Scene.DataManagement, 'propertyDefinitions'],
