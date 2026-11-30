@@ -1,4 +1,4 @@
-import { useActions, useValues } from 'kea'
+import { useActions, useMountedLogic, useValues } from 'kea'
 import { router } from 'kea-router'
 
 import { LemonButton } from '@posthog/lemon-ui'
@@ -19,6 +19,7 @@ import { AdventEntry } from '../AdventCalendar/entry/AdventEntry'
 import { EmailSuspensionBanner } from '../EmailSuspensionBanner'
 import { EngagementEventsBanner } from '../EngagementEventsBanner'
 import { MessagingSetup } from '../MessagingSetup'
+import { messagingSurfaceArrivalLogic } from '../messagingSurfaceArrivalLogic'
 import { MessagingTabActions } from '../MessagingTabActions'
 import {
     MESSAGING_NAV_TAB_KEYS,
@@ -43,6 +44,7 @@ export const scene: SceneExport = {
 
 export function BroadcastsScene(): JSX.Element {
     const { location } = useValues(router)
+    useMountedLogic(messagingSurfaceArrivalLogic)
     const { startNewBroadcast } = useActions(newBroadcastAgentLogic)
     // The tab routes are literal paths, so the tab is the last path segment rather than a route param.
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')

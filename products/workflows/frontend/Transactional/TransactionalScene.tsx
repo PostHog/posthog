@@ -1,4 +1,4 @@
-import { useValues } from 'kea'
+import { useMountedLogic, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useRef } from 'react'
 
@@ -19,6 +19,7 @@ import { AccessControlLevel, AccessControlResourceType } from '~/types'
 import { AdventEntry } from '../AdventCalendar/entry/AdventEntry'
 import { EmailSuspensionBanner } from '../EmailSuspensionBanner'
 import { EngagementEventsBanner } from '../EngagementEventsBanner'
+import { messagingSurfaceArrivalLogic } from '../messagingSurfaceArrivalLogic'
 import { MessagingTabActions } from '../MessagingTabActions'
 import { ImportFromAnotherToolButton } from '../OptOuts/ImportFromAnotherToolButton'
 import { ProviderImportModal } from '../OptOuts/ProviderImportModal'
@@ -33,6 +34,7 @@ export const scene: SceneExport = {
 
 export function TransactionalScene(): JSX.Element {
     const { location } = useValues(router)
+    useMountedLogic(messagingSurfaceArrivalLogic)
     const showTransactional = useFeatureFlag('WORKFLOWS_TRANSACTIONAL_EMAIL_API')
     const showWebhooks = useFeatureFlag('WORKFLOWS_EMAIL_DELIVERY_WEBHOOKS')
     // Leaving for another scene changes the URL before that scene has loaded, so this one keeps showing its last view.
