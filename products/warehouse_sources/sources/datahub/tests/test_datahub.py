@@ -299,18 +299,18 @@ class TestDatahub:
 
     @parameterized.expand(
         [
-            ("datasets", ["urn"], "asc"),
-            ("users", ["urn"], "asc"),
-            ("tags", ["urn"], "asc"),
-            ("schema_fields", ["urn"], "asc"),
+            ("datasets", ["urn"], "asc", "/openapi/v3/entity/dataset"),
+            ("users", ["urn"], "asc", "/openapi/v3/entity/corpuser"),
+            ("tags", ["urn"], "asc", "/openapi/v3/entity/tag"),
+            ("schema_fields", ["urn"], "asc", "/openapi/v3/entity/schemaField"),
             # The timeseries endpoint always returns newest first and has no sort parameter, so a
             # response claiming "asc" would checkpoint the watermark to now after the first batch.
-            ("dataset_profiles", ["id"], "desc"),
-            ("assertion_run_events", ["id"], "desc"),
+            ("dataset_profiles", ["id"], "desc", "/openapi/v2/timeseries/dataset/datasetProfile"),
+            ("assertion_run_events", ["id"], "desc", "/openapi/v2/timeseries/assertion/assertionRunEvent"),
         ]
     )
-    def test_datahub_source_primary_key_and_sort_mode(
-        self, endpoint: str, expected_keys: list[str], expected_sort: str
+    def test_datahub_source_primary_key_sort_mode_and_path(
+        self, endpoint: str, expected_keys: list[str], expected_sort: str, expected_path: str
     ) -> None:
         result = self._driver().run(endpoint, [ScriptedResponse(json={"results": [], "entities": []})])
         assert result.raised is None
@@ -319,6 +319,7 @@ class TestDatahub:
         assert response.name == endpoint
         assert response.primary_keys == expected_keys
         assert response.sort_mode == expected_sort
+        assert [request.path for request in result.requests] == [expected_path]
 
     # --- credential validation ---
 
