@@ -171,6 +171,14 @@ def test_rejects_unsupported_model_version(config: AwsSystemsManagerSourceConfig
             "event_id",
             50,
         ),
+        (
+            "command_invocations",
+            "ListCommandInvocations",
+            "CommandInvocations",
+            {"CommandId": "command-example", "InstanceId": "i-example"},
+            "command_id",
+            50,
+        ),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
@@ -200,6 +208,8 @@ def test_paginates_empty_and_terminal_pages(
     expected: dict[str, Any] = {"MaxResults": page_size}
     if name == "inventory":
         expected["ResultAttributes"] = [{"TypeName": "AWS:InstanceInformation"}]
+    if name == "command_invocations":
+        expected["Details"] = True
     assert json.loads(calls[0].kwargs["data"]) == expected
     assert json.loads(calls[1].kwargs["data"]) == {**expected, "NextToken": "next"}
     assert calls[0].kwargs["headers"]["X-Amz-Target"] == f"AmazonSSM.{operation}"
@@ -454,6 +464,14 @@ def test_normalizes_nested_counts_timestamps_and_composite_keys(
             "OperationalData",
             "operational_data",
             {"/aws/resources": {"Value": '[{"arn": "arn:aws:ec2:example"}]', "Type": "SearchableString"}},
+        ),
+        (
+            "commands",
+            "Commands",
+            {"CommandId": "command-example"},
+            "Parameters",
+            "parameters",
+            {"commands": ["echo example"], "workingDirectory": [""]},
         ),
     ],
 )
@@ -719,6 +737,53 @@ def _instance(instance_id: str, status: str) -> dict[str, Any]:
                 },
             ],
         ),
+        (
+            "automation_step_executions",
+            [
+                ScriptedResponse(
+                    json={
+                        "AutomationExecutionMetadataList": [
+                            {"AutomationExecutionId": "aaaaaaaa-0000-0000-0000-000000000001"},
+                            {"AutomationExecutionId": "aaaaaaaa-0000-0000-0000-000000000002"},
+                        ]
+                    }
+                ),
+                ScriptedResponse(
+                    json={
+                        "StepExecutions": [
+                            {
+                                "StepExecutionId": step_id,
+                                "StepName": "restart",
+                                "StepStatus": status,
+                                "ExecutionStartTime": 1735689600,
+                                "Inputs": {"InstanceIds": '["i-a"]'},
+                                "FailureDetails": {"FailureType": "Verification", "Details": {"Error": ["x"]}},
+                            }
+                            for step_id, status in [("s-1", "Success"), ("s-2", "Failed")]
+                        ]
+                    }
+                ),
+                _error("AutomationExecutionNotFoundException"),
+            ],
+            [
+                ("DescribeAutomationExecutions", {"MaxResults": 50}),
+                *(
+                    ("DescribeAutomationStepExecutions", {"MaxResults": 50, "AutomationExecutionId": execution_id})
+                    for execution_id in ["aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002"]
+                ),
+            ],
+            [
+                {
+                    "automation_execution_id": "aaaaaaaa-0000-0000-0000-000000000001",
+                    "step_execution_id": step_id,
+                    "step_status": status,
+                    "execution_start_time": dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+                    "inputs": json.dumps({"InstanceIds": '["i-a"]'}),
+                    "failure_details": json.dumps({"FailureType": "Verification", "Details": {"Error": ["x"]}}),
+                }
+                for step_id, status in [("s-1", "Success"), ("s-2", "Failed")]
+            ],
+        ),
     ],
 )
 def test_fan_out_requests_each_parent_row_and_skips_vanished_parents(
@@ -847,6 +912,15 @@ _PLACEHOLDER_UUID = "00000000-0000-0000-0000-000000000000"
                     "DescribeAssociationExecutionTargets",
                     {"MaxResults": 1, "AssociationId": _PLACEHOLDER_UUID, "ExecutionId": _PLACEHOLDER_UUID},
                 ),
+            ],
+            (True, None),
+        ),
+        (
+            "automation_step_executions",
+            [ScriptedResponse(json={}), _error("AutomationExecutionNotFoundException")],
+            [
+                ("DescribeAutomationExecutions", {"MaxResults": 1}),
+                ("DescribeAutomationStepExecutions", {"MaxResults": 1, "AutomationExecutionId": _PLACEHOLDER_UUID}),
             ],
             (True, None),
         ),

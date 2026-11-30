@@ -59,6 +59,7 @@ PLACEHOLDER_PARENTS: dict[str, dict[str, Any]] = {
     "managed_instances": {"InstanceId": _PLACEHOLDER_INSTANCE_ID},
     "associations": {"AssociationId": _PLACEHOLDER_UUID},
     "association_executions": {"AssociationId": _PLACEHOLDER_UUID, "ExecutionId": _PLACEHOLDER_UUID},
+    "automation_executions": {"AutomationExecutionId": _PLACEHOLDER_UUID},
 }
 
 
@@ -150,6 +151,9 @@ def request_payload(endpoint: SystemsManagerEndpoint, *, probe: bool = False) ->
     payload: dict[str, Any] = {"MaxResults": endpoint.probe_size if probe else endpoint.page_size}
     if endpoint.operation == "GetInventory":
         payload["ResultAttributes"] = [{"TypeName": "AWS:InstanceInformation"}]
+    if endpoint.operation == "ListCommandInvocations":
+        # Plugin details carry the per-node start and end times, response code, and output.
+        payload["Details"] = True
     return payload
 
 
@@ -200,6 +204,8 @@ def child_payloads(
         return [{"InstanceIds": [parent["InstanceId"]]}]
     if endpoint.operation == "DescribeInstancePatches":
         return [{"InstanceId": parent["InstanceId"]}]
+    if endpoint.operation == "DescribeAutomationStepExecutions":
+        return [{"AutomationExecutionId": parent["AutomationExecutionId"]}]
     raise ValueError(f"AWS Systems Manager table has no parent mapping: {endpoint.operation}")
 
 
@@ -217,7 +223,8 @@ def page_child_payloads(
 
 
 def normalize_row(item: dict[str, Any], endpoint: SystemsManagerEndpoint, region: str) -> dict[str, Any]:
-    row = flatten_nested({key: json.dumps(value) if key in _JSON_COLUMNS else value for key, value in item.items()})
+    json_columns = _JSON_COLUMNS.union(endpoint.json_columns)
+    row = flatten_nested({key: json.dumps(value) if key in json_columns else value for key, value in item.items()})
     row["region"] = region
     for name in endpoint.timestamps:
         value = row.get(name)
@@ -233,6 +240,11 @@ def page_rows(
     if endpoint.operation == "DescribeInstancePatches":
         # Patches do not name the node they belong to.
         return [{**normalize_row(item, endpoint, region), "instance_id": payload["InstanceId"]} for item in items]
+    if endpoint.operation == "DescribeAutomationStepExecutions":
+        return [
+            {**normalize_row(item, endpoint, region), "automation_execution_id": payload["AutomationExecutionId"]}
+            for item in items
+        ]
     if endpoint.operation != "ListInventoryEntries":
         return [normalize_row(item, endpoint, region) for item in items]
     capture_time = body.get("CaptureTime")

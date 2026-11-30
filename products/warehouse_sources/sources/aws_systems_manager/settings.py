@@ -13,6 +13,8 @@ class SystemsManagerEndpoint:
     page_size: int = 50
     probe_size: int = 1
     timestamps: tuple[str, ...] = ()
+    # Top-level keys whose maps have dynamic keys, kept whole as one JSON column.
+    json_columns: tuple[str, ...] = ()
     # Endpoint whose rows supply the required identifiers for each request to this one.
     parent: str | None = None
 
@@ -144,6 +146,38 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         description="Events that changed OpsItems, with the event source, detail, and creation time.",
         timestamps=("created_time",),
     ),
+    "commands": SystemsManagerEndpoint(
+        operation="ListCommands",
+        result_key="Commands",
+        primary_key=("region", "command_id"),
+        description="Run Command requests with the document, targets, status, and counts of targeted, completed, and failed nodes.",
+        timestamps=("requested_date_time", "expires_after"),
+        json_columns=("Parameters",),
+    ),
+    "command_invocations": SystemsManagerEndpoint(
+        operation="ListCommandInvocations",
+        result_key="CommandInvocations",
+        primary_key=("region", "command_id", "instance_id"),
+        description="Run Command results for each target node, with status and the start, end, response code, and output of each plugin.",
+        timestamps=("requested_date_time",),
+    ),
+    "automation_executions": SystemsManagerEndpoint(
+        operation="DescribeAutomationExecutions",
+        result_key="AutomationExecutionMetadataList",
+        primary_key=("region", "automation_execution_id"),
+        description="Active and ended Automation runbook executions with status, start and end times, and the failure message.",
+        timestamps=("execution_start_time", "execution_end_time", "scheduled_time"),
+        json_columns=("Outputs",),
+    ),
+    "automation_step_executions": SystemsManagerEndpoint(
+        operation="DescribeAutomationStepExecutions",
+        result_key="StepExecutions",
+        primary_key=("region", "automation_execution_id", "step_execution_id"),
+        description="Steps of each Automation execution with action, status, start and end times, and failure details.",
+        timestamps=("execution_start_time", "execution_end_time"),
+        json_columns=("Inputs", "Outputs", "OverriddenParameters", "FailureDetails"),
+        parent="automation_executions",
+    ),
 }
 
 # Ended sessions first, so a session that ends between the two requests cannot appear twice under one key.
@@ -154,7 +188,13 @@ EXCLUDED_INVENTORY_TYPES = frozenset({"AWS:InstanceInformation", "AWS:Compliance
 
 # A parent can disappear between listing it and reading its children.
 MISSING_PARENT_ERRORS = frozenset(
-    {"AssociationDoesNotExist", "AssociationExecutionDoesNotExist", "InvalidInstanceId", "InvalidResourceId"}
+    {
+        "AssociationDoesNotExist",
+        "AssociationExecutionDoesNotExist",
+        "AutomationExecutionNotFoundException",
+        "InvalidInstanceId",
+        "InvalidResourceId",
+    }
 )
 
 INCREMENTAL_FIELDS: dict[str, list[IncrementalField]] = {}
@@ -177,6 +217,8 @@ ERROR_MESSAGES = {
 AWS_SESSION_ACTIONS = (
     "ssm:DescribeAssociationExecutionTargets",
     "ssm:DescribeAssociationExecutions",
+    "ssm:DescribeAutomationExecutions",
+    "ssm:DescribeAutomationStepExecutions",
     "ssm:DescribeInstanceInformation",
     "ssm:DescribeInstancePatchStates",
     "ssm:DescribeInstancePatches",
@@ -186,6 +228,8 @@ AWS_SESSION_ACTIONS = (
     "ssm:GetInventory",
     "ssm:GetInventorySchema",
     "ssm:ListAssociations",
+    "ssm:ListCommandInvocations",
+    "ssm:ListCommands",
     "ssm:ListComplianceItems",
     "ssm:ListDocuments",
     "ssm:ListInventoryEntries",
