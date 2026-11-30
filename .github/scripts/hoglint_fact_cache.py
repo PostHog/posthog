@@ -14,9 +14,10 @@ backup API, which gives a consistent copy that includes the pages still in the w
 The Actions cache then saves the staging directory.
 
 `install` runs on pull requests. The Actions cache restores into a staging directory and never
-into Hoglint's root, so a restore that stops halfway cannot reach a run. Each staged database must
-pass `PRAGMA quick_check` before it moves into the root. A database that fails is deleted, and the
-run extracts its facts again. A checksum finds damage, not a forged entry, so trust comes from
+into Hoglint's root, so a restore that stops halfway cannot reach a run. Each staged database is
+copied to a temporary name in the root, must pass `PRAGMA quick_check` there, and is then renamed
+onto its database name, so a copy that stops halfway leaves no live database. A database that fails
+is dropped, and the run extracts its facts again. A checksum finds damage, not a forged entry, so trust comes from
 the writer: only master pushes save this cache, and the merge queue never restores it.
 """
 
@@ -28,6 +29,7 @@ import sys
 import shutil
 import sqlite3
 import argparse
+import tempfile
 from contextlib import closing
 from pathlib import Path
 
@@ -99,23 +101,40 @@ class FactCache:
             staged.append(target)
         return staged
 
+    def install_one(self, staged: Path) -> Path | None:
+        # The staging directory can be on another filesystem than the root, so the copy is not
+        # atomic. It goes to a temporary name next to the target, which Hoglint never opens, and
+        # only a copy that passes quick_check is renamed onto the database name.
+        self.facts.mkdir(parents=True, exist_ok=True)
+        descriptor, name = tempfile.mkstemp(dir=self.facts, prefix=f".{staged.name}.", suffix=".partial")
+        os.close(descriptor)
+        partial = Path(name)
+        try:
+            shutil.copyfile(staged, partial)
+            damage = self.damage(partial)
+            if damage is not None:
+                print(
+                    f"::warning::The restored Hoglint fact database {staged.name} is damaged ({damage}), so Hoglint extracts every file again"
+                )
+                return None
+            target = self.facts / staged.name
+            os.replace(partial, target)
+            return target
+        except OSError as error:
+            print(f"::warning::Could not install {staged.name} ({error}), so Hoglint extracts every file again")
+            return None
+        finally:
+            partial.unlink(missing_ok=True)
+
     def install(self) -> list[Path]:
         installed = []
         for staged in fact_databases(self.staged_facts):
             if self.is_taken(staged.name):
                 print(f"{staged.name} is already in {self.facts}, so the restored copy is not used")
                 continue
-            damage = self.damage(staged)
-            if damage is not None:
-                print(
-                    f"::warning::The restored Hoglint fact database {staged.name} is damaged ({damage}), so Hoglint extracts every file again"
-                )
-                staged.unlink()
-                continue
-            self.facts.mkdir(parents=True, exist_ok=True)
-            target = self.facts / staged.name
-            shutil.move(staged, target)
-            installed.append(target)
+            target = self.install_one(staged)
+            if target is not None:
+                installed.append(target)
         return installed
 
 

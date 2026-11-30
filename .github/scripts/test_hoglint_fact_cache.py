@@ -1,3 +1,6 @@
+import os
+import errno
+import shutil
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -24,6 +27,10 @@ def fill_fact_database(path: Path, rows: int) -> sqlite3.Connection:
 def row_count(path: Path) -> int:
     with closing(sqlite3.connect(path)) as connection:
         return connection.execute("SELECT count(*) FROM facts").fetchone()[0]
+
+
+def files_in(directory: Path) -> list[str]:
+    return sorted(path.name for path in directory.iterdir()) if directory.is_dir() else []
 
 
 def test_master_store_reaches_a_fresh_root_with_the_rows_still_in_its_wal(tmp_path: Path) -> None:
@@ -60,7 +67,27 @@ def test_damaged_restore_is_dropped_and_leaves_the_root_cold(tmp_path: Path, dam
     installed = FactCache(pr_root, staging).install()
 
     assert installed == []
-    assert not (pr_root / "facts" / DATABASE).exists()
+    assert files_in(pr_root / "facts") == []
+
+
+def test_copy_that_fails_halfway_leaves_no_live_database(tmp_path: Path, monkeypatch) -> None:
+    master_root, staging, pr_root = tmp_path / "master", tmp_path / "staging", tmp_path / "pr"
+    with closing(fill_fact_database(master_root / "facts" / DATABASE, rows=200)):
+        FactCache(master_root, staging).stage()
+
+    def rename_across_filesystems(source, target) -> None:
+        raise OSError(errno.EXDEV, "Invalid cross-device link")
+
+    def copy_until_the_disk_is_full(source, target, *args, **kwargs) -> None:
+        Path(target).write_bytes(Path(source).read_bytes()[:512])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(os, "rename", rename_across_filesystems)
+    monkeypatch.setattr(shutil, "copyfile", copy_until_the_disk_is_full)
+    installed = FactCache(pr_root, staging).install()
+
+    assert installed == []
+    assert files_in(pr_root / "facts") == []
 
 
 @pytest.mark.parametrize("existing", [DATABASE, f"{DATABASE}-wal"])
