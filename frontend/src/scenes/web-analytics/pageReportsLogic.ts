@@ -364,14 +364,14 @@ export function createPageReportsFilters(
     stripQueryParams: boolean,
     selectedHost: string | null,
     isPathCleaningEnabled: boolean = false,
-    hostlessMeansNoHost: boolean = false
+    matchNoHostOnly: boolean = false
 ): WebAnalyticsPropertyFilters {
     const filters = createUrlPropertyFilter(url, stripQueryParams)
 
     // Drop the URL's own host so the explicitly selected host wins, then apply it.
     const withSelectedHost = selectedHost
         ? [...filters.filter((filter) => filter.key !== '$host'), ...createHostFilter(selectedHost)]
-        : hostlessMeansNoHost && String(url ?? '').startsWith('/')
+        : matchNoHostOnly && String(url ?? '').startsWith('/')
           ? [...filters, NO_HOST_FILTER]
           : filters
 
@@ -451,10 +451,10 @@ export interface pageReportsLogicValues {
     combinedMetricsQuery: (dateFilter: typeof webAnalyticsLogic.values.dateFilter) => InsightVizNode<TrendsQuery>
     createInsightProps: (tileId: TileId, tabId?: string) => InsightLogicProps
     hasPageUrl: boolean
-    hostlessMeansNoHost: boolean
     isDirectoryEnabled: boolean
     isInitialLoad: boolean
     isLoading: boolean
+    matchNoHostOnly: boolean
     pageHasNoHost: boolean
     pageReportTab: PageReportTab
     pageUrl: string | null
@@ -615,7 +615,7 @@ export interface pageReportsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         hasPageUrl: (pageUrl: string | null) => boolean
         isDirectoryEnabled: (featureFlags: FeatureFlagsSet) => boolean
-        hostlessMeansNoHost: (isDirectoryEnabled: boolean, pageHasNoHost: boolean) => boolean
+        matchNoHostOnly: (isDirectoryEnabled: boolean, pageHasNoHost: boolean) => boolean
         tilesByTab: (tiles: SectionTile[]) => PageReportTabRows
         isLoading: (pagesUrlsLoading: boolean, isInitialLoad: boolean) => boolean
         pathCleaningFilters: (currentTeam: TeamPublicType | TeamType | null) => PathCleaningFilter[]
@@ -634,7 +634,7 @@ export interface pageReportsLogicMeta {
             compareFilter: CompareFilter,
             isPathCleaningEnabled: boolean,
             selectedHost: string | null,
-            hostlessMeansNoHost: boolean
+            matchNoHostOnly: boolean
         ) =>
             | {
                   avgTimeOnPageTrendQuery: InsightVizNode<TrendsQuery> | undefined
@@ -707,7 +707,7 @@ export interface pageReportsLogicMeta {
             shouldFilterTestAccounts: boolean,
             selectedHost: string | null,
             isPathCleaningEnabled: boolean,
-            hostlessMeansNoHost: boolean
+            matchNoHostOnly: boolean
         ) => (dateFilter: typeof webAnalyticsLogic.values.dateFilter) => InsightVizNode<TrendsQuery>
         tiles: (
             queries:
@@ -974,7 +974,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
             (featureFlags: FeatureFlagsSet): boolean =>
                 !!featureFlags[FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY],
         ],
-        hostlessMeansNoHost: [
+        matchNoHostOnly: [
             (s) => [s.isDirectoryEnabled, s.pageHasNoHost],
             (isDirectoryEnabled: boolean, pageHasNoHost: boolean): boolean => isDirectoryEnabled && pageHasNoHost,
         ],
@@ -1009,7 +1009,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 s.compareFilter,
                 s.isPathCleaningEnabled,
                 s.selectedHost,
-                s.hostlessMeansNoHost,
+                s.matchNoHostOnly,
             ],
             (
                 webAnalyticsTiles: WebAnalyticsTile[],
@@ -1020,7 +1020,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 compareFilter: CompareFilter,
                 isPathCleaningEnabled: boolean,
                 selectedHost: string | null,
-                hostlessMeansNoHost: boolean
+                matchNoHostOnly: boolean
             ) => {
                 // If we don't have a pageUrl, return empty queries to rendering problems
                 if (!pageUrl) {
@@ -1053,7 +1053,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                     stripQueryParams,
                     selectedHost,
                     isPathCleaningEnabled,
-                    hostlessMeansNoHost
+                    matchNoHostOnly
                 )
                 const dateRange = { date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo }
 
@@ -1194,7 +1194,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 s.shouldFilterTestAccounts,
                 s.selectedHost,
                 s.isPathCleaningEnabled,
-                s.hostlessMeansNoHost,
+                s.matchNoHostOnly,
             ],
             (
                 pageUrl: string | null,
@@ -1202,7 +1202,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 shouldFilterTestAccounts: boolean,
                 selectedHost: string | null,
                 isPathCleaningEnabled: boolean,
-                hostlessMeansNoHost: boolean
+                matchNoHostOnly: boolean
             ) =>
                 (dateFilter: typeof webAnalyticsLogic.values.dateFilter): InsightVizNode<TrendsQuery> => ({
                     kind: NodeKind.InsightVizNode,
@@ -1244,7 +1244,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                                   stripQueryParams,
                                   selectedHost,
                                   isPathCleaningEnabled,
-                                  hostlessMeansNoHost
+                                  matchNoHostOnly
                               )
                             : [],
                         tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,

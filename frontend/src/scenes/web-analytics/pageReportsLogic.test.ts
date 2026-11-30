@@ -65,7 +65,7 @@ describe('createPageReportsFilters', () => {
             name: 'hostless path matches only events without a host when the directory is on',
             url: '/pricing',
             selectedHost: null,
-            hostlessMeansNoHost: true,
+            matchNoHostOnly: true,
             expectedHostValues: [undefined],
             expectKeys: ['$host', '$pathname'],
         },
@@ -73,12 +73,12 @@ describe('createPageReportsFilters', () => {
             name: 'selected host wins over the hostless match',
             url: '/pricing',
             selectedHost: 'posthog.com',
-            hostlessMeansNoHost: true,
+            matchNoHostOnly: true,
             expectedHostValues: ['posthog.com'],
             expectKeys: ['$host', '$pathname'],
         },
-    ])('$name', ({ url, selectedHost, hostlessMeansNoHost, expectedHostValues, expectKeys }) => {
-        const filters = createPageReportsFilters(url, true, selectedHost, false, hostlessMeansNoHost)
+    ])('$name', ({ url, selectedHost, matchNoHostOnly, expectedHostValues, expectKeys }) => {
+        const filters = createPageReportsFilters(url, true, selectedHost, false, matchNoHostOnly)
 
         expect(hostFilters(filters).map((filter) => filter.value)).toEqual(expectedHostValues)
         expect(filters.map((filter) => filter.key).sort()).toEqual([...expectKeys].sort())
@@ -280,7 +280,7 @@ describe('pageReportsLogic setPageUrl', () => {
         router.actions.push('/web/page-reports', params)
 
         expect(logic.values.pageUrl).toEqual(params.pageURL)
-        expect(logic.values.hostlessMeansNoHost).toEqual(expected)
+        expect(logic.values.matchNoHostOnly).toEqual(expected)
         expect(router.values.searchParams).toEqual(expect.objectContaining(params))
     })
 
@@ -295,6 +295,6 @@ describe('pageReportsLogic setPageUrl', () => {
         expect(router.values.searchParams).toEqual(
             expect.objectContaining({ pageURL: '/pricing', page_report_host: 'none' })
         )
-        expect(logic.values.hostlessMeansNoHost).toEqual(true)
+        expect(logic.values.matchNoHostOnly).toEqual(true)
     })
 })

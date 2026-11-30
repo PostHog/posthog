@@ -112,7 +112,7 @@ export interface pageReportDetailLogicValues {
     siteFailed: boolean // pageReportSiteLogic
     siteTotals: WebPageDirectorySiteTotals | null // pageReportSiteLogic
     siteTotalsLoading: boolean // pageReportSiteLogic
-    hostlessMeansNoHost: boolean // pageReportsLogic
+    matchNoHostOnly: boolean // pageReportsLogic
     pageReportTab: PageReportTab // pageReportsLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     compareFilter: CompareFilter // webAnalyticsLogic
@@ -306,7 +306,7 @@ export interface pageReportDetailLogicMeta {
             crawlsLoading: boolean
         ) => PageHealthSummary[]
         pathExpr: (isPathCleaningEnabled: boolean, currentTeam: TeamPublicType | TeamType | null) => string
-        matchesAnyHost: (hostlessMeansNoHost: boolean, arg: any) => boolean
+        matchesAnyHost: (matchNoHostOnly: boolean, arg: any) => boolean
         aiCrawlersQuery: (
             window: PagePerformanceWindow,
             pathExpr: string,
@@ -321,7 +321,7 @@ export interface pageReportDetailLogicMeta {
             webAnalyticsFilters: WebAnalyticsPropertyFilters,
             selectedHost: string | null,
             isPathCleaningEnabled: boolean,
-            hostlessMeansNoHost: boolean,
+            matchNoHostOnly: boolean,
             arg: any
         ) => SearchAndAiTileFilters
         aiReferralTrendQuery: (tileFilters: SearchAndAiTileFilters) => InsightVizNode
@@ -381,7 +381,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             databaseTableListLogic,
             ['dataWarehouseTables', 'database', 'databaseLoadError'],
             pageReportsLogic,
-            ['pageReportTab', 'hostlessMeansNoHost'],
+            ['pageReportTab', 'matchNoHostOnly'],
             pageReportSiteLogic,
             ['siteTotals', 'siteTotalsLoading', 'siteCrawls', 'siteCrawlsLoading', 'siteFailed'],
         ],
@@ -475,7 +475,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                                     window: values.window,
                                     page: props.pageKey,
                                     pathExpr: values.pathExpr,
-                                    anyHost: values.matchesAnyHost,
+                                    matchAnyHost: values.matchesAnyHost,
                                     filterTestAccounts: values.filterTestAccounts,
                                     properties: values.webAnalyticsFilters,
                                 },
@@ -663,8 +663,8 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 buildPagePerformancePathExpr(RAW_PATH, isPathCleaningEnabled, currentTeam?.path_cleaning_filters),
         ],
         matchesAnyHost: [
-            (s) => [s.hostlessMeansNoHost, (_, props) => props.pageKey],
-            (hostlessMeansNoHost: boolean, pageKey: string): boolean => pageKey.startsWith('/') && !hostlessMeansNoHost,
+            (s) => [s.matchNoHostOnly, (_, props) => props.pageKey],
+            (matchNoHostOnly: boolean, pageKey: string): boolean => pageKey.startsWith('/') && !matchNoHostOnly,
         ],
         aiCrawlersQuery: [
             (s) => [
@@ -701,7 +701,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 s.webAnalyticsFilters,
                 s.selectedHost,
                 s.isPathCleaningEnabled,
-                s.hostlessMeansNoHost,
+                s.matchNoHostOnly,
                 (_, props) => props.pageUrl,
             ],
             (
@@ -710,20 +710,14 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 webAnalyticsFilters: WebAnalyticsPropertyFilters,
                 selectedHost: string | null,
                 isPathCleaningEnabled: boolean,
-                hostlessMeansNoHost: boolean,
+                matchNoHostOnly: boolean,
                 pageUrl: string
             ): SearchAndAiTileFilters => ({
                 dateFilter,
                 filterTestAccounts,
                 properties: [
                     ...webAnalyticsFilters,
-                    ...createPageReportsFilters(
-                        pageUrl,
-                        true,
-                        selectedHost,
-                        isPathCleaningEnabled,
-                        hostlessMeansNoHost
-                    ),
+                    ...createPageReportsFilters(pageUrl, true, selectedHost, isPathCleaningEnabled, matchNoHostOnly),
                 ],
             }),
         ],
