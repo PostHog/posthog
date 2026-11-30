@@ -19,7 +19,11 @@ Never push a fork's head to a branch inside this repository before it is reviewe
 An in-repo branch is trusted: every secret-gated step runs, with the fork's code in control of the job.
 Review the fork PR as it is, then re-create it in-repo.
 
-Re-creating keeps the contributor's credit when their commits keep them as author.
-The merge queue squash-merges, and GitHub adds a `Co-authored-by` line for each commit author, which counts on their profile when the email is linked to their account.
-When the re-created PR merges, a bot comments on the fork PR with a link to the merged PR and closes it.
-The [`recreating-fork-prs` skill](https://github.com/PostHog/posthog/blob/master/.agents/skills/recreating-fork-prs/SKILL.md) has the steps.
+To re-create a fork pull request, an engineer with write access approves the commit they reviewed, then comments `@posthog recreate` on it.
+PostHog Review copies that commit into a new pull request from a branch in this repository, then closes the fork pull request with a link to it.
+Commits pushed after the approved one are not copied.
+The command refuses some commits, such as one that changes CI configuration, and its reply says what to do instead.
+When it says to re-create the change by hand, the engineer does that and keeps the contributor as commit author.
+Either way, the merged commit carries a `Co-authored-by` line for each contributor, which counts on their profile when their email is linked to their account.
+When a re-created pull request merges, a bot comments on the fork pull request with a link to it, and closes it if it is still open.
+The [`recreating-fork-prs` skill](https://github.com/PostHog/posthog/blob/master/.agents/skills/recreating-fork-prs/SKILL.md) has the steps for both paths.
