@@ -26,6 +26,7 @@ from .trace_expression_queries import (
     EVENTS_COLUMNS,
     TRACE_EVENT_NAMES,
     error_message,
+    event_anonymous,
     event_errored,
     grouped,
     names_session,
@@ -264,11 +265,18 @@ def _in_period(team: Team, selection: TraceSelection, window: TraceWindow, in_bo
 
 
 def period_membership(
-    team: Team, selection: TraceSelection, previous: TraceWindow | None, *, holding: ast.Expr | None
+    team: Team,
+    selection: TraceSelection,
+    previous: TraceWindow | None,
+    *,
+    holding: ast.Expr | None,
+    with_persons: bool = False,
 ) -> ast.SelectQuery:
     """One row per trace of the selection's window or of `previous`, with `trace_id`, `in_current` and
     `in_previous`, under the traces list's rules for each window. With `holding`, only the traces with an event
     `holding` matches, matched by a hash of the trace id, so a caller joins the rows back by the trace id itself.
+    `with_persons` adds `persons`: the identified persons with an event of the trace in the selection's window, the
+    persons the person scope holds the trace for.
 
     The test account filters and the support rule drop events before anything else, as in the traces list, so only
     the events the list keeps set a trace's span and match its filters. Leaves out the trace search."""
@@ -303,6 +311,19 @@ def period_membership(
         },
     )
     assert isinstance(query, ast.SelectQuery)
+    if with_persons:
+        query.select.append(
+            ast.Alias(
+                alias="persons",
+                expr=parse_expr(
+                    "groupUniqArrayIf(person_id, {after_current_start} AND NOT {anonymous})",
+                    placeholders={
+                        "after_current_start": after_current_start,
+                        "anonymous": event_anonymous(EVENTS_COLUMNS),
+                    },
+                ),
+            )
+        )
     return query
 
 
