@@ -63,6 +63,9 @@ export interface serviceAccountsLogicActions {
     accountCreated: (account: ServiceAccountApi) => {
         account: ServiceAccountApi
     }
+    accountCreationFailed: () => {
+        value: true
+    }
     loadAccounts: (_: void) => void
     loadAccountsFailure: (
         error: string,
@@ -156,13 +159,20 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
         setSearch: (search: string) => ({ search }),
         setCreating: (creating: boolean) => ({ creating }),
         accountCreated: (account: ServiceAccountApi) => ({ account }),
+        accountCreationFailed: true,
     }),
     forms(({ actions, props }) => ({
         newAccount: {
             defaults: { name: '' },
             errors: ({ name }) => ({ name: !name.trim() ? 'Enter a name for the service account.' : undefined }),
             submit: async ({ name }) => {
-                const account = await serviceAccountsCreate(props.organizationId, { name: name.trim() })
+                let account: ServiceAccountApi
+                try {
+                    account = await serviceAccountsCreate(props.organizationId, { name: name.trim() })
+                } catch (error) {
+                    actions.accountCreationFailed()
+                    throw error
+                }
                 actions.accountCreated(account)
             },
         },
@@ -197,7 +207,7 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
         ],
         createFailed: [
             false,
-            { setCreating: () => false, submitNewAccount: () => false, submitNewAccountFailure: () => true },
+            { setCreating: () => false, submitNewAccount: () => false, accountCreationFailed: () => true },
         ],
     }),
     selectors({
@@ -218,7 +228,7 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
             actions.loadAccounts()
             posthog.capture('service account created')
         },
-        submitNewAccountFailure: () => {
+        accountCreationFailed: () => {
             posthog.capture('service account creation failed')
         },
     })),

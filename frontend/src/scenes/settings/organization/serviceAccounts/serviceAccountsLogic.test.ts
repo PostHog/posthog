@@ -1,5 +1,6 @@
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
+import posthog from 'posthog-js'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -50,10 +51,19 @@ describe('serviceAccountsLogic', () => {
         const logic = serviceAccountsLogic({ organizationId: 'org-one' })
         logic.mount()
         logic.actions.setCreating(true)
+        const capture = jest.spyOn(posthog, 'capture')
+        capture.mockClear()
+        logic.actions.setNewAccountValue('name', '   ')
+        await expectLogic(logic, () => logic.actions.submitNewAccount()).toDispatchActions(['submitNewAccountFailure'])
+        expect(logic.values.newAccountErrors.name).toBe('Enter a name for the service account.')
+        expect(logic.values.createFailed).toBe(false)
+        expect(bodies).toEqual([])
+        expect(capture).not.toHaveBeenCalledWith('service account creation failed')
         logic.actions.setNewAccountValue('name', ' Build runner ')
         await expectLogic(logic, () => logic.actions.submitNewAccount()).toDispatchActions(['submitNewAccountFailure'])
         expect(logic.values.creating).toBe(true)
         expect(logic.values.createFailed).toBe(true)
+        expect(capture).toHaveBeenCalledWith('service account creation failed')
         expect(logic.values.newAccount.name).toBe(' Build runner ')
         fail = false
         await expectLogic(logic, () => logic.actions.submitNewAccount()).toDispatchActions(['submitNewAccountSuccess'])
