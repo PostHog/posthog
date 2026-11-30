@@ -2244,6 +2244,11 @@ def _run_extra_sql(self, app_label, schema_editor, from_state, to_state):
 
 # Named AddField, the way a migration file would subclass the Django operation.
 _CustomAddField = type("AddField", (migrations.AddField,), {"database_forwards": _run_extra_sql})
+_CustomAddFieldClaimingDjangoModule = type(
+    "AddField",
+    (migrations.AddField,),
+    {"database_forwards": _run_extra_sql, "__module__": "django.db.migrations.operations.fields"},
+)
 _CustomAddFieldClaimingDjangoClass = type(
     "AddField",
     (migrations.AddField,),
@@ -2256,6 +2261,7 @@ class TestCustomOperationClasses:
         [
             ("migration_defined_subclass", _CustomAddField, 2),
             ("subclass_that_claims_the_django_class", _CustomAddFieldClaimingDjangoClass, 2),
+            ("subclass_that_claims_the_django_module", _CustomAddFieldClaimingDjangoModule, 2),
             ("real_django_class", migrations.AddField, 1),
         ]
     )
@@ -3181,6 +3187,18 @@ class TestGuardedCatchupMigrations:
         risk = self.analyzer.analyze_migration(migration, "posthog.0003")
         assert not risk.info_messages
         assert risk.level == RiskLevel.BLOCKED
+
+    def test_squash_tail_with_a_class_claiming_the_squash_module_is_analyzed_normally(self):
+        claims_squash_module = type(
+            "AddFieldIfMissing",
+            (migrations.AddField,),
+            {"database_forwards": _run_extra_sql, "__module__": "posthog.migration_helpers.squash_idempotent"},
+        )
+        ops = [*self._guarded_ops(), claims_squash_module(model_name="mymodel", name="other", field=models.TextField())]
+        migration = self._migration("0004_squash_2026_08_21_schema_addons", ops)
+        risk = self.analyzer.analyze_migration(migration, "posthog.0004")
+        assert not risk.info_messages
+        assert risk.level != RiskLevel.SAFE
 
     def test_guarded_ops_without_the_squash_name_keep_normal_analysis(self):
         migration = self._migration("0812_backfill_fk", self._guarded_ops())

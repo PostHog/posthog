@@ -1,7 +1,17 @@
 """Main risk analyzer for Django migrations."""
 
 import re
+from types import ModuleType
 
+from django.contrib.postgres import operations as postgres_operations
+from django.contrib.postgres.operations import ValidateConstraint as PostgresValidateConstraint
+from django.db.migrations import (
+    RunSQL,
+    operations as django_operations,
+)
+from django.db.migrations.operations.base import Operation
+
+from posthog import migration_helpers
 from posthog.management.migration_analysis.models import MigrationRisk, OperationRisk
 from posthog.management.migration_analysis.operations import (
     AddConstraintAnalyzer,
@@ -39,21 +49,13 @@ from posthog.management.migration_analysis.operations import (
 )
 from posthog.management.migration_analysis.policies import POSTHOG_ADVISORIES, POSTHOG_POLICIES
 from posthog.management.migration_analysis.utils import OperationCategorizer
+from posthog.migration_helpers import concurrent_index, squash_idempotent
 
 # Generated squash tail files (django-nextgensquash): NNNN_squash_YYYY_MM_DD_*.
 # The name alone proves nothing — a file claiming it must still pass the
 # all-operations-guarded check below.
 _SQUASH_TAIL_NAME_RE = re.compile(r"^\d{4}_squash_\d{4}_\d{2}_\d{2}_")
 
-# Ops from posthog/migration_helpers/squash_idempotent.py: each probes the
-# catalog and no-ops when its object already exists.
-_SQUASH_IDEMPOTENT_MODULE = "posthog.migration_helpers.squash_idempotent"
-
-# Probe-first helpers (posthog/migration_helpers/not_valid_*.py): each checks
-# pg_constraint and skips when the constraint is already present / validated.
-_PROBE_FIRST_HELPER_OPS = frozenset(
-    {"AddConstraintNotValid", "AddForeignKeyNotValid", "ValidateConstraint", "ValidateForeignKey"}
-)
 
 # The SQL shapes the squash tool forwards into schema_addons files: a DO-block
 # whose body only runs when the constraint is absent, CREATE INDEX ... IF NOT
@@ -83,20 +85,45 @@ _SESSION_LOCK_TIMEOUT_RE = re.compile(
 )
 
 
-# The analyzer scores an operation by its class name only when the class comes from one of these
-# modules. A subclass defined anywhere else, a migration file included, can override
-# database_forwards to run any SQL, so its name says nothing about what it runs.
-_KNOWN_OPERATION_MODULES = (
-    "django.db.migrations.operations",
-    "django.contrib.postgres.operations",
-    "posthog.migration_helpers",
+def _operation_classes(*modules: ModuleType) -> frozenset[type]:
+    return frozenset(
+        value
+        for module in modules
+        for value in vars(module).values()
+        if isinstance(value, type) and issubclass(value, Operation)
+    )
+
+
+# The analyzer scores an operation by its class name only when the class is one of these class
+# objects. A subclass defined anywhere else, a migration file included, can override
+# database_forwards to run any SQL, so its name says nothing about what it runs. The check is by
+# identity, because a class body can set __module__ and __class__ to anything. A helper module
+# missing from this list makes its ops Needs Review, never Safe.
+_KNOWN_OPERATION_CLASSES = _operation_classes(
+    django_operations, postgres_operations, migration_helpers, concurrent_index, squash_idempotent
+)
+
+# Ops from posthog/migration_helpers/squash_idempotent.py: each probes the
+# catalog and no-ops when its object already exists.
+_SQUASH_IDEMPOTENT_CLASSES = frozenset(
+    cls for cls in _operation_classes(squash_idempotent) if cls.__module__ == squash_idempotent.__name__
+)
+
+# Probe-first helpers (posthog/migration_helpers/not_valid_*.py): each checks
+# pg_constraint and skips when the constraint is already present / validated.
+_PROBE_FIRST_HELPER_CLASSES = frozenset(
+    {
+        migration_helpers.AddConstraintNotValid,
+        migration_helpers.AddForeignKeyNotValid,
+        migration_helpers.ValidateConstraint,
+        migration_helpers.ValidateForeignKey,
+    }
 )
 
 
 def is_known_operation_class(op: object) -> bool:
     # type() and not op.__class__, because a class can override __class__ to claim another class.
-    module = type(op).__module__
-    return any(module == known or module.startswith(f"{known}.") for known in _KNOWN_OPERATION_MODULES)
+    return type(op) in _KNOWN_OPERATION_CLASSES
 
 
 class RiskAnalyzer:
@@ -284,15 +311,15 @@ class RiskAnalyzer:
             return False
         for op in migration.operations:
             cls = type(op)
-            if cls.__module__ == _SQUASH_IDEMPOTENT_MODULE:
+            if cls in _SQUASH_IDEMPOTENT_CLASSES:
                 continue
-            if cls.__name__ in _PROBE_FIRST_HELPER_OPS and cls.__module__.startswith("posthog.migration_helpers"):
+            if cls in _PROBE_FIRST_HELPER_CLASSES:
                 continue
             # Django's own ValidateConstraint: Postgres skips a VALIDATE on an
             # already-validated constraint, so it is a no-op in catch-up runs.
-            if cls.__name__ == "ValidateConstraint" and cls.__module__.startswith("django.contrib.postgres"):
+            if cls is PostgresValidateConstraint:
                 continue
-            if cls.__name__ == "RunSQL" and cls.__module__.startswith("django.db.migrations"):
+            if cls is RunSQL:
                 if self._runsql_is_existence_guarded(op):
                     continue
             return False
