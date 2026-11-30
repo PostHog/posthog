@@ -12,8 +12,6 @@ from posthog.models.team import Team
 if TYPE_CHECKING:
     from posthog.models.user import User
 
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
-
 from products.managed_warehouse.backend.facade.contracts import (
     ConsoleSettings,
     LoginMode,
@@ -148,7 +146,6 @@ def estimate_managed_trino_query(
     *,
     query: str,
     send_raw_query: bool,
-    user_access_control: UserAccessControl | None,
     variables: Mapping[str, Any] | None = None,
     filters: Mapping[str, Any] | None = None,
     include_sizes: bool = True,
@@ -162,7 +159,6 @@ def estimate_managed_trino_query(
         user,
         query=query,
         send_raw_query=send_raw_query,
-        user_access_control=user_access_control,
         variables=variables,
         filters=filters,
         include_sizes=include_sizes,

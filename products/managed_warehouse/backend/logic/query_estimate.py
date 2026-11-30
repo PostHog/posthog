@@ -37,8 +37,6 @@ from products.warehouse_sources.backend.facade.source_management import trino_er
 if TYPE_CHECKING:
     from posthog.models import Team, User
 
-    from products.access_control.backend.facade.user_access_control import UserAccessControl
-
 LOGGER = structlog.get_logger(__name__)
 _STORAGE_UNAVAILABLE = (
     ControlPlaneNotConfiguredError,
@@ -137,7 +135,6 @@ def estimate_managed_trino_query(
     *,
     query: str,
     send_raw_query: bool,
-    user_access_control: UserAccessControl | None,
     variables: Mapping[str, Any] | None = None,
     filters: Mapping[str, Any] | None = None,
     include_sizes: bool = True,
@@ -159,7 +156,8 @@ def estimate_managed_trino_query(
         hogql_query,
         team=team,
         user=user,
-        user_access_control=user_access_control,
+        # HogQL loads the access rules of `user` itself when it gets none.
+        user_access_control=None,
         limit_context=LimitContext.QUERY,
     )
     sql = ensure_read_only_raw_trino_statement(prepared.sql)

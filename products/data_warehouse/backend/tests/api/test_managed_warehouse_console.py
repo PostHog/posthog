@@ -335,8 +335,7 @@ class TestManagedWarehouseConsoleAPI(APIBaseTest):
         assert data["tables"][1]["size_bytes"] is None
         assert data["warnings"] == ["no_filter_on_large_table", "size_unknown"]
         assert run.call_args.kwargs["include_sizes"] is True
-        assert run.call_args.kwargs["user_access_control"].user == self.user
-        assert {k: v for k, v in run.call_args.kwargs.items() if k not in ("include_sizes", "user_access_control")} == {
+        assert {k: v for k, v in run.call_args.kwargs.items() if k != "include_sizes"} == {
             "query": "SELECT 1",
             "send_raw_query": True,
             "variables": {"v1": {"code_name": "x"}},
