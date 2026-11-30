@@ -1,5 +1,6 @@
 """How one session's scan started, as the API reports it and as an observation request stores it."""
 
+from collections import Counter
 from typing import Any
 
 from django.db import models
@@ -42,7 +43,5 @@ def scan_outcome_counts(results: list[SessionScan]) -> dict[str, int]:
     hitting a wall. Those need opposite responses and are indistinguishable today. The counts sum to the
     number of sessions requested, and every outcome is listed so a zero is a measured zero.
     """
-    counts = dict.fromkeys(ScanOutcome.values, 0)
-    for result in results:
-        counts[result.scan_outcome.value] += 1
-    return {f"outcome_{outcome}": count for outcome, count in counts.items()}
+    counts = Counter(result.scan_outcome for result in results)
+    return {f"outcome_{outcome.value}": counts[outcome] for outcome in ScanOutcome}

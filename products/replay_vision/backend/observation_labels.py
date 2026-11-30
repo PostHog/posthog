@@ -20,15 +20,8 @@ class ObservationRating:
     scanner_id: UUID
     is_new: bool
     verdict_changed: bool
-    feedback_changed: bool
-
-    @property
-    def changed(self) -> bool:
-        """False for a save that rewrote the same values, which the feedback box's autosave sends often.
-
-        Reporting those would count one rated session many times over.
-        """
-        return self.verdict_changed or self.feedback_changed
+    # False for a save that rewrote the same values, which the feedback box's autosave sends often.
+    changed: bool
 
     @property
     def event_properties(self) -> dict[str, Any]:
@@ -66,10 +59,11 @@ def rate_observation(
             team_id=observation.team_id,
             defaults={"is_correct": is_correct, "feedback": feedback, "created_by": user},
         )
+    verdict_changed = previous is None or previous["is_correct"] != label.is_correct
     return ObservationRating(
         label=label,
         scanner_id=observation.scanner_id,
         is_new=is_new,
-        verdict_changed=previous is None or previous["is_correct"] != label.is_correct,
-        feedback_changed=previous is None or previous["feedback"] != label.feedback,
+        verdict_changed=verdict_changed,
+        changed=verdict_changed or previous is None or previous["feedback"] != label.feedback,
     )

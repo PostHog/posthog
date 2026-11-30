@@ -454,9 +454,11 @@ def _progress(
     expired = now - (request.started_at or request.created_at) > APPLY_SCANNER_EXECUTION_TIMEOUT
     return RequestProgress(
         sessions=[
-            _session(scan, observations.get((request.scanner_id, scan.session_id)), expired)
-            for scan in stored_scans(request)
-            if session_ids is None or scan.session_id in session_ids
+            _session(
+                SessionScan.from_stored(stored), observations.get((request.scanner_id, stored["session_id"])), expired
+            )
+            for stored in request.start_outcomes
+            if session_ids is None or stored["session_id"] in session_ids
         ]
     )
 
@@ -674,10 +676,10 @@ def step_result(
     return _step_answer(session.state.value, output, _unanswered_reason(session))
 
 
-_SKIPPED_REASONS: dict[str, str] = {
-    "skipped_quota": "Your organization's Replay Vision credits for this period are used up, so the session wasn't scanned.",
-    "skipped_scanner_limit": "This scanner reached its own credit limit for this period, so the session wasn't scanned.",
-    "skipped_limit": "Too many Replay Vision scans were already running, so the session wasn't scanned.",
+_SKIPPED_REASONS: dict[ScanOutcome | None, str] = {
+    ScanOutcome.SKIPPED_QUOTA: "Your organization's Replay Vision credits for this period are used up, so the session wasn't scanned.",
+    ScanOutcome.SKIPPED_SCANNER_LIMIT: "This scanner reached its own credit limit for this period, so the session wasn't scanned.",
+    ScanOutcome.SKIPPED_LIMIT: "Too many Replay Vision scans were already running, so the session wasn't scanned.",
 }
 
 # Worded as the scanner UI words them.
@@ -714,7 +716,7 @@ def _unanswered_reason(session: RequestSession) -> list[str]:
     if state == RequestSessionState.SUCCEEDED:
         return []
     if state == RequestSessionState.SKIPPED:
-        return [_SKIPPED_REASONS.get(session.scan_outcome or "", "The session wasn't scanned.")]
+        return [_SKIPPED_REASONS.get(session.scan_outcome, "The session wasn't scanned.")]
     if state == RequestSessionState.LOST:
         return ["The scan ran out of time before it finished."]
     # `error_reason` is `kind:message`.
