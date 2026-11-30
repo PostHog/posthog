@@ -627,7 +627,8 @@ function admittingTunnel(connect: buildConnector.connector): buildConnector.conn
             })
             .then(
                 async (addresses) => {
-                    if (!expired) {
+                    // Only an enforced tunnel failed at the deadline; a counting tunnel opened and still owes its token.
+                    if (!expired || !requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED) {
                         await admitNewConnection(options.hostname, addresses, true)
                     }
                     return true
