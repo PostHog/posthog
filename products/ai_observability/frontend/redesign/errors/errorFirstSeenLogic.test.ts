@@ -181,11 +181,15 @@ describe('errorFirstSeenLogic', () => {
         })
     })
 
-    it('keeps what it read when a change cannot move when an error was first seen', async () => {
-        await mount()
-
-        listFiltersLogic(ERRORS_LIST_FILTERS).actions.setSearch('timeout')
+    it.each([
+        ['keeps what it read over fixed dates', { date_from: '2026-09-01', date_to: '2026-09-07' }, 1],
+        ['reads again over a range ending now, which the list moves when it reloads', {}, 2],
+    ])('%s when a filter changes', async (_name, range, expectedReads) => {
+        router.actions.push(LIST_PATH, range)
+        logic = errorFirstSeenLogic()
+        logic.mount()
         await settle()
+
         listFiltersLogic(ERRORS_LIST_FILTERS).actions.setPropertyFilters([
             {
                 key: '$ai_model',
@@ -196,7 +200,7 @@ describe('errorFirstSeenLogic', () => {
         ])
         await settle()
 
-        expect(reads).toHaveLength(1)
+        expect(reads.map(({ keys }) => keys)).toEqual(Array(expectedReads).fill(['error-0', 'error-1']))
         expect(statuses(['error-0', 'error-1'])).toEqual(['ready', 'ready'])
     })
 
