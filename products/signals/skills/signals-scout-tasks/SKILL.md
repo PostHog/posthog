@@ -1,5 +1,6 @@
 ---
 name: signals-scout-tasks
+disable-model-invocation: true
 scout-display-name: Tasks
 description: >
   Signals scout for PostHog Tasks. Watches delivery health — failing runs clustered by
@@ -16,6 +17,7 @@ compatibility: >
   Task text is read via the tasks-* MCP tools (which enforce task visibility), never from the system tables.
   The SQL cookbook lives in references/queries.md.
 metadata:
+  audience: scout
   owner_team: signals
   scope: tasks
 scout-precheck-query: |

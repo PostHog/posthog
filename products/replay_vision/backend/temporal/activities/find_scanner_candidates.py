@@ -393,6 +393,8 @@ def find_scanner_candidates(inputs: FindScannerCandidatesInputs) -> FindScannerC
             CandidateSessionPayload(session_id=c.session_id, session_end=c.session_end) for c in priming_candidates
         ],
         variant_sampling_rates=variant_rates,
+        started_from_last_swept_at=scanner.last_swept_at,
+        started_from_last_seen_session_id=scanner.last_seen_session_id,
     )
 
 

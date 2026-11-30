@@ -56,6 +56,7 @@ import { QuillRowExpandButton } from 'products/data_quality/frontend/QuillRowExp
 import {
     DataModelingJobsListEngine,
     type DataModelingJobApi,
+    type MaterializationRunTriggerEnumApi,
 } from 'products/data_warehouse/frontend/generated/api.schemas'
 import { MaterializationRunError } from 'products/data_warehouse/frontend/shared/components/MaterializationRunError'
 
@@ -63,8 +64,15 @@ import { MATERIALIZATION_ENGINE_LABELS } from '../modelsUsageLogic'
 import { DATA_WAREHOUSE_ICON_COLOR, RUN_STATUS_BADGE_VARIANTS, runStatusLabel } from './quillNodeDetailBadges'
 
 const WIDE_ONLY_CELL = 'hidden @min-[48rem]/main-content:table-cell'
-const COLUMN_COUNT = 7
+const COLUMN_COUNT = 8
 const RUN_HISTORY_ENGINES = [DataModelingJobsListEngine.Clickhouse, DataModelingJobsListEngine.ManagedWarehouse]
+const RUN_TRIGGER_LABELS: Record<MaterializationRunTriggerEnumApi, string> = {
+    manual: 'Manual',
+    scheduled: 'Scheduled',
+    endpoint: 'Endpoint',
+    property_sync: 'Property sync',
+    unknown: '-',
+}
 
 function JobStatus({ job }: { job: DataModelingJobApi }): JSX.Element {
     const { status, rows_materialized, rows_expected } = job
@@ -299,6 +307,7 @@ export function QuillMaterializationRunHistory({
                     <TableRow>
                         <TableHead className="w-0" />
                         <TableHead>Status</TableHead>
+                        <TableHead className={WIDE_ONLY_CELL}>Trigger</TableHead>
                         {showRefreshMode && <TableHead className={WIDE_ONLY_CELL}>Refresh mode</TableHead>}
                         <TableHead expand className={WIDE_ONLY_CELL}>
                             Error
@@ -339,6 +348,9 @@ export function QuillMaterializationRunHistory({
                                         </TableCell>
                                         <TableCell>
                                             <JobStatus job={job} />
+                                        </TableCell>
+                                        <TableCell className={WIDE_ONLY_CELL}>
+                                            {job.trigger ? RUN_TRIGGER_LABELS[job.trigger] : '-'}
                                         </TableCell>
                                         {showRefreshMode && (
                                             <TableCell className={WIDE_ONLY_CELL}>

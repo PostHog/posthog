@@ -10,11 +10,13 @@ import { urls } from 'scenes/urls'
 
 import { ScannerTypeBadge } from '../../components/ScannerTypeBadge'
 import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerWizardLogic } from '../scannerWizardLogic'
 
 export function ScannerResumeDraftBanner(): JSX.Element | null {
     const logic = replayScannerLogic({ id: 'new' })
-    const { scannerDraftSavedAt, scanner } = useValues(logic)
+    const { scanner } = useValues(logic)
     const { discardScannerDraft } = useActions(logic)
+    const { scannerDraftSavedAt } = useValues(scannerWizardLogic({ id: 'new' }))
 
     if (scannerDraftSavedAt === null) {
         return null

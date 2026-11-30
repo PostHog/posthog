@@ -1,6 +1,7 @@
 import posthog from 'posthog-js'
 
 import { getAccessControlDisabledReason } from 'lib/utils/accessControlUtils'
+import { uuid } from 'lib/utils/dom'
 
 import {
     AccessControlLevel,
@@ -10,6 +11,7 @@ import {
     PropertyOperator,
 } from '~/types'
 
+import type { MessagingCtaDestination } from '../../mcp/messagingPlacements'
 import { urlForNewBroadcastWithAudience } from '../Broadcasts/broadcastAudiencePrefill'
 import type { EmailDraftRequestApi } from '../generated/api.schemas'
 import { type WorkflowTriggerConfig, urlForNewWorkflowWithTrigger } from '../Workflows/workflowTriggerPrefill'
@@ -42,7 +44,11 @@ export function cohortAudienceProperties(cohort: { id: number; name?: string | n
     ]
 }
 
-export function messageAudienceUrl(audience: MessageAudience, destination: MessageAudienceDestination): string {
+export function messageAudienceUrl(
+    audience: MessageAudience,
+    destination: MessageAudienceDestination,
+    attemptId?: string
+): string {
     if (destination === 'broadcast') {
         return urlForNewBroadcastWithAudience({
             properties: audience.properties,
@@ -51,19 +57,36 @@ export function messageAudienceUrl(audience: MessageAudience, destination: Messa
             sourceRecord: audience.sourceRecord,
             email: audience.broadcastEmail,
             draftSource: audience.draftSource,
+            attemptId,
         })
     }
     return urlForNewWorkflowWithTrigger(
         audience.workflowTrigger ?? { type: 'batch', filters: { properties: audience.properties } },
         audience.source,
         audience.workflowEmail,
-        audience.draftSource
+        audience.draftSource,
+        attemptId
     )
 }
 
-export function captureMessageAudienceClicked(source: string, destination: MessageAudienceDestination): void {
+export function captureMessageAudienceClicked(
+    source: string,
+    destination: MessagingCtaDestination,
+    attemptId: string = uuid()
+): string {
     // pinned: analytics event name
-    posthog.capture('message audience clicked', { source, destination })
+    posthog.capture('message audience clicked', { source, destination, attempt_id: attemptId })
+    return attemptId
+}
+
+export function captureMessageAudienceWarningsShown(
+    source: string,
+    destination: MessageAudienceDestination,
+    attemptId: string,
+    warnings: string[]
+): void {
+    // pinned: analytics event name
+    posthog.capture('message audience warnings shown', { source, destination, attempt_id: attemptId, warnings })
 }
 
 /** Why this person can't start a broadcast or workflow, if they can't: both need editor access to workflows. */
