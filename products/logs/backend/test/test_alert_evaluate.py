@@ -807,7 +807,7 @@ class TestLogsAlertEvaluation(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("not_a_dict", []),
+            ("logs_row_filters_not_a_dict", []),
             ("malformed_filter_group", {"filterGroup": [{"type": "AND", "values": []}]}),
         ]
     )
