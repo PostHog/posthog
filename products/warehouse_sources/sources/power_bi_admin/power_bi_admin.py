@@ -1,5 +1,5 @@
 import dataclasses
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
 
@@ -15,13 +15,18 @@ from products.warehouse_sources.sources.power_bi_admin.settings import (
     MAX_CONTINUATION_PAGES,
     MAX_ODATA_PAGES,
     POWER_BI_ADMIN_ENDPOINTS,
+    SCAN_BATCH_SIZE,
+    SCAN_POLL_BUDGET_SECONDS,
+    SCAN_POLL_INTERVAL_SECONDS,
     TOKEN_SCOPE,
     PowerBiAdminEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    JobStatus,
     ResumableSourceManager,
     SourceResponse,
     make_tracked_session,
+    poll_until_done,
     raise_for_retryable_status,
     raise_for_status_redacted,
 )
@@ -42,13 +47,15 @@ class PowerBiAdminResumeConfig:
     """Cursor for whichever endpoint the job is walking.
 
     Activity events walk one UTC day at a time, with `continuation_token` holding the
-    mid-day cursor. Inventory endpoints walk an OData `$skip` offset. Both live in one
-    dataclass, and the manager is namespaced per endpoint so the formats never mix.
+    mid-day cursor. Inventory endpoints walk an OData `$skip` offset. Scan endpoints keep
+    `last_workspace_id`, the highest workspace id already scanned. All live in one dataclass,
+    and the manager is namespaced per endpoint so the formats never mix.
     """
 
     next_day: Optional[str] = None
     continuation_token: Optional[str] = None
     skip: Optional[int] = None
+    last_workspace_id: Optional[str] = None
 
 
 def _coerce_date(value: Any) -> Optional[date]:
@@ -133,14 +140,29 @@ class PowerBiAdminClient:
         return token
 
     def get(self, path: str, params: Optional[dict[str, str]] = None, timeout: int = REQUEST_TIMEOUT_SECONDS) -> Any:
+        return self._request("GET", path, params=params, timeout=timeout)
+
+    def post(self, path: str, params: Optional[dict[str, str]] = None, json_body: Any = None) -> Any:
+        return self._request("POST", path, params=params, json_body=json_body)
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        params: Optional[dict[str, str]] = None,
+        json_body: Any = None,
+        timeout: int = REQUEST_TIMEOUT_SECONDS,
+    ) -> Any:
         url = f"{BASE_URL}{path}"
         if self._token is None:
             self.mint_token()
 
         def _do() -> requests.Response:
-            return self._session.get(
+            return self._session.request(
+                method,
                 url,
                 params=params,
+                json=json_body,
                 headers={"Authorization": f"Bearer {self._token}"},
                 timeout=timeout,
             )
@@ -266,6 +288,124 @@ def _flatten_children(parents: list[dict[str, Any]], config: PowerBiAdminEndpoin
     ]
 
 
+class PowerBiAdminScanFailedError(Exception):
+    pass
+
+
+def _profile_id(user: dict[str, Any]) -> str:
+    profile = user.get("profile")
+    return str(profile.get("id") or "") if isinstance(profile, dict) else ""
+
+
+def _user_rows(users: Any, **parent: Any) -> list[dict[str, Any]]:
+    return [{**user, **parent, "profile_id": _profile_id(user)} for user in users or []]
+
+
+def _workspace_user_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        row
+        for workspace in result.get("workspaces") or []
+        for row in _user_rows(workspace.get("users"), workspace_id=workspace.get("id"))
+    ]
+
+
+def _dataset_user_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        row
+        for workspace in result.get("workspaces") or []
+        for dataset in workspace.get("datasets") or []
+        for row in _user_rows(dataset.get("users"), dataset_id=dataset.get("id"), workspace_id=workspace.get("id"))
+    ]
+
+
+def _report_user_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        row
+        for workspace in result.get("workspaces") or []
+        for report in workspace.get("reports") or []
+        for row in _user_rows(report.get("users"), report_id=report.get("id"), workspace_id=workspace.get("id"))
+    ]
+
+
+def _dataset_datasource_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
+    # Datasets only reference data sources by id; the details are listed once per scan.
+    instances = {
+        instance.get("datasourceId"): instance
+        for instance in result.get("datasourceInstances") or []
+        if instance.get("datasourceId")
+    }
+    return [
+        {
+            **instances.get(usage.get("datasourceInstanceId"), {}),
+            "datasourceInstanceId": usage.get("datasourceInstanceId"),
+            "dataset_id": dataset.get("id"),
+            "workspace_id": workspace.get("id"),
+        }
+        for workspace in result.get("workspaces") or []
+        for dataset in workspace.get("datasets") or []
+        for usage in dataset.get("datasourceUsages") or []
+        if usage.get("datasourceInstanceId")
+    ]
+
+
+SCAN_ROW_EXTRACTORS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]] = {
+    "workspace_users": _workspace_user_rows,
+    "dataset_users": _dataset_user_rows,
+    "report_users": _report_user_rows,
+    "dataset_datasources": _dataset_datasource_rows,
+}
+
+
+def _scan_status(client: PowerBiAdminClient, scan_id: str) -> JobStatus[None]:
+    status = client.get(f"/workspaces/scanStatus/{scan_id}").get("status") or ""
+    return JobStatus(done=status == "Succeeded", failed=status == "Failed", message=status)
+
+
+def _scan(
+    client: PowerBiAdminClient,
+    resumable_source_manager: ResumableSourceManager[PowerBiAdminResumeConfig],
+    config: PowerBiAdminEndpointConfig,
+    workspace_ids: list[str],
+) -> dict[str, Any]:
+    scan_id = client.post(config.path, params=config.scan_params, json_body={"workspaces": workspace_ids})["id"]
+    poll_until_done(
+        lambda: _scan_status(client, scan_id),
+        interval=SCAN_POLL_INTERVAL_SECONDS,
+        budget_seconds=SCAN_POLL_BUDGET_SECONDS,
+        # Every batch before this one is already yielded, so the run can stop at the poll.
+        safe_point=resumable_source_manager.safe_point,
+        failed_error=lambda status: PowerBiAdminScanFailedError(f"Power BI admin workspace scan {scan_id} failed"),
+    )
+    return client.get(f"/workspaces/scanResult/{scan_id}")
+
+
+def _scan_pages(
+    client: PowerBiAdminClient,
+    resumable_source_manager: ResumableSourceManager[PowerBiAdminResumeConfig],
+    endpoint: str,
+    last_workspace_id: Optional[str],
+) -> Iterator[list[dict[str, Any]]]:
+    config = POWER_BI_ADMIN_ENDPOINTS[endpoint]
+    extract_rows = SCAN_ROW_EXTRACTORS[endpoint]
+
+    # The workspace list has no documented order, so sort it: the cursor is then a workspace id,
+    # and workspaces created or deleted between attempts cannot shift a resumed walk.
+    workspaces = client.get("/workspaces/modified", params={"excludeInActiveWorkspaces": "true"}) or []
+    workspace_ids = sorted({str(workspace["id"]) for workspace in workspaces if workspace.get("id")})
+    if last_workspace_id is not None:
+        workspace_ids = [workspace_id for workspace_id in workspace_ids if workspace_id > last_workspace_id]
+
+    for start in range(0, len(workspace_ids), SCAN_BATCH_SIZE):
+        batch = workspace_ids[start : start + SCAN_BATCH_SIZE]
+        rows = extract_rows(_scan(client, resumable_source_manager, config, batch))
+
+        resumable_source_manager.save_state(PowerBiAdminResumeConfig(last_workspace_id=batch[-1]))
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
+
+
 def _single_page(client: PowerBiAdminClient, endpoint: str) -> Iterator[list[dict[str, Any]]]:
     config = POWER_BI_ADMIN_ENDPOINTS[endpoint]
     body = client.get(config.path)
@@ -338,6 +478,11 @@ def _get_rows(
 
     if not config.supports_odata_paging:
         yield from _single_page(client, endpoint)
+        return
+
+    if config.scan_params:
+        last_workspace_id = resume.last_workspace_id if resume is not None else None
+        yield from _scan_pages(client, resumable_source_manager, endpoint, last_workspace_id)
         return
 
     start_skip = resume.skip if resume is not None and resume.skip is not None else 0
