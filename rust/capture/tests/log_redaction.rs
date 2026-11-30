@@ -20,6 +20,7 @@ use tracing_subscriber::fmt::MakeWriter;
 const PERSONAL_API_KEY: &str = "phx_testonlynotarealpersonalkey0001";
 const LEGACY_PERSONAL_API_KEY: &str = "testonly-not-a-real-legacy-personal-key-001";
 const COOKIE_VALUE: &str = "testonlynotarealsessioncookie0001";
+const PROJECT_TOKEN: &str = "phc_TestOnlyProjectToken00000000000000000000000";
 
 #[derive(Clone, Default)]
 struct LogBuffer(Arc<Mutex<Vec<u8>>>);
@@ -53,6 +54,7 @@ fn v1_request(uri: &str, authorization: &str) -> axum::http::request::Builder {
     Request::post(uri)
         .header("Authorization", authorization)
         .header("Content-Type", "application/json")
+        .header("User-Agent", "posthog-rs/1.0.0")
         .header("X-Forwarded-For", "127.0.0.1")
         .header(POSTHOG_SDK_INFO, "posthog-rs/1.0.0")
         .header(POSTHOG_ATTEMPT, "1")
@@ -91,6 +93,27 @@ fn v1_key_in_query() -> String {
     format!("{CAPTURE_V1_PATH}?api_key={PERSONAL_API_KEY}")
 }
 
+async fn logs_for_request(mode: CaptureMode, request: Request<Body>) -> String {
+    // FmtSpan::NEW so that a span field shows up even when no event fires inside the span.
+    let logs = LogBuffer::default();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .flatten_event(true)
+        .with_current_span(true)
+        .with_span_list(true)
+        .with_span_events(FmtSpan::NEW)
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(logs.clone())
+        .finish();
+    let _guard = tracing::subscriber::set_default(subscriber);
+
+    build_router_for_mode(mode).oneshot(request).await.unwrap();
+
+    let output = logs.contents();
+    assert!(!output.is_empty(), "the request logged nothing");
+    output
+}
+
 #[rstest]
 #[case::v0_event(CaptureMode::Events, v0_event_request("phc_log_redaction_token"))]
 #[case::v0_accepted_token(CaptureMode::Events, v0_event_request(LEGACY_PERSONAL_API_KEY))]
@@ -118,27 +141,32 @@ async fn request_credentials_stay_out_of_logs(
     #[case] mode: CaptureMode,
     #[case] request: Request<Body>,
 ) {
-    // FmtSpan::NEW so that a span field shows up even when no event fires inside the span.
-    let logs = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .json()
-        .flatten_event(true)
-        .with_current_span(true)
-        .with_span_list(true)
-        .with_span_events(FmtSpan::NEW)
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(logs.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
-
-    build_router_for_mode(mode).oneshot(request).await.unwrap();
-
-    let output = logs.contents();
-    assert!(!output.is_empty(), "the request logged nothing");
+    let output = logs_for_request(mode, request).await;
     for secret in [PERSONAL_API_KEY, LEGACY_PERSONAL_API_KEY, COOKIE_VALUE] {
         assert!(
             !output.contains(secret),
             "{secret} appears in the logs:\n{output}"
         );
     }
+}
+
+#[rstest]
+#[case::v0_event(CaptureMode::Events, v0_event_request(PROJECT_TOKEN))]
+#[case::v1_header_error(
+    CaptureMode::Events,
+    v1_request(CAPTURE_V1_PATH, &format!("Bearer {PROJECT_TOKEN}"))
+        .body(Body::from("{}"))
+        .unwrap()
+)]
+#[case::v1_request_error(
+    CaptureMode::Events,
+    v1_with_all_headers(CAPTURE_V1_PATH, &format!("Bearer {PROJECT_TOKEN}"))
+)]
+#[tokio::test]
+async fn project_tokens_appear_in_logs(#[case] mode: CaptureMode, #[case] request: Request<Body>) {
+    let output = logs_for_request(mode, request).await;
+    assert!(
+        output.contains(&format!("\"token\":\"{PROJECT_TOKEN}\"")),
+        "the project token is missing from the logs:\n{output}"
+    );
 }

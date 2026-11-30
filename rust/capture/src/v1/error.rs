@@ -360,6 +360,7 @@ macro_rules! ctx_log {
         let ctx = &$ctx;
         ::tracing::event!(
             $level,
+            token = %$crate::token::LoggableToken(&ctx.api_token),
             request_id = %ctx.request_id,
             sdk_info = %ctx.sdk_info,
             attempt = ctx.attempt,
