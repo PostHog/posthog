@@ -187,7 +187,7 @@ class TestExecuteResponse(SimpleTestCase):
         read = response_from_json(response_to_json(sent))
 
         assert repr(read.results) == repr(sent.results)
-        assert read.types == sent.types and isinstance(read.types[0], tuple)
+        assert repr(read.types) == repr(sent.types)
 
     @parameterized.expand([("column_types_never_set", None), ("no_columns", [])])
     def test_response_without_rows_survives_json(self, _name: str, types: list | None) -> None:
