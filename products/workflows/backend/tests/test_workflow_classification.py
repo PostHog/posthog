@@ -5,8 +5,9 @@ from posthog.test.base import BaseTest
 from parameterized import parameterized
 
 from products.workflows.backend.facade.enums import WorkflowKind
+from products.workflows.backend.facade.workflow_classification import lifecycle_event_properties
 from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
-from products.workflows.backend.services.workflow_classification import event_properties, kind_of, kind_q, step_types_of
+from products.workflows.backend.services.workflow_classification import kind_of, kind_q, step_types_of
 
 
 def _steps(*types: Any) -> list[dict[str, Any]]:
@@ -70,10 +71,11 @@ class TestWorkflowClassification(BaseTest):
         flow = HogFlow.objects.create(team=self.team, name=_name, origin_product=origin_product, actions=actions)
         step_types = step_types_of(flow.actions)
 
-        assert event_properties(origin_product, step_types) == {
+        assert lifecycle_event_properties(origin_product, flow.actions, {"type": "schedule"}) == {
             "has_messaging_step": bool(channels),
             "channels": channels,
             "kind": kind,
+            "trigger_type": "schedule",
         }
         assert kind_of(origin_product, step_types) == kind
         matched_by = {

@@ -627,10 +627,17 @@ class TestHogFlowDraftPublish(APIBaseTest):
         ]
         assert impact["position_unknown"] == 2
 
-    @patch("products.workflows.backend.presentation.views.hog_flow.report_user_action")
-    def test_publish_with_confirm_promotes_draft_and_clears_it(self, mock_report):
+    @patch("posthog.event_usage.posthoganalytics.capture")
+    def test_publish_with_confirm_promotes_draft_and_clears_it(self, capture):
         flow_id = self._create_active_flow()
         flow = self._stage_draft(flow_id)
+        # The live version sends email and the staged draft does not, so the published event shows which one it read.
+        HogFlow.objects.filter(pk=flow_id).update(
+            actions=[
+                {**action, "type": "function_email"} if action["id"] == "action_1" else action
+                for action in flow.actions
+            ]
+        )
         confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
 
         response = self.client.post(
@@ -638,7 +645,11 @@ class TestHogFlowDraftPublish(APIBaseTest):
             {"confirm": True, "confirm_token": confirm_token},
         )
         assert response.status_code == 200, response.json()
-        published = [c.args[2] for c in mock_report.call_args_list if c.args[1] == "hog_flow_draft_published"]
+        published = [
+            c.kwargs["properties"]
+            for c in capture.call_args_list
+            if c.kwargs.get("event") == "hog_flow_draft_published"
+        ]
         assert [
             {key: event.get(key) for key in ("has_messaging_step", "channels", "kind", "trigger_type")}
             for event in published
