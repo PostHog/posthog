@@ -845,6 +845,15 @@ export function DataTable({
         <PreAggregatedBadge variant="preagg" />
     ) : null
 
+    const savedFilters =
+        showSavedFilters && uniqueKey ? (
+            <DataTableSavedFilters uniqueKey={String(uniqueKey)} query={query} setQuery={setQuery} />
+        ) : null
+    const floatingEditorButton =
+        showOpenEditorButton && inlineEditorButtonOnRow === 0 && !isReadOnly ? (
+            <div className="absolute right-0 z-10 p-1">{editorButton}</div>
+        ) : null
+
     if (quillSurface) {
         return (
             <BindLogic logic={dataTableLogic} props={dataTableLogicProps}>
@@ -861,21 +870,9 @@ export function DataTable({
                             secondRowRight={secondRowRight}
                             showFirstRow={showFirstRow}
                             showSecondRow={showSecondRow}
-                            savedFilters={
-                                showSavedFilters && uniqueKey ? (
-                                    <DataTableSavedFilters
-                                        uniqueKey={String(uniqueKey)}
-                                        query={query}
-                                        setQuery={setQuery}
-                                    />
-                                ) : null
-                            }
+                            savedFilters={savedFilters}
                             belowToolbar={context?.dataTableBelowToolbar}
-                            floatingEditorButton={
-                                showOpenEditorButton && inlineEditorButtonOnRow === 0 && !isReadOnly ? (
-                                    <div className="absolute right-0 z-10 p-1">{editorButton}</div>
-                                ) : null
-                            }
+                            floatingEditorButton={floatingEditorButton}
                             showResultsTable={!!showResultsTable}
                             allowContentScroll={context?.dataTableAllowContentScroll}
                             badge={preAggregatedBadge}
@@ -928,13 +925,7 @@ export function DataTable({
                                     {compactToolbarRight}
                                 </div>
                             ) : null}
-                            {showSavedFilters && uniqueKey ? (
-                                <DataTableSavedFilters
-                                    uniqueKey={String(uniqueKey)}
-                                    query={query}
-                                    setQuery={setQuery}
-                                />
-                            ) : null}
+                            {savedFilters}
                         </>
                     ) : (
                         <>
@@ -947,13 +938,7 @@ export function DataTable({
                                     {firstRowRight}
                                 </div>
                             )}
-                            {showSavedFilters && uniqueKey && (
-                                <DataTableSavedFilters
-                                    uniqueKey={String(uniqueKey)}
-                                    query={query}
-                                    setQuery={setQuery}
-                                />
-                            )}
+                            {savedFilters}
                             {showFirstRow && showSecondRow && <LemonDivider className="my-0" />}
                             {showSecondRow && secondRowLeft.length > 0 && secondRowRight.length > 0 && (
                                 <div className="flex gap-2 justify-between flex-wrap DataTable__second-row empty:hidden">
@@ -964,9 +949,7 @@ export function DataTable({
                         </>
                     )}
                     {context?.dataTableBelowToolbar}
-                    {showOpenEditorButton && inlineEditorButtonOnRow === 0 && !isReadOnly ? (
-                        <div className="absolute right-0 z-10 p-1">{editorButton}</div>
-                    ) : null}
+                    {floatingEditorButton}
                     {showResultsTable && (
                         <div
                             className={clsx(
