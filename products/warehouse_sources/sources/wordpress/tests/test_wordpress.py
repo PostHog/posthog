@@ -591,6 +591,26 @@ class TestRevisions:
         assert result.requests == []
 
 
+class TestEditContext:
+    # A user without the edit capability gets an empty list from a view-context request, so the
+    # table would sync empty. With context=edit WordPress answers 403 and the run fails instead.
+    @pytest.mark.parametrize("endpoint", ["blocks", "block_revisions"])
+    def test_user_who_cannot_edit_fails_the_run(self, endpoint):
+        script = route(
+            {
+                "/blocks": [
+                    _response(status_code=403, json_data={"code": "rest_forbidden_context", "data": {"status": 403}})
+                ]
+            }
+        )
+
+        result = _driver(**REVISIONS_SITE_KWARGS).run(endpoint, script)
+
+        assert result.queries[0]["context"] == ("edit",)
+        assert isinstance(result.raised, requests.HTTPError)
+        assert result.rows == []
+
+
 class TestKeyedObjectEndpoints:
     @pytest.mark.parametrize("endpoint, path", [("post_types", "/types"), ("taxonomies", "/taxonomies")])
     def test_reads_one_object_keyed_by_slug_into_rows(self, endpoint, path):

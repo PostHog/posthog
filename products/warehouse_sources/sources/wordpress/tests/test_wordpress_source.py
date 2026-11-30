@@ -1,7 +1,9 @@
 import pytest
 from unittest import mock
 
+from products.warehouse_sources.sources.wordpress._config import WordpressSourceConfig
 from products.warehouse_sources.sources.wordpress.source import WordpressSource
+from products.warehouse_sources.sources.wordpress.wordpress import CREDENTIALS_REQUIRED_ERROR
 
 
 class TestWordpressSource:
@@ -12,6 +14,28 @@ class TestWordpressSource:
         self.config.site_url = "https://example.com"
         self.config.username = "admin"
         self.config.application_password = "app pass word"
+
+    @pytest.mark.parametrize(
+        "username, application_password, expected_blocked",
+        [
+            (None, None, {"blocks", "block_revisions", "post_revisions"}),
+            ("admin", "  ", {"blocks", "block_revisions", "post_revisions"}),
+            ("admin", "app pass word", set()),
+        ],
+    )
+    def test_endpoint_permissions_turn_off_credential_only_tables(
+        self, username, application_password, expected_blocked
+    ):
+        config = WordpressSourceConfig(
+            site_url="https://example.com", username=username, application_password=application_password
+        )
+        endpoints = ["posts", "statuses", "blocks", "block_revisions", "post_revisions"]
+
+        permissions = self.source.get_endpoint_permissions(config, self.team_id, endpoints)
+
+        assert permissions == {
+            endpoint: CREDENTIALS_REQUIRED_ERROR if endpoint in expected_blocked else None for endpoint in endpoints
+        }
 
     def test_connection_host_fields(self):
         assert self.source.connection_host_fields == ["site_url"]

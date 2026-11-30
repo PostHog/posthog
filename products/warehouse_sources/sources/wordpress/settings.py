@@ -37,6 +37,9 @@ class WordpressEndpointConfig:
     # For a child, `incremental_filter_params` bound the parent request, not the child request.
     parent_path: Optional[str] = None
     requires_credentials: bool = False
+    # Send `context=edit` on the list request (the parent request for a fan-out child). For a user
+    # without the edit capability WordPress then answers 403 instead of an empty list.
+    edit_context: bool = False
 
 
 # Core REST API (wp/v2) collections the canonical WordPress connectors (Airbyte/Fivetran) expose.
@@ -134,6 +137,34 @@ WORDPRESS_ENDPOINTS: dict[str, WordpressEndpointConfig] = {
         sort_mode=None,
         requires_credentials=True,
     ),
+    # Synced patterns (the `wp_block` post type). WordPress only shows them to users who can edit
+    # posts, and answers anyone else with an empty list.
+    "blocks": WordpressEndpointConfig(
+        name="blocks",
+        path="/blocks",
+        incremental_fields=[
+            _datetime_incremental_field("modified"),
+            _datetime_incremental_field("date"),
+        ],
+        default_incremental_field="modified",
+        incremental_filter_params={"modified": "modified_after", "date": "after"},
+        stable_order_by="date",
+        partition_key="date",
+        requires_credentials=True,
+        edit_context=True,
+    ),
+    "block_revisions": WordpressEndpointConfig(
+        name="block_revisions",
+        path="/blocks/{parent_id}/revisions",
+        parent_path="/blocks",
+        incremental_fields=[_datetime_incremental_field("date")],
+        default_incremental_field="date",
+        incremental_filter_params={"date": "modified_after"},
+        partition_key="date",
+        sort_mode=None,
+        requires_credentials=True,
+        edit_context=True,
+    ),
     "post_types": WordpressEndpointConfig(
         name="post_types",
         path="/types",
@@ -144,6 +175,13 @@ WORDPRESS_ENDPOINTS: dict[str, WordpressEndpointConfig] = {
     "taxonomies": WordpressEndpointConfig(
         name="taxonomies",
         path="/taxonomies",
+        primary_key="slug",
+        sort_mode=None,
+        keyed_object_response=True,
+    ),
+    "statuses": WordpressEndpointConfig(
+        name="statuses",
+        path="/statuses",
         primary_key="slug",
         sort_mode=None,
         keyed_object_response=True,
