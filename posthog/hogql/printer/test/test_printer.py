@@ -5904,12 +5904,48 @@ class TestPrinter(BaseTest):
                 "JSONExtractKeysAndValues(properties, 'content', 'key value')",
                 "JSONExtractKeysAndValues",
             ),
+            ("json_extract_computed", "JSONExtract('{}', 'a', concat('', ''))", "JSONExtract"),
+            ("json_extract_field", "JSONExtract('{}', 'a', properties.type)", "JSONExtract"),
+            ("json_extract_number", "JSONExtract('{}', 'a', 1)", "JSONExtract"),
+            (
+                "json_extract_keys_and_values_computed",
+                "JSONExtractKeysAndValues(properties, 'content', lower('String'))",
+                "JSONExtractKeysAndValues",
+            ),
         ]
     )
     def test_json_extract_invalid_type_name_rejected(self, _name, expr, function_name):
         with self.assertRaises(QueryError) as ctx:
             self._expr(expr)
-        assert f"The last argument of {function_name} must be a ClickHouse data type" in str(ctx.exception)
+        assert f"The last argument of {function_name} must be a" in str(ctx.exception)
+
+    @parameterized.expand(
+        [
+            ("scalar", "defaultValueOfTypeName('UInt64')"),
+            ("nested", "defaultValueOfTypeName('Array(Nullable(Int64))')"),
+            ("sql_standard_spelling", "defaultValueOfTypeName('DOUBLE PRECISION')"),
+        ]
+    )
+    def test_default_value_of_type_name_prints(self, _name, expr):
+        assert "defaultValueOfTypeName" in self._expr(expr)
+
+    @parameterized.expand(
+        [
+            ("empty", "defaultValueOfTypeName('')"),
+            ("whitespace", "defaultValueOfTypeName('   ')"),
+            ("words", "defaultValueOfTypeName('content class years')"),
+            ("unbalanced", "defaultValueOfTypeName('Array(Int64')"),
+            ("string_literal", "defaultValueOfTypeName('\\'String\\'')"),
+            ("computed", "defaultValueOfTypeName(concat('', ''))"),
+            ("field", "defaultValueOfTypeName(properties.type)"),
+            ("number", "defaultValueOfTypeName(1)"),
+            ("null", "defaultValueOfTypeName(NULL)"),
+        ]
+    )
+    def test_default_value_of_type_name_invalid_type_name_rejected(self, _name, expr):
+        with self.assertRaises(QueryError) as ctx:
+            self._expr(expr)
+        assert "The first argument of defaultValueOfTypeName must be a" in str(ctx.exception)
 
     def test_cte_materialization_hint_materialized(self):
         self.assertEqual(
