@@ -222,7 +222,10 @@ def _configure_source_mock_versioning(mock_get_source) -> None:
     (see `AppleSearchAdsSource.serialize_config`). A bare MagicMock's `serialize_config` otherwise
     returns an unconfigured MagicMock, which Django's ORM then tries to treat as a query expression
     and rejects. Delegate it to the parsed config's own `to_dict()`, matching the base class's
-    default implementation, so a test that only sets up `parse_config` keeps working."""
+    default implementation, so a test that only sets up `parse_config` keeps working.
+
+    Both paths also ask `validate_sync_config` for an error before they save. A bare MagicMock
+    returns a truthy MagicMock there, so stub it to the base class's `None`."""
     _mock_source_without_oauth_fields(mock_get_source)
     mock_get_source.return_value.default_version = "v1"
     mock_get_source.return_value.get_version_deprecation.return_value = None
@@ -234,6 +237,7 @@ def _configure_source_mock_versioning(mock_get_source) -> None:
     mock_get_source.return_value.has_preserved_row_backed_credentials.return_value = False
     mock_get_source.return_value.serialize_config.side_effect = lambda config: config.to_dict()
     mock_get_source.return_value.uploaded_file_name.return_value = None
+    mock_get_source.return_value.validate_sync_config.return_value = None
 
 
 @config.config
