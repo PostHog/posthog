@@ -39,7 +39,7 @@ export const aiPromptLogic = kea<aiPromptLogicType>([
             },
         ],
     }),
-    listeners(({ actions, values }) => {
+    listeners(({ actions, values, cache }) => {
         const dropQueued = (target: AiPromptTarget): void => {
             const request = values.pendingPrompts[target]
             if (request) {
@@ -48,9 +48,17 @@ export const aiPromptLogic = kea<aiPromptLogicType>([
             }
         }
         return {
+            requestPrompt: ({ target }) => {
+                if (target === 'sidepanel') {
+                    cache.sidepanelPath = router.values.location.pathname
+                }
+            },
             [router.actionTypes.locationChanged]: ({ pathname }) => {
                 if (removeProjectIdIfPresent(pathname) !== urls.ai()) {
                     dropQueued('scene')
+                }
+                if (pathname !== cache.sidepanelPath) {
+                    dropQueued('sidepanel')
                 }
             },
             [sidePanelStateLogic.actionTypes.setSidePanelOpen]: ({ open }) => {

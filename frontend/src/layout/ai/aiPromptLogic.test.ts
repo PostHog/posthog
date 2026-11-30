@@ -170,7 +170,14 @@ describe('aiPromptLogic', () => {
             act: () => sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max),
             kept: true,
         },
+        { shown: 'goes to another page', act: () => router.actions.push('/insights/second'), kept: false },
+        {
+            shown: 'changes only the query',
+            act: () => router.actions.replace('/insights/first', { step: 'useful' }, router.values.hashParams),
+            kept: true,
+        },
     ])('clears a queued side panel request when the person $shown', ({ act, kept }) => {
+        router.actions.push('/insights/first')
         const logic = aiPromptLogic()
         logic.mount()
         sidePanelStateLogic.mount()
