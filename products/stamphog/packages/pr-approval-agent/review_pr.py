@@ -222,7 +222,7 @@ def _describe_deny_category(category: str, files: list[str] | None = None) -> st
         described += f" in {shown}{more}"
     teams = DENY_EXEMPT_AUTHOR_TEAMS.get(category)
     if teams:
-        described += f" (stamphog approves these paths only for authors on {', '.join(teams)})"
+        described += f" (auto-approval covers these paths only for authors on {', '.join(teams)})"
     return described
 
 
@@ -441,7 +441,7 @@ class Pipeline:
         self.reviewer_output = {
             "verdict": "REFUSE",
             "reasoning": (
-                f"@{self.pr.author} is a bot — stamphog does not review "
+                f"@{self.pr.author} is a bot, and auto-approval does not review "
                 "bot-authored PRs. This change needs a human reviewer."
             ),
             "risk": "unknown",
@@ -489,7 +489,7 @@ class Pipeline:
             "reasoning": (
                 f"{bot_list} still {'have' if len(bots) > 1 else 'has'} a review in flight (👀) after "
                 f"{BOT_REVIEW_WAIT_BUDGET_SECONDS // 60} minutes — not approving over an "
-                "unfinished review. The `stamphog` label has been kept; the review re-runs "
+                "unfinished review. The trigger label has been kept; the review re-runs "
                 "on the next push, or remove and re-apply the label once the reviewer finishes."
             ),
             "risk": "unknown",
@@ -507,7 +507,7 @@ class Pipeline:
             "reasoning": (
                 f"The {checks} check has not completed for this commit. "
                 "Wait for it to finish (visible in the PR's Checks tab), then "
-                "re-apply the `stamphog` label to retry."
+                "re-apply the trigger label to retry."
             ),
             "risk": "unknown",
             "issues": [],
@@ -1118,7 +1118,7 @@ class Pipeline:
                         "verdict": "ERROR",
                         "reasoning": (
                             "The review agent couldn't reach its LLM backend — an infrastructure "
-                            "or credentials issue, not a problem with this PR. The `stamphog` label "
+                            "or credentials issue, not a problem with this PR. The trigger label "
                             "has been kept; the review retries automatically on the next push, or "
                             "re-apply the label once the backend recovers."
                         ),
@@ -1132,7 +1132,7 @@ class Pipeline:
                         "reasoning": (
                             "The review agent could not complete its analysis for this PR "
                             "(likely too complex for the allocated turn budget). "
-                            "The `stamphog` label has been kept; a human review is needed."
+                            "The trigger label has been kept; a human review is needed."
                         ),
                         "risk": "unknown",
                         "issues": [err_str],
@@ -1175,7 +1175,7 @@ class Pipeline:
                 "verdict": "ERROR",
                 "reasoning": (
                     "The review agent could not create the isolated worktree required to review this stacked PR. "
-                    "The `stamphog` label has been kept; retry after the checkout issue is resolved."
+                    "The trigger label has been kept; retry after the checkout issue is resolved."
                 ),
                 "risk": "unknown",
                 "issues": [str(exc)],

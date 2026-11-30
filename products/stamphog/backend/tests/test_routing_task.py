@@ -663,7 +663,7 @@ def test_fallback_approval_requests_only_pinned_owners(
     if expect_comment:
         assert len(posts) == 1
         body = posts[0]["body"]["body"]
-        assert "Stamphog approved this pull request" in body
+        assert "This pull request was auto-approved" in body
         assert "team-beta" not in body
     else:
         assert posts == []

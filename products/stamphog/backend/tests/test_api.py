@@ -1128,13 +1128,13 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
         [
             (f"{name}_via_{via}", verdict, change, expect_created, notice, via)
             for name, verdict, change, expect_created, notice in [
-                ("nothing_changed", ReviewVerdict.REFUSED, lambda t: None, False, "found no new comments"),
+                ("nothing_changed", ReviewVerdict.REFUSED, lambda t: None, False, "There are no new comments"),
                 (
                     "stamphog_commented",
                     ReviewVerdict.REFUSED,
                     lambda t: t._comment("Not approved.", "stamphog[bot]", bot=True),
                     False,
-                    "found no new comments",
+                    "There are no new comments",
                 ),
                 (
                     "author_answered",
@@ -1151,21 +1151,21 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                         StamphogGitHubError("GraphQL errors", status_code=502)
                     ),
                     False,
-                    "could not read the comments",
+                    "comments and reviews on this pull request could not be read",
                 ),
                 (
                     "evidence_read_shed",
                     ReviewVerdict.REFUSED,
                     lambda t: t._answer_but_fail_the_thread_read(GitHubEgressBudgetExhausted("budget spent")),
                     False,
-                    "could not read the comments",
+                    "comments and reviews on this pull request could not be read",
                 ),
                 (
                     "approval_stands",
                     ReviewVerdict.APPROVED,
                     lambda t: t._comment("Thanks."),
                     False,
-                    "already approved this commit",
+                    "This commit is already auto-approved",
                 ),
                 ("wait_stands", ReviewVerdict.WAIT, lambda t: t._comment("Thanks."), False, "does not repeat"),
                 (
@@ -1175,7 +1175,7 @@ class TestReviewRequestAPI(StamphogTeamScopedTestMixin, APIBaseTest):
                         ReviewRun.objects.unscoped().filter(team_id=t.team.id).update(status=ReviewRunStatus.REVIEWING)
                     ),
                     False,
-                    "already reviewing this commit",
+                    "This commit is already being reviewed",
                 ),
             ]
             for via in ("api", "label")

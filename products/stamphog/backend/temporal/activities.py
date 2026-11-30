@@ -683,7 +683,7 @@ def dismiss_stale_approvals(input: StamphogReviewInput) -> dict:
     # pending — if it refuses, an earlier same-head approval must not keep the PR mergeable. The
     # sweep's same-head exclusion remains for the skip paths, where no new review will run and the
     # current-head approval is still the delivered verdict.
-    message = "A new stamphog review started for this PR — the fresh verdict replaces this approval."
+    message = "A new review started for this PR. Its verdict replaces this approval."
     dismissed = dismiss_stale_approvals_for_head(input.team_id, pull_request, repo_config, "", message=message)
 
     # Belt-and-braces GitHub-side sweep (see _sweep_own_github_approvals): the DB sweep above keys off
@@ -1076,7 +1076,7 @@ def _unattested_approval(parsed: ReviewerVerdict, attestation: GateAttestation) 
         verdict=ReviewVerdict.ESCALATE,
         showstoppers=[
             *parsed.showstoppers,
-            "Stamphog could not confirm its own checks for this PR, so a person needs to review it.",
+            "Auto-approval could not confirm its own checks for this PR, so a person needs to review it.",
         ],
         # The engine rendered this body for an approval, so _verdict_body builds one from the fields above.
         review_body="",
@@ -1601,8 +1601,8 @@ def _peer_persisted_approval_ids(team_id: int, pull_request: PullRequest, run: R
 
 
 _TERMINAL_SWEEP_MESSAGE = (
-    "This stamphog run finished without approving — retracting an approval an earlier run left standing so "
-    "it can't satisfy required reviews over a verdict that no longer approves."
+    "This review finished without approving, so the approval an earlier review left standing is dismissed. "
+    "It no longer counts toward required reviews."
 )
 
 
@@ -2701,7 +2701,7 @@ def _post_non_approval_review(
 
 FAILURE_NOTICE_BODY = (
     "**The review did not complete.**\n\n"
-    "Stamphog hit an error and produced no verdict for this commit.\n\n"
+    "The automated review hit an error and produced no verdict for this commit.\n\n"
     "Push a new commit to try again."
 )
 
@@ -2798,7 +2798,7 @@ def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | No
     gate_refused = parsed.gate_blocked and parsed.verdict in (ReviewVerdict.REFUSED, ReviewVerdict.ESCALATE)
     if gate_refused:
         verdict = ReviewVerdict.REFUSED
-    headline = _VERDICT_HEADLINES.get(verdict, f"**Stamphog review: {verdict}**")
+    headline = _VERDICT_HEADLINES.get(verdict, f"**Review: {verdict}**")
     if _only_a_human_can_approve(parsed):
         headline = _VERDICT_HEADLINES[ReviewVerdict.REFUSED]
         if relabel_label:

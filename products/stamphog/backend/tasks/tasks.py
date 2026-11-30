@@ -130,26 +130,26 @@ def _is_base_retarget(payload: dict[str, Any]) -> bool:
 # Approval dismissal message for the LABEL-mode skip path. Unlike the workflow's dismissal, no re-review
 # follows here (the trigger label is absent), so the copy tells the author how to re-request one.
 _LABEL_SKIP_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
-    "Re-add the trigger label to request a fresh review."
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
+    "Add the trigger label again to request a fresh review."
 )
 
 _AUTHOR_SKIP_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
-    "The PR author no longer has write access to this repository, so stamphog will not re-review."
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
+    "The PR author no longer has write access to this repository, so no new review runs."
 )
 
 _UNTRUSTED_SKIP_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
     "This PR no longer qualifies for automatic review."
 )
 
 # Used when a self-driving PR is skipped only because its acting reviewer is not opted in.
 # The generic message above would wrongly suggest the author isn't trusted.
 _INBOX_OPT_OUT_DISMISS_MESSAGE = (
-    "New commits were pushed — dismissing the stamphog approval from an earlier head. "
-    "No reviewer currently has stamphog inbox reviews enabled for this self-driving PR, "
-    "so stamphog will not re-review."
+    "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
+    'No reviewer has "Auto-approve my Inbox PRs" turned on for this self-driving PR, '
+    "so no new review runs."
 )
 
 # Per-PR cooldown for label-triggered re-reviews, so removing/re-adding the trigger label can't spam
@@ -559,7 +559,7 @@ def _supersede_prior_runs(pr_obj: PullRequest) -> None:
 
 _BASE_RETARGET_DISMISS_MESSAGE = (
     "The PR was retargeted to a different base branch, so the approved diff is no longer what was "
-    "reviewed. Stamphog re-reviews automatically."
+    "reviewed. A new review runs automatically."
 )
 
 
@@ -738,7 +738,7 @@ def _approval_retention_on_label_skip(
 
 
 _BOT_AUTHOR_LABEL_MESSAGE = (
-    "stamphog does not review bot-authored pull requests, so the trigger label has been removed. "
+    "Auto-approval does not review bot-authored pull requests, so the trigger label has been removed. "
     "This change needs a human reviewer."
 )
 
@@ -800,7 +800,7 @@ def _label_cooldown_message(trigger_label: str, cooldown_ends_at: Any) -> str:
         minutes_left = max(1, math.ceil((ends_at_seconds - timezone.now().timestamp()) / 60))
         when = f"at {ends_at:%H:%M} UTC (in about {minutes_left} minute{'s' if minutes_left != 1 else ''})"
     return (
-        f"**No review started.** stamphog started a review of this pull request less than "
+        f"**No review started.** A review of this pull request started less than "
         f"{STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes ago, and a label can request at most one "
         f"review per {STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes. "
         f"The `{trigger_label}` label has been removed. Add it again {when} to request a fresh review."
@@ -2051,20 +2051,20 @@ def _label_request_notice(repo_config: StamphogRepoConfig, run: ReviewRun, *, ev
     push = "Push a new commit to get a fresh review."
     if run.status not in TERMINAL_STATUSES:
         return (
-            "**No new review started.** stamphog is already reviewing this commit, and its review appears "
+            "**No new review started.** This commit is already being reviewed, and the review appears "
             f"on this pull request when it finishes. {removed}"
         )
     if run.verdict == ReviewVerdict.APPROVED:
-        return f"**No new review started.** stamphog already approved this commit. {removed}"
+        return f"**No new review started.** This commit is already auto-approved. {removed}"
     if run.status != ReviewRunStatus.COMPLETED or run.verdict not in _REUSABLE_WITHHELD_VERDICTS:
         return (
-            "**No new review started.** stamphog already reviewed this commit, and a label does not repeat "
+            "**No new review started.** This commit was already reviewed, and a label does not repeat "
             f"that review. {removed} {push}"
         )
     if evidence_read_failed:
         return (
-            "**No new review started.** stamphog could not read the comments and reviews on this pull request "
-            f"from GitHub, so it could not check what changed since its last review. {removed} "
+            "**No new review started.** The comments and reviews on this pull request could not be read "
+            f"from GitHub, so there is no way to check what changed since the last review. {removed} "
             "Add it again in a few minutes."
         )
     runs_at_head = (
@@ -2074,13 +2074,13 @@ def _label_request_notice(repo_config: StamphogRepoConfig, run: ReviewRun, *, ev
     )
     if not _may_rerun_on_evidence(runs_at_head, run):
         return (
-            f"**No new review started.** stamphog reviews the same commit again at most "
+            f"**No new review started.** The same commit is reviewed again at most "
             f"{_EVIDENCE_RERUNS_PER_HEAD} times, and this commit reached that limit. {removed} {push}"
         )
     return (
-        "**No new review started.** stamphog found no new comments, reviews, resolved threads or description "
-        f"edits since its last review of this commit. {removed} To request another review, answer its findings, "
-        "edit the description or resolve review threads, then add the label again."
+        "**No new review started.** There are no new comments, reviews, resolved threads or description "
+        f"edits since the last review of this commit. {removed} To request another review, answer the review's "
+        "findings, edit the description or resolve review threads, then add the label again."
     )
 
 
