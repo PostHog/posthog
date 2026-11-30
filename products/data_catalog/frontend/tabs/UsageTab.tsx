@@ -11,6 +11,7 @@ import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
 import { pluralize } from 'lib/utils/strings'
 
+import { pageCountFor } from '../catalogPagination'
 import { newMetricUrl } from '../common'
 import type { SuggestedMetricApi, TopicClusterApi, UsageSnapshotApi } from '../generated/api.schemas'
 import { complexityLabel, suggestedMetricPrefill } from '../suggestedMetrics'
@@ -290,21 +291,22 @@ function SourcesSection(): JSX.Element {
 }
 
 function ProposedSection(): JSX.Element {
-    const { rows, count, page, failureReason, loadFailed, suggestionsLoading } = useValues(
+    const { suggestions, rows, count, page, failureReason, loadFailed, suggestionsLoading } = useValues(
         suggestedMetricsLogic(USAGE_SUGGESTIONS)
     )
-    const { setPage } = useActions(suggestedMetricsLogic(USAGE_SUGGESTIONS))
-    const pageCount = Math.ceil(count / PROPOSED_PAGE_SIZE)
+    const { setPage, loadSuggestions } = useActions(suggestedMetricsLogic(USAGE_SUGGESTIONS))
+    const pageCount = pageCountFor(count, PROPOSED_PAGE_SIZE)
     return (
         <section className="flex flex-col gap-2">
             <h3 className="m-0">Proposed metrics</h3>
+            {loadFailed && (
+                <LemonBanner type="error" action={{ children: 'Try again', onClick: () => loadSuggestions() }}>
+                    Couldn't load the proposed metrics. Try again, and if it keeps happening contact support.
+                </LemonBanner>
+            )}
             {failureReason ? (
                 <SectionFailed reason={failureReason} />
-            ) : loadFailed ? (
-                <LemonBanner type="error">
-                    Couldn't load the proposed metrics. Refresh the page, and if it keeps happening contact support.
-                </LemonBanner>
-            ) : (
+            ) : loadFailed && suggestions === null ? null : (
                 <LemonTable
                     id={PROPOSED_TABLE_ID}
                     columns={PROPOSED_COLUMNS}

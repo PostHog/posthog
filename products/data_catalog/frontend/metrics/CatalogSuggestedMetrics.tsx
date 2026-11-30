@@ -11,11 +11,12 @@ import { CatalogSuggestedMetricsTable } from './CatalogSuggestedMetricsTable'
 const DATA_ATTR = 'data-catalog-metrics-layer-suggested'
 
 export function CatalogSuggestedMetrics(): JSX.Element | null {
-    const { suggestions, visibleSuggestions, visibleCount, loadFailed } = useValues(catalogSuggestedMetricsLogic)
+    const { suggestions, visibleCount } = useValues(catalogSuggestedMetricsLogic)
 
     // The list shows only when it has rows, so a team with no suggestions sees no trace of it: no skeleton
-    // while the scan loads and no notice when the scan or its load fails. The Usage tab reports a failed scan.
-    if (loadFailed || !suggestions || suggestions === 'none' || visibleSuggestions.length === 0) {
+    // while the scan loads and no notice when the scan or its first load fails. The Usage tab reports a failed scan.
+    // A failed load of a later page keeps the last rows, and the table offers to try again.
+    if (!suggestions || suggestions === 'none' || visibleCount === 0) {
         return null
     }
 

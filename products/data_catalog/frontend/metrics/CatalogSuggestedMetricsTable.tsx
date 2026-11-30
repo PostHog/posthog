@@ -9,7 +9,7 @@ import { QuillTablePagination } from 'lib/components/QuillTablePagination/QuillT
 import { LinkPrimitive } from 'lib/lemon-ui/Link'
 import { urls } from 'scenes/urls'
 
-import { CATALOG_LAYER_PAGE_SIZE } from '../catalogPagination'
+import { CATALOG_LAYER_PAGE_SIZE, pageCountFor } from '../catalogPagination'
 import { newMetricUrl } from '../common'
 import { QuillMetricCodeBlock } from '../components/QuillMetricCodeBlock'
 import type { DataCatalogMetricApi, SuggestedMetricApi } from '../generated/api.schemas'
@@ -169,7 +169,7 @@ function proposedColumns(expandedKeys: Set<string>): DataTableProps<SuggestedMet
             header: () => (
                 <GovernanceColumnHeader
                     label="Query complexity"
-                    tooltip="How hard the query is to write by hand. Joins, subqueries, window functions, conditional aggregates and calculations raise it. Complex queries come first, because they most need one shared definition."
+                    tooltip="How hard the query is to write by hand. Joins, subqueries, window functions, conditional aggregates and calculations raise it. The list ranks rows by complexity and by how many people build or view the measure."
                 />
             ),
             enableSorting: false,
@@ -188,8 +188,9 @@ const topAlignedRow = (): string => '[&>td]:align-top'
 // The Usage tab names these rows proposed metrics. This layout names them suggested, as the API does,
 // because the Metrics tab already uses Proposed for the status of a metric that waits for approval.
 export function CatalogSuggestedMetricsTable(): JSX.Element {
-    const { visibleSuggestions, visibleCount, page, suggestionsLoading } = useValues(catalogSuggestedMetricsLogic)
-    const { setPage } = useActions(catalogSuggestedMetricsLogic)
+    const { visibleSuggestions, visibleCount, page, suggestionsLoading, loadFailed } =
+        useValues(catalogSuggestedMetricsLogic)
+    const { setPage, loadSuggestions } = useActions(catalogSuggestedMetricsLogic)
     const [expandedKeys, setExpandedKeys] = useState<Set<string>>(() => new Set())
 
     const columns = useMemo(() => proposedColumns(expandedKeys), [expandedKeys])
@@ -208,6 +209,16 @@ export function CatalogSuggestedMetricsTable(): JSX.Element {
     return (
         // pinned: autocapture reads the data-attr values in this file, so they keep the name of the tab that first held this table
         <div className="@container min-w-0" data-attr="data-catalog-governance-proposed">
+            {loadFailed && (
+                <div className="flex items-center gap-2 py-1">
+                    <Text size="xs" variant="muted" render={<p className="m-0" />}>
+                        Couldn't load this page of suggestions.
+                    </Text>
+                    <Button size="sm" variant="outline" onClick={() => loadSuggestions()}>
+                        Try again
+                    </Button>
+                </div>
+            )}
             <div
                 className={cn('transition-opacity', suggestionsLoading && 'opacity-60')}
                 aria-busy={suggestionsLoading}
@@ -225,7 +236,7 @@ export function CatalogSuggestedMetricsTable(): JSX.Element {
             {visibleCount > CATALOG_LAYER_PAGE_SIZE && (
                 <QuillTablePagination
                     currentPage={page}
-                    pageCount={Math.ceil(visibleCount / CATALOG_LAYER_PAGE_SIZE)}
+                    pageCount={pageCountFor(visibleCount, CATALOG_LAYER_PAGE_SIZE)}
                     pageSize={CATALOG_LAYER_PAGE_SIZE}
                     total={visibleCount}
                     onPageChange={setPage}

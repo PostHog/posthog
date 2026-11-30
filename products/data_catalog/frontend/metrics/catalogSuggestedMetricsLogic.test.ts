@@ -103,13 +103,15 @@ describe('catalogSuggestedMetricsLogic', () => {
         expect(logic.values.visibleSuggestions).toEqual([])
     })
 
-    it('loads with the search that the Metrics tab kept from an earlier visit', async () => {
+    it('loads with the search that the Metrics tab kept, and reports the count of the whole list', async () => {
+        const capture = jest.spyOn(posthog, 'capture').mockImplementation()
         metricsLogic.actions.setFilters({ search: 'trial' })
         const logic = catalogSuggestedMetricsLogic()
         logic.mount()
         await expectLogic(logic).toFinishAllListeners()
 
         expect(logic.values.visibleSuggestions.map((row) => row.name)).toEqual(['trial_starts'])
+        expect(capture.mock.calls.filter(([event]) => event === SHOWN_EVENT)).toEqual([[SHOWN_EVENT, { count: 7 }]])
     })
 
     it('reports the suggestions one time, and only after the tab shows them', async () => {
