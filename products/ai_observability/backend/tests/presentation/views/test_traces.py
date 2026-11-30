@@ -368,7 +368,7 @@ class TestTraceListViewSet(ClickhouseTestMixin, APIBaseTest):
         ]
     )
     def test_list_keeps_scope_text_other_than_space_trimming_would_lose(
-        self, _name: str, params: dict[str, str], expected: tuple[str | None, str | None, str | None]
+        self, _name: str, params: dict[str, str | int], expected: tuple[str | None, str | None, str | None]
     ) -> None:
         with patch(
             "products.ai_observability.backend.presentation.views.traces.api.load_trace_list",
