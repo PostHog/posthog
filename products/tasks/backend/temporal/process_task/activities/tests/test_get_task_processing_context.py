@@ -47,7 +47,10 @@ from products.tasks.backend.exceptions import (
     TaskRunNotReadyError,
 )
 from products.tasks.backend.facade.profiles import get_task_profile
-from products.tasks.backend.logic.services.agent_egress_enrollment import AgentEgressEnrollmentConfig
+from products.tasks.backend.logic.services.agent_egress_enrollment import (
+    AgentEgressEnrollmentConfig,
+    AgentEgressScoutCohort,
+)
 from products.tasks.backend.logic.services.agent_egress_probe import AgentEgressProbeConfig
 from products.tasks.backend.logic.services.agent_instructions import AgentInstructionsStore
 from products.tasks.backend.models import (
@@ -363,6 +366,52 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
 
 
 @pytest.mark.parametrize(
+    "targets,repositories,selected",
+    [
+        ([{"repository": "example/one"}], ("example/one",), True),
+        ([{"repository": "example/one"}], ("example/one", "example/two"), False),
+        ([{"repositories": ["example/one", "example/two"]}], ("example/one", "example/two"), True),
+        ([{"repositories": ["Example/TWO", "example/ONE"]}], ("example/one", "EXAMPLE/two"), True),
+        ([{"repositories": ["example/one", "example/two"]}], ("example/one",), False),
+        ([{"repositories": ["example/one"]}], ("example/one", "example/two"), False),
+        ([{"repository": "example/one"}, {"repository": "example/two"}], ("example/one", "example/two"), False),
+        ([{"team_id": 2, "repositories": ["example/one", "example/two"]}], ("example/one", "example/two"), False),
+        (
+            [{"skill_name": "other-scout", "repositories": ["example/one", "example/two"]}],
+            ("example/one", "example/two"),
+            False,
+        ),
+        ([{"repository": "example/one", "repositories": ["example/one"]}], ("example/one",), False),
+        ([{"repositories": []}], ("example/one",), False),
+        ([{"repositories": "example/one"}], ("example/one",), False),
+        ([{"repositories": ["example/one", "EXAMPLE/ONE"]}], ("example/one", "EXAMPLE/ONE"), False),
+        ([{"repositories": ["example/one", "../two"]}], ("example/one", "../two"), False),
+        (
+            [{"repositories": [f"example/repo-{index}" for index in range(11)]}],
+            tuple(f"example/repo-{index}" for index in range(11)),
+            False,
+        ),
+        ([{"repositories": ["example/one"]}], ("example/one", "EXAMPLE/ONE"), False),
+        ([{"repositories": ["example/one"]}], (), False),
+    ],
+)
+def test_scout_cohort_matches_one_complete_repository_set(
+    targets: list[dict[str, object]], repositories: tuple[str, ...], selected: bool
+) -> None:
+    payload = {"scouts": [{"team_id": 1, "skill_name": "example-scout", **target} for target in targets]}
+    assert (
+        AgentEgressScoutCohort.selects(payload, team_id=1, skill_name="example-scout", repositories=repositories)
+        is selected
+    )
+    assert (
+        AgentEgressScoutCohort.selects(
+            json.dumps(payload), team_id=1, skill_name="example-scout", repositories=repositories
+        )
+        is selected
+    )
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "eligible",
@@ -372,6 +421,10 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
         "public",
         "multiple",
         "extra_access",
+        "access_only",
+        "duplicate_checkout",
+        "invalid_checkout",
+        "public_access",
         "different_access",
         "empty_access",
         "gitlab",
@@ -381,7 +434,26 @@ def test_enrollment_requires_a_selected_compatible_run_and_regional_config(case:
         "resumed",
     ],
 )
-def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tmp_path: Path) -> None:
+def test_git_route_requires_fresh_readonly_authorized_repositories(case: str, tmp_path: Path) -> None:
+    state_overrides: dict[str, dict[str, object]] = {
+        "multiple": {"repositories": ["example/one", "example/two"]},
+        "extra_access": {"github_access_repositories": ["example/private", "example/other"]},
+        "access_only": {"repositories": [], "github_access_repositories": ["example/one", "example/two"]},
+        "duplicate_checkout": {
+            "repositories": ["example/private", "EXAMPLE/private"],
+            "github_access_repositories": ["example/private"],
+        },
+        "invalid_checkout": {
+            "repositories": "example/private",
+            "github_access_repositories": ["example/private"],
+        },
+        "public_access": {"github_access_repositories": ["example/private", "posthog/hedgebox"]},
+        "different_access": {"github_access_repositories": ["example/other"]},
+        "empty_access": {"github_access_repositories": []},
+        "interactive": {"mode": "interactive"},
+        "snapshot": {"resume_from_run_id": "old", "snapshot_external_id": "im-old"},
+    }
+    state = {"github_read_access": case != "write"} | state_overrides.get(case, {})
     context = TaskProcessingContext(
         task_id="task",
         run_id="run",
@@ -389,29 +461,12 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
         team_uuid="team",
         organization_id="org",
         github_integration_id=None,
-        repository="example/private",
+        repository="posthog/hedgebox" if case == "public" else "example/private",
+        repository_integration_id=1 if case == "gitlab" else None,
+        custom_image_name="custom" if case == "custom" else None,
         distinct_id="test",
-        state={"github_read_access": case != "write"},
+        state=state,
     )
-    assert context.state is not None
-    if case == "public":
-        context.repository = "posthog/hedgebox"
-    elif case == "multiple":
-        context.state["repositories"] = ["example/one", "example/two"]
-    elif case == "extra_access":
-        context.state["github_access_repositories"] = ["example/private", "example/other"]
-    elif case == "different_access":
-        context.state["github_access_repositories"] = ["example/other"]
-    elif case == "empty_access":
-        context.state["github_access_repositories"] = []
-    elif case == "gitlab":
-        context.repository_integration_id = 1
-    elif case == "interactive":
-        context.state["mode"] = "interactive"
-    elif case == "custom":
-        context.custom_image_name = "custom"
-    elif case == "snapshot":
-        context.state.update({"resume_from_run_id": "old", "snapshot_external_id": "im-old"})
     config = AgentEgressEnrollmentConfig(
         endpoint_domain="egress.example.com",
         region="test",
@@ -422,7 +477,7 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
         route_git_reads=case != "disabled",
     )
     assert _agent_egress_git_enabled(context, None if case == "unselected" else config, resumed=case == "resumed") is (
-        case == "eligible"
+        case in {"eligible", "multiple", "extra_access", "access_only"}
     )
 
 
@@ -431,6 +486,9 @@ def test_git_route_requires_a_fresh_readonly_single_repository_run(case: str, tm
     "case,expected_image,enrolled,git_reads",
     [
         ("selected", None, True, True),
+        ("selected_multiple", None, True, True),
+        ("selected_access_only", None, True, True),
+        ("unselected_second_repository", DEV_STACK_IMAGE_NAME, False, False),
         ("other_scout", DEV_STACK_IMAGE_NAME, False, False),
         ("other_team", DEV_STACK_IMAGE_NAME, False, False),
         ("other_repository", DEV_STACK_IMAGE_NAME, False, False),
@@ -463,6 +521,10 @@ def test_git_scout_selection_replaces_only_the_organization_default_image(
         "repositories": ["example/private"],
         "ai_agent_name": "example-scout",
     }
+    if case in {"selected_multiple", "unselected_second_repository"}:
+        state["repositories"] = ["example/private", "example/other"]
+    elif case == "selected_access_only":
+        state.update(repositories=[], github_access_repositories=["example/private", "example/other"])
     if case in {"run_image", "environment_image", "unavailable_environment_image"}:
         image = SandboxCustomImage.objects.for_team(test_task.team_id).create(
             team_id=test_task.team_id,
@@ -514,7 +576,11 @@ def test_git_scout_selection_replaces_only_the_organization_default_image(
                     {
                         "team_id": test_task.team_id + (case == "other_team"),
                         "skill_name": "other-scout" if case == "other_scout" else "example-scout",
-                        "repository": "example/other" if case == "other_repository" else "example/private",
+                        **(
+                            {"repositories": ["example/other", "example/private"]}
+                            if case in {"selected_multiple", "selected_access_only"}
+                            else {"repository": "example/other" if case == "other_repository" else "example/private"}
+                        ),
                     }
                 ]
             },
