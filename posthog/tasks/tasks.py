@@ -1200,13 +1200,6 @@ def report_events_retention_shortened(organization_id: str, notice: dict[str, ob
     report_retention_shortened(UUID(organization_id), notice)
 
 
-@shared_task(ignore_result=False, track_started=True, max_retries=0)
-def check_async_migration_health() -> None:
-    from posthog.tasks.async_migrations import check_async_migration_health
-
-    check_async_migration_health()
-
-
 @shared_task(ignore_result=True)
 def stop_surveys_reached_target() -> None:
     from posthog.tasks.stop_surveys_reached_target import stop_surveys_reached_target

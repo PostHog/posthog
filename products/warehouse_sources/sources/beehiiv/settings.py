@@ -31,6 +31,9 @@ class BeehiivEndpointConfig:
     incremental_fields: list[IncrementalField] = field(default_factory=list)
     default_incremental_field: str | None = None
     page_size: int = PAGE_SIZE
+    # Saves the parent listing position and the child cursor, so an interrupted fan-out continues
+    # where it stopped instead of reading every parent again.
+    resume_fanout: bool = False
 
 
 def _fanout(parent_name: str, parent_id_column: str) -> DependentEndpointConfig:
@@ -90,6 +93,20 @@ _TOP_LEVEL_ENDPOINTS: dict[str, BeehiivEndpointConfig] = {
         partition_key="created",
         # beehiiv documents no ordering and only an optional `status` filter (draft/live/archived)
         # with no "all" value, so request the default set unfiltered rather than narrowing it.
+    ),
+    "PaidRecommendationOffers": BeehiivEndpointConfig(
+        name="PaidRecommendationOffers",
+        # No status filter, so offers in every status are listed. beehiiv documents no ordering here.
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/paid_recommendations/offers",
+        pagination="cursor",
+        partition_key="created_at",
+    ),
+    "PaidRecommendationPartnerships": BeehiivEndpointConfig(
+        name="PaidRecommendationPartnerships",
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/paid_recommendations/partnerships",
+        pagination="cursor",
+        partition_key="created_at",
+        params={"order_by": "created", "direction": "asc"},
     ),
     "Polls": BeehiivEndpointConfig(
         name="Polls",
@@ -188,6 +205,24 @@ _FANOUT_ENDPOINTS: dict[str, BeehiivEndpointConfig] = {
         primary_keys=["automation_id", "id"],
         params={"status": "all"},
         fanout=_fanout("Automations", "automation_id"),
+    ),
+    "AutomationEmails": BeehiivEndpointConfig(
+        name="AutomationEmails",
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/automations/{{automation_id}}/emails",
+        pagination="cursor",
+        primary_keys=["automation_id", "id"],
+        partition_key="created_at",
+        fanout=_fanout("Automations", "automation_id"),
+    ),
+    "NewsletterListSubscriptions": BeehiivEndpointConfig(
+        name="NewsletterListSubscriptions",
+        path=f"/publications/{PUBLICATION_PATH_PLACEHOLDER}/newsletter_lists/{{newsletter_list_id}}/subscriptions",
+        pagination="cursor",
+        primary_keys=["newsletter_list_id", "id"],
+        partition_key="created_at",
+        params={"direction": "asc"},
+        fanout=_fanout("NewsletterLists", "newsletter_list_id"),
+        resume_fanout=True,
     ),
 }
 

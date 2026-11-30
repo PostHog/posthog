@@ -75,6 +75,11 @@ aeo_citation_checks: PostgresTable = PostgresTable(
             nullable=True,
             description="The answer text names one of the project's own brands. An answer with `cited` true also counts as a mention. Null when the check failed, and on older checks not yet filled in.",
         ),
+        "prompt_branded": BooleanDatabaseField(
+            name="prompt_branded",
+            nullable=True,
+            description="The prompt names one of the project's own brands. Filter it out to count non-branded prompts. Null on older checks not yet filled in.",
+        ),
         "num_citations": IntegerDatabaseField(name="num_citations", description="How many URLs the answer cited."),
         "target_best_position": IntegerDatabaseField(
             name="target_best_position",
@@ -113,6 +118,11 @@ aeo_citation_checks: PostgresTable = PostgresTable(
         ),
         "cost_usd": FloatDatabaseField(
             name="cost_usd", nullable=True, description="Engine-reported cost, where the engine reports one."
+        ),
+        "billed_searches": IntegerDatabaseField(
+            name="billed_searches",
+            nullable=True,
+            description="Web searches the provider billed for this check, where its response says (OpenAI). Null for other engines and for older checks.",
         ),
         "gateway_trace_id": StringDatabaseField(
             name="gateway_trace_id",

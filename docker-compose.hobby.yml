@@ -122,12 +122,6 @@ services:
         logging: *default-logging
         depends_on:
             - zookeeper
-        environment:
-            KAFKA_LOG_RETENTION_MS: 3600000
-            KAFKA_LOG_RETENTION_CHECK_INTERVAL_MS: 300000
-            KAFKA_LOG_RETENTION_HOURS: 1
-        volumes:
-            - kafka-data:/bitnami/kafka
 
     worker:
         extends:
@@ -390,6 +384,9 @@ services:
             # The combined-mode AI consumer reads persons through PersonHog
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
+        # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
+        volumes:
+            - ./share:/share:ro
         depends_on:
             db:
                 condition: service_started
@@ -472,6 +469,9 @@ services:
             # Exception ingestion reads persons through PersonHog and refuses to start without it.
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
+        # The GeoIP transformation reads the MMDB that deploy-hobby downloads to ./share.
+        volumes:
+            - ./share:/share:ro
         depends_on:
             db:
                 condition: service_started
@@ -628,20 +628,6 @@ services:
             LOG_LEVEL: warn
             DEBUG: '-*'
 
-    asyncmigrationscheck:
-        extends:
-            file: docker-compose.base.yml
-            service: asyncmigrationscheck
-        image: $REGISTRY_URL:$POSTHOG_APP_TAG
-        logging: *default-logging
-        environment:
-            SITE_URL: https://$DOMAIN
-            SECRET_KEY: $POSTHOG_SECRET
-            SKIP_ASYNC_MIGRATIONS_SETUP: 0
-            # Replaces the dev object storage keys that .env.services sets.
-            OBJECT_STORAGE_ACCESS_KEY_ID: ${OBJECT_STORAGE_ACCESS_KEY_ID:?}
-            OBJECT_STORAGE_SECRET_ACCESS_KEY: ${OBJECT_STORAGE_SECRET_ACCESS_KEY:?}
-
     # Temporal containers
     temporal:
         extends:
@@ -707,6 +693,9 @@ services:
             PERSONHOG_ADDR: 'personhog-router:50052'
             PERSONHOG_ENABLED: 'true'
             <<: [*single-temporal-queue, *batch-exports]
+            # The worker imports only the data warehouse sources that this install has, because
+            # importing every source's vendor SDK costs memory that a small host needs.
+            TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES: ${TEMPORAL_PRELOAD_ALL_DATA_IMPORT_SOURCES:-false}
             # Point Django at the Rust feature-flags container; the setting
             # otherwise defaults to localhost:3001.
             FEATURE_FLAGS_SERVICE_URL: 'http://feature-flags:3001'
@@ -1082,6 +1071,15 @@ services:
                         exit 1
                     fi
                 done
+                # Cluster defaults reach every topic without its own retention override, the
+                # ones created below included. Redpanda ignores retention passed to
+                # `redpanda start` once a cluster exists, so set it here on every start.
+                # retention_bytes is per partition and each topic below has one partition, so a
+                # topic keeps at most 1 GiB or 24 hours of data, whichever limit it reaches first.
+                rpk cluster config set log_retention_ms 86400000 -X admin.hosts=kafka:9644 \
+                    || echo "WARNING: could not set log_retention_ms, topics keep the Redpanda default"
+                rpk cluster config set retention_bytes 1073741824 -X admin.hosts=kafka:9644 \
+                    || echo "WARNING: could not set retention_bytes, topics have no size limit"
                 echo "Kafka broker is accepting requests, creating topics..."
                 # The topic list is docker/kafka/topics.txt, mounted below, shared with
                 # docker-compose.dev.yml so the two stacks cannot drift apart. That header
@@ -1102,6 +1100,11 @@ services:
                         fi
                     fi
                 done
+                # The PersonHog leader keys personhog_updates by person and needs `compact` to keep
+                # the latest state per person. Set it after the loop so installs whose topic
+                # already exists get it too. Services that read the topic wait for kafka-init.
+                rpk topic alter-config personhog_updates --set cleanup.policy=compact,delete --brokers kafka:9092 \
+                    || echo "WARNING: could not set cleanup.policy on personhog_updates"
                 echo "Final topic list:"
                 rpk topic list --brokers kafka:9092
                 echo "Topics ready"
@@ -1194,6 +1197,5 @@ volumes:
     caddy-data:
     caddy-config:
     redis7-data:
-    kafka-data:
     redpanda-data:
     etcd-data:
