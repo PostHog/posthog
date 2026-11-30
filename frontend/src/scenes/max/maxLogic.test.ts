@@ -303,37 +303,47 @@ describe('maxLogic', () => {
         )
 
         it.each([
-            [undefined, null],
-            ['sql', AgentMode.SQL],
-            ['sandbox', null],
-            ['not-a-mode', null],
-        ])('keeps the prompt as a draft with consent and mode %s', async (mode, expectedMode) => {
-            initKeaTests(true, undefined, undefined, {
-                ...MOCK_DEFAULT_ORGANIZATION,
-                is_ai_data_processing_approved: true,
-            })
-            useMocks(maxMocks)
-            router.actions.push(urls.ai(undefined, 'Explore my traces', mode))
+            [undefined, null, false],
+            ['sql', AgentMode.SQL, false],
+            ['sql', AgentMode.SQL, true],
+            ['sandbox', null, false],
+            ['not-a-mode', null, false],
+        ])(
+            'keeps the prompt as a draft with consent, mode %s (expects %s) and open chat %s',
+            async (mode, expectedMode, openChat) => {
+                initKeaTests(true, undefined, undefined, {
+                    ...MOCK_DEFAULT_ORGANIZATION,
+                    is_ai_data_processing_approved: true,
+                })
+                useMocks(maxMocks)
+                logic = maxLogic({ panelId: 'test' })
+                if (openChat) {
+                    router.actions.push(urls.ai())
+                    logic.mount()
+                    logic.actions.setConversationId('open-chat')
+                }
+                await expectLogic(logic, () => {
+                    router.actions.push(urls.ai(undefined, 'Explore my traces', mode))
+                    if (!openChat) {
+                        logic.mount()
+                    }
+                }).toNotHaveDispatchedActions(['askMax'])
+                expect(logic.values.question).toBe('Explore my traces')
+                expect(logic.values.autoRun).toBe(false)
 
-            logic = maxLogic({ panelId: 'test' })
-            await expectLogic(logic, () => {
-                logic.mount()
-            }).toNotHaveDispatchedActions(['askMax'])
-            expect(logic.values.question).toBe('Explore my traces')
-            expect(logic.values.autoRun).toBe(false)
-
-            threadLogic = maxThreadLogic({
-                panelId: 'test',
-                conversationId: logic.values.frontendConversationId,
-                conversation: null,
-            })
-            await expectLogic(threadLogic, () => {
-                threadLogic!.mount()
-            }).toNotHaveDispatchedActions(['askMax'])
-            expect(threadLogic.values.agentMode).toBe(expectedMode)
-            threadLogic.actions.setAgentMode(AgentMode.ProductAnalytics)
-            expect(threadLogic.values.agentMode).toBe(AgentMode.ProductAnalytics)
-        })
+                threadLogic = maxThreadLogic({
+                    panelId: 'test',
+                    conversationId: logic.values.frontendConversationId,
+                    conversation: null,
+                })
+                await expectLogic(threadLogic, () => {
+                    threadLogic!.mount()
+                }).toNotHaveDispatchedActions(['askMax'])
+                expect(threadLogic.values.agentMode).toBe(expectedMode)
+                threadLogic.actions.setAgentMode(AgentMode.ProductAnalytics)
+                expect(threadLogic.values.agentMode).toBe(AgentMode.ProductAnalytics)
+            }
+        )
     })
 
     it('does not reset conversation when 404 occurs during active message generation', async () => {

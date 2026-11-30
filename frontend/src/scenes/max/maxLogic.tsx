@@ -177,6 +177,7 @@ export interface maxLogicValues {
     frontendConversationId: string
     headline: string | undefined
     inAppPromptMode: { mode: AgentMode | null } | null
+    linkPromptMode: string | null
     messagesLoading: boolean
     onAcceptSessionFilters: ((filters: RecordingUniversalFilters) => void) | null
     panelId: any
@@ -324,6 +325,9 @@ export interface maxLogicActions {
     }
     setPendingBindTaskId: (taskId: string | null) => {
         taskId: string | null
+    }
+    setLinkPromptMode: (mode: string | null) => {
+        mode: string | null
     }
     setQuestion: (question: string) => {
         question: string
@@ -488,6 +492,7 @@ export const maxLogic = kea<maxLogicType>([
         decrActiveStreamingThreads: true,
         setAutoRun: (autoRun: boolean) => ({ autoRun }),
         setPendingBindTaskId: (taskId: string | null) => ({ taskId }),
+        setLinkPromptMode: (mode: string | null) => ({ mode }),
     }),
 
     reducers(({ props }) => ({
@@ -495,6 +500,14 @@ export const maxLogic = kea<maxLogicType>([
             null as { mode: AgentMode | null } | null,
             {
                 setInAppPromptMode: (_, { mode }) => (mode === undefined ? null : { mode }),
+                startNewConversation: () => null,
+                openConversation: () => null,
+            },
+        ],
+        linkPromptMode: [
+            null as string | null,
+            {
+                setLinkPromptMode: (_, { mode }) => mode,
                 startNewConversation: () => null,
                 openConversation: () => null,
             },
@@ -1082,6 +1095,7 @@ export const maxLogic = kea<maxLogicType>([
                     actions.startNewConversation()
                 }
 
+                actions.setLinkPromptMode(typeof search.mode === 'string' ? search.mode : null)
                 actions.setQuestion(normalizeLinkPrompt(String(search.ask)))
                 return
             }

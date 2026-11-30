@@ -182,6 +182,7 @@ export interface maxThreadLogicValues {
     activeThreadKey: string // maxLogic
     autoRun: boolean // maxLogic
     inAppPromptMode: { mode: AgentMode | null } | null // maxLogic
+    linkPromptMode: string | null // maxLogic
     parentConversationId: string | null // maxLogic
     pendingBindTaskId: string | null // maxLogic
     question: string // maxLogic
@@ -783,6 +784,7 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
                 'question',
                 'autoRun',
                 'inAppPromptMode',
+                'linkPromptMode',
                 'threadLogicKey as activeThreadKey',
                 'activeStreamingThreads',
                 'conversationId as parentConversationId',
@@ -3146,13 +3148,12 @@ export const maxThreadLogic = kea<maxThreadLogicType>([
     })),
 ])
 
-function applyHandoffAgentMode({ actions, values, props }: BuiltLogic<maxThreadLogicType>): void {
+function applyHandoffAgentMode({ actions, values, props }: maxThreadLogicType): void {
     if (values.inAppPromptMode !== null) {
         actions.setAgentMode(values.inAppPromptMode.mode)
     }
-    const { ask, chat, task, mode } = router.values.searchParams
-    if (props.panelId !== SIDE_PANEL_PANEL_ID && ask && !chat && !task && typeof mode === 'string') {
-        actions.setAgentMode(agentModeFromParam(mode, values.featureFlags))
+    if (props.panelId !== SIDE_PANEL_PANEL_ID && values.linkPromptMode) {
+        actions.setAgentMode(agentModeFromParam(values.linkPromptMode, values.featureFlags))
     }
 }
 
