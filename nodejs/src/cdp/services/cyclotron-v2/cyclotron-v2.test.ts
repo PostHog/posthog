@@ -5540,6 +5540,61 @@ describe('Cyclotron V2', () => {
                 expect((await queryJob(id)).status).toBe('running')
                 expect(await janitorResets(id)).toBe(1)
             })
+
+            async function startWriter(): Promise<{
+                url: string
+                failOver(refusedConnections: number): void
+                stop(): Promise<void>
+            }> {
+                const open = new Set<Socket>()
+                let refusalsLeft = 0
+                const writer = createServer((socket) => {
+                    if (refusalsLeft > 0) {
+                        refusalsLeft--
+                        socket.destroy()
+                        return
+                    }
+                    const db = connect(5432, 'localhost')
+                    open.add(socket).add(db)
+                    socket.on('close', () => open.delete(socket))
+                    db.on('close', () => open.delete(db))
+                    socket.on('error', () => db.destroy())
+                    db.on('error', () => socket.destroy())
+                    socket.pipe(db).pipe(socket)
+                })
+                await new Promise<void>((resolve) => writer.listen(0, '127.0.0.1', resolve))
+                const { port } = writer.address() as AddressInfo
+                return {
+                    url: `postgres://posthog:posthog@127.0.0.1:${port}/test_cyclotron_node`,
+                    failOver: (refusedConnections) => {
+                        refusalsLeft = refusedConnections
+                        open.forEach((socket) => socket.destroy())
+                    },
+                    stop: async () => {
+                        open.forEach((socket) => socket.destroy())
+                        await new Promise((resolve) => writer.close(resolve))
+                    },
+                }
+            }
+
+            it('lands an ack across a writer failover that refuses its first retry but ends inside the heartbeat limit', async () => {
+                const writer = await startWriter()
+                stops.push(() => writer.stop())
+                const id = await manager.createJob({ teamId: 1, queueName: QUEUE })
+                const worker = createWorker(QUEUE, {
+                    pool: { dbUrl: writer.url },
+                    releaseWriteRetry: true,
+                    releaseWriteHeartbeatLimitMs: 20_000,
+                })
+                stops.push(() => worker.disconnect())
+                const [job] = await dequeueOneBatch(worker)
+
+                writer.failOver(1)
+
+                await expect(job.ack()).resolves.toBeUndefined()
+                expect((await queryJob(id)).status).toBe('completed')
+                expect(await janitorResets(id)).toBe(0)
+            })
         })
     })
 })
