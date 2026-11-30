@@ -24,14 +24,14 @@ The push, the new PR, the approval and the `@posthog recreate` comment act in th
 ## Start with `@posthog recreate`
 
 Pin and review the head SHA as in step 1 below.
-GitHub records an approval against the PR head at the moment it is submitted, so approve the pinned SHA explicitly:
+GitHub ties an approval to whatever the PR head is when you submit it, so approve the pinned SHA by name:
 
 ```sh
 gh api repos/PostHog/posthog/pulls/<n>/reviews -f commit_id=<sha> -f event=APPROVE
 ```
 
 Then comment `@posthog recreate` on the fork PR, or `@posthog recreate --enqueue` to also queue the new PR.
-The newest approval from anyone with write access decides which commit is copied.
+The newest approval from anyone with write access decides which commit the command copies.
 PostHog Review opens a PR from `fork-pr/<n>` and closes the fork PR. If a step after opening the PR fails, comment again to finish it.
 
 When the command refuses, its reply names the fix. Fix it and comment again.

@@ -21,7 +21,7 @@ Review the fork PR as it is, then re-create it in-repo.
 
 To re-create a fork pull request, an engineer with write access approves the commit they reviewed, then comments `@posthog recreate` on it.
 PostHog Review copies that commit into a new pull request from a branch in this repository, then closes the fork pull request with a link to it.
-Commits pushed after the approved one are not copied.
+The command does not copy commits pushed after the approved one.
 The command refuses some commits, such as one that changes CI configuration, and its reply says what to do instead.
 When it says to re-create the change by hand, the engineer does that and keeps the contributor as commit author.
 Either way, the merged commit carries a `Co-authored-by` line for each contributor, which counts on their profile when their email is linked to their account.
