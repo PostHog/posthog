@@ -13,10 +13,13 @@ const CLIENT_PREFIX = 'client:'
 const REGION_PREFIX = 'region:'
 const CALLBACK_PREFIX = 'callback:'
 const PENDING_CALLBACK_PREFIX = 'pending_callback:'
+const CODE_ROUTE_PREFIX = 'code_route:'
 
 const REGION_SELECTION_TTL = 3600
 const CALLBACK_TTL = 3600
 const PENDING_CALLBACK_TTL = 3600
+// Regional servers expire authorization codes after 5 minutes (AUTHORIZATION_CODE_EXPIRE_SECONDS).
+const CODE_ROUTE_TTL = 600
 
 // Cloudflare KV caps key names at 512 bytes. Callers may pass opaque values
 // (notably the OAuth `state` parameter) that exceed that limit, so we derive
@@ -62,21 +65,42 @@ export async function getCallbackRedirectUri(kv: KVNamespace, key: string): Prom
 export interface PendingCallback {
     redirect_uri: string
     state: string | null
+    region?: Region
+    client_id?: string
 }
 
-export async function putPendingCallback(kv: KVNamespace, nonce: string, record: PendingCallback): Promise<void> {
-    await kv.put(`${PENDING_CALLBACK_PREFIX}${await hashKey(nonce)}`, JSON.stringify(record), {
+// The key includes the client's callback path, so a code that a region delivers on another
+// client's path never finds this record.
+async function pendingCallbackKey(callbackPath: string, nonce: string): Promise<string> {
+    return `${PENDING_CALLBACK_PREFIX}${await hashKey(`${callbackPath}\n${nonce}`)}`
+}
+
+export async function putPendingCallback(
+    kv: KVNamespace,
+    callbackPath: string,
+    nonce: string,
+    record: PendingCallback
+): Promise<void> {
+    await kv.put(await pendingCallbackKey(callbackPath, nonce), JSON.stringify(record), {
         expirationTtl: PENDING_CALLBACK_TTL,
     })
 }
 
-export async function getPendingCallback(kv: KVNamespace, nonce: string): Promise<PendingCallback | null> {
-    const data = await kv.get(`${PENDING_CALLBACK_PREFIX}${await hashKey(nonce)}`, 'json')
+export async function getPendingCallback(
+    kv: KVNamespace,
+    callbackPath: string,
+    nonce: string
+): Promise<PendingCallback | null> {
+    const data = await kv.get(await pendingCallbackKey(callbackPath, nonce), 'json')
     return data as PendingCallback | null
 }
 
-export async function deletePendingCallback(kv: KVNamespace, nonce: string): Promise<void> {
-    await kv.delete(`${PENDING_CALLBACK_PREFIX}${await hashKey(nonce)}`)
+export async function deletePendingCallback(kv: KVNamespace, callbackPath: string, nonce: string): Promise<void> {
+    await kv.delete(await pendingCallbackKey(callbackPath, nonce))
+}
+
+export function regionalClientIdFor(mapping: ClientMapping, region: Region): string {
+    return region === 'eu' ? mapping.eu_client_id : mapping.us_client_id
 }
 
 /**
@@ -88,7 +112,7 @@ export function resolveMappingRewrite(
     mapping: ClientMapping,
     region: Region
 ): { regionalClientId: string; clientSecretRewrite?: { from: string; to: string } } | null {
-    const regionalClientId = region === 'eu' ? mapping.eu_client_id : mapping.us_client_id
+    const regionalClientId = regionalClientIdFor(mapping, region)
     if (!regionalClientId) {
         return null
     }
@@ -101,4 +125,37 @@ export function resolveMappingRewrite(
     }
 
     return { regionalClientId, clientSecretRewrite }
+}
+
+/**
+ * Where one authorization code was issued, recorded when the proxy forwards the callback.
+ *
+ * The region selection keyed by `client_id` is shared by every user of a client, so with a
+ * client that many users share (one registration per integration rather than per user) a
+ * second user's authorize overwrites the first user's region before their code is exchanged.
+ * Keying by the code itself routes each exchange to the region that issued it.
+ */
+export interface CodeRoute {
+    region: Region
+    redirect_uri: string
+    client_id: string
+}
+
+export async function putCodeRoute(kv: KVNamespace, code: string, route: CodeRoute): Promise<void> {
+    await kv.put(`${CODE_ROUTE_PREFIX}${await hashKey(code)}`, JSON.stringify(route), {
+        expirationTtl: CODE_ROUTE_TTL,
+    })
+}
+
+export async function getCodeRoute(kv: KVNamespace, code: string): Promise<CodeRoute | null> {
+    const data = (await kv.get(`${CODE_ROUTE_PREFIX}${await hashKey(code)}`, 'json')) as CodeRoute | null
+    if (
+        data &&
+        (data.region === 'us' || data.region === 'eu') &&
+        typeof data.redirect_uri === 'string' &&
+        typeof data.client_id === 'string'
+    ) {
+        return data
+    }
+    return null
 }

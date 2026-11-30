@@ -9,6 +9,8 @@ import { markBootPhase } from 'lib/utils/bootTiming'
 import { applyDeferredAppContext, watchEarlyUserContextReads } from 'lib/utils/deferredAppContext'
 import { retryBootImport } from 'lib/utils/retryImport'
 
+import { TodayBootFallback } from '~/layout/today/skeleton/TodayBootFallback'
+
 import { RootErrorBoundary } from './RootErrorBoundary'
 import { ChunkLoadErrorBoundary } from './scenes/ChunkLoadErrorBoundary'
 
@@ -73,9 +75,13 @@ function renderApp(): void {
             <ChunkLoadErrorBoundary>
                 <Suspense
                     fallback={
-                        <div className="Preloader" role="status" aria-label="Loading PostHog">
-                            <div className="Preloader__inner" />
-                        </div>
+                        <TodayBootFallback
+                            fallback={
+                                <div className="Preloader" role="status" aria-label="Loading PostHog">
+                                    <div className="Preloader__inner" />
+                                </div>
+                            }
+                        />
                     }
                 >
                     <App />

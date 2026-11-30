@@ -66,6 +66,8 @@ class ImportStepSpec:
     requires_fresh: bool = False
     # Steps the run must include for this one to do anything, such as contacts for new people.
     needs: tuple[str, ...] = ()
+    # Earlier steps that read the same records, so the number they read tells how long this one has left.
+    total_from: tuple[str, ...] = ()
     # Creates or updates people, and each of those counts as an event on the bill.
     counts_as_events: bool = False
     # Hides the step, and refuses to start it, unless this flag is on for the team.
@@ -147,12 +149,13 @@ class SavedPage:
     imported: int
     # Problems with single records that do not fail the step.
     warnings: tuple[str, ...] = ()
-    # Added to the step's totals, by the keys in the step's `count_labels`.
+    # Added to the step's totals. The summary shows only the keys in the step's `count_labels`.
     counts: Mapping[str, int] = field(default_factory=dict)
     items: tuple[ImportItem, ...] = ()
     people_imports: tuple[PeopleImportPlan, ...] = ()
     # Fails the step after the page's own writes commit, and leaves the step's progress as it was.
     error: str | None = None
+    skipped: bool = False
 
 
 @frozen

@@ -597,6 +597,49 @@ class TestFanOut:
             ("git@github.com:org/scoped.git", "branch", "main"),
         ]
 
+    def test_applicationset_events_are_fetched_with_the_set_namespace(self):
+        appset = {
+            "metadata": {"name": "team/set", "namespace": "team-ns", "uid": "set-1"},
+            "spec": {"template": {"spec": {"project": "team-a"}}},
+        }
+        events = {"items": [{"metadata": {"uid": "ev-1"}, "reason": "ApplicationSetError"}]}
+        result = _driver(project="team-a").run(
+            "applicationset_events",
+            [ScriptedResponse(json={"items": [appset]}), ScriptedResponse(json=events)],
+        )
+
+        assert result.requests[0].path == "/api/v1/applicationsets"
+        assert result.requests[0].param("projects") == "team-a"
+        # Without the namespace the server looks the set up in the control-plane namespace.
+        assert result.paths[1] == "/api/v1/applicationsets/team%2Fset/events"
+        assert result.requests[1].param("appsetNamespace") == "team-ns"
+        assert [
+            (row["applicationset_namespace"], row["applicationset_name"], row["project"], row["uid"])
+            for row in result.rows
+        ] == [("team-ns", "team/set", "team-a", "ev-1")]
+
+    def test_application_sync_windows_preserves_a_denied_manual_sync(self):
+        window = {"kind": "deny", "schedule": "0 0 * * *", "duration": "1h", "manualSync": False}
+        assigned_windows = [window, {**window, "schedule": "0 12 * * *"}]
+        result = _driver().run(
+            "application_sync_windows",
+            [
+                ScriptedResponse(json={"items": [APPLICATION]}),
+                ScriptedResponse(
+                    json={"canSync": False, "activeWindows": [window], "assignedWindows": assigned_windows}
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert result.paths[1].endswith("/syncwindows")
+        assert len(result.rows) == 1
+        assert result.rows[0]["application_namespace"] == "argocd"
+        assert result.rows[0]["application_name"] == "guestbook"
+        assert result.rows[0]["can_sync"] is False
+        assert result.rows[0]["active_windows"] == [window]
+        assert result.rows[0]["assigned_windows"] == assigned_windows
+
     def test_resource_tree_flattens_managed_and_orphaned_nodes(self):
         tree = {
             "nodes": [{"kind": "Pod", "name": "frontend-abc", "namespace": "web", "uid": "pod-1"}],
