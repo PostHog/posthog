@@ -54,6 +54,33 @@ class TestSemgrepRatchet(unittest.TestCase):
 
     @parameterized.expand(
         [
+            # A file outside the scan keeps its baseline line without reading as a migration.
+            ("untouched_baseline_file", Counter({"a.py": 2}), {"a.py": 2, "b.py": 1}, frozenset({"a.py"}), {}, {}),
+            # The scanned file still has to match.
+            ("scanned_file_new_finding", Counter({"a.py": 3}), {"a.py": 2}, frozenset({"a.py"}), {"a.py": (3, 2)}, {}),
+            ("scanned_file_migrated", Counter({"a.py": 1}), {"a.py": 2}, frozenset({"a.py"}), {}, {"a.py": (1, 2)}),
+            # A deleted file is in the list with no findings, so its baseline line has to go.
+            ("deleted_baseline_file", Counter(), {"a.py": 2}, frozenset({"a.py"}), {}, {"a.py": (0, 2)}),
+            # A scan that reaches beyond what it declared still fails instead of dropping the finding.
+            ("finding_outside_the_list", Counter({"b.py": 1}), {"a.py": 1}, frozenset(), {"b.py": (1, 0)}, {}),
+            ("nothing_scanned", Counter(), {"a.py": 2}, frozenset(), {}, {}),
+        ]
+    )
+    def test_compare_with_a_scanned_scope(
+        self,
+        _name: str,
+        findings: Counter[str],
+        baseline: dict[str, int],
+        scanned: frozenset[str],
+        expected_over: dict[str, tuple[int, int]],
+        expected_stale: dict[str, tuple[int, int]],
+    ) -> None:
+        result = compare(findings, baseline, scanned=scanned)
+
+        assert (result.over, result.stale) == (expected_over, expected_stale)
+
+    @parameterized.expand(
+        [
             ("fewer", Counter({"a.py": 1}), {"a.py": 2}, {}, {}, {"a.py": (1, 2)}),
             ("none", Counter(), {"a.py": 2}, {}, {}, {"a.py": (0, 2)}),
             ("more_still_fails", Counter({"a.py": 3}), {"a.py": 2}, {"a.py": (3, 2)}, {}, {}),
@@ -145,3 +172,42 @@ class TestSemgrepRatchet(unittest.TestCase):
             written = baseline_file.read_text()
 
         assert written == "a.py 3\nb.py 1\n"
+
+    def test_main_reads_the_scanned_list(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            findings_file = Path(directory) / "findings.json"
+            baseline_file = Path(directory) / "baseline.txt"
+            scanned_file = Path(directory) / "scanned.txt"
+            findings_file.write_text(json.dumps(semgrep_output("a.py", "a.py")))
+            baseline_file.write_text("a.py 2\nb.py 1\n")
+            scanned_file.write_text("a.py\n")
+
+            args = ["--findings", str(findings_file), "--baseline", str(baseline_file)]
+            undeclared = main(args)
+            matching = main([*args, "--scanned", str(scanned_file)])
+
+        assert (undeclared, matching) == (1, 0)
+
+    def test_main_rejects_update_with_a_scanned_list(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            findings_file = Path(directory) / "findings.json"
+            baseline_file = Path(directory) / "baseline.txt"
+            scanned_file = Path(directory) / "scanned.txt"
+            findings_file.write_text(json.dumps(semgrep_output("a.py")))
+            baseline_file.write_text("a.py 1\n")
+            scanned_file.write_text("a.py\n")
+
+            with self.assertRaises(SystemExit) as raised:
+                main(
+                    [
+                        "--findings",
+                        str(findings_file),
+                        "--baseline",
+                        str(baseline_file),
+                        "--scanned",
+                        str(scanned_file),
+                        "--update",
+                    ]
+                )
+
+        assert raised.exception.code == 2
