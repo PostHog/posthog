@@ -41,7 +41,7 @@ export function ArchetypeCard({ card }: { card: MCPWrappedArchetypeCardApi }): J
                 <strong className="block">{ARCHETYPE_TAGLINES[card.archetype]}</strong>
                 {describe(card)}
             </p>
-            <div className="MCPWrapped__pop relative mt-auto flex justify-center">
+            <div className="MCPWrapped__pop relative flex flex-1 items-center justify-center">
                 <Hoggie className="MCPWrapped__hero-hoggie relative size-72" loading="eager" />
             </div>
         </WrappedCard>
