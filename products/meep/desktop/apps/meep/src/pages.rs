@@ -1149,7 +1149,23 @@ impl Desktop {
         });
         ui::column()
             .size_full()
-            .child(ui::row().justify_end().children(self.current_link_button()))
+            .child(
+                self.crumb_bar(
+                    ui::row()
+                        .min_w_0()
+                        .gap(px(7.))
+                        .child(ui::nav::glyph(Glyph::Inbox, false))
+                        .child(
+                            div()
+                                .truncate()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Needs you"),
+                        ),
+                    None,
+                    self.current_link_button()
+                        .map(IntoElement::into_any_element),
+                ),
+            )
             .child(
                 ui::column()
                     .relative()
@@ -1159,6 +1175,7 @@ impl Desktop {
                         scroll("attention-items")
                             .track_scroll(list)
                             .w_full()
+                            .px(px(super::details::PAGE_X))
                             .gap(px(20.))
                             .pt(px(8.))
                             .pb(px(40.))
@@ -1483,7 +1500,7 @@ impl Desktop {
                     .as_ref()
                     .map(|path| (None, path.rsplit('/').next().unwrap_or(path).to_owned())),
             };
-            crumb_bar(
+            self.crumb_bar(
                 topic_crumbs(
                     id,
                     &topic.name,
@@ -2462,7 +2479,7 @@ impl Desktop {
             .iter()
             .find(|s| s.topic.id == id)
             .map(|s| &s.topic);
-        crumb_bar(
+        self.crumb_bar(
             topic_crumbs(
                 id,
                 topic.map_or("", |topic| topic.name.as_str()),

@@ -537,7 +537,8 @@ impl Desktop {
             // session header, so both bottom borders share one line.
             .h(px(meep_ui::design::current().toolbar))
             .flex_none()
-            .px(px(12.))
+            .pl(px(self.header_inset(12.)))
+            .pr(px(12.))
             .gap(px(8.))
             .border_b_1()
             .border_color(rgb(ui::theme::color(ui::RULE)))

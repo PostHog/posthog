@@ -51,11 +51,6 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child("Overview"),
             )
-            .children(self.copy_link_button(
-                "copy-overview-link",
-                Page::Topic(id, Tab::Chat, None),
-                super::deep_links::Anchor::Overview,
-            ))
             .child(
                 ui::icon_button("hide-overview", Glyph::PanelRight, "Hide overview")
                     .tooltip(super::shortcuts::OVERVIEW.hint("Hide"))

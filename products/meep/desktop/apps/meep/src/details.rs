@@ -932,7 +932,7 @@ impl Desktop {
         .unwrap_or_else(|| Pane::new("Details", ui::caption("This item is no longer available.")));
         let frame = ui::column().h_full().min_h_0().gap_0().flex_1().min_w_0();
         // The item replaced its tab's list: the crumbs lead back to it.
-        let header = crumb_bar(
+        let header = self.crumb_bar(
             topic_crumbs(
                 id,
                 &state.topic.name,
@@ -2713,7 +2713,7 @@ impl Desktop {
             self.current_link_button()
                 .map(|button| button.into_any_element()),
         );
-        let header = crumb_bar(
+        let header = self.crumb_bar(
             topic_crumbs(
                 state.topic.id,
                 &state.topic.name,
@@ -3468,7 +3468,7 @@ impl Desktop {
                 s.upload_chat_files(paths.paths().to_vec(), w, cx)
             }))
             .child(
-                crumb_bar(
+                self.crumb_bar(
                     topic_crumbs(
                         id,
                         &state.topic.name,

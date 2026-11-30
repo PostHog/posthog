@@ -218,6 +218,15 @@ pub(super) struct Desktop {
     pub link_scroll: std::rc::Rc<std::cell::Cell<bool>>,
     /// Whether the user has hidden the sidebar with the titlebar toggle.
     pub sidebar_hidden: bool,
+    /// How far the header controls have settled into the page header: 1 with
+    /// the sidebar open, 0 with them beside the traffic lights.
+    pub header_rail: f32,
+    /// How far the page header has moved up into the titlebar strip: 1 with
+    /// the sidebar hidden.
+    pub header_lift: f32,
+    /// The page header while it is shown in the titlebar strip. The page
+    /// builds it; the root lays it out beside the traffic lights.
+    pub lifted_header: std::cell::RefCell<Option<Div>>,
     pub board_room: std::cell::Cell<bool>,
     pub backend: Backend,
     pub rt: Arc<Runtime>,
@@ -660,6 +669,9 @@ impl Desktop {
             link_routine_run: None,
             link_scroll: Default::default(),
             sidebar_hidden: false,
+            header_rail: 0.,
+            header_lift: 0.,
+            lifted_header: std::cell::RefCell::new(None),
             board_room: std::cell::Cell::new(true),
             section: Uuid::nil(),
             drop_hint: None,
@@ -2091,27 +2103,10 @@ pub(super) fn topic_crumbs(
 }
 /// A page that replaces its tab's list opens under this bar: the crumbs, a
 /// quiet line of context, and the page's own tools at the end.
-pub(super) fn crumb_bar(
-    crumbs: Div,
-    meta: Option<String>,
-    tools: impl IntoIterator<Item = AnyElement>,
-) -> Div {
-    ui::row()
-        .h(px(CRUMB_BAR))
-        .pl(px(super::details::PAGE_X - 4.))
-        .pr(px(12.))
-        .gap(px(8.))
-        .flex_none()
-        .child(crumbs.flex_shrink(1.))
-        .child(
-            ui::caption(meta.unwrap_or_default())
-                .flex_1()
-                .min_w(px(40.))
-                .truncate(),
-        )
-        .children(tools)
-}
 pub(super) const CRUMB_BAR: f32 = 46.;
+/// From the page's left edge to the sidebar toggle in its header.
+pub(super) const HEADER_CONTROLS_LEFT: f32 = 12.;
+pub(super) const HEADER_CONTROLS_GAP: f32 = 2.;
 pub(super) fn nav_line(id: impl Into<SharedString>, selected: bool) -> Stateful<Div> {
     ui::row()
         .id(id.into())

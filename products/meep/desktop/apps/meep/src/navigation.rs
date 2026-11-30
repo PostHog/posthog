@@ -499,26 +499,121 @@ impl Desktop {
             self.navigate(page, w, cx);
         }
     }
-    fn history_buttons(&self, cx: &Context<Self>) -> Div {
+    /// The sidebar toggle and history arrows. With the sidebar open they sit at
+    /// the start of the page's header, before its crumbs, as Dia does; with it
+    /// hidden they move up beside the traffic lights.
+    fn header_controls(&self, rail: f32, sidebar_width: f32, cx: &Context<Self>) -> Div {
         use meep_shell::titlebar;
+        let lerp = |hidden: f32, shown: f32| hidden + (shown - hidden) * rail;
+        let x = lerp(strip_controls_left(), sidebar_width + HEADER_CONTROLS_LEFT);
+        let y = lerp(
+            meep_shell::TRAFFIC_LIGHT_CENTER,
+            meep_shell::GUTTER + 1. + CRUMB_BAR / 2.,
+        ) - titlebar::BUTTON / 2.;
+        let visible = !self.sidebar_hidden;
+        let toggle_label = if visible {
+            "Hide sidebar"
+        } else {
+            "Show sidebar"
+        };
         div()
             .absolute()
-            .top(px(meep_shell::TRAFFIC_LIGHT_CENTER - titlebar::BUTTON / 2.))
-            .left(px(titlebar::TOGGLE_LEFT + 2. * (titlebar::BUTTON + 4.)))
+            .top(px(y))
+            .left(px(x))
             .flex()
-            .gap(px(2.))
+            .gap(px(HEADER_CONTROLS_GAP))
+            .child(
+                titlebar::button("toggle-sidebar", Glyph::PanelLeft, toggle_label)
+                    .tooltip(shortcuts::TOGGLE_SIDEBAR.hint(toggle_label))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.sidebar_hidden = !s.sidebar_hidden;
+                        cx.notify()
+                    })),
+            )
             .child(
                 titlebar::button("history-back", Glyph::ArrowLeft, "Back")
                     .disabled(self.back.is_empty())
+                    .when(self.back.is_empty(), |b| b.opacity(0.35))
                     .tooltip(shortcuts::GO_BACK.hint("Back"))
                     .on_click(cx.listener(|s, _, w, cx| s.go_back(w, cx))),
             )
             .child(
                 titlebar::button("history-forward", Glyph::ArrowRight, "Forward")
                     .disabled(self.forward.is_empty())
+                    .when(self.forward.is_empty(), |b| b.opacity(0.35))
                     .tooltip(shortcuts::GO_FORWARD.hint("Forward"))
                     .on_click(cx.listener(|s, _, w, cx| s.go_forward(w, cx))),
             )
+    }
+    /// A page that replaces its tab's list opens under this bar: the crumbs, a
+    /// quiet line of context, and the page's own tools at the end.
+    pub(super) fn crumb_bar(
+        &self,
+        crumbs: Div,
+        meta: Option<String>,
+        tools: impl IntoIterator<Item = AnyElement>,
+    ) -> Div {
+        let lift = self.header_lift;
+        // In the strip the crumbs sit on their own quiet surface, as Arc's
+        // address bar does, so they read apart from the window's controls.
+        let crumbs = if lift < 0.5 {
+            crumbs.flex_shrink(1.)
+        } else {
+            ui::row()
+                .min_w_0()
+                .flex_shrink(1.)
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(8.))
+                .bg(ui::ink(0x0b))
+                .child(crumbs)
+        };
+        let row = ui::row()
+            .h(px(CRUMB_BAR))
+            .flex_none()
+            .pr(px(12.))
+            .gap(px(8.))
+            .child(crumbs)
+            .child(
+                ui::caption(meta.unwrap_or_default())
+                    .flex_1()
+                    .min_w(px(40.))
+                    .truncate(),
+            )
+            .children(tools);
+        // While the sidebar hides, the header shrinks out of the page as the
+        // strip above opens; past halfway it reappears in the strip.
+        let slot = div()
+            .flex_none()
+            .h(px(CRUMB_BAR * (1. - lift)))
+            .overflow_hidden();
+        if lift < 0.5 {
+            return slot.flex().items_center().opacity(1. - 2. * lift).child(
+                row.w_full()
+                    .pl(px(self.header_inset(super::details::PAGE_X - 4.))),
+            );
+        }
+        *self.lifted_header.borrow_mut() = Some(row.opacity(2. * lift - 1.));
+        slot
+    }
+    /// Settings, at the end of the titlebar row.
+    fn settings_button(&self, left: f32, cx: &Context<Self>) -> Button {
+        use meep_shell::titlebar;
+        titlebar::button("settings", Glyph::Settings2, "Settings")
+            .absolute()
+            .top(px(meep_shell::TRAFFIC_LIGHT_CENTER - titlebar::BUTTON / 2.))
+            .left(px(left))
+            .tooltip(shortcuts::SETTINGS.hint("Settings"))
+            .on_click(cx.listener(|s, _, w, cx| s.go(Page::Settings, w, cx)))
+    }
+    /// Where a page header's content starts, past the header controls while
+    /// they sit in it.
+    pub(super) fn header_inset(&self, rest: f32) -> f32 {
+        let controls = HEADER_CONTROLS_LEFT
+            + 3. * meep_shell::titlebar::BUTTON
+            + 2. * HEADER_CONTROLS_GAP
+            + meep_shell::titlebar::TITLE_GAP;
+        rest + (controls - rest) * self.header_rail
     }
     fn key(&mut self, e: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         if self.renaming_section.is_some() {
@@ -1282,38 +1377,55 @@ impl Desktop {
             )
             .into_any_element()
     }
+    fn search_field(&self, cx: &Context<Self>) -> Stateful<Div> {
+        ui::row()
+            .id("search")
+            .flex_1()
+            .min_w_0()
+            .role(Role::Button)
+            .aria_label("Search")
+            .h(px(30.))
+            .px(px(ui::nav::PAD))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(ui::ink(0x0b))
+            .hover(|s| s.bg(ui::ink(0x12)))
+            .cursor_pointer()
+            .child(ui::nav::glyph(Glyph::Search, false))
+            .child(
+                div()
+                    .flex_1()
+                    .text_color(rgb(ui::theme::color(ui::SECONDARY)))
+                    .child("Search"),
+            )
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(rgb(ui::theme::color(ui::TERTIARY)))
+                    .child(shortcuts::SEARCH.label()),
+            )
+            .on_click(cx.listener(|s, _, w, cx| s.open_sheet(Sheet::Search, w, cx)))
+    }
     fn sidebar(&self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         // Arc's command bar: one quiet field at the top of the glass.
+        let new = ui::icon_button("plus", Glyph::Plus, "New Hog, view or section")
+            .flex_none()
+            .size(px(30.))
+            .rounded(px(8.))
+            .tooltip(shortcuts::NEW_TOPIC.hint("New Hog"))
+            .on_click(cx.listener(|s, e: &ClickEvent, w, cx| {
+                let at = e.position();
+                s.show_new_menu(at, w, cx)
+            }));
         let top = ui::column()
             .gap(px(ui::nav::GAP))
             .pb(px(ui::nav::SECTION_SPACE))
             .child(
                 ui::row()
-                    .id("search")
-                    .role(Role::Button)
-                    .aria_label("Search")
-                    .h(px(30.))
+                    .gap(px(4.))
                     .mb(px(8.))
-                    .px(px(ui::nav::PAD))
-                    .gap(px(8.))
-                    .rounded(px(8.))
-                    .bg(ui::ink(0x0b))
-                    .hover(|s| s.bg(ui::ink(0x12)))
-                    .cursor_pointer()
-                    .child(ui::nav::glyph(Glyph::Search, false))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_color(rgb(ui::theme::color(ui::SECONDARY)))
-                            .child("Search"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(rgb(ui::theme::color(ui::TERTIARY)))
-                            .child(shortcuts::SEARCH.label()),
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| s.open_sheet(Sheet::Search, w, cx))),
+                    .child(self.search_field(cx))
+                    .child(new),
             );
         let mut tree = ui::column().gap_0().child(self.sidebar_list(w, cx));
         // Archived topics leave their sections; they stay reachable here.
@@ -1498,16 +1610,7 @@ impl Desktop {
                     })),
             ),
         };
-        let footer = ui::column().gap(px(ui::nav::GAP)).children(status).child(
-            nav_line("settings", self.page == Page::Settings)
-                .aria_label("Settings")
-                .child(ui::nav::glyph(
-                    Glyph::Settings2,
-                    self.page == Page::Settings,
-                ))
-                .child(ui::nav::title("Settings"))
-                .on_click(cx.listener(|s, _, w, cx| s.go(Page::Settings, w, cx))),
-        );
+        let footer = ui::column().gap(px(ui::nav::GAP)).children(status);
         meep_shell::sidebar(
             tree,
             top.into_any_element(),
@@ -1515,19 +1618,6 @@ impl Desktop {
             footer.into_any_element(),
         )
         .w(px(TOPIC_SIDEBAR_WIDTH))
-        .child(
-            meep_shell::titlebar::button("plus", Glyph::Plus, "New Hog, view or section")
-                .absolute()
-                .top(px(
-                    meep_shell::TRAFFIC_LIGHT_CENTER - meep_shell::titlebar::BUTTON / 2.
-                ))
-                .right(px(ui::nav::INSET + 2.))
-                .tooltip(shortcuts::NEW_TOPIC.hint("New Hog"))
-                .on_click(cx.listener(|s, e: &ClickEvent, w, cx| {
-                    let at = e.position();
-                    s.show_new_menu(at, w, cx)
-                })),
-        )
     }
     /// New topic, shaped like New view: say what you want done, name it, create.
     /// It lands in the current section; the sidebar is where it gets moved.
@@ -2632,7 +2722,6 @@ impl Render for Desktop {
         let settings_open = self.page == Page::Settings;
         let live = self.identity.is_some() && !(self.sidebar_hidden && !settings_open);
         let can_toggle = self.identity.is_some() && !settings_open;
-        let sidebar_visible = !self.sidebar_hidden;
         // View's choreography: the sidebar slides in and out with its own
         // spring, and settings arrive with a short travel once opened.
         let rail_wanted = settings_open || live;
@@ -2663,6 +2752,9 @@ impl Render for Desktop {
         let overview_target = if overview_topic.is_some() { 1. } else { 0. };
         self.pane_motion.set((rail, overview));
         self.pane_target.set((rail_target, overview_target));
+        self.header_rail = if can_toggle { rail } else { 0. };
+        self.header_lift = if can_toggle { 1. - rail } else { 0. };
+        self.lifted_header.borrow_mut().take();
         // The layout row stretches the pane; a full height plus its gutters
         // would push its bottom edge past the window.
         let mut main = ui::column()
@@ -2683,7 +2775,7 @@ impl Render for Desktop {
             main = main.p_0().child(self.welcome(cx));
         } else {
             match self.page.clone() {
-                Page::Needs => main = main.child(self.attention_page(cx)),
+                Page::Needs => main = main.p_0().child(self.attention_page(cx)),
                 Page::Topic(id, tab, detail) => {
                     if let Some(state) = self.states.iter().find(|s| s.topic.id == id) {
                         main = main
@@ -2937,16 +3029,33 @@ impl Render for Desktop {
                 ))
             })
             .when(can_toggle, |root| {
-                root.child(self.needs_button(cx))
-                    .child(self.history_buttons(cx))
-                    .child(
-                        meep_shell::sidebar_toggle(sidebar_visible).on_click(cx.listener(
-                            |s, _, _, cx| {
-                                s.sidebar_hidden = !s.sidebar_hidden;
-                                cx.notify()
-                            },
-                        )),
-                    )
+                let (inbox, settings) = titlebar_icons_left(rail, sidebar_width);
+                root.child(self.needs_button(inbox, cx))
+                    .child(self.settings_button(settings, cx))
+                    .child(self.header_controls(rail, sidebar_width, cx))
+                    .when(rail < 1., |root| {
+                        root.child(
+                            div()
+                                .absolute()
+                                .top(px(meep_shell::TRAFFIC_LIGHT_CENTER - 8.))
+                                .left(px(strip_divider_left()))
+                                .w(px(1.))
+                                .h(px(16.))
+                                .bg(ui::ink(0x1a))
+                                .opacity(1. - rail),
+                        )
+                    })
+                    .children(self.lifted_header.borrow_mut().take().map(|header| {
+                        // It settles from just below as it fades in.
+                        let settle = (2. * (1. - rail) - 1.).clamp(0., 1.);
+                        div()
+                            .absolute()
+                            .top(px(meep_shell::TRAFFIC_LIGHT_CENTER - CRUMB_BAR / 2.
+                                + ui::motion::travel(settle, 6.)))
+                            .left(px(lifted_header_left()))
+                            .right(px(meep_shell::GUTTER))
+                            .child(header)
+                    }))
             })
             .when_some(sheet_shown, |el, sh| {
                 el.child(
@@ -2957,6 +3066,38 @@ impl Render for Desktop {
                 )
             })
     }
+}
+
+/// Where the page header starts in the titlebar strip: after the traffic
+/// lights, the inbox, Settings and the header controls.
+fn lifted_header_left() -> f32 {
+    use meep_shell::titlebar;
+    strip_controls_left() + 3. * titlebar::BUTTON + 2. * HEADER_CONTROLS_GAP + STRIP_GROUP_GAP
+}
+
+/// Space on each side of the hairline that parts the strip's groups.
+const STRIP_GROUP_GAP: f32 = 10.;
+
+/// Where the strip's divider sits: just after Settings.
+fn strip_divider_left() -> f32 {
+    use meep_shell::titlebar;
+    titlebar::TOGGLE_LEFT + titlebar::BUTTON + 4. + titlebar::BUTTON + STRIP_GROUP_GAP
+}
+
+/// Where the toggle and history arrows sit in the strip: past the divider.
+fn strip_controls_left() -> f32 {
+    strip_divider_left() + 1. + STRIP_GROUP_GAP
+}
+
+/// Where the inbox and Settings icons start: right-aligned in the sidebar's
+/// titlebar row, or beside the traffic lights while the sidebar is hidden.
+fn titlebar_icons_left(rail: f32, sidebar_width: f32) -> (f32, f32) {
+    use meep_shell::titlebar;
+    let step = titlebar::BUTTON + 4.;
+    let hidden = titlebar::TOGGLE_LEFT;
+    let shown = sidebar_width - ui::nav::INSET - 2. - titlebar::BUTTON - step;
+    let inbox = hidden + (shown - hidden) * rail;
+    (inbox, inbox + step)
 }
 
 /// The "…" button View shows on a sidebar row while it is hovered.

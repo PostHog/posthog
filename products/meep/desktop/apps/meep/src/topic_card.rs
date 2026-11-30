@@ -180,9 +180,9 @@ impl Desktop {
             deferred(
                 div()
                     .absolute()
-                    .left(relative(1.))
-                    .top_0()
-                    .pl(px(6.))
+                    .top(relative(1.))
+                    .left_0()
+                    .pt(px(6.))
                     .child(anchored().snap_to_window().child(card)),
             )
             .into_any_element(),
@@ -206,7 +206,8 @@ pub(super) enum Card {
 }
 
 impl Desktop {
-    pub(super) fn needs_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// The Needs you inbox, beside Settings in the titlebar.
+    pub(super) fn needs_button(&self, left: f32, cx: &mut Context<Self>) -> Stateful<Div> {
         use meep_shell::titlebar;
         let n = self.needs_count();
         let here = self.page == Page::Needs && self.sheet != Some(Sheet::New);
@@ -218,7 +219,7 @@ impl Desktop {
             .id("needs-you-slot")
             .absolute()
             .top(px(meep_shell::TRAFFIC_LIGHT_CENTER - titlebar::BUTTON / 2.))
-            .left(px(titlebar::TOGGLE_LEFT + titlebar::BUTTON + 4.))
+            .left(px(left))
             .cursor_pointer()
             .on_hover(cx.listener(move |s, hovered: &bool, _, cx| {
                 s.hover_card(Card::Needs, *hovered && n > 0, cx)
@@ -410,9 +411,9 @@ impl Desktop {
             deferred(
                 div()
                     .absolute()
-                    .top(relative(1.))
-                    .left_0()
-                    .pt(px(6.))
+                    .left(relative(1.))
+                    .top_0()
+                    .pl(px(6.))
                     .child(anchored().snap_to_window().child(card)),
             )
             .into_any_element(),
