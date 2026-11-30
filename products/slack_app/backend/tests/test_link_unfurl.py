@@ -943,9 +943,8 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         slack = self._fake_slack(sharer_email=self.user.email)
         links = [urls[resource] for resource in resources]
 
-        with self._advent_flag(on_for_team_id=self.team.pk) as flag:
+        with patch("posthoganalytics.feature_enabled", side_effect=AssertionError("a flag was evaluated")):
             self._unfurl_links([_ADVENT_URL, *links], channel="C_WITH")
-            advent_checks = [call for call in flag.call_args_list if call.args[0] == "workflows-advent-calendar"]
             tips = get_feature_tips_state(self.integration.integration_id, "U1")
             self._unfurl_links(links, channel="C_WITHOUT")
 
@@ -953,7 +952,6 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
             [posted.unfurls for posted in slack.unfurls if posted.channel == channel]
             for channel in ("C_WITHOUT", "C_WITH")
         )
-        assert advent_checks == []
         assert with_calendar == without
         assert [set(posted) for posted in with_calendar] == (
             [{urls[card] for card in posted_cards}] if posted_cards else []
