@@ -203,4 +203,43 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "session_metadata": "Custom metadata attached to the session.",
         },
     },
+    "organization_invitations": {
+        "description": "Invitations sent to users to join each organization, one row per organization and invitation. The invitation URL and ticket are not synced.",
+        "docs_url": "https://auth0.com/docs/api/management/v2/organizations/get-invitations",
+        "columns": {
+            "id": "Unique identifier of the invitation.",
+            "organization_id": "Identifier of the organization the user is invited to.",
+            "inviter": "Name of the person who sent the invitation.",
+            "invitee": "Email address of the invited user.",
+            "created_at": "Timestamp of when the invitation was created.",
+            "expires_at": "Timestamp of when the invitation expires.",
+            "client_id": "Application used to resolve the login initiation endpoint for the invitation.",
+            "connection_id": "Connection the invitee must authenticate with, when one is forced.",
+            "app_metadata": "Application metadata given to the user when the invitation is accepted.",
+            "user_metadata": "User metadata given to the user when the invitation is accepted.",
+            "roles": "Identifiers of the roles given to the user when the invitation is accepted.",
+        },
+    },
+    "role_permissions": {
+        "description": "Permissions granted by each role, one row per role and permission.",
+        "docs_url": "https://auth0.com/docs/api/management/v2/roles/get-role-permission",
+        "columns": {
+            "role_id": "Identifier of the role that grants the permission.",
+            "resource_server_identifier": "Identifier of the API (resource server) the permission is for.",
+            "resource_server_name": "Name of the API (resource server) the permission is for.",
+            "permission_name": "Name of the permission.",
+            "description": "Description of the permission.",
+        },
+    },
+    "user_permissions": {
+        "description": "Permissions of each user from direct assignments and directly assigned roles, one row per user and permission. Permissions from group-based role assignments are not included.",
+        "docs_url": "https://auth0.com/docs/api/management/v2/users/get-permissions",
+        "columns": {
+            "user_id": "Identifier of the user who holds the permission.",
+            "resource_server_identifier": "Identifier of the API (resource server) the permission is for.",
+            "resource_server_name": "Name of the API (resource server) the permission is for.",
+            "permission_name": "Name of the permission.",
+            "description": "Description of the permission.",
+        },
+    },
 }

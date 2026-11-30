@@ -31,6 +31,7 @@ from posthog.dataclasses import frozen
 from posthog.psycopg_helpers import HOST_RESOLUTION_TIMEOUT_ERROR, TEMPORARY_HOST_RESOLUTION_ERROR
 
 import products.warehouse_sources.backend.temporal.data_imports.sources.postgres.partitioned_tables as partitioned_tables_pkg
+from products.warehouse_sources.backend.models.ssh_tunnel import SSHGatewayClosedBeforeBannerError
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import (
     DEFAULT_NUMERIC_SCALE,
     MAX_NUMERIC_SCALE,
@@ -3120,6 +3121,13 @@ class TestIsConnectionLimitError:
                 "server login has been failing, cached error: remaining connection slots are "
                 "reserved for roles with the SUPERUSER attribute (server_login_retry)"
             ),
+            # PgBouncer's own instance-wide max_client_conn refusal — the exact message seen in
+            # production against a Supabase pooler. Distinct literal from Supavisor's EMAXCONN
+            # variant above, so it needs its own substring match.
+            psycopg.OperationalError(
+                'connection failed: connection to server at "10.0.0.1", port 6543 failed: '
+                "FATAL:  no more connections allowed (max_client_conn)"
+            ),
         ],
     )
     def test_connection_limit_errors_are_detected(self, error):
@@ -5952,6 +5960,27 @@ class TestValidateCredentialsErrorMapping:
                 "certificate (including the BEGIN/END lines), or remove it and turn off certificate "
                 "verification instead.",
             ),
+            # A client key that OpenSSL can't decode. Host and temp path are invented, not real values.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": unsupported',
+                "PostHog can't read the client key you configured. Paste the complete key in PEM format "
+                "(PKCS#8 or PKCS#1), or clear the client certificate.",
+            ),
+            # A valid key for a different certificate fails at the same libpq step with another reason.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: could not load '
+                'private key file "/tmp/source-tls-xxxxxxxx/client.key": key values mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
+            # A key of another algorithm than the certificate fails libpq's separate key check instead.
+            (
+                'connection failed: connection to server at "203.0.113.7", port 5432 failed: certificate does '
+                'not match private key file "/tmp/source-tls-xxxxxxxx/client.key": key type mismatch',
+                "The client key you configured doesn't match the client certificate. Paste the key that "
+                "belongs to this certificate.",
+            ),
             # Unmapped errors fall back to the generic message.
             (
                 "some brand new failure",
@@ -6019,21 +6048,32 @@ class TestValidateCredentialsErrorMapping:
         # The raw libpq wording is debugging detail, not something the wizard should show.
         assert "server does not support SSL" not in error
 
-    def test_ssh_gateway_session_error_maps_to_actionable_message(self, source, config):
-        # sshtunnel's raw "Could not establish session to SSH gateway" is meaningless to the user;
-        # it must be replaced with concrete guidance rather than surfaced verbatim.
-        err = BaseSSHTunnelForwarderError("Could not establish session to SSH gateway")
+    @pytest.mark.parametrize(
+        ("err", "expected_fragments"),
+        [
+            # sshtunnel's raw "Could not establish session to SSH gateway" is meaningless to the user;
+            # it must be replaced with concrete guidance rather than surfaced verbatim.
+            (BaseSSHTunnelForwarderError("Could not establish session to SSH gateway"), ("SSH gateway", "firewall")),
+            # A server that closed before its banner is a customer-side condition, not a bug to report.
+            (SSHGatewayClosedBeforeBannerError(), ("IP addresses", "MaxStartups")),
+        ],
+    )
+    def test_ssh_gateway_session_error_maps_to_actionable_message(self, source, config, err, expected_fragments):
         with (
             mock.patch.object(source, "ssh_tunnel_is_valid", return_value=(True, None)),
             mock.patch.object(source, "is_database_host_valid", return_value=(True, None)),
             mock.patch.object(source, "get_schemas", side_effect=err),
+            mock.patch(
+                "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.source.capture_exception"
+            ) as capture,
         ):
             valid, error = source.validate_credentials(config, team_id=1)
 
         assert valid is False
         assert error is not None
         assert "Could not establish session to SSH gateway" not in error
-        assert "SSH gateway" in error and "firewall" in error
+        assert all(fragment in error for fragment in expected_fragments)
+        capture.assert_not_called()
 
     def test_ssh_forward_failure_maps_to_actionable_message(self, source, config):
         err = BaseSSHTunnelForwarderError("An error occurred while opening tunnels.")
@@ -9250,6 +9290,19 @@ class TestHasDuplicatePrimaryKeys:
                 psycopg.errors.RaiseException("Access denied: No user ID provided"),
                 psycopg.errors.RaiseException,
             ),
+            # A postgres_fdw foreign table whose remote table was dropped (SQLSTATE 42P01), or whose
+            # remote view lost the `id` column the foreign table still lists (SQLSTATE 42703). The
+            # read that follows fails on the same error, which is non-retryable.
+            (
+                "undefined_table",
+                psycopg.errors.UndefinedTable('relation "public.orders" does not exist'),
+                psycopg.errors.UndefinedTable,
+            ),
+            (
+                "undefined_column",
+                psycopg.errors.UndefinedColumn('column "id" does not exist'),
+                psycopg.errors.UndefinedColumn,
+            ),
         ]
     )
     def test_reraises_without_capturing(self, _name, side_effect, expected_exception):
@@ -9268,7 +9321,7 @@ class TestHasDuplicatePrimaryKeys:
     def test_captures_and_returns_false_on_non_connection_error(self):
         logger = structlog.get_logger()
         cursor = MagicMock()
-        cursor.execute.side_effect = psycopg.errors.UndefinedColumn('column "id" does not exist')
+        cursor.execute.side_effect = psycopg.errors.InvalidTextRepresentation("invalid input syntax for type uuid")
         with patch(
             "products.warehouse_sources.backend.temporal.data_imports.sources.postgres.postgres.capture_exception"
         ) as mock_capture:

@@ -199,12 +199,19 @@ export type ExperimentHealthOverview = {
     details: string
 }
 
+export type ExperimentPreLaunchHealth = {
+    summary: string
+    findings: HealthFinding[]
+    details: string
+}
+
 export type ExperimentHealthSummary = {
     experiment_id: number
     summary: string
     findings: HealthFinding[]
     checks: HealthCheck[]
     setup?: Schemas.ExperimentHealthSetup
+    stale_before?: Schemas.ExperimentHealth['stale_before']
     exposures?: ExposureCounts
 }
 
@@ -481,6 +488,17 @@ export function overviewHealth(details: ExperimentHealthDetails): ExperimentHeal
     }
 }
 
+// Unlike the overview, this keeps each finding in full. Some checks run only on a draft, so experiment-health-get on the
+// launched experiment can't return those findings again.
+export function preLaunchHealth(details: ExperimentHealthDetails): ExperimentPreLaunchHealth {
+    return {
+        summary: summaryText(details),
+        findings: details.findings,
+        details:
+            "These are the configuration checks of the draft, read just before the launch. A finding does not stop the launch. Tell the user each finding and its fix. A fix that says what to do before the launch is now a step to take on the running experiment. If that step changes the feature flag, tell the user to also move the experiment's start date to after the change, because users exposed before it can switch variants.",
+    }
+}
+
 // The query response also carries its cache and scan metadata, which an agent can't act on.
 function exposureCounts({
     total_exposures,
@@ -497,7 +515,8 @@ export function transformExperimentHealth(
     experimentId: number,
     details: ExperimentHealthDetails,
     setup: Schemas.ExperimentHealthSetup | null,
-    exposures: ExperimentExposureQueryResponse | null
+    exposures: ExperimentExposureQueryResponse | null,
+    staleBefore: Schemas.ExperimentHealth['stale_before'] = null
 ): ExperimentHealthSummary {
     return {
         experiment_id: experimentId,
@@ -505,6 +524,7 @@ export function transformExperimentHealth(
         findings: details.findings,
         checks: details.checks,
         ...(setup ? { setup } : {}),
+        ...(staleBefore ? { stale_before: staleBefore } : {}),
         ...(exposures ? { exposures: exposureCounts(exposures) } : {}),
     }
 }

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -117,6 +118,23 @@ func toSet(keys []string) map[string]struct{} {
 	return set
 }
 
+// Echo's default error handler cannot set headers, so HTTPErrorHandler reads this Retry-After value back from the error.
+type retryAfterError string
+
+func (e retryAfterError) Error() string {
+	return "retry after " + string(e)
+}
+
+func HTTPErrorHandler(next echo.HTTPErrorHandler) echo.HTTPErrorHandler {
+	return func(err error, c echo.Context) {
+		var retryAfter retryAfterError
+		if errors.As(err, &retryAfter) && !c.Response().Committed {
+			c.Response().Header().Set(echo.HeaderRetryAfter, string(retryAfter))
+		}
+		next(err, c)
+	}
+}
+
 // Fails closed: anything other than an explicit allow or refusal is reported as unavailable.
 func CheckAccess(ctx context.Context, viewerRequest *http.Request) (*PropertyRestrictions, error) {
 	url := viper.GetString("jwt.authorization_url")
@@ -174,6 +192,13 @@ func CheckAccess(ctx context.Context, viewerRequest *http.Request) (*PropertyRes
 		}, nil
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return nil, echo.NewHTTPError(http.StatusUnauthorized, "live stream access denied")
+	case http.StatusTooManyRequests:
+		// A 429, not a 503, so the proxy does not retry it.
+		rateLimited := echo.NewHTTPError(http.StatusTooManyRequests, "live stream authorization rate limited")
+		if retryAfter := strings.TrimSpace(response.Header.Get(echo.HeaderRetryAfter)); retryAfter != "" {
+			rateLimited = rateLimited.SetInternal(retryAfterError(retryAfter))
+		}
+		return nil, rateLimited
 	default:
 		return nil, echo.NewHTTPError(http.StatusServiceUnavailable, "live stream authorization unavailable")
 	}
