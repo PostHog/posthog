@@ -691,7 +691,6 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
                 cast(User, request.user),
                 query=data["query"],
                 send_raw_query=data["send_raw_query"],
-                user_access_control=self.user_access_control,
                 variables=data.get("variables"),
                 filters=data.get("filters"),
                 include_sizes=self._can_view_warehouse_wide_data(request),

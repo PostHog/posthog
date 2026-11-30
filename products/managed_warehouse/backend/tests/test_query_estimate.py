@@ -128,7 +128,6 @@ def _run(
             user,
             query="SELECT 1",
             send_raw_query=raw,
-            user_access_control=None,
             include_sizes=include_sizes,
         )
     return result, cursor, connect
@@ -212,7 +211,6 @@ def test_variables_and_filters_reach_the_compile_step() -> None:
             User(id=9),
             query="SELECT {variables.region}",
             send_raw_query=False,
-            user_access_control=None,
             variables={"v1": {"variableId": "v1", "code_name": "region", "value": "eu"}},
             filters={"dateRange": {"date_from": "-7d"}},
         )
@@ -225,7 +223,6 @@ def test_variables_and_filters_reach_the_compile_step() -> None:
                 User(id=9),
                 query="SELECT 1",
                 send_raw_query=False,
-                user_access_control=None,
                 variables={"v1": "bad"},
             )
 
@@ -283,6 +280,4 @@ def test_a_trino_failure_becomes_an_exposed_error() -> None:
         patch(f"{MODULE}.bounded_trino_cursor", return_value=nullcontext((cursor, MagicMock()))),
     ):
         with pytest.raises(ExposedHogQLError, match="does not exist"):
-            estimate_managed_trino_query(
-                team, User(id=9), query="SELECT 1", send_raw_query=True, user_access_control=None
-            )
+            estimate_managed_trino_query(team, User(id=9), query="SELECT 1", send_raw_query=True)
