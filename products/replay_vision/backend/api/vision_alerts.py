@@ -2,7 +2,7 @@ import os
 from datetime import UTC, datetime
 from typing import Any, Final, cast
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models import F, Q, QuerySet
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -19,7 +19,7 @@ from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
 from posthog.api.shared import UserBasicSerializer
 from posthog.event_usage import report_user_action
 from posthog.exceptions import as_drf_validation_error
-from posthog.models.team.team import Team
+from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.models.user import User
 
 from products.alerts.backend.facade.destinations import (
@@ -384,7 +384,7 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
                 if next_schedule_restriction:
                     validated_data["next_check_at"] = next_allowed_check_at(
                         datetime.now(UTC),
-                        team_timezone=instance.team.timezone,
+                        team_timezone=instance.scanner.team.timezone,
                         schedule_restriction=next_schedule_restriction,
                     )
                 else:
@@ -400,11 +400,14 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
             validated_data["first_enabled_at"] = timezone.now()
 
         with transaction.atomic():
-            # Locking the team row serialises concurrent creates for this team so the
-            # per-team cap can't be raced past.
-            team = Team.objects.select_for_update().get(id=validated_data["team_id"])
-            if validated_data["team_id"] not in UNCAPPED_ALERT_TEAM_IDS:
-                count = VisionAlertConfiguration.objects.for_team(validated_data["team_id"]).count()
+            # The cap counts every environment of the project, so creates from any environment take the main team's lock.
+            effective_team_id = resolve_effective_team_id(validated_data["team_id"])
+            with connection.cursor() as cursor:
+                cursor.execute(
+                    "SELECT pg_advisory_xact_lock(hashtext(%s))", [f"replay-vision-alert-cap:{effective_team_id}"]
+                )
+            if effective_team_id not in UNCAPPED_ALERT_TEAM_IDS:
+                count = VisionAlertConfiguration.objects.for_team(effective_team_id, canonical=True).count()
                 if count >= MAX_ALERTS_PER_TEAM:
                     raise ValidationError(f"Maximum number of alerts ({MAX_ALERTS_PER_TEAM}) reached for this team.")
             # The drain, not the scheduler, drives match alerts; only metric alerts get a schedule.
@@ -413,7 +416,7 @@ class VisionAlertConfigurationSerializer(serializers.ModelSerializer):
             ):
                 validated_data["next_check_at"] = next_allowed_check_at(
                     datetime.now(UTC),
-                    team_timezone=team.timezone,
+                    team_timezone=validated_data["scanner"].team.timezone,
                     schedule_restriction=schedule_restriction,
                 )
             return super().create(validated_data)
@@ -541,6 +544,8 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
     ]
     # `objects` is fail-closed; `safely_get_queryset` re-scopes to the request team.
     queryset = VisionAlertConfiguration.objects.unscoped().order_by("-created_at", "id")
+    # Rows save under the project's main environment, so the URL environment is matched against the scanner's team.
+    filter_rewrite_rules = {"team_id": "scanner__team_id"}
     serializer_class = VisionAlertConfigurationSerializer
     lookup_field = "id"
 
@@ -579,7 +584,9 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                 ReplayScanner.objects.filter(team_id=self.team_id)
             )
             queryset = queryset.filter(scanner_id__in=accessible_scanners.values_list("id", flat=True))
-        return queryset.filter(team_id=self.team_id).select_related("created_by", "scanner", "team")
+        return queryset.filter(team_id=resolve_effective_team_id(self.team_id)).select_related(
+            "created_by", "scanner", "team"
+        )
 
     def safely_get_object(self, queryset: QuerySet) -> VisionAlertConfiguration:
         alert = get_object_or_404(
@@ -595,7 +602,11 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def _get_locked_alert(self) -> VisionAlertConfiguration:
         # No select_related here: FOR UPDATE rejects the outer join a nullable created_by adds.
-        queryset = VisionAlertConfiguration.objects.for_team(self.team_id).select_for_update()
+        queryset = (
+            VisionAlertConfiguration.objects.for_team(self.team_id)
+            .filter(scanner_id__in=ReplayScanner.objects.filter(team_id=self.team_id).values("id"))
+            .select_for_update()
+        )
         lookup_url_kwarg = self.lookup_url_kwarg or self.lookup_field
         alert = get_object_or_404(queryset, **{self.lookup_field: self.kwargs[lookup_url_kwarg]})
         self.check_object_permissions(self.request, alert)
@@ -628,7 +639,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         with transaction.atomic():
             alert = self._get_locked_alert()
             existing = count_active_alert_destinations(
-                team_id=self.team_id, alert_id=str(alert.id), allowed_event_ids=VISION_ALERT_EVENT_IDS
+                team_id=alert.team_id, alert_id=str(alert.id), allowed_event_ids=VISION_ALERT_EVENT_IDS
             )
             event_kinds = self._event_kinds_for(alert)
             if existing + len(event_kinds) > MAX_DESTINATIONS_PER_ALERT * len(event_kinds):
@@ -680,7 +691,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             alert = self._get_locked_alert()
             try:
                 soft_delete_alert_destinations(
-                    team_id=self.team_id,
+                    team_id=alert.team_id,
                     alert_id=str(alert.id),
                     allowed_event_ids=VISION_ALERT_EVENT_IDS,
                     hog_function_ids=hog_function_ids,
@@ -771,7 +782,7 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def perform_destroy(self, instance: VisionAlertConfiguration) -> None:
         soft_delete_all_alert_destinations(
-            team_id=self.team_id,
+            team_id=instance.team_id,
             alert_id=str(instance.id),
             allowed_event_ids=VISION_ALERT_EVENT_IDS,
         )
