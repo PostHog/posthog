@@ -907,6 +907,42 @@ def test_validate_dict_with_nested_dict():
     assert len(errors) == 1
 
 
+@config.config
+class _SwitchGroupConfig(config.Config):
+    client_id: str
+    enabled: bool = config.value(converter=config.str_to_bool, default=False)
+
+
+@config.config
+class _SourceWithSwitchGroupConfig(config.Config):
+    account_id: str
+    group: _SwitchGroupConfig | None = None
+
+
+@pytest.mark.parametrize(
+    "group, expected_errors",
+    [
+        ({"enabled": False}, []),
+        ({"enabled": "false"}, []),
+        ({"enabled": "False"}, []),
+        (False, []),
+        ("false", []),
+        ({"enabled": False, "client_id": ""}, []),
+        ({"enabled": True, "client_id": "abc"}, []),
+        ({"enabled": True}, ["Required field 'client_id' is missing"]),
+        ({"enabled": "true"}, ["Required field 'client_id' is missing"]),
+        ({}, ["Required field 'client_id' is missing"]),
+    ],
+)
+def test_validate_dict_skips_inner_fields_of_disabled_switch_group(group, expected_errors):
+    is_valid, errors = _SourceWithSwitchGroupConfig.validate_dict({"account_id": "1", "group": group})
+
+    assert errors == expected_errors
+    assert is_valid is (not expected_errors)
+    if not expected_errors:
+        assert _SourceWithSwitchGroupConfig.from_dict({"account_id": "1", "group": group}).account_id == "1"
+
+
 def test_to_config_absent_nested_config_keeps_its_default():
     """An absent nested config must not be built from the enclosing config's own keys."""
 

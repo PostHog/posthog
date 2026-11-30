@@ -167,6 +167,21 @@ def _selection_options(config_type: type) -> tuple[str, ...] | None:
     return None
 
 
+def _is_disabled_switch_group(config_type: type, value: typing.Any) -> bool:
+    """Whether `value` explicitly turns off a switch-group config (a nested config with `enabled`).
+
+    The setup form sends a disabled group as `{"enabled": False, <inner fields>: ""}`, but API
+    and MCP callers send only `{"enabled": False}` or a bare `False`. The inner fields are
+    unused when the group is off, so they must not be reported as missing.
+    """
+    if not any(f.name == "enabled" for f in dataclasses.fields(config_type)):
+        return False
+    flag = value.get("enabled") if isinstance(value, dict) else value
+    if not isinstance(flag, bool | str):
+        return False
+    return not str_to_bool(flag)
+
+
 def missing_field_error(field_name: str) -> str:
     """The error `validate_config` reports for a required field that is absent.
 
@@ -215,6 +230,8 @@ def validate_config(
                 config_types = [arg for arg in typing.get_args(field_type) if is_config(arg)]
 
             for config_type in config_types:
+                if field_nested_key in d and _is_disabled_switch_group(config_type, d[field_nested_key]):
+                    continue
                 if field_nested_key in d and isinstance(d[field_nested_key], dict):
                     is_valid, nested_errors = validate_config(config_type, d[field_nested_key], prefixes)
                     if not is_valid:
