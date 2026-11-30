@@ -50,6 +50,7 @@ _SCHEMA_DESCRIPTIONS: dict[str, str] = {
     "slos": "Includes the current evaluation (status, error budget) of each SLO",
     "synthetic_monitors": "Name, type and enabled state of each synthetic monitor",
     "synthetic_executions": "On-demand executions only. Dynatrace serves the last 6 hours, so sync often to build up history",
+    "synthetic_locations": "Public and private locations that synthetic monitors run from, to resolve the location IDs on executions",
 }
 
 
@@ -101,6 +102,7 @@ Create an [access token](https://docs.dynatrace.com/docs/manage/identity-access-
 - `slo.read`
 - `ReadSyntheticData`
 - `syntheticExecutions.read`
+- `syntheticLocations.read`
 """,
             iconPath="/static/services/dynatrace.png",
             docsUrl="https://posthog.com/docs/cdp/sources/dynatrace",

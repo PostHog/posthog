@@ -1,6 +1,18 @@
 from rest_framework import serializers
 
-from products.business_knowledge.backend.github_repos import MAX_GITHUB_REPOS, RepositoryCacheStatus, RepositoryHitKind
+from products.business_knowledge.backend.github_repos import (
+    MAX_GITHUB_REPOS,
+    RepositoryCacheStatus,
+    RepositoryHitKind,
+    RepositoryVisibility,
+)
+
+
+class RepositoryVisibilitySerializer(serializers.Serializer):
+    full_name = serializers.CharField(help_text="Lowercased owner/repo name of a selected repository.")
+    visibility = serializers.ChoiceField(
+        choices=RepositoryVisibility.choices, help_text="Whether GitHub reports the repository as public or private."
+    )
 
 
 class RepositoryConnectionSerializer(serializers.Serializer):
@@ -15,6 +27,10 @@ class RepositoryConnectionSerializer(serializers.Serializer):
     repos = serializers.ListField(
         child=serializers.CharField(),
         help_text="Lowercased owner/repo names business knowledge is allowed to read.",
+    )
+    repo_visibility = RepositoryVisibilitySerializer(
+        many=True,
+        help_text="Visibility of each selected repository. A repository is missing when its visibility is not known yet.",
     )
 
 
