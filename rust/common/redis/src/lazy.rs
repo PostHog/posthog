@@ -41,6 +41,11 @@ impl LazyRedisClient {
         connection_timeout: Duration,
         connect_cooldown: Duration,
     ) -> Result<Self, CustomRedisError> {
+        if response_timeout.is_zero() || connection_timeout.is_zero() {
+            return Err(CustomRedisError::InvalidConfiguration(
+                "lazy quota client timeouts must be greater than zero".to_string(),
+            ));
+        }
         redis::Client::open(url.as_str())?;
         Ok(Self {
             url,
@@ -490,9 +495,25 @@ mod tests {
     }
 
     #[test]
-    fn construction_does_no_io_and_fails_only_for_a_bad_url() {
+    fn construction_does_no_io_and_fails_only_for_a_bad_url_or_a_zero_timeout() {
         let unroutable = "redis://192.0.2.1:6379".to_string();
-        assert!(LazyRedisClient::new(unroutable, RESPONSE_TIMEOUT, CONNECTION_TIMEOUT).is_ok());
+        assert!(
+            LazyRedisClient::new(unroutable.clone(), RESPONSE_TIMEOUT, CONNECTION_TIMEOUT).is_ok()
+        );
+
+        for (response_timeout, connection_timeout) in [
+            (Duration::ZERO, CONNECTION_TIMEOUT),
+            (RESPONSE_TIMEOUT, Duration::ZERO),
+        ] {
+            let error =
+                LazyRedisClient::new(unroutable.clone(), response_timeout, connection_timeout)
+                    .err()
+                    .expect("a zero timeout must fail");
+            assert!(
+                matches!(error, CustomRedisError::InvalidConfiguration(_)),
+                "{error:?}"
+            );
+        }
 
         let bad_url = "redis://:hunter2@127.0.0.1:no-port".to_string();
         let error = LazyRedisClient::new(bad_url, RESPONSE_TIMEOUT, CONNECTION_TIMEOUT)
