@@ -82,6 +82,15 @@ def _refusal_code(fields: dict[str, Any], *path: str | int) -> str:
 
 
 class TestCodeSendFieldRefusals(SimpleTestCase):
+    def test_refuses_headers_sent_as_a_form_field(self) -> None:
+        form = QueryDict(mutable=True)
+        form.update({"to": "user@example.com", "template_key": "welcome", "subject": "Hi", "text": "Hi"})
+        form["headers"] = '{"X-Note": "a"}'
+        serializer = SendEmailSerializer(data=form)
+
+        assert not serializer.is_valid()
+        assert serializer.errors["headers"][0].code == "invalid_header"
+
     @parameterized.expand(
         [
             ("cc_with_a_display_name", {"cc": "Jane <jane@example.com>"}, ("cc", 0), "invalid"),
@@ -171,7 +180,7 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
             ("header_too_long_for_ses", {"headers": {"X-Note": "a" * 871}}, ("headers",), "invalid_header"),
             ("header_too_long_once_encoded", {"headers": {"X-Note": "é" * 101}}, ("headers",), "invalid_header"),
             ("header_that_is_not_a_string", {"headers": {"X-Count": 5}}, ("headers",), "invalid_header"),
-            ("headers_from_a_form_field", {"headers": '{"X-Note": "a"}'}, ("headers",), "invalid_header"),
+            ("header_with_an_unpaired_surrogate", {"headers": {"X-Note": "\ud800"}}, ("headers",), "invalid_header"),
             ("too_many_attachments", {"attachments": [_attachment()] * 11}, ("attachments",), "max_length"),
             ("too_many_attachments_that_are_also_invalid", {"attachments": [{}] * 11}, ("attachments",), "max_length"),
             (

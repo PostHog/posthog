@@ -257,6 +257,15 @@ class AttachmentListField(LengthFirstListField):
         )
 
 
+def _encodes_as_utf8(value: str) -> bool:
+    # JSON can carry an unpaired surrogate, which no email can.
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class _NamedStringsField(serializers.Field):
     """An object of names to strings, refused whole with one code when it, an entry, or the count is wrong."""
 
@@ -276,7 +285,7 @@ class _NamedStringsField(serializers.Field):
         ):
             raise serializers.ValidationError(f"PostHog can't send these {self.noun}s.", code=self.code)
         for name, value in data.items():
-            if not isinstance(value, str) or not self.entry_allowed(name, value):
+            if not isinstance(value, str) or not _encodes_as_utf8(value) or not self.entry_allowed(name, value):
                 raise serializers.ValidationError(f"PostHog can't send the `{name[:80]}` {self.noun}.", code=self.code)
         return dict(data)
 
