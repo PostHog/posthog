@@ -33,8 +33,6 @@ dashboards
 data_quality
 data_tools
 early_access_features
-event_definitions
-experiments
 exports
 feature_flags
 field_notes

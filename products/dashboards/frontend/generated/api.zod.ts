@@ -376,6 +376,55 @@ export const DashboardTemplatesCopyBetweenProjectsCreateBody = /* @__PURE__ */ z
 })
 
 /**
+ * Save a document as a new board at version 1.
+ */
+export const DashboardV2BoardsCreateBody = /* @__PURE__ */ zod.object({
+    spec: zod
+        .record(zod.string(), zod.unknown())
+        .describe(
+            'The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept.'
+        ),
+})
+
+/**
+ * Replace a board's document and add 1 to its version.
+ */
+export const dashboardV2BoardsUpdateBodyMessageMax = 1000
+
+export const DashboardV2BoardsUpdateBody = /* @__PURE__ */ zod.object({
+    spec: zod
+        .record(zod.string(), zod.unknown())
+        .describe(
+            'The board document, at most 1000000 bytes. `version` is its schema version, currently 2. It is upgraded to the current schema version before it is saved. Tiles are not checked, so a broken tile shows as an error tile, and unknown fields are kept.'
+        ),
+    message: zod
+        .string()
+        .max(dashboardV2BoardsUpdateBodyMessageMax)
+        .optional()
+        .describe('A note on what changed, kept in the history.'),
+    base_version: zod
+        .number()
+        .min(1)
+        .optional()
+        .describe(
+            'The `version` this save is based on. When the board is at another version, nothing is saved and the response is a 409. Leave it out to save over any version.'
+        ),
+})
+
+/**
+ * Save an earlier version's document as the board's next version. History is never rewritten.
+ */
+
+export const DashboardV2BoardsRestoreCreateBody = /* @__PURE__ */ zod.object({
+    version: zod.number().min(1).describe('The saved version whose document to restore.'),
+    base_version: zod
+        .number()
+        .min(1)
+        .optional()
+        .describe('The `version` this restore is based on. A board at another version answers 409.'),
+})
+
+/**
  * Run many panels' queries in one request and stream each result back as it is ready. Every query is read as the requesting user, keyed by its content, and cached hits come first.
  */
 export const dashboardV2QueryBatchCreateBodyQueriesItemTargetOneRefIdMax = 200
@@ -397,6 +446,8 @@ export const dashboardV2QueryBatchCreateBodyQueriesItemCacheOnlyDefault = false
 export const dashboardV2QueryBatchCreateBodyQueriesItemTileMax = 64
 
 export const dashboardV2QueryBatchCreateBodyQueriesMax = 500
+
+export const dashboardV2QueryBatchCreateBodyFormatDefault = `result`
 
 export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
     queries: zod
@@ -495,6 +546,13 @@ export const DashboardV2QueryBatchCreateBody = /* @__PURE__ */ zod.object({
         )
         .max(dashboardV2QueryBatchCreateBodyQueriesMax)
         .describe("The panels' queries, at most 500."),
+    format: zod
+        .enum(['result', 'frames'])
+        .describe('\* `result` - Result\n\* `frames` - Frames')
+        .default(dashboardV2QueryBatchCreateBodyFormatDefault)
+        .describe(
+            "`result` returns each runner's own result. `frames` returns chart-ready frames for trends, metrics, PromQL, HogQL and LogQL targets, and the runner's result for kinds without frames, such as funnels.\n\n\* `result` - Result\n\* `frames` - Frames"
+        ),
     dashboard: zod
         .number()
         .nullish()
