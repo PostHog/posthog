@@ -1524,6 +1524,8 @@ class AdventCalendarShare:
 class AdventCalendarDoorOpenResult:
     day: int
     opened_at: datetime
+    ticket_days: tuple[int, ...]
+    ticket_earned: bool
 
 
 @frozen
@@ -1531,3 +1533,14 @@ class AdventCalendarQuestionResult:
     day: AdventCalendarDay
     answer: AdventCalendarOption | None
     shares: tuple[AdventCalendarShare, ...]
+
+
+@frozen
+class AdventLinkPreview:
+    title: str
+    description: str
+    url: str
+    image_url: str
+    image_alt: str
+    image_width: int
+    image_height: int

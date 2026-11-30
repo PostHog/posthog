@@ -70,6 +70,7 @@ rules:
                               |AEOBrand
                               |AEOCheckBrand
                               |AEOCheckCitation
+                              |AEOCheckKeyword
                               |AEOCheckSearch
                               |AEOCitationCheck
                               |AEOEngineSetting
@@ -163,6 +164,8 @@ rules:
                               |DashboardTemplate
                               |DashboardV2Board
                               |DashboardWidget
+                              |DashboardV2Board
+                              |DashboardV2BoardVersion
                               |TeamHomeTabDashboardConfig
                               |DataColorTheme
                               |DataModelingJob
@@ -735,6 +738,8 @@ rules:
                         |DashboardTemplate
                         |DashboardV2Board
                         |DashboardWidget
+                        |DashboardV2Board
+                        |DashboardV2BoardVersion
                         |TeamHomeTabDashboardConfig
                         |DataColorTheme
                         |DataModelingJob
