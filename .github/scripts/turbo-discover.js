@@ -393,22 +393,76 @@ function productOfFile(file) {
     return rest === undefined ? null : product
 }
 
+// Markdown in a product's prompts/ directory is a prompt that product code sends to a model, or that
+// its tests read, so a change to it reaches the product. Any other Markdown is documentation.
+// The product_prompts_read_at_runtime filter in ci-backend.yml starts this workflow for the same
+// files, because the backend filter's Markdown exclude drops them.
+const PRODUCT_PROMPT_MARKDOWN = /^products\/[^/]+\/(?!frontend\/)(.+\/)?prompts\/.+\.md$/
+
+function isProductPromptMarkdown(file) {
+    return PRODUCT_PROMPT_MARKDOWN.test(file)
+}
+
+// Core Markdown that Django reads at runtime. posthog/views.py renders the llms.txt template.
+// Keep in step with the core_markdown_read_at_runtime filter in ci-backend.yml, which sets
+// LEGACY_CHANGED for these files.
+const CORE_MARKDOWN_READ_AT_RUNTIME = ['posthog/templates/llms_txt.md']
+
+// A file in a product's skills/ directory other than Python: Markdown, templates, data. Product code
+// reads these at runtime, and no code outside products/ reads them, so core cannot reach a change
+// to one. It runs the suites of the products that read it, its own and CROSS_PRODUCT_SKILLS_READERS,
+// and never Django. Python under skills/ is code that Turbo and the selector see like any other.
+const PRODUCT_SKILLS_DATA = /^products\/[^/]+\/skills\/.+(?<!\.py)$/
+
+function isProductSkillsData(file) {
+    return PRODUCT_SKILLS_DATA.test(file)
+}
+
+// The products whose backend reads another product's skills at runtime, with the path each one reads.
+// A skills file reaches its own product, and every reader whose path it sits under. A product that
+// reads only its own skills, such as context_layer, needs no entry.
+// The product_skills_read_at_runtime filter in ci-backend.yml starts this workflow for every skills file.
+const CROSS_PRODUCT_SKILLS_READERS = [
+    // tasks/backend/logic/services/local_skills.py walks and hashes every products/*/skills tree to
+    // build the skills that task sandboxes get.
+    { path: 'products/', reader: 'tasks' },
+    // skills/backend/bundled_skills.py reads the name of every products/*/skills skill.
+    { path: 'products/', reader: 'skills' },
+    // signals/backend/scout_harness/lazy_seed.py seeds this skill into each team's scout skills.
+    { path: 'products/replay_vision/skills/exploring-replay-vision-observations/', reader: 'signals' },
+]
+
+function skillsReadersOf(file) {
+    if (!isProductSkillsData(file)) {
+        return []
+    }
+    return CROSS_PRODUCT_SKILLS_READERS.filter(({ path }) => file.startsWith(path)).map(({ reader }) => reader)
+}
+
 const UNDECLARED_PRODUCT_INPUT = /^products\/([^/]+)\/(backend|skills)\/(.+)$/
+
+function isUndeclaredProductInput(file) {
+    if (isProductPromptMarkdown(file)) {
+        return true
+    }
+    const match = UNDECLARED_PRODUCT_INPUT.exec(file)
+    if (!match) {
+        return false
+    }
+    const [, , root, rest] = match
+    return !rest.includes('__pycache__/') && !(root === 'backend' && rest.endsWith('.md'))
+}
 
 function productsWithUndeclaredInputChanges(changedFiles, allProductSet) {
     const products = new Set()
     for (const file of changedFiles) {
-        const match = UNDECLARED_PRODUCT_INPUT.exec(file)
-        if (!match) {
+        if (!isUndeclaredProductInput(file)) {
             continue
         }
-        const [, directory, root, rest] = match
-        if (rest.includes('__pycache__/') || (root === 'backend' && rest.endsWith('.md'))) {
-            continue
-        }
-        const product = moduleToProduct(directory)
-        if (allProductSet.has(product)) {
-            products.add(product)
+        for (const product of [moduleToProduct(productOfFile(file)), ...skillsReadersOf(file)]) {
+            if (allProductSet.has(product)) {
+                products.add(product)
+            }
         }
     }
     return [...products].sort()
@@ -828,11 +882,15 @@ function watchedPolicyChanges(changedFiles) {
 }
 
 // A file under a product that the product's code, or core's, can run or read: anything outside
-// its frontend and test directories, other than Markdown.
+// its frontend and test directories, other than Markdown that is not a prompt. Skills data is not
+// one either: productsWithUndeclaredInputChanges adds its readers apart from any core cascade.
 const NOT_PRODUCT_INPUT_DIRS = ['frontend', 'tests', 'test', '__pycache__']
 
 function isProductInputFile(file) {
-    if (productOfFile(file) === null || file.endsWith('.md')) {
+    if (productOfFile(file) === null || isProductSkillsData(file)) {
+        return false
+    }
+    if (file.endsWith('.md') && !isProductPromptMarkdown(file)) {
         return false
     }
     const directories = file.split('/').slice(2, -1)
@@ -849,13 +907,18 @@ function isProductDataFile(file) {
 // The products (dashed names, among allProducts) that a product input or a product test input of
 // the diff sits in. Turbo's affected query sees only a product's declared backend:test inputs,
 // and a product's own turbo.json can narrow those, so it can report none of these.
+// Skills data is left out: core cannot reach it, so it must not start a product's cascade into
+// Django. The script adds its readers' suites after the cascade.
 function productsReachedByFiles(changedFiles, allProducts, repoRoot = process.cwd()) {
     const allProductSet = new Set(allProducts)
     const inputProducts = (changedFiles ?? [])
         .filter(isProductInputFile)
         .map((file) => moduleToProduct(productOfFile(file)))
         .filter((product) => allProductSet.has(product))
-    const testInputProducts = productsWithUndeclaredInputChanges(changedFiles ?? [], allProductSet)
+    const testInputProducts = productsWithUndeclaredInputChanges(
+        (changedFiles ?? []).filter((file) => !isProductSkillsData(file)),
+        allProductSet
+    )
     const links = linksToChangedFiles(changedFiles ?? [], repoRoot)
     if (links === null) {
         console.error('::warning::git ls-files failed, so a changed symlink target is unknown — reaching every product')
@@ -1671,16 +1734,18 @@ function fallbackSelection(fallbackMode, reason, selection) {
 // Dagster code only through its own import, which the selector follows. That makes an empty Django
 // selection correct for such a diff. A deleted file has no imports left to follow, so it does not
 // qualify. Products and Markdown are not legacy edits, so they may sit beside the Dagster files.
+// The core Markdown that Django reads at runtime is the exception.
 function isDagsterOnlyLegacyEdit(changedFiles, fileExists) {
     if (!Array.isArray(changedFiles)) {
         return false
     }
     const isDagsterPython = (file) => file.startsWith('posthog/dags/') && file.endsWith('.py')
+    const isDocumentation = (file) => /\.mdx?$/.test(file) && !CORE_MARKDOWN_READ_AT_RUNTIME.includes(file)
     const dagsterFiles = changedFiles.filter(isDagsterPython)
     return (
         dagsterFiles.length > 0 &&
         dagsterFiles.every((file) => fileExists(file)) &&
-        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || /\.mdx?$/.test(file))
+        changedFiles.every((file) => isDagsterPython(file) || file.startsWith('products/') || isDocumentation(file))
     )
 }
 
@@ -1846,14 +1911,16 @@ function isProductTestFile(file) {
 //   2  an isolated product's contract cascade
 //   3  a non-isolated product change, while it touches no models or migrations
 // A changed file outside products/ that the backend can read leaves the cascade unclassified,
-// because the cascade logic cannot say what it reaches. Markdown and frontend code cannot.
+// because the cascade logic cannot say what it reaches. Markdown other than a prompt, skills data,
+// and frontend code, cannot.
 function productCascadePhase(runLegacyReason, changedFiles) {
     if (!PRODUCT_CASCADE_REASONS.has(runLegacyReason) || !Array.isArray(changedFiles)) {
         return null
     }
     const productFiles = []
     for (const file of changedFiles) {
-        if (/\.mdx?$/.test(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
+        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file)
+        if (isDocumentation || isProductSkillsData(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
             continue
         }
         if (productOfFile(file) === null) {
