@@ -889,6 +889,13 @@ class OrganizationMembership(ModelActivityMixin, UUIDTModel):
     def __str__(self):
         return str(self.Level(self.level))
 
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        if self.level > OrganizationMembership.Level.MEMBER and self.user.is_service_account:
+            raise exceptions.ValidationError(
+                {"level": "Service accounts can only have the member level."}, code="service_account_level"
+            )
+        super().save(*args, **kwargs)
+
     @property
     def effective_level(self) -> Level:
         return self.Level(self.level)
