@@ -18,10 +18,12 @@ from posthog.api.documentation import _FallbackSerializer
 from posthog.api.mixins import validated_request
 from posthog.api.routing import TeamAndOrgViewSetMixin
 from posthog.auth import SessionAuthentication
-from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource, Subject
+from products.authorization.backend.facade.enums import Action
 from products.managed_warehouse.backend.facade import console as console_facade
 from products.managed_warehouse.backend.facade.contracts import (
     ControlPlaneNotConfiguredError,
@@ -428,10 +430,12 @@ class ManagedWarehouseConsoleViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     def _is_organization_admin(self, request: Request) -> bool:
         if not request.user.is_authenticated:
             return False
-        membership = OrganizationMembership.objects.filter(
-            organization_id=self.team.organization_id, user=request.user
-        ).first()
-        return membership is not None and membership.effective_level >= OrganizationMembership.Level.ADMIN
+        # EDIT on an organization needs the admin level.
+        return authorization.check(
+            resource=Resource.organization(self.team.organization_id),
+            action=Action.EDIT,
+            subject=Subject(user_id=request.user.pk),
+        )
 
     def _can_view_warehouse_wide_data(self, request: Request) -> bool:
         # The warehouse serves the whole organization, and the control plane's project attribution is not
