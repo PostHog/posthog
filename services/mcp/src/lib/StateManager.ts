@@ -341,18 +341,30 @@ export class StateManager {
      * A client without a transport session has no store of its own that lives across calls. The
      * token cache changes on every OAuth refresh, and the server mints a new `conversation_id` for
      * each call that carries none. Without this store, each of those reads `current_team` again,
-     * and a project switch in the web app moves the agent to another project. This store is keyed
-     * by the user and the OAuth application, or by the token when the credential is not an OAuth token.
+     * and a project switch in the web app moves the agent to another project.
+     *
+     * This store is keyed by the user, the OAuth application and the teams and organizations the
+     * grant is scoped to, or by the token when the credential is not an OAuth token. Grants of one
+     * application with different scopes must not share a default, because a project that one grant
+     * cannot read would otherwise replace the default of a grant that can. A credential without
+     * `project:read` cannot check whether its frozen project still exists, so it does not freeze one.
      */
     private async _getCredentialDefaultsCache(): Promise<ScopedCache<DefaultContextState> | undefined> {
         if (!this._credentialCacheFor || this._usesProjectSecretKey) {
             return undefined
         }
         const apiKey = await this.getApiKey()
+        if (!hasScope(apiKey.scopes, 'project:read')) {
+            return undefined
+        }
         const oauthClientId = await this._cache.get('oauthClientId')
+        const grantScope = JSON.stringify([
+            [...apiKey.scoped_teams].sort((a, b) => a - b),
+            [...apiKey.scoped_organizations].sort(),
+        ])
         const ownerKey =
             oauthClientId && apiKey.user_distinct_id
-                ? `oauth\0${oauthClientId}\0${apiKey.user_distinct_id}`
+                ? `oauth\0${oauthClientId}\0${apiKey.user_distinct_id}\0${grantScope}`
                 : `token\0${this._cache.scope}`
         return this._credentialCacheFor(ownerKey)
     }
@@ -360,7 +372,7 @@ export class StateManager {
     /**
      * A frozen project can be deleted, or the owner can lose access to it. Any other failure keeps
      * the frozen project, because a transient error must not move the agent to another project.
-     * A credential without `project:read` cannot do this check, so a missing scope also keeps it.
+     * A missing scope says nothing about the project, so it also keeps it.
      */
     private async _hasLostDefaultProject(projectKey: string): Promise<boolean> {
         const result = await this._api
@@ -385,14 +397,21 @@ export class StateManager {
         return result.error instanceof PostHogApiError && (result.error.status === 403 || result.error.status === 404)
     }
 
+    private async _getFrozenProjectId(cache: ScopedCache<DefaultContextState>): Promise<number | undefined> {
+        const saved = await cache.get('defaultContext')
+        return saved?.projectId ?? (await cache.get('defaultProjectId'))
+    }
+
     /**
      * Every call without a handle seeds a new conversation from this store, so the check reuses a
      * project read from the token cache while it is fresh, and runs once per request in a batch.
      */
     private async _dropInaccessibleDefault(cache: ScopedCache<DefaultContextState>): Promise<void> {
-        const saved = await cache.get('defaultContext')
-        const projectId = saved?.projectId ?? (await cache.get('defaultProjectId'))
+        const projectId = await this._getFrozenProjectId(cache)
         if (projectId === undefined) {
+            // An organization without a project gives nothing to freeze and nothing to check. Read
+            // the default again on each pass, so that it follows the owner once a project exists.
+            await cache.delete('defaultContext')
             return
         }
         const projectKey = String(projectId)
@@ -404,6 +423,11 @@ export class StateManager {
             this._hasLostDefaultProject(projectKey)
         )
         if (!lost) {
+            return
+        }
+        // A concurrent request can drop the same project and seed a replacement during the check.
+        // Read the store again so that this request does not delete that replacement.
+        if ((await this._getFrozenProjectId(cache)) !== projectId) {
             return
         }
         await Promise.all([cache.delete('defaultContext'), cache.delete('defaultProjectId')])

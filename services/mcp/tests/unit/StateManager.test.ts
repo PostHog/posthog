@@ -643,24 +643,53 @@ describe('StateManager', () => {
             expect(await cache.get('projectId')).toBe('456')
         })
 
+        const notFound = new PostHogApiError({
+            status: 404,
+            statusText: 'Not Found',
+            body: '',
+            url: 'https://us.posthog.com/api/projects/456/',
+            method: 'GET',
+        })
+        const readableKey = { ...mockApiKey, scopes: ['user:read', 'project:read'], user_distinct_id: 'distinct-123' }
+
+        const managersSharingCredentialStores = (
+            label: string,
+            api: (token: string) => ApiClient
+        ): ((token: string, apiKey?: ApiRedactedPersonalApiKey) => Promise<StateManager>) => {
+            const credentialCaches = new Map<string, MemoryCache<DefaultContextState>>()
+            const credentialCacheFor = (ownerKey: string): MemoryCache<DefaultContextState> => {
+                const existing = credentialCaches.get(ownerKey)
+                if (existing) {
+                    return existing
+                }
+                const created = new MemoryCache<DefaultContextState>(`credential-${label}-${credentialCaches.size}`)
+                credentialCaches.set(ownerKey, created)
+                return created
+            }
+            return async (token, apiKey = readableKey) => {
+                const tokenCache = new MemoryCache<State>(`${token}-${label}`)
+                await tokenCache.clear()
+                await tokenCache.setMany({ apiKey, oauthClientId: 'client-1' })
+                return new StateManager(
+                    tokenCache,
+                    api(token),
+                    undefined,
+                    undefined,
+                    new StateLookupCache(),
+                    credentialCacheFor
+                )
+            }
+        }
+
         it.each([
-            { frozenProject: 'still readable', lookup: { success: true, data: { id: 456 } }, expected: '456' },
             {
-                frozenProject: 'deleted',
-                lookup: {
-                    success: false,
-                    error: new PostHogApiError({
-                        status: 404,
-                        statusText: 'Not Found',
-                        body: '',
-                        url: 'https://us.posthog.com/api/projects/456/',
-                        method: 'GET',
-                    }),
-                },
-                expected: '999',
+                change: 'the frozen project is still readable',
+                lookup: { success: true, data: { id: 456 } },
+                expected: '456',
             },
+            { change: 'the frozen project is deleted', lookup: { success: false, error: notFound }, expected: '999' },
             {
-                frozenProject: 'no longer accessible',
+                change: 'the owner lost access to the frozen project',
                 lookup: {
                     success: false,
                     error: new PostHogPermissionError({
@@ -672,56 +701,65 @@ describe('StateManager', () => {
                 expected: '999',
             },
             {
-                frozenProject: 'unreadable without project:read',
-                lookup: {
-                    success: false,
-                    error: new PostHogPermissionError({
-                        detail: "API key missing required scope 'project:read'",
-                        missingScope: 'project:read',
-                        url: '/api/projects/456/',
-                        method: 'GET',
-                    }),
-                },
-                expected: '456',
+                change: 'the credential lacks project:read',
+                apiKey: { ...readableKey, scopes: ['user:read'] },
+                lookup: { success: true, data: { id: 456 } },
+                expected: '999',
+            },
+            {
+                change: 'a grant scoped to other teams refreshes',
+                refreshedApiKey: { ...readableKey, scoped_teams: [999] },
+                lookup: { success: true, data: { id: 456 } },
+                expected: '999',
             },
         ])(
-            'keeps the sessionless default across an OAuth token refresh when the frozen project is $frozenProject',
-            async ({ frozenProject, lookup, expected }) => {
-                const credentialCache = new MemoryCache<DefaultContextState>(`credential-${frozenProject}`)
-                await credentialCache.clear()
+            'freezes the sessionless default across an OAuth token refresh unless $change',
+            async ({ change, apiKey, refreshedApiKey, lookup, expected }) => {
                 let currentUser = mockUser
-                const tokenApi = (token: string): ApiClient =>
-                    ({
-                        config: { apiToken: token },
-                        users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
-                        projects: () => ({ get: async () => lookup }),
-                    }) as unknown as ApiClient
-                const managerForToken = async (token: string): Promise<StateManager> => {
-                    const tokenCache = new MemoryCache<State>(`${token}-${frozenProject}`)
-                    await tokenCache.clear()
-                    await tokenCache.setMany({
-                        apiKey: { ...mockApiKey, user_distinct_id: 'distinct-123' },
-                        oauthClientId: 'client-1',
-                    })
-                    return new StateManager(
-                        tokenCache,
-                        tokenApi(token),
-                        undefined,
-                        undefined,
-                        new StateLookupCache(),
-                        () => credentialCache
-                    )
-                }
+                const managerForToken = managersSharingCredentialStores(
+                    change,
+                    (token) =>
+                        ({
+                            config: { apiToken: token },
+                            users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                            projects: () => ({ get: async () => lookup }),
+                        }) as unknown as ApiClient
+                )
 
-                expect(await (await managerForToken('pha_first')).getProjectId()).toBe('456')
+                expect(await (await managerForToken('pha_first', apiKey)).getProjectId()).toBe('456')
                 currentUser = {
                     ...mockUser,
                     team: { id: 999, name: 'Project opened in the browser', organization: 'org-1', timezone: 'UTC' },
                 }
 
-                expect(await (await managerForToken('pha_refreshed')).getProjectId()).toBe(expected)
+                const refreshed = await managerForToken('pha_refreshed', refreshedApiKey ?? apiKey)
+                expect(await refreshed.getProjectId()).toBe(expected)
             }
         )
+
+        it('reads an organization-only sessionless default again once the owner has a project', async () => {
+            let currentUser: ApiUser = { ...mockUser, team: null }
+            const managerForToken = managersSharingCredentialStores(
+                'organization-only',
+                (token) =>
+                    ({
+                        config: { apiToken: token },
+                        users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                        organizations: () => ({
+                            projects: () => ({ list: async () => ({ success: true, data: [] }) }),
+                        }),
+                        projects: () => ({ get: async () => ({ success: false, error: notFound }) }),
+                    }) as unknown as ApiClient
+            )
+
+            await expect((await managerForToken('pha_first')).getProjectId()).rejects.toThrow()
+            currentUser = {
+                ...mockUser,
+                team: { id: 999, name: 'New project', organization: 'org-1', timezone: 'UTC' },
+            }
+
+            expect(await (await managerForToken('pha_refreshed')).getProjectId()).toBe('999')
+        })
 
         it("should use user's active org and team when org is in scoped list", async () => {
             const scopedOrgApiKey = {
