@@ -22,6 +22,7 @@ const {
     listChangedFiles,
     narrowedProducts,
     parseWatchedAnswer,
+    productCascadeMatrix,
     productCascadePhase,
     productsWithUndeclaredInputChanges,
     selectedShards,
@@ -128,6 +129,20 @@ test('a ready PR runs the subset in place of a full run that the merge queue or 
         [cascade('contract_cascade', { selection: requested, fullRunAlreadyPassed: false }), 'full', 'full_run_requested', ''],
         [cascade('contract_cascade', { productCascadePhase: 1 }), 'selected', '', ''],
         [cascade('contract_cascade', { selection: null }), 'full', 'selector_error', ''],
+        [
+            cascade('non_isolated_product', { selection: selectionFixture({ snob: { status: 'ok' }, combined: { count: 0, products: [], segments: segments() } }) }),
+            'full',
+            'empty_selection',
+            '',
+        ],
+        [
+            cascade('non_isolated_product', {
+                selection: selectionFixture({ snob: { status: 'ok' }, combined: { count: 1, products: [], segments: segments({ temporal: ['posthog/temporal/tests/test_c.py'] }) } }),
+            }),
+            'selected',
+            '',
+            'product_cascade',
+        ],
         [cascade('contract_cascade', { selection: selectionFixture({ snob: { status: 'error' } }) }), 'full', 'selector_error', ''],
         [
             cascade('contract_cascade', { selection: selectionFixture({ snob: { status: 'ok' }, durations: undefined }) }),
@@ -272,7 +287,8 @@ test('a product cascade gets the lowest phase that covers every file it changed'
         ],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/facade/temporal_types.py'], 3],
         ['contract_cascade', ['products/logs/backend/logic.py'], 2],
-        ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], 2],
+        ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], null],
+        ['contract_cascade', ['products/logs/backend/facade/contracts.py', 'products/logs/backend/models.py'], null],
         ['non_isolated_product', ['products/tasks/backend/logic.py', 'products/tasks/backend/tests/test_logic.py'], 3],
         ['non_isolated_product', ['products/tasks/backend/models.py'], null],
         ['non_isolated_product', ['products/tasks/backend/models/task.py'], null],
@@ -409,6 +425,31 @@ test('a selection that reaches no product runs only the must-run set, which may 
     assert.deepEqual(narrowedProducts(products, ['signals'], { combined: { products: [] } }), ['signals'])
     assert.deepEqual(narrowedProducts(products, [], { combined: { products: [] } }), [])
     assert.deepEqual(narrowedProducts(products, ['signals'], null), ['signals'])
+})
+
+test('a product cascade keeps the products its diff reached only when its subset runs or the merge queue gates it', () => {
+    const narrowing = (overrides) =>
+        productCascadeMatrix({
+            products,
+            diffProducts: ['tasks'],
+            liftedProducts: ['signals'],
+            runLegacyReason: 'non_isolated_product',
+            selectionDecision: { mode: 'selected', waived_full_run_reason: 'product_cascade' },
+            selection: { combined: { products: ['logs'] } },
+            ...overrides,
+        })
+    const cases = [
+        [{}, ['logs', 'signals', 'tasks']],
+        [{ selectionDecision: { mode: 'selected', waived_full_run_reason: '' } }, ['logs', 'signals', 'tasks']],
+        [{ selectionDecision: { mode: 'full', waived_full_run_reason: '' } }, null],
+        [{ selectionDecision: { mode: 'skip', waived_full_run_reason: '' } }, null],
+        [{ diffProducts: null }, null],
+        [{ runLegacyReason: 'schema' }, null],
+        [{ runLegacyReason: 'legacy_changed' }, null],
+    ]
+    for (const [overrides, expected] of cases) {
+        assert.deepEqual(narrowing(overrides), expected, JSON.stringify(overrides))
+    }
 })
 
 test('products outside the matrix are ignored', () => {

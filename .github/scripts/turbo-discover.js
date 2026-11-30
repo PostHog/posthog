@@ -1819,7 +1819,8 @@ function decideSelection({
     // The Dagster exemption trusts the import graph. A failed Snob run still exits cleanly, with
     // segments that the graph never filled, so it cannot claim the exemption.
     const dagsterExempt = dagsterOnlyLegacyEdit && selection.snob?.status === 'ok'
-    if (legacyChanged && !dagsterExempt && core.length === 0 && temporal.length === 0) {
+    const selectionMustReachCore = (legacyChanged && !dagsterExempt) || waivedFullRunReason === 'product_cascade'
+    if (selectionMustReachCore && core.length === 0 && temporal.length === 0) {
         // A diff that touched legacy code but selected no Django test at all means the
         // selector had no rule for it, not that there is nothing to run — a non-Python
         // legacy file (C++ parser sources, a JSON config) reaches no import edge.
@@ -1884,7 +1885,8 @@ function isProductTestFile(file) {
 //      core imports many facades inside functions, and the selector's import graph records
 //      module-level imports only, so it cannot see those callers
 //   2  an isolated product's contract cascade
-//   3  a non-isolated product change, while it touches no models or migrations
+//   3  a non-isolated product change
+// Phases 2 and 3 exclude a cascade that touches models or migrations.
 // A changed file outside products/ that the backend can read leaves the cascade unclassified,
 // because the cascade logic cannot say what it reaches. Markdown and frontend code cannot.
 function productCascadePhase(runLegacyReason, changedFiles) {
@@ -1904,10 +1906,25 @@ function productCascadePhase(runLegacyReason, changedFiles) {
     if (productFiles.length > 0 && productFiles.every(isProductTestFile)) {
         return 1
     }
-    if (runLegacyReason === 'contract_cascade') {
-        return 2
+    if (productFiles.some((file) => PRODUCT_MODEL_OR_MIGRATION_FILE.test(file))) {
+        return null
     }
-    return productFiles.some((file) => PRODUCT_MODEL_OR_MIGRATION_FILE.test(file)) ? null : 3
+    return runLegacyReason === 'contract_cascade' ? 2 : 3
+}
+
+// A trusted product cascade, or one the merge queue gates, keeps the products the diff
+// reached, not every product. Null when the matrix stays as it is.
+function productCascadeMatrix({ products, diffProducts, liftedProducts, runLegacyReason, selectionDecision, selection }) {
+    if (
+        diffProducts === null ||
+        !PRODUCT_CASCADE_REASONS.has(runLegacyReason) ||
+        (selectionDecision.mode !== 'selected' && selectionDecision.waived_full_run_reason !== 'product_cascade')
+    ) {
+        return null
+    }
+    const mustRun = [...new Set([...diffProducts, ...liftedProducts])].sort()
+    console.error(`Products that must run after a product cascade: ${JSON.stringify(mustRun)}`)
+    return narrowedProducts(products, mustRun, selection)
 }
 
 // A product cascade in a trusted phase changed nothing core reaches past an import, so the
@@ -2175,6 +2192,7 @@ module.exports = {
     decideSelection,
     decideSelectionWithShadow,
     productCascadePhase,
+    productCascadeMatrix,
     isDagsterOnlyLegacyEdit,
     decideJsonTargets,
     loadJsonTargets,
@@ -2467,16 +2485,16 @@ const selectionDecision = decideSelectionWithShadow({
 // remove products. The matrix is then packed from the narrowed list.
 const productCountBeforeNarrowing = products.length
 let productMatrixNarrowed = false
-if (
-    diffProducts !== null &&
-    PRODUCT_CASCADE_REASONS.has(runLegacyReason) &&
-    (selectionDecision.mode === 'selected' || selectionDecision.waived_full_run_reason === 'product_cascade')
-) {
-    // A trusted product cascade, or one the merge queue gates, keeps the products the diff
-    // reached, not every product.
-    const mustRun = [...new Set([...diffProducts, ...liftedProducts])].sort()
-    console.error(`Products that must run after a product cascade: ${JSON.stringify(mustRun)}`)
-    products = narrowedProducts(products, mustRun, selection)
+const cascadeProducts = productCascadeMatrix({
+    products,
+    diffProducts,
+    liftedProducts,
+    runLegacyReason,
+    selectionDecision,
+    selection,
+})
+if (cascadeProducts !== null) {
+    products = cascadeProducts
     productMatrixNarrowed = true
 }
 let shadowProductCount = null

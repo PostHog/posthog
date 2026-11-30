@@ -93,7 +93,16 @@ function fullRunState(pullRequest, queueEntry) {
     return { passed: !rearmedByQueueKick, rearmedByQueueKick }
 }
 
-module.exports = { fullRunState, FULL_RUN_EXTERNAL_ID, GATE_APP_ID, GATE_CHECK_NAME }
+function queueTargetBranches(baseRef) {
+    return [...new Set([baseRef || 'master', 'master'])]
+}
+
+function latestQueueEntry(entries) {
+    const changedAt = (entry) => newest([entry.stateChangedAt ?? '']) ?? -Infinity
+    return entries.filter(Boolean).reduce((latest, entry) => (latest === null || changedAt(entry) > changedAt(latest) ? entry : latest), null)
+}
+
+module.exports = { fullRunState, latestQueueEntry, queueTargetBranches, FULL_RUN_EXTERNAL_ID, GATE_APP_ID, GATE_CHECK_NAME }
 
 // -> the pull request's queue entry, or null when Trunk has none for it. Throws on any other answer.
 async function readQueueEntry({ owner, name, number, baseRef, token }) {
@@ -149,7 +158,10 @@ async function main() {
     }
     let queueEntry
     try {
-        queueEntry = await readQueueEntry({ owner, name, number, baseRef: process.env.BASE_REF || 'master', token: trunkToken })
+        const entries = await Promise.all(
+            queueTargetBranches(process.env.BASE_REF).map((baseRef) => readQueueEntry({ owner, name, number, baseRef, token: trunkToken }))
+        )
+        queueEntry = latestQueueEntry(entries)
     } catch (error) {
         console.error(`Could not read the merge queue state of PR ${number}: ${error.message}`)
         process.exit(1)

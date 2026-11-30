@@ -2,7 +2,7 @@
 
 const { test } = require('node:test')
 const assert = require('node:assert/strict')
-const { fullRunState, FULL_RUN_EXTERNAL_ID, GATE_APP_ID } = require('./backend-full-run-state')
+const { fullRunState, latestQueueEntry, queueTargetBranches, FULL_RUN_EXTERNAL_ID, GATE_APP_ID } = require('./backend-full-run-state')
 
 const gateCheck = (conclusion, completedAt, externalId = FULL_RUN_EXTERNAL_ID) => ({
     conclusion,
@@ -105,5 +105,24 @@ test('a failed queue attempt after a pass with an unreadable failure time fails 
     const passedPullRequest = pullRequest({ commits: [commitWith(gateCheck('SUCCESS', '2026-11-10T10:00:00Z'))] })
     for (const stateChangedAt of [null, '', 'not a time']) {
         assert.throws(() => fullRunState(passedPullRequest, queueEntry('FAILED', stateChangedAt)), /Unreadable/)
+    }
+})
+
+test('a stacked layer reads its queue entry under its parent branch and master, and the latest change wins', () => {
+    assert.deepEqual(queueTargetBranches('master'), ['master'])
+    assert.deepEqual(queueTargetBranches(''), ['master'])
+    assert.deepEqual(queueTargetBranches('feat/parent'), ['feat/parent', 'master'])
+
+    const failed = queueEntry('FAILED', '2026-11-10T12:00:00Z')
+    const queued = queueEntry('PENDING', '2026-11-10T11:00:00Z')
+    const cases = [
+        [[null, null], null],
+        [[null, failed], failed],
+        [[failed, null], failed],
+        [[queued, failed], failed],
+        [[failed, queued], failed],
+    ]
+    for (const [entries, expected] of cases) {
+        assert.equal(latestQueueEntry(entries), expected, JSON.stringify(entries))
     }
 })
