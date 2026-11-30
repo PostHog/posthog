@@ -52,7 +52,7 @@ export function QuillCreateServiceAccountModal(props: ServiceAccountsLogicProps)
                                         value={value}
                                         onChange={(event) => onChange(event.target.value)}
                                         disabled={isNewAccountSubmitting}
-                                        placeholder="e.g. Release automation"
+                                        placeholder="e.g. Terraform production"
                                     />
                                     {error && <FieldError>{error}</FieldError>}
                                 </Field>

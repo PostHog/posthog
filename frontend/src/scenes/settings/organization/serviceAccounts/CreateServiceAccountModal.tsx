@@ -52,7 +52,7 @@ export function CreateServiceAccountModal(props: ServiceAccountsLogicProps): JSX
                     <LemonInput
                         autoFocus
                         maxLength={150}
-                        placeholder="e.g. Release automation"
+                        placeholder="e.g. Terraform production"
                         disabled={isNewAccountSubmitting}
                     />
                 </LemonField>

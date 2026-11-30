@@ -27,7 +27,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
             <div className="flex flex-wrap items-center gap-2">
                 <LemonInput
                     type="search"
-                    placeholder="Search service accounts"
+                    placeholder="Search by name"
                     aria-label="Search service accounts"
                     value={search}
                     onChange={setSearch}
@@ -55,11 +55,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                     loading={accountsLoading}
                     rowKey="id"
                     pagination={{ pageSize: 20 }}
-                    emptyState={
-                        search.trim()
-                            ? 'No service accounts match your search.'
-                            : 'No service accounts yet. Create one for an integration or automation.'
-                    }
+                    emptyState={search.trim() ? 'No service accounts match your search.' : 'No service accounts yet.'}
                     columns={[
                         {
                             title: 'Name',

@@ -46,7 +46,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
             <div className="flex flex-wrap items-center gap-2">
                 <Input
                     type="search"
-                    placeholder="Search service accounts"
+                    placeholder="Search by name"
                     aria-label="Search service accounts"
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
@@ -78,9 +78,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                     pageSize={20}
                     empty={
                         <Text size="xs">
-                            {search.trim()
-                                ? 'No service accounts match your search.'
-                                : 'No service accounts yet. Create one for an integration or automation.'}
+                            {search.trim() ? 'No service accounts match your search.' : 'No service accounts yet.'}
                         </Text>
                     }
                 />

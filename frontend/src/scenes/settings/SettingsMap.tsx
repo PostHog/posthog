@@ -2674,7 +2674,8 @@ export const SETTINGS_MAP: SettingSection[] = [
             {
                 id: 'service-accounts',
                 title: 'Service accounts',
-                description: 'Manage identities for integrations and automations.',
+                description:
+                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
                 component: <ServiceAccounts />,
                 organizationAdminOnly: true,
                 flag: 'SERVICE_ACCOUNTS',
