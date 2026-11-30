@@ -39,10 +39,11 @@ WATCHED_COMMAND = "hoglint watched --level isolated"
 # The backend rule keeps out `.py` files elsewhere in a product, such as products/mobile/scripts/.
 PRODUCT_FILE = re.compile(r"^products/([^/._][^/]*)/")
 BACKEND_FILE = re.compile(r"^products/([^/._][^/]*)/backend/.+\.py$")
-# Git lists a symlinked directory as one entry, so the files behind `backend -> elsewhere` never
-# show up as `.py` paths. Any symlink at or under `backend/` counts, except the CLAUDE.md links.
+# Git lists a symlinked directory or a submodule as one entry, so the files behind it never show up
+# as `.py` paths. Any such entry at or under `backend/` counts, except the CLAUDE.md -> AGENTS.md links.
 BACKEND_LINK = re.compile(r"^products/([^/._][^/]*)/backend(/.*)?$")
 SYMLINK_MODE = "120000"
+SUBMODULE_MODE = "160000"
 
 
 class UnreadableCommit(Exception):
@@ -74,13 +75,13 @@ class ProductsAt:
             if backend:
                 backends.add(backend.group(1))
             link = BACKEND_LINK.match(path)
-            if link and path in symlinks and not path.endswith(".md"):
+            if link and path in symlinks and Path(path).name != "CLAUDE.md":
                 backends.add(link.group(1))
         return ProductsAt(frozenset(products), frozenset(backends), passing)
 
 
 def parse_git_entries(output: str) -> tuple[list[str], frozenset[str]]:
-    """Paths and symlinks from `git ls-files -s -z` or `git ls-tree -r -z`. Both print `<mode> ...<TAB><path>`
+    """Paths and the one-entry links (symlinks, submodules) from `git ls-files -s -z` or `git ls-tree -r -z`. Both print `<mode> ...<TAB><path>`
     per NUL-terminated entry. `-z` keeps paths raw: Git's default output quotes and escapes non-ASCII names,
     which would no longer match the product patterns."""
     paths: list[str] = []
@@ -90,7 +91,7 @@ def parse_git_entries(output: str) -> tuple[list[str], frozenset[str]]:
             continue
         meta, _, path = entry.partition("\t")
         paths.append(path)
-        if meta.split(" ", 1)[0] == SYMLINK_MODE:
+        if meta.split(" ", 1)[0] in (SYMLINK_MODE, SUBMODULE_MODE):
             symlinks.add(path)
     return paths, frozenset(symlinks)
 

@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from hogli_commands.product.isolation_check import ProductsAt, check_isolation, isolation_issues
+from hogli_commands.product.isolation_check import ProductsAt, check_isolation, isolation_issues, parse_git_entries
 from hogli_commands.product.paths import is_backend_product_dir
 
 A_BACKEND = "products/a/backend/models.py"
@@ -66,6 +66,11 @@ class TestIsolationCheck:
     def test_backend_inventory(self, path: str, expected: set[str]) -> None:
         assert ProductsAt.from_paths([path], frozenset()).backends == expected
 
+    def test_submodule_backend_counts(self) -> None:
+        entries = "100644 x 0\tproducts/a/backend/models.py\x00160000 y 0\tproducts/b/backend\x00"
+        paths, links = parse_git_entries(entries)
+        assert ProductsAt.from_paths(paths, frozenset(), links).backends == {"a", "b"}
+
     def test_reads_base_from_git_and_head_from_index(self, tmp_path: Path, git: Callable[..., str]) -> None:
         git(tmp_path, "init", "-q")
         commit_tree(git, tmp_path, [A_BACKEND], passing=["a"])
@@ -90,6 +95,12 @@ class TestIsolationCheck:
                 {"products/b/backend/CLAUDE.md": "AGENTS.md"},
                 [],
                 id="claude_md_link_is_no_backend",
+            ),
+            pytest.param(
+                ["products/b/impl/models.py"],
+                {"products/b/backend/code.md": "../impl"},
+                ["b"],
+                id="other_md_link_counts",
             ),
         ],
     )
