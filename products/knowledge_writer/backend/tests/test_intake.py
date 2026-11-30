@@ -1472,6 +1472,8 @@ def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integrati
     ]
     assert github_without_app_slug.created_branches == []
     assert "Commits must have verified signatures." in drafts[0]["failure"]
+    assert [changed_file["filename"] for changed_file in drafts[0]["files"]] == [DOCS_PAGE_PATH]
+    assert drafts[0]["grounding_ran"] is not None
 
 
 async def test_a_publish_that_runs_out_of_attempts_hands_settle_its_failure() -> None:

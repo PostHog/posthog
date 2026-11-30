@@ -44,14 +44,17 @@ from .launch import HEAD_BRANCH_PREFIX, replace_entry_with
 from .records import (
     BASE_SHA_STATE_KEY,
     DOCS_CONTENT_ROOT_STATE_KEY,
+    DRAFT_CONTENT_STATE_KEY,
     HEAD_BRANCH_STATE_KEY,
     PULL_REQUEST_FAILURE_STATE_KEY,
     PULL_REQUEST_STATE_KEY,
     REQUEST_STATE_KEY,
     ROUTED_PAGE_KEYS_STATE_KEY,
     SOURCE_CHANGE_STATE_KEY,
+    DraftContent,
     SourceChange,
     WriterPullRequest,
+    draft_content_json,
     pull_request_json,
     stored_request,
     stored_source_change,
@@ -330,6 +333,7 @@ class DraftAttempt:
     team_id: int
     changed_files: list[dict] = field(default_factory=list)
     flags: DraftFlags | None = None
+    stored_content: DraftContent | None = None
 
 
 def settled_draft(run: TaskRunDTO, team_id: int) -> DraftAttempt | None:
@@ -338,7 +342,25 @@ def settled_draft(run: TaskRunDTO, team_id: int) -> DraftAttempt | None:
     except ValidationError:
         logger.warning("knowledge_writer_settled_request_unreadable", task_run_id=str(run.id), team_id=team_id)
         return None
-    return DraftAttempt(request=request, task_id=run.task_id, task_run_id=run.id, team_id=team_id)
+    return DraftAttempt(
+        request=request,
+        task_id=run.task_id,
+        task_run_id=run.id,
+        team_id=team_id,
+        stored_content=stored_draft_content(run, team_id),
+    )
+
+
+def stored_draft_content(run: TaskRunDTO, team_id: int) -> DraftContent | None:
+    try:
+        content = draft_content_json.validate_python(
+            tasks_facade.read_task_state_entry(run.task_id, team_id, DRAFT_CONTENT_STATE_KEY)
+        )
+    except ValidationError:
+        return None
+    if content.task_run_id != str(run.id):
+        return None
+    return content
 
 
 def finish_published_pull_request(
@@ -451,6 +473,7 @@ def publish_change(
         unrun_enforcers=change.unrun_enforcers,
     )
     draft = replace(draft, flags=flags)
+    store_draft_content(draft)
     is_opening_pull_requests = open_pull_requests_flag_state(Team.objects.get(id=team_id))
     if is_opening_pull_requests is None:
         raise WriterPullRequestFailed("knowledge writer could not read the open pull requests flag")
@@ -614,7 +637,6 @@ def capture_draft(
     pull_request_url: str | None = None,
     review: AuthorReview | None = None,
 ) -> None:
-    flags = draft.flags
     capture_writer_event(
         DRAFT_EVENT,
         team_id=draft.team_id,
@@ -626,7 +648,6 @@ def capture_draft(
             "source_url": draft.request.source_url,
             "routed_page_urls": list(draft.request.suggested_page_urls),
             "task_id": str(draft.task_id),
-            "task_run_id": str(draft.task_run_id),
             "outcome": outcome,
             "refusal": refusal,
             "failure": failure,
@@ -634,22 +655,33 @@ def capture_draft(
             "review_requested": review.requested_login if review is not None else None,
             "review_request_skipped": review.skip_reason if review is not None else None,
             "review_request_status_code": review.status_code if review is not None else None,
-            "files": drafted_files(draft.changed_files[:MAX_DRAFTED_FILES]),
-            "changed_file_count": len(draft.changed_files),
-            "are_files_truncated": len(draft.changed_files) > MAX_DRAFTED_FILES,
-            "extra_pages": list(flags.extra_pages) if flags is not None else None,
-            "unsupported_lines": list(flags.grounding.unsupported_lines[:MAX_GROUNDED_LINES])
-            if flags is not None
-            else None,
-            "grounding_ran": flags.grounding.ran if flags is not None else None,
-            "companion_flags": [listed_line(flag) for flag in listed_companion_flags(flags)]
-            if flags is not None
-            else None,
-            "unrun_enforcers": [listed_line(enforcer) for enforcer in flags.unrun_enforcers]
-            if flags is not None
-            else None,
+            **draft_content_json.dump_python(draft_content(draft), mode="json"),
             "team_id": draft.team_id,
         },
+    )
+
+
+def draft_content(draft: DraftAttempt) -> DraftContent:
+    if draft.stored_content is not None:
+        return draft.stored_content
+    flags = draft.flags
+    return DraftContent(
+        task_run_id=str(draft.task_run_id),
+        files=drafted_files(draft.changed_files[:MAX_DRAFTED_FILES]),
+        changed_file_count=len(draft.changed_files),
+        are_files_truncated=len(draft.changed_files) > MAX_DRAFTED_FILES,
+        extra_pages=list(flags.extra_pages) if flags is not None else None,
+        unsupported_lines=list(flags.grounding.unsupported_lines[:MAX_GROUNDED_LINES]) if flags is not None else None,
+        grounding_ran=flags.grounding.ran if flags is not None else None,
+        companion_flags=[listed_line(flag) for flag in listed_companion_flags(flags)] if flags is not None else None,
+        unrun_enforcers=[listed_line(enforcer) for enforcer in flags.unrun_enforcers] if flags is not None else None,
+    )
+
+
+def store_draft_content(draft: DraftAttempt) -> None:
+    stored = draft_content_json.dump_python(draft_content(draft), mode="json")
+    tasks_facade.update_task_state_entry(
+        draft.task_id, draft.team_id, DRAFT_CONTENT_STATE_KEY, replace_entry_with(stored)
     )
 
 
