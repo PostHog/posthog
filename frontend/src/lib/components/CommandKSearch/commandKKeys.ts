@@ -22,7 +22,6 @@ export interface KeyState {
     tabHasAction: boolean
     /** The caret sits at the very end of the text with nothing selected. */
     atEnd: boolean
-    /** The palette shows tabs, so ← at the start and → at the end switch between them. */
     hasTabs: boolean
 }
 

@@ -928,7 +928,6 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                 commandKTabs(todayRailEnabled, shownRailPanes),
         ],
         hasTabs: [(s) => [s.tabs], (tabs: CommandKTab[]): boolean => tabs.length > 1],
-        /** Items per tab for the query, shown on the tabs once there is something to count. */
         tabItemCounts: [
             (s) => [s.mode, s.querySections, s.featureFlags, s.hasTabs],
             (

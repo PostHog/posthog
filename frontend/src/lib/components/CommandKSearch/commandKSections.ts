@@ -71,7 +71,6 @@ export type CommandKRow =
           ranked?: boolean
           showCreator?: boolean
           showType?: boolean
-          /** The rail pane a product belongs to, shown at the end of the row under the All tab. */
           bucket?: TodayRailPane
       }
     | { kind: 'ask-ai'; key: string; question: string }

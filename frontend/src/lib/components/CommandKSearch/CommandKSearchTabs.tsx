@@ -59,7 +59,6 @@ export function CommandKSearchTabs(): JSX.Element | null {
                                 tabIndex={-1}
                                 data-attr={`command-k-tab-${tab}`}
                                 className={cn('shrink-0', empty && activeTab !== tab && 'opacity-50')}
-                                // Keep focus in the input so typing continues after a click.
                                 onMouseDown={(event: React.MouseEvent) => event.preventDefault()}
                             >
                                 {tab !== ALL_TAB && (

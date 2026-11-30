@@ -21,7 +21,6 @@ export const rowDomId = (key: string): string => `command-k-row-${key.replace(/[
 
 const SECTIONS_WITH_TYPE_LABEL = new Set(['recents', 'starred', 'results', 'groups'])
 
-/** The rail pane a product lives in, at the end of its row, so the All tab teaches where to find it. */
 function RowBucket({ pane }: { pane: TodayRailPane }): JSX.Element {
     const { icon, label } = TODAY_PANES[pane]
     return (

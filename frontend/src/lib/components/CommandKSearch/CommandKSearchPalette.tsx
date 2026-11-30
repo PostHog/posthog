@@ -33,7 +33,6 @@ export function CommandKSearchPalette(): JSX.Element {
         }
     }, [highlightedKey])
 
-    // A new tab shows other rows, so start it from the top.
     useEffect(() => {
         scrollerRef.current?.scrollTo({ top: 0 })
     }, [activeTab])

@@ -10,13 +10,10 @@ import { isSelectable } from './commandKSections'
 export const ALL_TAB = 'all'
 export type CommandKTab = typeof ALL_TAB | TodayRailPane
 
-/** Starred items the All tab shows before its Load more row, and how many each press adds. */
 export const STARRED_PAGE_SIZE = 5
 
-/** Item categories whose rows show the rail pane they belong to, so people learn where a product lives. */
 const BUCKETED_CATEGORIES = new Set(['tools', 'tabs', 'data-management', 'people', 'health'])
 
-/** Sections that belong to the query rather than to any pane, so every tab keeps them. */
 const TAB_AGNOSTIC_SECTIONS = new Set(['filters', 'suggestions', 'notice', 'loading-more', 'ask-ai'])
 
 /**
@@ -35,7 +32,6 @@ export const tabLabel = (tab: CommandKTab): string => (tab === ALL_TAB ? 'All' :
 
 const SIDEBAR_ITEM_PREFIX = 'sidebar-'
 
-/** The id of the row that opens a pane's sidebar. `itemPane` reads the pane back from it. */
 export const sidebarItemId = (pane: TodayRailPane): string => `${SIDEBAR_ITEM_PREFIX}${pane}`
 
 const paneCache = new WeakMap<FeatureFlagsSet, Map<string, TodayRailPane | null>>()
@@ -67,11 +63,9 @@ export function itemPane(item: SearchItem, featureFlags: FeatureFlagsSet): Today
     return item.href ? paneForHref(item.href, featureFlags) : null
 }
 
-/** The pane a row's item belongs to, or null for a row that is not an item. */
 const rowPane = (row: CommandKRow, featureFlags: FeatureFlagsSet): TodayRailPane | null =>
     row.kind === 'item' ? itemPane(row.item, featureFlags) : null
 
-/** How many distinct items each pane holds across the sections, for the counts on the tabs. */
 export function tabCounts(
     sections: CommandKSection[],
     featureFlags: FeatureFlagsSet
@@ -94,7 +88,6 @@ export function tabCounts(
     return counts
 }
 
-/** Adds the pane each product row belongs to, which the All tab shows at the end of the row. */
 function withBuckets(sections: CommandKSection[], featureFlags: FeatureFlagsSet): CommandKSection[] {
     return sections.map((section) => ({
         ...section,
@@ -108,7 +101,6 @@ function withBuckets(sections: CommandKSection[], featureFlags: FeatureFlagsSet)
     }))
 }
 
-/** Limits All's Starred section to `limit` items, ending it with a Load more row while more remain. */
 function withStarredLimit(sections: CommandKSection[], limit: number): CommandKSection[] {
     return sections.map((section) => {
         if (section.key !== 'starred') {
@@ -134,7 +126,6 @@ function withStarredLimit(sections: CommandKSection[], limit: number): CommandKS
     })
 }
 
-/** Keeps the rows of one pane. A section left with no items drops out, unless it is still loading. */
 function sectionsForPane(
     sections: CommandKSection[],
     pane: TodayRailPane,
@@ -212,7 +203,6 @@ export interface TabSectionsInput {
     railEnabled: boolean
 }
 
-/** The sections the active tab shows, built from the sections of the whole query. */
 export function tabSections({
     sections,
     tab,
@@ -251,7 +241,6 @@ export function tabSections({
     return built
 }
 
-/** The tab `direction` steps away, wrapping at either end like a tab list. */
 export function adjacentTab(tabs: CommandKTab[], current: CommandKTab, direction: 1 | -1): CommandKTab {
     const index = Math.max(0, tabs.indexOf(current))
     return tabs[(index + direction + tabs.length) % tabs.length]
