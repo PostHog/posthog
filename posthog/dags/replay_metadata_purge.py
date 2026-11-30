@@ -9,6 +9,7 @@ finds the deleted sessions through the Distributed table and deletes every row o
 marker and the original rows together, on every shard.
 """
 
+import re
 from functools import partial
 
 from django.conf import settings
@@ -22,7 +23,7 @@ from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutat
 from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
 from posthog.clickhouse.workload import Workload
 from posthog.dags.clickhouse_cleanup import SnapshotTable
-from posthog.dags.common import JobOwners, skip_if_already_running
+from posthog.dags.common import EXECUTING_RUN_STATUSES, JobOwners, describe_runs, skip_if_already_running
 from posthog.dags.common.common import settings_with_log_comment
 from posthog.dags.common.dictionaries import Dictionary
 from posthog.dags.common.staged_dictionary import (
@@ -81,9 +82,16 @@ class PurgeRun:
         return WorklistDictionary(worklist=self.worklist, load_timeout=self.config.dictionary_load_timeout)
 
 
+_RUN_ID = re.compile(r"[0-9a-f_]+")
+_RUN_DICTIONARY = re.compile(rf"{REPLAY_METADATA_PURGE_WORKLIST_TABLE}_([0-9a-f_]+)_dictionary")
+
+
 def _worklist_for(dagster_run_id: str) -> WorklistTable:
-    # A Dagster run id with its dashes replaced needs no quoting where it is interpolated into SQL.
-    return WorklistTable(run_id=dagster_run_id.replace("-", "_"))
+    run_id = dagster_run_id.replace("-", "_")
+    # The run id is interpolated into dictionary source queries and mutation commands, which take no parameters.
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError(f"unexpected Dagster run id {dagster_run_id!r}")
+    return WorklistTable(run_id=run_id)
 
 
 @frozen
@@ -113,15 +121,24 @@ class WorklistDictionary(Dictionary):
         )
 
 
-def _snapshot_deleted_sessions(client: Client, worklist: WorklistTable, config: ReplayMetadataPurgeConfig) -> int:
-    query_settings = {"max_execution_time": config.max_execution_time, "max_memory_usage": config.max_memory_usage}
+def _snapshot_deleted_sessions(
+    client: Client, worklist: WorklistTable, config: ReplayMetadataPurgeConfig, log_settings: dict[str, str]
+) -> int:
+    query_settings = {
+        "max_execution_time": config.max_execution_time,
+        "max_memory_usage": config.max_memory_usage,
+        **log_settings,
+    }
     team_filter = f" AND team_id IN ({', '.join(str(int(t)) for t in config.team_ids)})" if config.team_ids else ""
+    # A marker's min_first_timestamp is its deletion time, so the bound on it prunes the newer partitions
+    # without dropping a session that HAVING would keep.
     client.execute(
         f"""
         INSERT INTO {worklist.qualified_name} (run_id, team_id, session_id)
         SELECT %(run_id)s, team_id, session_id
         FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE}
-        WHERE is_deleted = 1{team_filter}
+        WHERE is_deleted = 1
+          AND min_first_timestamp < now() - toIntervalDay(%(grace_period_days)s){team_filter}
         GROUP BY team_id, session_id
         HAVING max(_timestamp) < now() - toIntervalDay(%(grace_period_days)s)
         LIMIT %(max_sessions)s
@@ -132,19 +149,72 @@ def _snapshot_deleted_sessions(client: Client, worklist: WorklistTable, config: 
     return worklist.distinct_key_count(client, settings=query_settings)
 
 
-def _count_surviving_rows(client: Client, dictionary: WorklistDictionary) -> int:
+def _count_dictionary(client: Client, dictionary: WorklistDictionary) -> int:
+    [[count]] = client.execute(f"SELECT count() FROM {dictionary.qualified_name}")
+    return count
+
+
+def _count_readable_rows(
+    client: Client, dictionary: WorklistDictionary, predicate: str, query_settings: dict[str, str | int]
+) -> int:
     [[count]] = client.execute(
         f"SELECT count() FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE} "
-        "WHERE dictHas(%(dictionary)s, (team_id, session_id))",
+        f"WHERE dictHas(%(dictionary)s, (team_id, session_id)) AND {predicate}",
         {"dictionary": dictionary.qualified_name},
+        settings=query_settings,
     )
     return count
 
 
-def _drop_run_assets(cluster: ClickhouseCluster, worklist: WorklistTable) -> None:
-    cluster.map_all_hosts(WorklistDictionary(worklist=worklist).drop).result()
+def _kill_and_drop_run_assets(cluster: ClickhouseCluster, worklist: WorklistTable) -> None:
+    """Kill the mutations that still read the run's dictionary, then drop the dictionary and the worklist partition.
+
+    A mutation whose dictionary is gone fails on every part and retries forever, and every later
+    mutation on the table waits behind it. Killing a delete midway is safe because of the order
+    the purge deletes in, see delete_deleted_sessions.
+    """
+    dictionary = WorklistDictionary(worklist=worklist)
+
+    def kill_run_mutations(client: Client) -> None:
+        client.execute(
+            "KILL MUTATION WHERE database = %(database)s AND table = %(table)s"
+            " AND NOT is_done AND command LIKE %(pattern)s SYNC",
+            {
+                "database": settings.CLICKHOUSE_DATABASE,
+                "table": SESSION_REPLAY_EVENTS_DATA_TABLE(),
+                "pattern": f"%{dictionary.name}%",
+            },
+        )
+
+    cluster.map_all_hosts(kill_run_mutations).result()
+    cluster.map_all_hosts(dictionary.drop).result()
     # A replicated DROP PARTITION must run on a replica that can become leader, and only the online replicas can.
     cluster.any_host_by_role(worklist.drop_run_partition, NodeRole.DATA, Workload.ONLINE).result()
+
+
+def _reap_stranded_runs(
+    context: dagster.OpExecutionContext, cluster: ClickhouseCluster, current: WorklistTable
+) -> None:
+    """Clean up after runs that ended without their failure hook: cancelled, timed out, or a crashed worker."""
+    if describe_runs(
+        context.instance, (context.job_name,), statuses=EXECUTING_RUN_STATUSES, exclude_run_id=context.run_id
+    ):
+        return
+
+    def dictionary_names(client: Client) -> list[str]:
+        rows = client.execute(
+            "SELECT name FROM system.dictionaries WHERE database = %(database)s",
+            {"database": settings.CLICKHOUSE_DATABASE},
+        )
+        return [row[0] for row in rows]
+
+    names = {name for host_names in cluster.map_all_hosts(dictionary_names).result().values() for name in host_names}
+    for name in sorted(names):
+        match = _RUN_DICTIONARY.fullmatch(name)
+        if match is None or match.group(1) == current.run_id:
+            continue
+        context.log.warning(f"Reaping the assets of stranded run {match.group(1)}")
+        _kill_and_drop_run_assets(cluster, WorklistTable(run_id=match.group(1)))
 
 
 @dagster.op
@@ -155,9 +225,15 @@ def snapshot_deleted_sessions(
 ) -> PurgeRun:
     """Write the deleted sessions past the grace period into this run's worklist partition."""
     worklist = _worklist_for(context.run_id)
+    _reap_stranded_runs(context, cluster, worklist)
     # The count runs on the host that wrote the rows, so it needs no replica sync.
     count = cluster.any_host_by_role(
-        partial(_snapshot_deleted_sessions, worklist=worklist, config=config),
+        partial(
+            _snapshot_deleted_sessions,
+            worklist=worklist,
+            config=config,
+            log_settings=settings_with_log_comment(context),
+        ),
         NodeRole.DATA,
     ).result()
     context.add_output_metadata(
@@ -166,41 +242,74 @@ def snapshot_deleted_sessions(
     return PurgeRun(worklist=worklist, config=config, session_count=count)
 
 
+def _delete_and_verify(
+    context: dagster.OpExecutionContext,
+    cluster: ClickhouseCluster,
+    run: PurgeRun,
+    dictionary: WorklistDictionary,
+    rows: str,
+) -> None:
+    predicate = f"dictHas(%(dictionary)s, (team_id, session_id)) AND {rows}"
+    LightweightDeleteMutationRunner(
+        table=SESSION_REPLAY_EVENTS_DATA_TABLE(),
+        predicate=predicate,
+        parameters={"dictionary": dictionary.qualified_name},
+        settings=settings_with_log_comment(context),
+        reuse_since=_mutation_reuse_floor(cluster),
+    ).run_on_shards(cluster)
+
+    query_settings = {"max_execution_time": run.config.max_execution_time, **settings_with_log_comment(context)}
+    surviving = cluster.any_host_by_role(
+        partial(_count_readable_rows, dictionary=dictionary, predicate=rows, query_settings=query_settings),
+        NodeRole.DATA,
+    ).result()
+    if surviving:
+        raise dagster.Failure(
+            f"{surviving} row(s) matching {rows} of {run.session_count} purged session(s) are still readable"
+        )
+
+
 @dagster.op
 def delete_deleted_sessions(
     context: dagster.OpExecutionContext,
     cluster: dagster.ResourceParam[ClickhouseCluster],
     run: PurgeRun,
 ) -> PurgeRun:
-    """Delete every row of the worklist sessions on every shard, then prove that none is still readable."""
+    """Delete every row of the worklist sessions on every shard, then prove that none is still readable.
+
+    The recording's own rows go first and its deletion markers last. The markers keep the
+    recording hidden from listings and are how a later run finds the session again, so a run
+    that fails between the two steps leaves nothing visible and nothing unfindable.
+    """
     if run.config.dry_run or run.session_count == 0:
         context.log.info(f"Not deleting {run.session_count} session(s), dry run: {run.config.dry_run}")
         return run
 
-    # Every host loads the dictionary from its own replica of the worklist.
-    cluster.map_all_hosts(run.worklist.sync_replica).result()
     dictionary = run.dictionary
-    create_on_every_cluster(
-        context,
-        [cluster],
-        dictionary,
-        shards=run.config.shards,
-        max_execution_time=run.config.max_execution_time,
-        max_memory_usage=run.config.max_memory_usage,
-    )
-    load_and_verify_on_every_cluster([cluster], dictionary)
+    try:
+        # Every host loads the dictionary from its own replica of the worklist.
+        cluster.map_all_hosts(run.worklist.sync_replica).result()
+        create_on_every_cluster(
+            context,
+            [cluster],
+            dictionary,
+            shards=run.config.shards,
+            max_execution_time=run.config.max_execution_time,
+            max_memory_usage=run.config.max_memory_usage,
+        )
+        load_and_verify_on_every_cluster([cluster], dictionary)
+        # A re-execution reads the worklist of a run whose failure hook already dropped it.
+        loaded = cluster.any_host_by_role(partial(_count_dictionary, dictionary=dictionary), NodeRole.DATA).result()
+        if loaded != run.session_count:
+            raise dagster.Failure(
+                f"{dictionary.name} holds {loaded} session(s), the snapshot wrote {run.session_count}"
+            )
 
-    LightweightDeleteMutationRunner(
-        table=SESSION_REPLAY_EVENTS_DATA_TABLE(),
-        predicate="dictHas(%(dictionary)s, (team_id, session_id))",
-        parameters={"dictionary": dictionary.qualified_name},
-        settings=settings_with_log_comment(context),
-        reuse_since=_mutation_reuse_floor(cluster),
-    ).run_on_shards(cluster)
-
-    surviving = cluster.any_host_by_role(partial(_count_surviving_rows, dictionary=dictionary), NodeRole.DATA).result()
-    if surviving:
-        raise Exception(f"{surviving} row(s) of {run.session_count} purged session(s) are still readable")
+        _delete_and_verify(context, cluster, run, dictionary, rows="is_deleted = 0")
+        _delete_and_verify(context, cluster, run, dictionary, rows="1")
+    except Exception:
+        _kill_and_drop_run_assets(cluster, run.worklist)
+        raise
 
     context.add_output_metadata({"sessions_purged": dagster.MetadataValue.int(run.session_count)})
     return run
@@ -212,13 +321,12 @@ def drop_purge_assets(
     cluster: dagster.ResourceParam[ClickhouseCluster],
     run: PurgeRun,
 ) -> None:
-    _drop_run_assets(cluster, run.worklist)
+    _kill_and_drop_run_assets(cluster, run.worklist)
 
 
 @dagster.failure_hook(required_resource_keys={"cluster"})
 def drop_purge_assets_on_failure(context: dagster.HookContext) -> None:
-    # The dictionary holds memory on every host until it is dropped. The worklist partition has a TTL.
-    _drop_run_assets(context.resources.cluster, _worklist_for(context.run_id))
+    _kill_and_drop_run_assets(context.resources.cluster, _worklist_for(context.run_id))
 
 
 @dagster.job(
