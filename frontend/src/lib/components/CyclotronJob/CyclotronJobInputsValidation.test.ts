@@ -405,16 +405,17 @@ describe('CyclotronJobInputsValidation', () => {
                 )
             })
 
-            it('should pass when nested liquid templates are valid', () => {
-                const inputs = {
-                    config: {
-                        templating: 'liquid' as const,
-                        value: {
-                            nested: { name: '{{ event.properties.name }}' },
-                            list: ['{{ event.properties.id }}', 'plain'],
-                        },
+            it.each([
+                [
+                    'liquid' as const,
+                    {
+                        nested: { name: '{{ event.properties.name }}' },
+                        list: ['{{ event.properties.id }}', 'plain'],
                     },
-                }
+                ],
+                ['hog' as const, { nested: { plan: "{{'plan': person.properties.plan}}" } }],
+            ])('should pass when nested %s templates are valid', (templating, value) => {
+                const inputs = { config: { templating, value } }
                 const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
 
                 const result = CyclotronJobInputsValidation.validate(inputs, schema)
