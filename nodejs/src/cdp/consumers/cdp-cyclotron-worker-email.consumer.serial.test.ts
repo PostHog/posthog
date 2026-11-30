@@ -232,7 +232,7 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                 },
                 edges: [
                     { from: 'trigger', to: 'email', type: 'continue' },
-                    { from: 'email', to: delayAfterEmail ? 'delay' : 'exit', type: 'continue' },
+                    { from: 'email', to: delayAfterEmail ? 'delay' : afterDelay, type: 'continue' },
                     ...(delayAfterEmail ? [{ from: 'delay', to: afterDelay, type: 'continue' }] : []),
                     ...(emailAfterDelay ? [{ from: 'next_email', to: 'exit', type: 'continue' }] : []),
                 ],
@@ -292,6 +292,13 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
             ...(files && { attachments: files }),
         }
         return { ...invocation, queue: 'email', queuePriority: 0, ...overrides }
+    }
+
+    function workflowRun(): CyclotronJobInvocation {
+        const run = transactionalSend(null)
+        run.state!.event.event = '$pageview'
+        delete run.state!.send
+        return run
     }
 
     async function enqueue(...sends: CyclotronJobInvocation[]): Promise<string[]> {
@@ -376,6 +383,24 @@ describe('CdpCyclotronWorkerEmail on Cyclotron Postgres', () => {
                 await writer.stopProducer()
                 await db.query('DELETE FROM cyclotron_jobs WHERE id = $1', [send.id])
             }
+        }
+    )
+
+    it.each([
+        ['one email step', 'exit', 1],
+        ['two email steps in a row', 'function_email', 2],
+    ] as const)(
+        'a workflow with %s sends each email once, each as the first action of its own dequeue',
+        async (_name, stepAfterEmail, emails) => {
+            hogFlow = await insertEmailFlow(undefined, stepAfterEmail)
+            const [id] = await enqueue(workflowRun())
+            await startWorker(null)
+
+            expect(await ended(id)).toBe('completed')
+            const aClaimAndARelease = 2
+            const { rows } = await db.query('SELECT transition_count FROM cyclotron_jobs WHERE id = $1', [id])
+            expect(rows).toEqual([{ transition_count: emails * aClaimAndARelease }])
+            expect(delivered()).toHaveLength(emails)
         }
     )
 
