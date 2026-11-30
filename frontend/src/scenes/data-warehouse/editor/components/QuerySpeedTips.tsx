@@ -1,3 +1,5 @@
+import posthog from 'posthog-js'
+
 import { IconInfo, IconWarning } from '@posthog/icons'
 
 import { LemonButton } from 'lib/lemon-ui/LemonButton'
@@ -28,6 +30,8 @@ function summarize(predicates: PredicateIndexUsage[]): string {
     }
     return `${scanning} of ${total} filters read every row`
 }
+
+const SPEED_TIPS_OPENED_EVENT = 'sql-editor-speed-tips-opened'
 
 function tipCount(predicates: PredicateIndexUsage[], queryScan: QueryScanState | null): number {
     const fixableFindings = queryScan?.findings.filter((finding) => finding.actionable) ?? []
@@ -78,6 +82,16 @@ export function QuerySpeedTips({
     return (
         <LemonDropdown
             closeOnClickInside={false}
+            onVisibilityChange={(visible) => {
+                if (visible) {
+                    posthog.capture(SPEED_TIPS_OPENED_EVENT, {
+                        tip_count: tips,
+                        filter_count: predicates.length,
+                        filters_reading_every_row: predicates.filter(readsEveryRow).length,
+                        has_query_scan: !!queryScan,
+                    })
+                }
+            }}
             placement="top-end"
             overlay={
                 <div className="flex flex-col gap-2 max-w-160" data-attr="sql-editor-speed-tips">
