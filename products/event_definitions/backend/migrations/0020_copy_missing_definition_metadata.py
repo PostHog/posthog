@@ -106,9 +106,6 @@ def _copy_missing_rows(connection, copy: _MetadataCopy) -> None:
 
 
 class Migration(migrations.Migration):
-    # Each batch commits alone, so a concurrent metadata save waits on one batch, not on the whole copy.
-    atomic = False
-
     dependencies = [
         ("event_definitions", "0019_definition_metadata"),
     ]
