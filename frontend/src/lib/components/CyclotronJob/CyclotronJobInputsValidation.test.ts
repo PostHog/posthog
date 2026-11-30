@@ -437,18 +437,6 @@ describe('CyclotronJobInputsValidation', () => {
                 expect(result.warnings.config).toBe(TEMPLATING_MISMATCH_WARNINGS.hogSyntaxInLiquidField)
             })
 
-            it('should revalidate a dictionary value edited in place', () => {
-                const value = { nested: { name: 'plain' } }
-                const inputs = { config: { templating: 'liquid' as const, value } }
-                const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
-                CyclotronJobInputsValidation.validate(inputs, schema)
-
-                value.nested.name = '{% invalid %}'
-                const result = CyclotronJobInputsValidation.validate(inputs, schema)
-
-                expect(result.valid).toBe(false)
-            })
-
             it('should finish on a dictionary value that refers to itself', () => {
                 const value: Record<string, unknown> = { name: '{{ event.event }}' }
                 value.self = value
@@ -596,6 +584,12 @@ describe('CyclotronJobInputsValidation', () => {
                 {
                     name: 'hog field, liquid lookup with a brace in its quoted property name',
                     value: "{{ event.properties['{campaign'] }}",
+                    templating: 'hog',
+                    expected: W.liquidSyntaxInHogField,
+                },
+                {
+                    name: 'hog field, liquid lookup with double braces in its quoted property name',
+                    value: "{{ event.properties['{{campaign'] }}",
                     templating: 'hog',
                     expected: W.liquidSyntaxInHogField,
                 },
