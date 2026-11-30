@@ -18,6 +18,7 @@ import {
     type Group,
     type OptionSpec,
 } from '@/core/command'
+import { complete, COMPLETE_ARG, formatCompletions } from '@/core/completion'
 import { findConfig, loadConfig } from '@/core/config'
 import { Context } from '@/core/context'
 import {
@@ -618,6 +619,10 @@ function captureFailure(telemetry: Telemetry, command: string | undefined, error
 }
 
 export async function run(argv: readonly string[], baseRuntime: Runtime): Promise<number> {
+    if (argv[0] === COMPLETE_ARG) {
+        baseRuntime.writeStdout(formatCompletions(complete(COMMANDS, SHORTCUTS, argv.slice(1))))
+        return EXIT_SUCCESS
+    }
     const notices = new Notices(baseRuntime)
     const runtime: Runtime = { ...baseRuntime, fetch: notices.watch(baseRuntime.fetch) }
     const { format, debug, noFail, noTelemetry, tokens } = preParse(argv)

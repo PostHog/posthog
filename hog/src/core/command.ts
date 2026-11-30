@@ -11,6 +11,8 @@ export interface ArgumentSpec {
     variadic?: boolean
     // `-` reads the value from stdin, and an empty value is an error. A variadic argument reads one item per line.
     stdin?: boolean
+    // The values shell completion offers. The command still checks the value itself.
+    choices?: readonly string[]
 }
 
 // `env` and `config` are for global options only: the env vars and the posthog.json key path, such

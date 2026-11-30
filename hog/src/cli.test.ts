@@ -177,6 +177,7 @@ describe('hog', () => {
             'config check',
             'config schema',
             'commands',
+            'completion',
             'upgrade',
             'feedback',
         ])
