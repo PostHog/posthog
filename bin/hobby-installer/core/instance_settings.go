@@ -1,8 +1,10 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"os/exec"
 	"strings"
 )
 
@@ -42,14 +44,21 @@ func decodeStoredSetting(raw string) string {
 }
 
 func psql(sql string) (string, error) {
-	cmd, args := GetDockerComposeCommand()
-	return RunCommand(cmd, append(args, "exec", "-T", "db", "psql", "-U", "posthog", "-d", "posthog", "-tA", "-F", "\t", "-c", sql)...)
+	name, args := GetDockerComposeCommand()
+	cmd := exec.Command(name, append(args, "exec", "-T", "db", "psql", "-U", "posthog", "-d", "posthog", "-tA", "-F", "\t", "-c", sql)...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("%w: %s", err, stderr.String())
+	}
+	return stdout.String(), nil
 }
 
-func CopyInstanceSettingsToEnv() ([]string, []string, error) {
+func CopyInstanceSettingsToEnv() ([]string, error) {
 	out, err := psql("SELECT key, raw_value FROM posthog_instancesetting WHERE key LIKE '" + instanceSettingPrefix + "%'")
 	if err != nil {
-		return nil, nil, fmt.Errorf("could not read instance settings: %w", err)
+		return nil, fmt.Errorf("could not read instance settings: %w", err)
 	}
 	stored := map[string]string{}
 	for _, line := range strings.Split(out, "\n") {
@@ -59,29 +68,42 @@ func CopyInstanceSettingsToEnv() ([]string, []string, error) {
 		}
 	}
 
-	var copied, skipped []string
+	var copied, unmoved []string
 	for _, key := range movedInstanceSettings {
 		raw, ok := stored[key]
-		if !ok || envHasKey(key) {
+		if !ok {
 			continue
 		}
 		value := decodeStoredSetting(raw)
 		if value == "" {
 			continue
 		}
+		if envHasKey(key) {
+			if ReadEnvValue(key) != value {
+				unmoved = append(unmoved, key)
+			}
+			continue
+		}
 		if strings.ContainsAny(value, "'\n\\") {
-			skipped = append(skipped, key)
+			unmoved = append(unmoved, key)
 			continue
 		}
 		if err := AppendToEnv(key, "'"+value+"'"); err != nil {
-			return copied, skipped, err
+			return copied, err
 		}
 		copied = append(copied, key)
-		if movedSecretSettings[key] {
-			if _, err := psql("DELETE FROM posthog_instancesetting WHERE key = '" + instanceSettingPrefix + key + "'"); err != nil {
-				GetLogger().WriteString(fmt.Sprintf("Warning: could not delete the stored %s: %v\n", key, err))
-			}
-		}
 	}
-	return copied, skipped, nil
+	if len(unmoved) > 0 {
+		return copied, fmt.Errorf("these settings are saved on the instance settings page, but .env has a different value or the value has a quote, backslash or newline: %s. Put the value you want in .env, delete the setting's row from posthog_instancesetting if it differs, then run the upgrade again", strings.Join(unmoved, " "))
+	}
+	return copied, nil
+}
+
+func DeleteMovedSecretSettings() error {
+	var keys []string
+	for key := range movedSecretSettings {
+		keys = append(keys, "'"+instanceSettingPrefix+key+"'")
+	}
+	_, err := psql("DELETE FROM posthog_instancesetting WHERE key IN (" + strings.Join(keys, ",") + ")")
+	return err
 }

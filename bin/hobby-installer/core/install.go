@@ -2,7 +2,6 @@ package core
 
 import (
 	"fmt"
-	"strings"
 	"time"
 )
 
@@ -107,15 +106,11 @@ func GetInstallSteps() []InstallStep {
 				return !cfg.IsUpgrade, "new install"
 			},
 			Run: func(cfg InstallConfig) InstallResult {
-				copied, skipped, err := CopyInstanceSettingsToEnv()
+				copied, err := CopyInstanceSettingsToEnv()
 				if err != nil {
-					return InstallResult{Err: fmt.Errorf("%w. Start the old stack so the database is reachable, or set these in .env yourself: %s", err, strings.Join(movedInstanceSettings, " "))}
+					return InstallResult{Err: fmt.Errorf("%w. If the database could not be read, start the old stack and run the upgrade again", err)}
 				}
-				detail := fmt.Sprintf("copied %d", len(copied))
-				if len(skipped) > 0 {
-					detail += fmt.Sprintf(", set these in .env yourself: %s", strings.Join(skipped, " "))
-				}
-				return InstallResult{Detail: detail}
+				return InstallResult{Detail: fmt.Sprintf("copied %d", len(copied))}
 			},
 		},
 		{
@@ -203,6 +198,18 @@ func GetInstallSteps() []InstallStep {
 					return InstallResult{Err: err}
 				}
 				return InstallResult{Detail: "PostHog is up!"}
+			},
+		},
+		{
+			Name: "Remove secrets from instance settings",
+			Skip: func(cfg InstallConfig) (bool, string) {
+				return !cfg.IsUpgrade, "new install"
+			},
+			Run: func(cfg InstallConfig) InstallResult {
+				if err := DeleteMovedSecretSettings(); err != nil {
+					return InstallResult{Detail: "could not delete them, delete the secret rows from posthog_instancesetting yourself"}
+				}
+				return InstallResult{Detail: "deleted"}
 			},
 		},
 		{

@@ -247,24 +247,38 @@ if ! docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT 1" >/dev/
     echo "   $MOVED_SETTINGS"
     echo ""
 else
+    DELETE_MOVED_SECRETS=1
+    UNMOVED=""
     for KEY in $MOVED_SETTINGS; do
-        grep -qE "^$KEY=" .env && continue
         VALUE=$(docker-compose exec -T db psql -U posthog -d posthog -tAc "SELECT raw_value FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" 2>/dev/null || true)
         [[ -z "$VALUE" || "$VALUE" == '""' ]] && continue
         if [[ "$VALUE" == \"*\" ]]; then
             VALUE="${VALUE:1:${#VALUE}-2}"
         fi
+        if grep -qE "^$KEY=" .env; then
+            CURRENT=$(grep -E "^$KEY=" .env | tail -1 | cut -d= -f2-)
+            CURRENT="${CURRENT#[\"\']}"
+            CURRENT="${CURRENT%[\"\']}"
+            if [[ "$CURRENT" != "$VALUE" ]]; then
+                UNMOVED="$UNMOVED $KEY"
+            fi
+            continue
+        fi
         if [[ "$VALUE" == *"'"* || "$VALUE" == *$'\n'* || "$VALUE" == *\\* ]]; then
-            echo "⚠️  $KEY is stored in the database but could not be copied. Set it in .env yourself."
+            UNMOVED="$UNMOVED $KEY"
             continue
         fi
         echo "$KEY='$VALUE'" >> .env
         echo "Copied $KEY from the instance settings page to .env"
-        if [[ "$MOVED_SECRETS" == *" $KEY "* ]]; then
-            docker-compose exec -T db psql -U posthog -d posthog -tAc "DELETE FROM posthog_instancesetting WHERE key = 'constance:posthog:$KEY'" >/dev/null \
-                || echo "⚠️  Could not delete the stored $KEY. Delete its row from posthog_instancesetting after the upgrade."
-        fi
     done
+    if [[ -n "$UNMOVED" ]]; then
+        echo ""
+        echo "❌ These settings are saved on the instance settings page, but .env has a different value"
+        echo "   or the value has a quote, backslash or newline:$UNMOVED"
+        echo "   Put the value you want in .env, delete the setting's row from posthog_instancesetting"
+        echo "   if it differs, then run the upgrade again."
+        exit 1
+    fi
 fi
 
 # MinIO is no longer in the stack. This asks for a decision while the old stack still
@@ -527,6 +541,21 @@ if [ -f ".pg12_migration_pending" ]; then
         echo "  gunzip -c $PG12_BACKUP_FILE | docker-compose exec -T db psql -U posthog"
         echo ""
         exit 1
+    fi
+fi
+
+if [[ -n "${DELETE_MOVED_SECRETS:-}" ]]; then
+    SECRET_ROWS=$(for KEY in $MOVED_SECRETS; do printf "'constance:posthog:%s'," "$KEY"; done)
+    DELETED=""
+    for _ in $(seq 1 12); do
+        if docker-compose exec -T db psql -U posthog -d posthog -tAc "DELETE FROM posthog_instancesetting WHERE key IN (${SECRET_ROWS%,})" >/dev/null 2>&1; then
+            DELETED=1
+            break
+        fi
+        sleep 5
+    done
+    if [[ -z "$DELETED" ]]; then
+        echo "⚠️  Could not delete the secrets stored on the instance settings page. Delete their rows from posthog_instancesetting."
     fi
 fi
 
