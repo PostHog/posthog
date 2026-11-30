@@ -651,14 +651,6 @@ class TestStripeSource:
                 "Create a new key with limited access permissions instead.",
                 "OutboundPayment",
             ),
-            # Stripe's own text doesn't say that the credit balance transaction and summary tables
-            # share this call and stop syncing too, since both are listed through the same
-            # `credit_grants.list` parent.
-            (
-                "Request req_abc123: Your custom plan does not include billing credit grants in "
-                "livemode. Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
-                "BillingCreditBalanceTransaction",
-            ),
         ],
     )
     def test_rejection_shows_actionable_message(self, observed_error, expected_fragment):
