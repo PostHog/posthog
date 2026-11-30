@@ -17,6 +17,7 @@ from unittest.mock import AsyncMock
 
 from django.conf import settings
 from django.core.management import call_command
+from django.db import connection as django_conn
 from django.test import override_settings
 from django.utils import timezone
 
@@ -68,6 +69,7 @@ from products.warehouse_sources.backend.models.external_data_destination import 
     ExternalDataSourceDestination,
     get_or_create_warehouse_destination,
 )
+from products.warehouse_sources.backend.models.external_data_sink import ExternalDataSinkRun
 from products.warehouse_sources.backend.models.external_table_definitions import external_tables
 from products.warehouse_sources.backend.models.oom_event import ExternalDataSchemaOOMEvent
 from products.warehouse_sources.backend.temporal.data_imports.cdp_producer_job import CDPProducerJobWorkflow
@@ -134,6 +136,7 @@ from products.warehouse_sources.backend.types import (
     ExternalDataSchemaSyncType,
     IncrementalSyncBlockedReason,
 )
+from products.warehouse_sources_queue.backend.core.jobs_db import BATCH_TABLE
 
 from ee.billing.quota_limiting import (
     QuotaLimitingCaches,
@@ -281,6 +284,7 @@ async def _run(
     activity_environment: Optional[WorkflowEnvironment] = None,
     destinations: Optional[list["ExternalDataDestination"]] = None,
     existing_schema_id: Optional[int] = None,
+    sinks: bool = False,
 ):
     if existing_schema_id is not None:
         # A genuine re-sync: the same schema (and so the same ownership identity a writer
@@ -336,6 +340,10 @@ async def _run(
         mock.patch(
             "products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model.is_multi_destination_enabled",
             return_value=bool(destinations),
+        ),
+        mock.patch(
+            "products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model.is_sinks_enabled",
+            return_value=sinks,
         ),
     ):
         await _execute_run(workflow_id, inputs, mock_data_response, activity_environment)
@@ -4647,6 +4655,33 @@ async def _postgres_destination(team: Team, postgres_config: dict) -> ExternalDa
 DESTINATION_TABLE_NAME = f"stripe_{STRIPE_CHARGE_RESOURCE_NAME}".lower()
 
 
+def _latest_job_sinks(team_id: int) -> tuple[list[tuple[str, int | None]], list[str | None]]:
+    """The sink runs of the team's latest job, and the sink id of each of its queue rows."""
+    job = ExternalDataJob.objects.filter(team_id=team_id).order_by("-created_at").first()
+    assert job is not None
+    sink_runs = sorted(
+        (run.status, run.rows_synced) for run in ExternalDataSinkRun.objects.for_team(team_id).filter(job_id=job.id)
+    )
+    with django_conn.cursor() as cursor:
+        cursor.execute(f"SELECT metadata->>'sink_id' FROM {BATCH_TABLE} WHERE job_id = %s", [str(job.id)])
+        queued_sink_ids = [row[0] for row in cursor.fetchall()]
+    assert sink_runs == [] or all(rows == job.rows_synced for _, rows in sink_runs)
+    return sink_runs, queued_sink_ids
+
+
+def _assert_sinks(team_id: int, *, sinks: bool, sink_count: int) -> None:
+    sink_runs, queued_sink_ids = _latest_job_sinks(team_id)
+    if not sinks:
+        # Flag off: the producer queues today's single row per batch.
+        assert sink_runs == []
+        assert set(queued_sink_ids) == {None}
+        return
+    assert [status for status, _ in sink_runs] == ["completed"] * sink_count
+    # Every batch reached every sink, so each sink has the same number of rows queued.
+    counts = {sink_id: queued_sink_ids.count(sink_id) for sink_id in set(queued_sink_ids)}
+    assert None not in counts and len(counts) == sink_count and len(set(counts.values())) == 1
+
+
 async def _destination_rows(postgres_config: dict, table: str) -> list[tuple]:
     """Rows at the destination. Identifiers are quoted, so the table keeps its exact name."""
     async with _destination_connection(postgres_config) as connection:
@@ -4657,8 +4692,9 @@ async def _destination_rows(postgres_config: dict, table: str) -> list[tuple]:
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sinks", [False, True], ids=["one_row_per_batch", "one_row_per_sink"])
 async def test_a_source_syncs_to_a_postgres_destination(
-    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db
+    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db, sinks
 ):
     destination = await _postgres_destination(team, postgres_config)
     warehouse = await sync_to_async(get_or_create_warehouse_destination)(team.pk)
@@ -4671,6 +4707,7 @@ async def test_a_source_syncs_to_a_postgres_destination(
         job_inputs=_STRIPE_JOB_INPUTS,
         mock_data_response=stripe_charge["data"],
         destinations=[warehouse, destination],
+        sinks=sinks,
     )
 
     # The warehouse still has the rows, and so does the customer's Postgres.
@@ -4679,6 +4716,33 @@ async def test_a_source_syncs_to_a_postgres_destination(
 
     rows = await _destination_rows(postgres_config, DESTINATION_TABLE_NAME)
     assert len(rows) == len(res.results)
+    await sync_to_async(_assert_sinks)(team.pk, sinks=sinks, sink_count=2)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.asyncio
+async def test_a_full_refresh_reaches_every_sink(
+    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db
+):
+    destination = await _postgres_destination(team, postgres_config)
+    warehouse = await sync_to_async(get_or_create_warehouse_destination)(team.pk)
+
+    await _run(
+        team=team,
+        schema_name=STRIPE_CHARGE_RESOURCE_NAME,
+        table_name="stripe_charge",
+        source_type="Stripe",
+        job_inputs=_STRIPE_JOB_INPUTS,
+        mock_data_response=stripe_charge["data"],
+        sync_type=ExternalDataSchemaSyncType.FULL_REFRESH,
+        destinations=[warehouse, destination],
+        sinks=True,
+    )
+
+    res = await sync_to_async(execute_hogql_query)("SELECT id FROM stripe_charge", team)
+    rows = await _destination_rows(postgres_config, DESTINATION_TABLE_NAME)
+    assert len(rows) == len(res.results) > 0
+    await sync_to_async(_assert_sinks)(team.pk, sinks=True, sink_count=2)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -4708,8 +4772,9 @@ async def test_a_run_with_a_destination_bills_for_both(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sinks", [False, True], ids=["one_row_per_batch", "one_row_per_sink"])
 async def test_a_second_sync_merges_into_the_destination_rather_than_duplicating(
-    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db
+    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db, sinks
 ):
     destination = await _postgres_destination(team, postgres_config)
     warehouse = await sync_to_async(get_or_create_warehouse_destination)(team.pk)
@@ -4721,6 +4786,7 @@ async def test_a_second_sync_merges_into_the_destination_rather_than_duplicating
         "job_inputs": _STRIPE_JOB_INPUTS,
         "mock_data_response": stripe_charge["data"],
         "destinations": [warehouse, destination],
+        "sinks": sinks,
     }
 
     _, first_inputs = await _run(**run_kwargs)
@@ -4734,12 +4800,14 @@ async def test_a_second_sync_merges_into_the_destination_rather_than_duplicating
 
     # Same source rows delivered twice must not double up at the destination.
     assert after_second == after_first
+    await sync_to_async(_assert_sinks)(team.pk, sinks=sinks, sink_count=2)
 
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.asyncio
+@pytest.mark.parametrize("sinks", [False, True], ids=["one_row_per_batch", "one_row_per_sink"])
 async def test_a_source_can_sync_to_a_destination_and_not_to_posthog(
-    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db
+    team, stripe_charge, mock_stripe_client, postgres_config, setup_postgres_test_db, sinks
 ):
     """Selecting destinations replaces the default rather than adding to it.
 
@@ -4760,6 +4828,7 @@ async def test_a_source_can_sync_to_a_destination_and_not_to_posthog(
         destinations=[destination],
         # No Delta write, so the run has no storage delta for `_run` to assert on.
         ignore_assertions=True,
+        sinks=sinks,
     )
 
     rows = await _destination_rows(postgres_config, DESTINATION_TABLE_NAME)
@@ -4772,3 +4841,5 @@ async def test_a_source_can_sync_to_a_destination_and_not_to_posthog(
     run = await sync_to_async(ExternalDataJob.objects.filter(team_id=team.pk).order_by("-created_at").first)()
     assert run is not None
     assert len(run.destination_ids) == 1
+    assert run.status == ExternalDataJobStatus.COMPLETED
+    await sync_to_async(_assert_sinks)(team.pk, sinks=sinks, sink_count=1)
