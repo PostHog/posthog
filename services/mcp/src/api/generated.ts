@@ -40376,10 +40376,10 @@ export namespace Schemas {
       use_as_profile: boolean;
     }
 
-    export type Type = typeof Type[keyof typeof Type];
+    export type UserTypeEnumApi = typeof UserTypeEnumApi[keyof typeof UserTypeEnumApi];
 
 
-    export const Type = {
+    export const UserTypeEnumApi = {
       Human: 'human',
       ServiceAccount: 'service_account',
     } as const;
@@ -40393,7 +40393,7 @@ export namespace Schemas {
       is_email_verified?: unknown;
       last_name?: string | null;
       role_at_organization?: string | null;
-      type?: Type | null;
+      type?: UserTypeEnumApi | null;
       uuid: string;
     }
 
