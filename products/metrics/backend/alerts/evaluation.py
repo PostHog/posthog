@@ -30,7 +30,6 @@ This reads and decides. It writes only the read floors, which a retried attempt 
 behind, so it makes the same decisions. The platform records the outcomes in its own activity.
 """
 
-import sys
 import json
 import math
 import time
@@ -580,8 +579,14 @@ def _breaching_keys(
     check: PlatformAlertCheckInput, condition: MetricsPlatformAlertCondition, steps: Sequence[Sequence[_Sample]]
 ) -> list[frozenset[str]]:
     """For each earlier step, newest first, the groups that had a breaching series."""
+    # One string per group across the steps, so a long evaluation window does not hold a copy of
+    # every key for every step.
+    keys: dict[str, str] = {}
     return [
-        frozenset(_group_of(check, sample)[0] for sample in step if _breached(condition, sample.value))
+        frozenset(
+            keys.setdefault(key, key)
+            for key in (_group_of(check, sample)[0] for sample in step if _breached(condition, sample.value))
+        )
         for step in steps
     ]
 
@@ -607,8 +612,7 @@ def _announced(check: PlatformAlertCheckInput, key: str) -> bool:
 
 def _grouping_key_of(labels: dict[str, str]) -> str:
     """The instance key for one group's label values."""
-    # Interned, so the breaching sets of a long evaluation window share one string per group.
-    return sys.intern(bounded_grouping_key(json.dumps(labels, sort_keys=True, separators=(",", ":"))))
+    return bounded_grouping_key(json.dumps(labels, sort_keys=True, separators=(",", ":")))
 
 
 def _evaluation_key(check: PlatformAlertCheckInput, now: datetime) -> str:
