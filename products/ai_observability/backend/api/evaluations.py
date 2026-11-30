@@ -1150,11 +1150,25 @@ class EvaluationsOverviewPeriodSerializer(serializers.Serializer):
     )
 
 
+class EvaluationAttentionFilter(models.TextChoices):
+    ANY = "any", "Any"
+    ERRORED = "errored", "Errored"
+    SILENT = "silent", "Silent"
+    WORSE = "worse", "Worse"
+
+
 class EvaluationsOverviewQuerySerializer(EvaluationsOverviewPeriodSerializer):
     evaluation_ids = RepeatedOrCommaSeparatedListField(
         child=serializers.UUIDField(),
         required=False,
         help_text="Only these evaluations. Defaults to every evaluation the user can see.",
+    )
+    attention = serializers.ChoiceField(
+        choices=EvaluationAttentionFilter.choices,
+        required=False,
+        help_text="Only the evaluations that need attention: any for at least one reason, or errored, silent "
+        "(no results in the period) or worse (results got worse than the previous period). The totals cover only "
+        "those evaluations, and the attention counts still cover the whole scope.",
     )
 
 
@@ -1972,12 +1986,15 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         if "evaluation_ids" in query:
             queryset = queryset.filter(id__in=query["evaluation_ids"])
         evaluation_ids = [str(evaluation_id) for evaluation_id in queryset.values_list("id", flat=True)]
+        attention = query.get("attention")
         return self._cached_overview_read(
             request,
-            "overview",
+            f"overview_{attention}" if attention else "overview",
             evaluation_ids,
             period,
-            lambda: facade.get_evaluations_overview(self.team, cast("User", request.user), evaluation_ids, period),
+            lambda: facade.get_evaluations_overview(
+                self.team, cast("User", request.user), evaluation_ids, period, attention
+            ),
         )
 
     @validated_request(
@@ -1985,7 +2002,8 @@ class EvaluationViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, Forbi
         responses={
             200: OpenApiResponse(response=contracts.EvaluationRuns),
             400: OpenApiResponse(
-                description="The period is invalid, or an outcome filter is set on an evaluation without a passing rule."
+                description="The period is invalid, or a passed or failed filter is set on an evaluation without a "
+                "passing rule."
             ),
             429: OpenApiResponse(description="Too many queries are running for the project or organization."),
         },

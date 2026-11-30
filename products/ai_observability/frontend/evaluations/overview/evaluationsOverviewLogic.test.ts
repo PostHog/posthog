@@ -33,6 +33,7 @@ const EMPTY_OVERVIEW = {
         median: null,
         medianComparison: null,
     },
+    attentionCounts: { needsAttention: 0, errored: 0, silent: 0, worse: 0 },
 }
 
 const evaluation = (id: string, directoryId: string | null): Partial<EvaluationApi> => ({
@@ -330,6 +331,15 @@ describe('evaluationsOverviewLogic', () => {
             expected: [],
         },
         {
+            name: 'a scope change under a status filter keeps the filter in one read',
+            act: async () => {
+                logic.actions.setAttentionFilter('worse')
+                await expectLogic(logic).toFinishAllListeners()
+                logic.actions.setPickedIds(['eval-a'])
+            },
+            expected: [`${PERIOD}&attention=worse`, `${PERIOD}&evaluation_ids=eval-a&attention=worse`],
+        },
+        {
             name: 'opening a directory sends only its evaluations',
             act: () => llmEvaluationsLogic.actions.selectDirectory('dir-1'),
             expected: [`${PERIOD}&evaluation_ids=eval-b,eval-c`],
@@ -623,35 +633,82 @@ describe('evaluationsOverviewLogic', () => {
         expect(ids).toEqual(expected)
     })
 
-    it('reads the overview again for only the evaluations the attention filter matches', async () => {
+    it('closes the drawer when a status filter leaves its evaluation out', async () => {
         useMocks({
             get: {
                 '/api/projects/:teamId/evaluations/overview/': ({ request }) => {
-                    requests.push(new URL(request.url).searchParams)
-                    return [200, { ...EMPTY_OVERVIEW, buckets: ['2026-10-01'], evaluations: ATTENTION_ROWS }]
+                    const filtered = new URL(request.url).searchParams.has('attention')
+                    return [200, { ...EMPTY_OVERVIEW, evaluations: filtered ? [] : ROWS }]
                 },
+            },
+        })
+        const drawerLogic = evaluationResultDrawerLogic()
+        drawerLogic.mount()
+        drawerLogic.actions.openDrawer('eval-b')
+        await expectLogic(drawerLogic).toFinishAllListeners()
+
+        logic.actions.setAttentionFilter('worse')
+        await expectLogic(logic).toFinishAllListeners()
+        logic.actions.setAttentionFilter(null)
+        await expectLogic(logic).toFinishAllListeners()
+
+        expect(drawerLogic.values.openEvaluationId).toBeNull()
+    })
+
+    it('shows the newest passed, failed and N/A runs with their trace previews, newest first', async () => {
+        const hours: Record<string, number> = { passed: 1, failed: 3, not_applicable: 2 }
+        useMocks({
+            get: {
+                '/api/projects/:teamId/evaluations/overview/': () => [
+                    200,
+                    {
+                        ...EMPTY_OVERVIEW,
+                        evaluations: ROWS.map((row) => (row.id === 'eval-b' ? { ...row, notApplicableCount: 1 } : row)),
+                    },
+                ],
+                '/api/projects/:teamId/evaluations/:id/runs/': ({ request }) => {
+                    const outcome = new URL(request.url).searchParams.get('outcome') as string
+                    const run = {
+                        timestamp: `2026-10-10T0${hours[outcome]}:00:00Z`,
+                        outcome,
+                        reasoning: null,
+                        targetEventId: null,
+                        traceId: `trace-${outcome}`,
+                        score: null,
+                        categories: [],
+                        sentiment: null,
+                    }
+                    return [200, { results: [run] }]
+                },
+            },
+            post: {
+                '/api/projects/:teamId/ai_observability/traces/previews/': {
+                    items: [
+                        {
+                            traceId: 'trace-failed',
+                            input: 'Where is my order?',
+                            output: 'It shipped.',
+                            inputMissingReason: null,
+                            outputMissingReason: null,
+                        },
+                    ],
+                },
+                '/api/projects/:teamId/ai_observability/traces/people/': { items: [] },
             },
         })
         logic.actions.reloadOverview()
         await expectLogic(logic).toFinishAllListeners()
-        requests = []
+        const drawerLogic = evaluationResultDrawerLogic()
+        drawerLogic.mount()
+        drawerLogic.actions.openDrawer('eval-b')
+        await expectLogic(drawerLogic).toFinishAllListeners()
 
-        logic.actions.setAttentionFilter('worse')
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(requests.map((params) => params.get('evaluation_ids'))).toEqual([
-            'worse-5,worse-sentiment,worse-12,worse-8',
-        ])
-        expect(logic.values.attentionCounts).toMatchObject({ all: 8, any: 6, worse: 4 })
-        requests = []
-
-        // A change to an evaluation can change whether it matches, so a reload reads the whole scope first.
-        logic.actions.reloadOverview()
-        await expectLogic(logic).toFinishAllListeners()
-
-        expect(requests.map((params) => params.get('evaluation_ids'))).toEqual([
-            null,
-            'worse-5,worse-sentiment,worse-12,worse-8',
+        const load = drawerLogic.values.openDetails
+        const examples = load?.status === 'ready' ? (load.details.examples ?? []) : []
+        expect(examples.map(({ outcome, sample }) => [outcome, sample?.preview?.input ?? null])).toEqual([
+            ['failed', 'Where is my order?'],
+            ['not_applicable', null],
+            ['passed', null],
         ])
     })
 

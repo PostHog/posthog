@@ -12,7 +12,7 @@ import { TraceSampleRow } from '../components/TraceSampleRow'
 import { EvaluationSuggestionActions } from './EvaluationSuggestionActions'
 import { EvaluationSuggestionDetails } from './EvaluationSuggestionDetails'
 import { evaluationSuggestionsLogic } from './evaluationSuggestionsLogic'
-import { suggestionKindLabel } from './suggestionKind'
+import { proposesEval, suggestionKindLabel } from './suggestionKind'
 import { unitNoun } from './units'
 
 interface SuggestionStat {
@@ -39,7 +39,7 @@ function suggestionStats(suggestion: EvalSuggestionApi): SuggestionStat[] {
             detail: size ? `${Math.round(rate * size)} of ${size} sampled` : suggestion.observation_scope,
         })
     }
-    if (suggestion.kind !== 'new_hog' && suggestion.kind !== 'new_llm_judge') {
+    if (!proposesEval(suggestion)) {
         return stats
     }
     const target = typeof suggestion.draft.target === 'string' ? suggestion.draft.target : undefined
@@ -53,11 +53,12 @@ function suggestionStats(suggestion: EvalSuggestionApi): SuggestionStat[] {
               }
             : { label: 'Sampling', value: sampling, detail: `Of matching ${unitNoun(target, 2)}` }
     )
+    // Only LLM judges call the project's AI provider. Code checks and sentiment run without it.
     const isJudge = suggestion.draft.evaluation_type === 'llm_judge'
     stats.push({
-        label: 'AI provider cost',
+        label: isJudge ? 'Estimated AI provider cost' : 'AI provider cost',
         value: isJudge ? weeklyCost(suggestion.estimated_weekly_cost_usd) : 'None',
-        detail: isJudge ? 'Uses your API key' : 'Runs as code',
+        detail: isJudge ? 'Uses your API key' : "Doesn't use your API key",
     })
     return stats
 }
@@ -72,7 +73,7 @@ export function EvaluationSuggestionDrawer(): JSX.Element | null {
     }
     const samples = evidenceSamples[suggestion.id]
     const stats = suggestionStats(suggestion)
-    const proposesEval = suggestion.kind === 'new_hog' || suggestion.kind === 'new_llm_judge'
+    const proposes = proposesEval(suggestion)
 
     return (
         <EvaluationDetailDrawer
@@ -95,7 +96,7 @@ export function EvaluationSuggestionDrawer(): JSX.Element | null {
                     </div>
                 )}
                 <LemonDivider className="my-0" />
-                <EvaluationDrawerSection title={proposesEval ? 'What it checks' : 'What we found'}>
+                <EvaluationDrawerSection title={proposes ? 'What it checks' : 'What we found'}>
                     <EvaluationSuggestionDetails suggestion={suggestion} />
                 </EvaluationDrawerSection>
                 {suggestion.evidence.length > 0 && (
@@ -103,9 +104,7 @@ export function EvaluationSuggestionDrawer(): JSX.Element | null {
                         <LemonDivider className="my-0" />
                         <EvaluationDrawerSection
                             title="Sample traces"
-                            subtitle={
-                                proposesEval ? 'From the sample, the traces this eval would flag' : 'From the sample'
-                            }
+                            subtitle={proposes ? 'From the sample, the traces this eval would flag' : 'From the sample'}
                         >
                             <div className="overflow-hidden rounded border border-primary divide-y divide-primary">
                                 {suggestion.evidence.map((item) => (

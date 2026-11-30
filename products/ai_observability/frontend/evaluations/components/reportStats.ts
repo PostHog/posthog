@@ -12,8 +12,6 @@ export interface ReportStat {
     detailClassName?: string
 }
 
-const MAX_STATS = 4
-
 /** The report's numbers as a row of stats: the headline rate, the result count, then each outcome. */
 export function reportStats(metrics: EvaluationReportStoredMetrics, headline: ReportHeadline | null): ReportStat[] {
     const stats: ReportStat[] = []
@@ -24,7 +22,9 @@ export function reportStats(metrics: EvaluationReportStoredMetrics, headline: Re
             value: `${headline.value.toFixed(1)}%`,
             detail: change
                 ? `${change.change > 0 ? '▲' : '▼'} ${Math.abs(change.change).toFixed(1)}pp vs previous`
-                : 'No change vs previous',
+                : headline.previous == null
+                  ? 'No previous report'
+                  : 'No change vs previous',
             detailClassName: change?.className,
         })
     }
@@ -41,7 +41,7 @@ export function reportStats(metrics: EvaluationReportStoredMetrics, headline: Re
     // A share of all results beside the pass rate reads as a second, conflicting rate, so pass/fail leaves it out.
     const showShare = !isPassFailOutput(metrics)
     for (const { label, count, rate } of reportResultMetrics(metrics)) {
-        if (count != null && stats.length < MAX_STATS) {
+        if (count != null) {
             stats.push({
                 label,
                 value: humanFriendlyNumber(count),

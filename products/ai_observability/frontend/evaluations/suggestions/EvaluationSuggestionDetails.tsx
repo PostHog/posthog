@@ -5,6 +5,7 @@ import { Link } from '@posthog/lemon-ui'
 import { urls } from 'scenes/urls'
 
 import type { EvalSuggestionApi, EvalSuggestionFilterApi } from '../../generated/api.schemas'
+import { proposesEval } from './suggestionKind'
 
 /** "Only where review_lens is security-1 or security-2", in full, since a chip cuts multi-value filters short. */
 function filterSummary(filters: readonly EvalSuggestionFilterApi[]): string {
@@ -50,7 +51,7 @@ function configuration(suggestion: EvalSuggestionApi): [string, ReactNode][] {
 /** What the proposed eval checks and why, with where it would run. */
 export function EvaluationSuggestionDetails({ suggestion }: { suggestion: EvalSuggestionApi }): JSX.Element {
     const rule = typeof suggestion.draft.description === 'string' ? suggestion.draft.description : ''
-    const rows = suggestion.kind === 'new_hog' || suggestion.kind === 'new_llm_judge' ? configuration(suggestion) : []
+    const rows = proposesEval(suggestion) ? configuration(suggestion) : []
 
     return (
         <div className="flex flex-col gap-2 text-sm">

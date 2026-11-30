@@ -9,6 +9,7 @@ import { mswDecorator } from '~/mocks/browser'
 import { toPaginatedResponse } from '~/mocks/handlers'
 
 import type {
+    AttentionReasonsEnumApi,
     EvaluationApi,
     EvaluationResultApi,
     EvaluationRunsApi,
@@ -216,6 +217,8 @@ function overview(evaluations: EvaluationResultApi[]): EvaluationsOverviewApi {
     const currentMedian = median(compared.map(rateOf))
     const previousMedian = median(compared.map((row) => previousRateOf(row) ?? 0))
     const sentiment = active.find((row) => row.summary.kind === 'sentiment' && row.gradedCount > 0)
+    const flagged = (reason: AttentionReasonsEnumApi): number =>
+        evaluations.filter((row) => row.attentionReasons.includes(reason)).length
     return {
         start: DAYS[0],
         end: '2026-10-21T00:00:00+00:00',
@@ -224,6 +227,12 @@ function overview(evaluations: EvaluationResultApi[]): EvaluationsOverviewApi {
         interval: 'day',
         buckets: DAYS,
         evaluations,
+        attentionCounts: {
+            needsAttention: evaluations.filter((row) => row.attentionReasons.length > 0).length,
+            errored: flagged('errored'),
+            silent: flagged('silent'),
+            worse: flagged('worse'),
+        },
         totals: {
             graded: sum(active.map((row) => row.gradedCount)),
             gradedComparison:
@@ -324,6 +333,9 @@ function failingRuns(id: string): EvaluationRunsApi {
             reasoning,
             targetEventId: `0b1ee000-0000-4000-8000-00000000000${index}`,
             traceId: `trace-example-${index}`,
+            score: null,
+            categories: [],
+            sentiment: null,
         })),
     }
 }
@@ -341,6 +353,9 @@ function exampleRuns(id: string, outcome: string | null): EvaluationRunsApi {
                 reasoning: outcome === 'passed' ? 'Matches the help center article.' : 'Small talk, nothing to check.',
                 targetEventId: `0b1ee000-0000-4000-8000-0000000000${outcome === 'passed' ? '10' : '20'}`,
                 traceId: `trace-example-${outcome}`,
+                score: null,
+                categories: [],
+                sentiment: null,
             },
         ],
     }

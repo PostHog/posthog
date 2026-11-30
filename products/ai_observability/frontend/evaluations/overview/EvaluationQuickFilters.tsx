@@ -1,4 +1,5 @@
 import { useActions, useValues } from 'kea'
+import { useState } from 'react'
 
 import {
     IconBug,
@@ -49,6 +50,11 @@ export function EvaluationQuickFilters(): JSX.Element {
     const editorReason = getAccessControlDisabledReason(AccessControlResourceType.Evaluation, AccessControlLevel.Editor)
     const activeStatus = STATUS_FILTERS.find(({ value }) => value === attentionFilter)
     const activeCount = Number(!!selectedDirectory) + Number(!!activeStatus) + Number(pickedIds.length > 0)
+    const [menuOpen, setMenuOpen] = useState(false)
+    // A status no evaluation has would only filter the page to nothing, so it stays hidden unless picked.
+    const statusFilters = STATUS_FILTERS.filter(
+        ({ value }) => value === attentionFilter || (attentionCounts[value] ?? 0) > 0
+    )
 
     const items: LemonMenuItems = [
         {
@@ -74,10 +80,9 @@ export function EvaluationQuickFilters(): JSX.Element {
                                     <span className="flex items-center gap-1.5">
                                         <span className="truncate max-w-48">{directory.name}</span>
                                         {needAttentionCount ? (
-                                            <span
-                                                className="size-1.5 rounded-full bg-danger"
-                                                title={`${needAttentionCount} need attention`}
-                                            />
+                                            <span className="text-xs text-danger">
+                                                {needAttentionCount} need attention
+                                            </span>
                                         ) : null}
                                     </span>
                                 ),
@@ -91,7 +96,11 @@ export function EvaluationQuickFilters(): JSX.Element {
                         {
                             label: 'New directory',
                             icon: <IconPlus />,
-                            onClick: () => openCreateDirectory(),
+                            onClick: () => {
+                                // The modal opens over the page, so the menu closes first.
+                                setMenuOpen(false)
+                                openCreateDirectory()
+                            },
                             disabledReason: editorReason,
                             'data-attr': 'create-evaluation-directory-button',
                         },
@@ -99,8 +108,8 @@ export function EvaluationQuickFilters(): JSX.Element {
                 },
             ],
         },
-        {
-            items: STATUS_FILTERS.map(({ value, label, icon }) => ({
+        statusFilters.length > 0 && {
+            items: statusFilters.map(({ value, label, icon }) => ({
                 label,
                 icon: attentionFilter === value ? <IconCheck /> : icon,
                 sideIcon: count(attentionCounts[value] ?? 0),
@@ -114,9 +123,15 @@ export function EvaluationQuickFilters(): JSX.Element {
                 {
                     label: 'Clear quick filters',
                     onClick: () => {
-                        selectDirectory(null)
-                        setAttentionFilter(null)
-                        setPickedIds([])
+                        // Leaving a directory also drops its picks, so each change is sent only when it is set.
+                        if (selectedDirectory) {
+                            selectDirectory(null)
+                        } else if (pickedIds.length > 0) {
+                            setPickedIds([])
+                        }
+                        if (activeStatus) {
+                            setAttentionFilter(null)
+                        }
                     },
                     'data-attr': 'evaluation-overview-clear-quick-filters',
                 },
@@ -126,7 +141,7 @@ export function EvaluationQuickFilters(): JSX.Element {
 
     return (
         <>
-            <LemonMenu items={items} placement="bottom-start">
+            <LemonMenu items={items} placement="bottom-start" visible={menuOpen} onVisibilityChange={setMenuOpen}>
                 <LemonButton
                     type="secondary"
                     size="small"

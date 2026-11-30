@@ -5,7 +5,7 @@ import { EvaluationCategoryShares } from './EvaluationCategoryShares'
 import type { BucketInterval } from './evaluationOverviewDisplay'
 import { EvaluationResultDetails } from './EvaluationResultDetails'
 import type { DetailsLoad } from './evaluationResultDrawerLogic'
-import { EvaluationResultOutcomes } from './EvaluationResultOutcomes'
+import { EvaluationResultOutcomes, EvaluationRunsOutsideRate } from './EvaluationResultOutcomes'
 import { EvaluationResultTrendChart, type TrendBreakdownSeries } from './EvaluationResultTrendChart'
 import { EvaluationScoreHistogram } from './EvaluationScoreHistogram'
 
@@ -78,6 +78,8 @@ export function EvaluationResultCards({
                         footer={chartFooter}
                         breakdown={breakdown}
                     />
+                    {/* Without the Outcomes card, the runs the rate leaves out still show here. */}
+                    {summary.kind === 'pass_rate' && !showOutcomes && <EvaluationRunsOutsideRate row={row} />}
                 </Card>
                 {summary.kind === 'pass_rate' && showOutcomes && (
                     <Card title="Outcomes" className={outcomesAlone ? '@2xl:col-span-2' : undefined}>

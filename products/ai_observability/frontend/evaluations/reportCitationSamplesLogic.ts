@@ -31,10 +31,10 @@ export interface reportCitationSamplesLogicActions {
         errorObject?: any
     }
     loadSamplesSuccess: (
-        samples: Record<string, TraceSample>,
+        samples: Record<string, TraceSample> | null,
         payload?: any
     ) => {
-        samples: Record<string, TraceSample>
+        samples: Record<string, TraceSample> | null
         payload?: any
     }
 }
@@ -51,6 +51,10 @@ export type reportCitationSamplesLogicType = MakeLogicType<
     reportCitationSamplesLogicMeta
 >
 
+// A report's citations never change, and the logic unmounts with the drawer, so reopening a report reads from here.
+// It holds one entry per report opened in the session.
+const loadedSamples = new Map<string, Record<string, TraceSample>>()
+
 /** The input, output and person of each trace a report cites, for its example rows. */
 export const reportCitationSamplesLogic = kea<reportCitationSamplesLogicType>([
     path((key) => ['products', 'ai_observability', 'frontend', 'evaluations', 'reportCitationSamplesLogic', key]),
@@ -59,15 +63,24 @@ export const reportCitationSamplesLogic = kea<reportCitationSamplesLogicType>([
     connect(() => ({ values: [teamLogic, ['currentTeamId']] })),
     loaders(({ props, values }) => ({
         samples: [
-            null as Record<string, TraceSample> | null,
+            (loadedSamples.get(props.runId) ?? null) as Record<string, TraceSample> | null,
             {
-                loadSamples: async () =>
-                    await fetchTraceSamples(String(values.currentTeamId), props.traceIds, {
+                loadSamples: async () => {
+                    const samples = await fetchTraceSamples(String(values.currentTeamId), props.traceIds, {
                         earliest: props.earliest,
                         latest: props.latest,
-                    }),
+                    })
+                    if (samples) {
+                        loadedSamples.set(props.runId, samples)
+                    }
+                    return samples
+                },
             },
         ],
     })),
-    afterMount(({ actions }) => actions.loadSamples()),
+    afterMount(({ actions, values }) => {
+        if (!values.samples) {
+            actions.loadSamples()
+        }
+    }),
 ])

@@ -2,9 +2,6 @@ import { useActions, useValues } from 'kea'
 
 import { LemonButton, LemonTable, Spinner } from '@posthog/lemon-ui'
 
-import type { EvalSuggestionApi } from '../../generated/api.schemas'
-import { evaluationResultDrawerLogic } from '../overview/evaluationResultDrawerLogic'
-import { evaluationsOverviewLogic } from '../overview/evaluationsOverviewLogic'
 import { EvaluationSuggestionActions } from './EvaluationSuggestionActions'
 import { EvaluationSuggestionDrawer } from './EvaluationSuggestionDrawer'
 import { evaluationSuggestionsLogic } from './evaluationSuggestionsLogic'
@@ -16,18 +13,6 @@ export function EvaluationSuggestions(): JSX.Element | null {
     const { suggestionList, suggestionListLoading, suggestionListLoadFailed, turningOff, openSuggestionId } =
         useValues(evaluationSuggestionsLogic)
     const { loadEvalSuggestions, turnOffSuggestions, openSuggestion } = useActions(evaluationSuggestionsLogic)
-    const overviewLogic = evaluationsOverviewLogic.findMounted()
-    const drawerLogic = evaluationResultDrawerLogic.findMounted()
-
-    // A broken eval opens in its own drawer, where the chart shows what is wrong, when its results row is loaded.
-    const open = (suggestion: EvalSuggestionApi): void => {
-        const target = suggestion.kind === 'fix_eval' ? suggestion.target_evaluation : null
-        if (target && drawerLogic && overviewLogic?.values.rowsById.has(target)) {
-            drawerLogic.actions.openDrawer(target)
-        } else {
-            openSuggestion(suggestion)
-        }
-    }
 
     if (suggestionListLoadFailed) {
         return (
@@ -73,7 +58,7 @@ export function EvaluationSuggestions(): JSX.Element | null {
                 rowKey="id"
                 showHeader={false}
                 onRow={(suggestion) => ({
-                    onClick: () => open(suggestion),
+                    onClick: () => openSuggestion(suggestion),
                     className: 'cursor-pointer',
                     'data-attr': `eval-suggestion-${suggestion.kind}`,
                 })}
@@ -83,7 +68,12 @@ export function EvaluationSuggestions(): JSX.Element | null {
                 columns={[
                     {
                         key: 'suggestion',
-                        render: (_, suggestion) => <EvaluationSuggestionSummary suggestion={suggestion} />,
+                        render: (_, suggestion) => (
+                            <EvaluationSuggestionSummary
+                                suggestion={suggestion}
+                                onOpen={() => openSuggestion(suggestion)}
+                            />
+                        ),
                     },
                     {
                         key: 'actions',

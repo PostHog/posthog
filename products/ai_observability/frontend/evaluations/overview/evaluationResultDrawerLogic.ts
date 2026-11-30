@@ -1,4 +1,5 @@
 import { MakeLogicType, actions, connect, kea, listeners, path, reducers, selectors } from 'kea'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import { dayjs } from 'lib/dayjs'
@@ -13,6 +14,7 @@ import type {
     ScoreHistogramApi,
 } from '../../generated/api.schemas'
 import type { TraceDrawerListId } from '../../redesign/trace/traceDrawerLists'
+import { REPORT_RUN_PARAM } from '../evaluationReportDrawerLogic'
 import { type TraceSample, fetchTraceSamples } from '../traceSamples'
 import {
     type OverviewFailure,
@@ -109,6 +111,14 @@ export async function fetchEvaluationDetails(
         }),
         (error: unknown): DetailsLoad => ({ status: 'error', failure: failureOf(error) })
     )
+}
+
+function dropReportRun(): void {
+    const { location, searchParams, hashParams } = router.values
+    if (REPORT_RUN_PARAM in searchParams) {
+        const { [REPORT_RUN_PARAM]: _, ...rest } = searchParams
+        router.actions.replace(location.pathname, rest, hashParams)
+    }
 }
 
 function detailsKey(evaluationId: string, request: OverviewRequest): string {
@@ -260,11 +270,20 @@ export const evaluationResultDrawerLogic = kea<evaluationResultDrawerLogicType>(
     listeners(({ actions, values, cache }) => ({
         // A new period or scope can arrive while the drawer stays open, for example through browser Back. Its rows
         // are current only once the overview loads, which the graded check in `loadDetails` needs.
-        loadOverviewSuccess: () => {
-            if (values.openEvaluationId) {
-                actions.loadDetails(values.openEvaluationId, 'open')
+        loadOverviewSuccess: ({ overview }) => {
+            const id = values.openEvaluationId
+            if (!id) {
+                return
             }
+            // A filter or scope that leaves the evaluation out closes it, so clearing the filter doesn't reopen it.
+            if (overview && !values.rowsById.has(id)) {
+                actions.closeDrawer()
+                return
+            }
+            actions.loadDetails(id, 'open')
         },
+        // The report drawer follows the URL, so a report left open would reopen on the next evaluation.
+        closeDrawer: () => dropReportRun(),
         // A refresh keeps the period, so the key alone would keep showing details from before it.
         reloadOverview: () => {
             // The backend caches details for a few minutes, so a period read before the refresh skips that cache next.
@@ -280,6 +299,7 @@ export const evaluationResultDrawerLogic = kea<evaluationResultDrawerLogicType>(
             posthog.capture('llma evaluation overview backfill hint clicked', { source })
         },
         openDrawer: ({ evaluationId }) => {
+            dropReportRun()
             const row = values.rowsById.get(evaluationId)
             posthog.capture('llma evaluation overview drawer opened', {
                 summary_kind: row?.summary.kind,

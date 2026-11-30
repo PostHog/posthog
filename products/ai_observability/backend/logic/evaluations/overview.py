@@ -362,6 +362,19 @@ def attention_reasons(
     return reasons
 
 
+def matches_attention(reasons: Sequence[contracts.AttentionReason], attention: contracts.AttentionFilter) -> bool:
+    return bool(reasons) if attention == "any" else attention in reasons
+
+
+def attention_counts(rows: Sequence[contracts.EvaluationResult]) -> contracts.AttentionCounts:
+    def count(attention: contracts.AttentionFilter) -> int:
+        return sum(matches_attention(row.attention_reasons, attention) for row in rows)
+
+    return contracts.AttentionCounts(
+        needs_attention=count("any"), errored=count("errored"), silent=count("silent"), worse=count("worse")
+    )
+
+
 def evaluation_result(
     meta: EvaluationMeta,
     buckets: Sequence[datetime],

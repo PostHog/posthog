@@ -730,6 +730,8 @@ class TraceExportFile(Contract):
 
 
 AttentionReason = Literal["errored", "silent", "worse"]
+# `any` matches an evaluation with at least one reason.
+AttentionFilter = Literal["any", "errored", "silent", "worse"]
 BucketStatus = Literal["none", "dip", "normal"]
 Interval = Literal["hour", "day"]
 ChangeUnit = Literal["pp", "points"]
@@ -875,6 +877,15 @@ class OverviewTotals(Contract):
     sentiment: OverviewSentiment | None
 
 
+class AttentionCounts(Contract):
+    """How many evaluations in the scope need attention, before the attention filter applies."""
+
+    needs_attention: int = Field(description="Evaluations with at least one attention reason.")
+    errored: int
+    silent: int
+    worse: int
+
+
 class OverviewPeriodFields(Contract):
     start: datetime = Field(description="Start of the period, in the project's timezone.")
     end: datetime = Field(description="End of the period, exclusive.")
@@ -891,11 +902,14 @@ class EvaluationsOverview(OverviewPeriodFields):
         description="Start of each bucket, in the project's timezone. Every series is aligned with it. The first "
         "bucket can start before `start`."
     )
-    evaluations: list[EvaluationResult]
+    evaluations: list[EvaluationResult] = Field(
+        description="The evaluations in the scope, only those that match the attention filter when one is set."
+    )
     totals: OverviewTotals = Field(
-        description="Totals over every evaluation's results in the period, paused ones included."
+        description="Totals over the listed evaluations' results in the period, paused ones included."
     )
     pass_rate_overview: PassRateOverview
+    attention_counts: AttentionCounts
 
 
 class EvaluationRun(Contract):
@@ -907,6 +921,9 @@ class EvaluationRun(Contract):
     reasoning: str | None = Field(description="The evaluator's reasoning, cut to about 1,000 characters.")
     target_event_id: str | None = Field(description="The generation the run graded. Null for trace and session runs.")
     trace_id: str | None
+    score: float | None = Field(description="The score a numeric run gave. Null for other runs.")
+    categories: list[str] = Field(description="The category keys a categorical run chose. Empty for other runs.")
+    sentiment: str | None = Field(description="The label a sentiment run gave. Null for other runs.")
 
 
 class EvaluationRuns(Contract):

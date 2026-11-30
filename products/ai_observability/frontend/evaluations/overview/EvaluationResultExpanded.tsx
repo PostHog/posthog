@@ -77,6 +77,7 @@ export function EvaluationResultExpanded({ row }: { row: EvaluationResultApi }):
                     <EvaluationResultDetails load={openDetails} onRetry={() => loadDetails(row.id, 'open')}>
                         {(details) => (
                             <EvaluationExamples
+                                row={row}
                                 examples={details.examples ?? []}
                                 onOpen={(example) => openExample(example, details.examples ?? [])}
                             />

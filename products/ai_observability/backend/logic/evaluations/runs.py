@@ -6,6 +6,14 @@ from posthog.hogql.visitor import clone_expr
 
 from posthog.models import Team, User
 
+from products.ai_observability.backend.models.evaluation_outcomes import (
+    CATEGORIES_EXPRESSION,
+    CATEGORIZED_PREDICATE,
+    NUMERIC_SCORED_PREDICATE,
+    SCORE_EXPRESSION,
+    get_outcome_definition,
+)
+
 from ...facade import contracts
 from .overview_queries import (
     EVALUATION_RUNS_WHERE,
@@ -21,13 +29,17 @@ RunOutcome = Literal["passed", "failed", "not_applicable"]
 
 REASONING_MAX_CHARS = 1000
 
+_SENTIMENT = get_outcome_definition("sentiment")
 _RUNS_QUERY = f"""
 SELECT
     timestamp,
     multiIf({{graded}}, if({{passes}}, 'passed', 'failed'), {NOT_APPLICABLE}, 'not_applicable', NULL),
     properties.$ai_evaluation_reasoning,
     properties.$ai_target_event_id,
-    properties.$ai_trace_id
+    properties.$ai_trace_id,
+    if({NUMERIC_SCORED_PREDICATE}, {SCORE_EXPRESSION}, NULL),
+    if({CATEGORIZED_PREDICATE}, {CATEGORIES_EXPRESSION}, []),
+    if({_SENTIMENT.event_predicate}, {_SENTIMENT.result_expression}, NULL)
 FROM events
 WHERE {EVALUATION_RUNS_WHERE} AND {{matches}}
 ORDER BY timestamp DESC
@@ -87,6 +99,9 @@ def load_runs(
             reasoning=_truncate(row[2]),
             target_event_id=_text(row[3]),
             trace_id=_text(row[4]),
+            score=row[5],
+            categories=list(row[6]),
+            sentiment=_text(row[7]),
         )
         for row in rows
     ]

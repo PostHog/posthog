@@ -2,6 +2,11 @@ import type { LemonTagType } from '@posthog/lemon-ui'
 
 import type { EvalSuggestionApi } from '../../generated/api.schemas'
 
+/** True for a suggestion that proposes a new eval, rather than a fix to something that exists. */
+export function proposesEval(suggestion: EvalSuggestionApi): boolean {
+    return suggestion.kind === 'new_hog' || suggestion.kind === 'new_llm_judge'
+}
+
 export function suggestionKindLabel(suggestion: EvalSuggestionApi): string {
     switch (suggestion.kind) {
         case 'fix_eval':

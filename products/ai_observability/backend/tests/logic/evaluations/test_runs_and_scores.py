@@ -59,6 +59,10 @@ class TestEvaluationRunsAndScores(ClickhouseTestMixin, BaseTest):
             "numeric", {"min": 1, "max": 5, "passing_rule": {"operator": "gte", "threshold": 4}}
         )
         fraction = self._evaluation("numeric", {"min": 0, "max": 1})
+        topic = self._evaluation("categorical", {"options": [{"key": "billing", "label": "Billing"}]})
+        tone = Evaluation.objects.create(
+            team=self.team, name="Tone", evaluation_type="sentiment", output_type="sentiment", output_config={}
+        )
         for hour in range(7):
             self._run(
                 judge,
@@ -82,6 +86,10 @@ class TestEvaluationRunsAndScores(ClickhouseTestMixin, BaseTest):
         for score in (0.0, 0.3, 0.6, 0.7, 1.0):
             self._run(fraction, "2026-03-09T10:00:00Z", **numeric, **{"$ai_evaluation_numeric_result": score})
         self._run(fraction, "2026-03-09T11:00:00Z", **{"$ai_evaluation_applicable": False})
+        categorical = {"$ai_evaluation_result_type": "categorical", "$ai_evaluation_applicable": True}
+        self._run(topic, "2026-03-09T10:00:00Z", **categorical, **{"$ai_evaluation_categorical_result": ["billing"]})
+        sentiment = {"$ai_evaluation_result_type": "sentiment", "$ai_sentiment_label": "negative"}
+        self._run(tone, "2026-03-09T10:00:00Z", **sentiment)
         flush_persons_and_events()
 
         failures = get_evaluation_runs(self.team, None, str(judge.id), PERIOD, "failed", 5).results
@@ -102,6 +110,10 @@ class TestEvaluationRunsAndScores(ClickhouseTestMixin, BaseTest):
         # An evaluation without a passing rule still lists its scored runs, with no outcome.
         scored = get_evaluation_runs(self.team, None, str(fraction.id), PERIOD, None, 50).results
         assert len(scored) == 5 and {run.outcome for run in scored} == {None}
+        assert sorted(run.score or 0 for run in scored) == [0.0, 0.3, 0.6, 0.7, 1.0]
+        [labeled] = get_evaluation_runs(self.team, None, str(topic.id), PERIOD, None, 5).results
+        [toned] = get_evaluation_runs(self.team, None, str(tone.id), PERIOD, None, 5).results
+        assert (labeled.categories, labeled.score, toned.sentiment) == (["billing"], None, "negative")
         with pytest.raises(NoPassingRuleError):
             get_evaluation_runs(self.team, None, str(fraction.id), PERIOD, "failed", 5)
         fraction_not_applicable = get_evaluation_runs(self.team, None, str(fraction.id), PERIOD, "not_applicable", 5)

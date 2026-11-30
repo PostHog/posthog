@@ -9,6 +9,7 @@ import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { traceDrawerLogic } from '../../redesign/trace/traceDrawerLogic'
 import { EvaluationDetailDrawer } from '../components/EvaluationDetailDrawer'
 import { EvaluationReportDrawer } from '../components/EvaluationReportDrawer'
+import { reportGenerateAccessReason } from '../evaluationCapabilities'
 import { REPORT_RUN_PARAM, evaluationReportDrawerLogic } from '../evaluationReportDrawerLogic'
 import { llmEvaluationsLogic } from '../llmEvaluationsLogic'
 import { EvaluationFixSuggestionNotice } from '../suggestions/EvaluationFixSuggestionNotice'
@@ -29,7 +30,7 @@ export function EvaluationResultDrawer(): JSX.Element | null {
     if (!openRow) {
         return null
     }
-    const description = configById.get(openRow.id)?.description
+    const config = configById.get(openRow.id)
 
     return (
         <>
@@ -51,7 +52,9 @@ export function EvaluationResultDrawer(): JSX.Element | null {
                 }
             >
                 <div className="flex flex-col gap-3">
-                    {description && <p className="m-0 whitespace-pre-wrap text-sm text-secondary">{description}</p>}
+                    {config?.description && (
+                        <p className="m-0 whitespace-pre-wrap text-sm text-secondary">{config.description}</p>
+                    )}
                     {suggestionsEnabled && <EvaluationFixSuggestionNotice evaluationId={openRow.id} />}
                     <EvaluationResultExpanded row={openRow} />
                 </div>
@@ -60,6 +63,7 @@ export function EvaluationResultDrawer(): JSX.Element | null {
             {searchParams[REPORT_RUN_PARAM] && (
                 <EvaluationReportDrawer
                     evaluationId={openRow.id}
+                    generateDisabledReason={config ? reportGenerateAccessReason(config) : undefined}
                     onOpenTrace={(traceId, eventId) => openTrace({ traceId, timestamp: null, stepId: eventId })}
                     onShowResults={(periodStart, periodEnd) => {
                         evaluationReportDrawerLogic({ evaluationId: openRow.id }).actions.close()

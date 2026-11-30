@@ -339,6 +339,26 @@ class TestEvaluationsOverviewQueries(ClickhouseTestMixin, BaseTest):
         assert printed_size(300) < printed_size(10) * 1.1
 
     @time_machine.travel(datetime(2026, 3, 10, 12, 30, tzinfo=UTC), tick=False)
+    def test_an_attention_filter_lists_and_totals_only_matching_evaluations(self) -> None:
+        running, silent = self._judge(), self._judge()
+        # A paused evaluation never needs attention.
+        Evaluation.objects.filter(id__in=[running.id, silent.id]).update(enabled=True)
+        self._run(running, "2026-03-10T10:00:00Z", **{"$ai_evaluation_result": True})
+        flush_persons_and_events()
+
+        overview = get_evaluations_overview(
+            self.team,
+            None,
+            [str(running.id), str(silent.id)],
+            evaluations_period(self.team, date(2026, 3, 9), date(2026, 3, 10)),
+            "silent",
+        )
+
+        assert [row.id for row in overview.evaluations] == [str(silent.id)]
+        assert overview.totals.graded == 0
+        assert (overview.attention_counts.needs_attention, overview.attention_counts.silent) == (1, 1)
+
+    @time_machine.travel(datetime(2026, 3, 10, 12, 30, tzinfo=UTC), tick=False)
     def test_a_day_or_shorter_buckets_by_hour_against_the_hours_before(self) -> None:
         judge = self._judge()
         for timestamp in (
