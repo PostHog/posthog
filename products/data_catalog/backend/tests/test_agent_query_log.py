@@ -123,19 +123,14 @@ class TestAgentReadInputs(BaseTest):
 
     @parameterized.expand(
         [
-            ("plain", f"{SCOUT_CLIENT}\n", "Invented earlier scout app", "Invented earlier scout app"),
-            (
-                "above_latin_1",
-                f"{SCOUT_CLIENT} \U0001f680",
-                "\u2728 Invented earlier caf\u00e9 app",
-                "Invented earlier caf\u00e9 app",
-            ),
+            ("control_character", f"{SCOUT_CLIENT}\n", SCOUT_CLIENT),
+            ("above_latin_1", "\u2728 Invented caf\u00e9 app \U0001f680", "Invented caf\u00e9 app"),
         ]
     )
-    def test_scout_names_hold_the_present_and_the_earlier_names_as_the_query_log_holds_them(
-        self, _name: str, present: str, earlier: str, logged_earlier: str
+    def test_scout_names_hold_the_signals_names_as_the_query_log_holds_them(
+        self, _name: str, signals_name: str, logged: str
     ) -> None:
-        for client_id, name in ((SIGNALS_APP_CLIENT_ID_DEV, present), ("invented-client", "Invented agent")):
+        for client_id, name in ((SIGNALS_APP_CLIENT_ID_DEV, signals_name), ("invented-client", "Invented agent")):
             OAuthApplication.objects.create(
                 client_id=client_id,
                 name=name,
@@ -146,10 +141,4 @@ class TestAgentReadInputs(BaseTest):
                 organization=self.organization,
             )
 
-        with patch(
-            "products.data_catalog.backend.logic.agent_query_log.EARLIER_SCOUT_CLIENT_NAMES",
-            frozenset({earlier}),
-        ):
-            names = scout_client_names()
-
-        assert names == {SCOUT_CLIENT, logged_earlier}
+        assert scout_client_names() == {logged}
