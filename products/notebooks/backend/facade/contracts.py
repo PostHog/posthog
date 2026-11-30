@@ -31,10 +31,18 @@ class AppBlockSource:
 
 
 @dataclass(frozen=True, kw_only=True)
+class AppCellDependencies:
+    node_id: str
+    dataframe: str
+    upstream: list[str]
+
+
+@dataclass(frozen=True, kw_only=True)
 class AppReleaseReview:
     has_previous: bool
     problems: list[str]
     results_as_of: datetime | None
+    dependencies: list[AppCellDependencies] = field(default_factory=list)
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -50,10 +58,19 @@ class AppRelease:
 
 
 @dataclass(frozen=True, kw_only=True)
+class AppWidgetSlot:
+    node_id: str
+    version_id: UUID
+    slot: str
+    run_id: UUID | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
 class AppViewerQuery:
     node_id: str
     query: str
     matches_defaults: bool
+    widget_slots: list[AppWidgetSlot] = field(default_factory=list)
 
 
 class NotebookRunBusy(Exception):

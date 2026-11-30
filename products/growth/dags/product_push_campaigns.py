@@ -71,6 +71,10 @@ class StartSweepConfig(dagster.Config):
         gt=0,
         description="Split the selected organizations into at most this many batches (one op per batch).",
     )
+    batch_size: int | None = pydantic.Field(
+        default=None,
+        description="Ignored. Kept so saved run configs that still set it pass validation; use max_batches.",
+    )
     rollout_percentage: float = pydantic.Field(
         default=1.0,
         ge=0.0,

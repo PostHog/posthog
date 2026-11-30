@@ -832,9 +832,6 @@ importers:
       '@posthog/products-product-analytics':
         specifier: workspace:*
         version: link:../products/product_analytics
-      '@posthog/products-product-tours':
-        specifier: workspace:*
-        version: link:../products/product_tours
       '@posthog/products-pulse':
         specifier: workspace:*
         version: link:../products/pulse
@@ -3637,8 +3634,8 @@ importers:
         specifier: 'catalog:'
         version: 3.4.2(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
       papaparse:
-        specifier: '*'
-        version: 5.5.4
+        specifier: ^5.7.1
+        version: 5.7.1
       posthog-js:
         specifier: 'catalog:'
         version: 1.456.0(@types/react@18.3.31)(react@18.3.1)
@@ -3659,7 +3656,7 @@ importers:
         specifier: '>=9.3.4'
         version: 10.4.2
       '@types/papaparse':
-        specifier: '*'
+        specifier: ^5.5.2
         version: 5.5.2
       jest:
         specifier: ^29.7.0
@@ -5170,36 +5167,7 @@ importers:
         specifier: '*'
         version: 2.2.0
 
-  products/product_tours:
-    dependencies:
-      '@posthog/brand':
-        specifier: 'catalog:'
-        version: 0.17.7(react@18.3.1)
-      '@posthog/icons':
-        specifier: 'catalog:'
-        version: 0.40.0(react-dom@18.3.1(react@18.3.1))(react@18.3.1)
-      '@types/react':
-        specifier: 18.3.31
-        version: 18.3.31
-      clsx:
-        specifier: '*'
-        version: 2.1.1
-      kea:
-        specifier: 'catalog:'
-        version: 4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1)
-      kea-loaders:
-        specifier: 'catalog:'
-        version: 3.1.1(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
-      kea-router:
-        specifier: 'catalog:'
-        version: 3.4.2(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
-      react:
-        specifier: 18.3.1
-        version: 18.3.1
-    devDependencies:
-      kea-test-utils:
-        specifier: 'catalog:'
-        version: 0.2.4(kea@4.0.0-pre.6(patch_hash=139b8d1f1304f9d9da452a9a1244c94ea679dbcb85687d8999563146879fb6f5)(react@18.3.1))
+  products/product_tours: {}
 
   products/pulse:
     dependencies:
@@ -21604,6 +21572,9 @@ packages:
 
   papaparse@5.5.4:
     resolution: {integrity: sha512-SwzWD9gl/ElwYLCI0nUja1mFJzjq2D8ziShfNBa7zCHzkOozeOGDwHWQ+tvCzEZcewecWZ5U7kUopDnG+DFYEQ==}
+
+  papaparse@5.7.1:
+    resolution: {integrity: sha512-qOR+UDWv6D3hMxnWWOk0ZpBdCkd+kw5Yh7aXOaNSQU8A+73EA2bhW7EiUix/hY0yulUi5FRvt7PpYSI2VDvY0g==}
 
   parcel@2.16.4:
     resolution: {integrity: sha512-RQlrqs4ujYNJpTQi+dITqPKNhRWEqpjPd1YBcGp50Wy3FcJHpwu0/iRm7XWz2dKU/Bwp2qCcVYPIeEDYi2uOUw==}
@@ -44332,6 +44303,8 @@ snapshots:
   package-manager-detector@1.6.0: {}
 
   papaparse@5.5.4: {}
+
+  papaparse@5.7.1: {}
 
   parcel@2.16.4:
     dependencies:
