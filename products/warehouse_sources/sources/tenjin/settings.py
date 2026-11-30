@@ -162,6 +162,7 @@ TENJIN_REPORTS: dict[str, TenjinReportConfig] = {
 # filter, so it is always a full refresh.
 CAMPAIGNS = "campaigns"
 CAMPAIGNS_PATH = "/campaigns"
+CAMPAIGNS_PRIMARY_KEYS = ["id"]
 CAMPAIGNS_DESCRIPTION = "Campaigns configured in Tenjin, with their app, channel, ad account, and tracking links."
 
 ENDPOINTS = (*TENJIN_REPORTS.keys(), CAMPAIGNS)

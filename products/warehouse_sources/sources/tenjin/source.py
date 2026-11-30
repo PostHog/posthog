@@ -21,13 +21,14 @@ from products.warehouse_sources.sources.sdk import (
     detect,
 )
 from products.warehouse_sources.sources.tenjin._config import TenjinSourceConfig
-from products.warehouse_sources.sources.tenjin.settings import DESCRIPTIONS, ENDPOINTS, INCREMENTAL_FIELDS
+from products.warehouse_sources.sources.tenjin.settings import CAMPAIGNS, DESCRIPTIONS, ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.tenjin.tenjin import (
     REJECTED_REQUEST_MESSAGE,
     TenjinCredentialsError,
     TenjinResumeConfig,
     TenjinRetryableError,
     tenjin_source,
+    validate_campaigns_access,
     validate_credentials as validate_tenjin_credentials,
 )
 
@@ -91,7 +92,10 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
         try:
             # validate_credentials returns True or raises — it never returns False — so an
             # unexpected status surfaces its real cause instead of a conflated credential error.
-            validate_tenjin_credentials(config.api_key)
+            if schema_name == CAMPAIGNS:
+                validate_campaigns_access(config.api_key)
+            else:
+                validate_tenjin_credentials(config.api_key)
             return True, None
         except TenjinCredentialsError as e:
             return False, str(e)
@@ -101,6 +105,24 @@ class TenjinSource(ResumableSource[TenjinSourceConfig, TenjinResumeConfig]):
                 False,
                 "Could not reach Tenjin to validate credentials. This may be a temporary rate-limit or network issue. Please try again.",
             )
+
+    def get_endpoint_permissions(
+        self,
+        config: TenjinSourceConfig,
+        team_id: int,
+        endpoints: list[str],
+        api_version: str | None = None,
+    ) -> dict[str, str | None]:
+        permissions: dict[str, str | None] = dict.fromkeys(endpoints)
+        if CAMPAIGNS in endpoints:
+            try:
+                validate_campaigns_access(config.api_key)
+            except TenjinCredentialsError as e:
+                permissions[CAMPAIGNS] = str(e)
+            except (TenjinRetryableError, requests.RequestException):
+                # A throttle or network blip is not a missing permission.
+                pass
+        return permissions
 
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[TenjinResumeConfig]:
         return ResumableSourceManager[TenjinResumeConfig](inputs, TenjinResumeConfig)

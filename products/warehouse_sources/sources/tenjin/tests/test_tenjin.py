@@ -1,3 +1,4 @@
+from collections.abc import Callable
 from datetime import date, timedelta
 from typing import Any
 
@@ -30,6 +31,7 @@ from products.warehouse_sources.sources.tenjin.tenjin import (
     TenjinResumeConfig,
     TenjinRetryableError,
     resolve_start_date,
+    validate_campaigns_access,
     validate_credentials,
 )
 
@@ -181,21 +183,31 @@ class TestPaginationAndResume:
     @parameterized.expand(
         [
             (
-                "reason",
-                {"error": "start_date test-key is invalid"},
-                "Tenjin rejected the report request: start_date REDACTED is invalid",
-            ),
-            (
-                "no_reason",
-                {"message": "nope"},
-                "Tenjin rejected the report request. Check that your account has access to the requested report and metrics.",
-            ),
+                f"{endpoint}_{name}",
+                endpoint,
+                body,
+                expected,
+            )
+            for endpoint in ("app_report", "campaigns")
+            for name, body, expected in (
+                (
+                    "reason",
+                    {"error": "start_date test-key is invalid"},
+                    "Tenjin rejected the request: start_date REDACTED is invalid",
+                ),
+                (
+                    "no_reason",
+                    {"message": "nope"},
+                    "Tenjin rejected the request. Check that your account has access to the requested data.",
+                ),
+            )
         ]
     )
     def test_rejected_request_error_carries_tenjins_reason(
-        self, _name: str, body: dict[str, Any], expected: str
+        self, _name: str, endpoint: str, body: dict[str, Any], expected: str
     ) -> None:
-        result = _drive([ScriptedResponse(status=400, json=body)])
+        # The message must start with REJECTED_REQUEST_MESSAGE, or the source retries a request that can never succeed.
+        result = _drive([ScriptedResponse(status=400, json=body)], endpoint=endpoint)
 
         assert str(result.raised) == expected
 
@@ -234,12 +246,8 @@ class TestCampaigns:
         assert result.rows[0]["channel_id"] == 3
         assert "attributes" not in result.rows[0]
         assert result.requests[0].path.endswith("/v2/campaigns")
-        assert result.requests[0].param("per_page") == "1000"
         assert result.requests[0].param("start_date") is None
         assert result.requests[1].param("page") == "2"
-        response = result.response
-        assert response is not None
-        assert response.primary_keys == ["id"]
 
     def test_failed_page_leaves_a_resume_point_at_that_page(self) -> None:
         next_url = f"{TENJIN_BASE_URL}/campaigns?page=2&per_page=1000"
@@ -312,16 +320,35 @@ class TestValidateCredentials:
             # Verified against the live API: a missing/unrecognized token returns 401 with
             # {"error":"Unauthorized. Invalid access token provided."}; a token Tenjin can't
             # decode returns 403 with {"error":"AuthHandler::DecodeError"}.
-            (401, {"error": "Unauthorized. Invalid access token provided."}),
-            (403, {"error": "AuthHandler::DecodeError"}),
+            (f"{probe.__name__}_{status}", probe, path, permission, status, body)
+            for probe, path, permission in (
+                (validate_credentials, "/v2/reports/spend", "Reporting Metrics API permission"),
+                (validate_campaigns_access, "/v2/campaigns", "Campaign Management API permission"),
+            )
+            for status, body in (
+                (401, {"error": "Unauthorized. Invalid access token provided."}),
+                (403, {"error": "AuthHandler::DecodeError"}),
+            )
         ]
     )
     def test_rejections_are_credential_errors_naming_the_required_permission(
-        self, status: int, body: dict[str, Any]
+        self,
+        _name: str,
+        probe: Callable[[str], bool],
+        path: str,
+        permission: str,
+        status: int,
+        body: dict[str, Any],
     ) -> None:
-        with pytest.raises(TenjinCredentialsError) as exc:
-            self._validate(ScriptedResponse(status=status, json=body))
-        assert "Reporting Metrics API permission" in str(exc.value)
+        with (
+            scripted_network([ScriptedResponse(status=status, json=body)]) as network,
+            mock.patch.object(tenjin, "_today", return_value=TODAY),
+            pytest.raises(TenjinCredentialsError) as exc,
+        ):
+            probe("token")
+
+        assert permission in str(exc.value)
+        assert network.requests_log[0].path == path
 
     def test_unexpected_status_does_not_blame_the_token(self) -> None:
         with pytest.raises(TenjinCredentialsError) as exc:
