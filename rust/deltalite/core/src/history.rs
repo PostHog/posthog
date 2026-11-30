@@ -1885,14 +1885,16 @@ struct ProbedFile {
 /// Resident bytes of the versions the probes keep, checked against the source guard as
 /// each version is kept, so concurrent probes stop before they outgrow it.
 struct Retained {
+    operation: &'static str,
     bytes: AtomicUsize,
     footprint: usize,
     ceiling: Option<usize>,
 }
 
 impl Retained {
-    fn new(footprint: usize, opts: &HistoryUpsertOptions) -> Self {
+    fn new(operation: &'static str, footprint: usize, opts: &HistoryUpsertOptions) -> Self {
         Self {
+            operation,
             bytes: AtomicUsize::new(0),
             footprint,
             ceiling: resolve_max_source_bytes(opts.max_source_bytes),
@@ -1904,9 +1906,10 @@ impl Retained {
         match self.ceiling {
             Some(max) if self.footprint.saturating_add(held) > max => {
                 Err(Error::SourceTooLarge(format!(
-                    "history upsert is too large: ~{} MB of source plus ~{} MB of existing \
-                     versions read for its keys exceeds the {} MB ceiling. Split the source \
-                     by key_buckets, or raise max_source_bytes.",
+                    "{} is too large: ~{} MB of source plus ~{} MB of existing rows read \
+                     for its keys exceeds the {} MB ceiling. Split the source by key_buckets, \
+                     or raise max_source_bytes.",
+                    self.operation,
                     self.footprint >> 20,
                     held >> 20,
                     max >> 20
@@ -2290,7 +2293,7 @@ async fn history_inner(
     let probe_started = Instant::now();
     stats.files_probed = candidates.len();
     let mut probed = Probed::default();
-    let retained = Retained::new(plan.footprint_bytes, opts);
+    let retained = Retained::new("history upsert", plan.footprint_bytes, opts);
     let spec = ProbeSpec::new(&table_schema, &cols, opts, None);
     probe_files(
         &store,
@@ -2763,7 +2766,11 @@ pub async fn close_missing_keys(
         present.extend(rows.iter().map(|r| Box::<[u8]>::from(r.as_ref())));
     }
     drop(source_keys);
-    let retained = Retained::new(present.iter().map(|k| k.len() + 16).sum(), opts);
+    let retained = Retained::new(
+        "close_missing_keys",
+        present.iter().map(|k| k.len() + 16).sum(),
+        opts,
+    );
     retained.add(0)?;
     columns.push((opts.valid_from_column.clone(), time_type));
     let finder = MissingKeys {

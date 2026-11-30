@@ -831,7 +831,7 @@ def test_close_missing_keys_counts_the_rows_it_will_close_against_max_source_byt
     history_upsert(uri, [Src(f"k{i}", 1, T0, "x", 1) for i in range(200)])
     version = deltalake.DeltaTable(uri).version()
 
-    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError):
+    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError, match="^close_missing_keys is too large"):
         close_missing(uri, [], T1, max_source_bytes=1024)
     assert deltalake.DeltaTable(uri).version() == version
     assert close_missing(uri, [], T1).rows_closed == 200
@@ -956,6 +956,6 @@ def test_skip_unchanged_counts_the_open_rows_it_holds_against_max_source_bytes(t
     uri = create_snap(tmp_path)
     snap_upsert(uri, [snap_row(T0, "x" * (2 << 20))])
 
-    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError):
+    with pytest.raises(deltalite.DeltaLiteSourceTooLargeError, match="^history upsert is too large"):
         snap_upsert(uri, [snap_row(T1, "y")], max_source_bytes=1 << 20)
     assert snap_upsert(uri, [snap_row(T1, "y")]).versions_closed == 1
