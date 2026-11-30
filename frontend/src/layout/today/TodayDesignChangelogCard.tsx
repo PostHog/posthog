@@ -3,7 +3,7 @@ import { useActions, useValues } from 'kea'
 import { Button, Card, Text } from '@posthog/quill'
 
 import { todayDesignChangelogLogic } from './todayDesignChangelogLogic'
-import { TODAY_RAIL_WIDTH } from './todayShellLogic'
+import { TODAY_RAIL_WIDTH } from './todayShellSizes'
 import { centerOf } from './todayTourGeometry'
 import { todayTourLogic } from './todayTourLogic'
 
