@@ -405,11 +405,19 @@ class MetricsQueryRunner(TailRefreshMixin, AnalyticsQueryRunner[MetricsQueryResp
         self._provenance, self._shadow = result.provenance, result.shadow
         return result.series
 
-    def _query_executed_event_properties(self) -> dict[str, Any]:
+    def _computed_run_event_properties(self) -> dict[str, Any]:
         if self._provenance is None:
             return {}
         return {
             "precompute_provenance": _EVENT_PROVENANCE[self._provenance.mode],
+            "precompute_reasons": list(self._provenance.reasons),
+        }
+
+    def _query_executed_event_properties(self) -> dict[str, Any]:
+        if self._provenance is None:
+            return {}
+        return {
+            **self._computed_run_event_properties(),
             "precompute_shadow_checked": self._shadow is not None,
             "precompute_shadow_max_rel_diff": self._shadow.max_relative_difference if self._shadow else None,
             "precompute_shadow_mismatched_points": self._shadow.mismatched_points if self._shadow else None,

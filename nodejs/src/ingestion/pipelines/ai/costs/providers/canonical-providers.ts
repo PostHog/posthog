@@ -1,5 +1,5 @@
 // Auto-generated from OpenRouter API - Do not edit manually
-// Generated at: 2026-11-25 20:02:03 UTC
+// Generated at: 2026-11-30 10:04:17 UTC
 
 export type CanonicalProvider =
     | 'default'
@@ -20,7 +20,6 @@ export type CanonicalProvider =
     | 'amazon-bedrock-us-west-2'
     | 'ambient-fp4'
     | 'ambient-fp8'
-    | 'ambient-nvfp4'
     | 'antdigital-fp8'
     | 'anthropic'
     | 'anthropic-fast'
@@ -55,6 +54,7 @@ export type CanonicalProvider =
     | 'coreweave-fp8'
     | 'coreweave-int4'
     | 'coreweave-nvfp4'
+    | 'crusoe'
     | 'crusoe-bf16'
     | 'crusoe-fp4'
     | 'crusoe-fp8'
@@ -85,6 +85,7 @@ export type CanonicalProvider =
     | 'featherless-fp8'
     | 'fireworks'
     | 'fireworks-fast'
+    | 'fireworks-flex'
     | 'fireworks-spot'
     | 'fireworks-us'
     | 'friendli'
@@ -120,6 +121,7 @@ export type CanonicalProvider =
     | 'io-net-nvfp4'
     | 'ionstream'
     | 'ionstream-fp8'
+    | 'krea-fp4'
     | 'krea-fp8'
     | 'kt'
     | 'liquid'
@@ -159,7 +161,6 @@ export type CanonicalProvider =
     | 'nextbit-fp4'
     | 'nextbit-fp8'
     | 'nextbit-int4'
-    | 'novita-bf16'
     | 'novita-fp8'
     | 'nvidia'
     | 'nvidia-bf16'
@@ -191,7 +192,6 @@ export type CanonicalProvider =
     | 'primalabs'
     | 'primalabs-fp8'
     | 'primalabs-mxfp4'
-    | 'primalabs-nvfp4'
     | 'primeintellect'
     | 'primeintellect-bf16'
     | 'primeintellect-fast'

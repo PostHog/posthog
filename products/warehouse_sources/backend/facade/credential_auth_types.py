@@ -1080,6 +1080,7 @@ CREDENTIAL_AUTH_TYPES: Mapping[str, str] = {
     "retreaver": "credentials",
     "revenue-cat": "credentials",
     "reverb": "token",
+    "revolut-business": "credentials",
     "revolut-merchant": "credentials",
     "rewardful": "token",
     "ring-central": "credentials",

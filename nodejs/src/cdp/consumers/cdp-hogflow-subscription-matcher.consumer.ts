@@ -4,6 +4,12 @@ import { Pool } from 'pg'
 import { Counter, Gauge, Histogram } from 'prom-client'
 
 import { HogFlow, HogFlowAction } from '~/cdp/schema/hogflow'
+import { PendingWakeEntry } from '~/cdp/services/cyclotron-v2/types'
+import {
+    WaitMatchEvent,
+    counterWaitWakeByTriggerEventIgnored,
+    matchNotFromTrigger,
+} from '~/cdp/services/hogflows/pending-wake'
 import {
     StepResume,
     WorkflowStepResumeSchema,
@@ -205,6 +211,47 @@ type FilterFirstMode = 'off' | 'shadow' | 'on'
 // eventNames: every event name the goal can match, or null when it can match any.
 type PinnedGoalEntry = { functionId: string; goal: PinnedConversionGoal; key: string; eventNames: Set<string> | null }
 
+const WATCHER_LOOKUP_SQL = `SELECT id, team_id, function_id, run_id, parent_run_id, distinct_id, person_id, flow_version, goal, created_at, expires_at
+    FROM conversion_watchers
+    WHERE expires_at > $5
+      AND (team_id, distinct_id) IN (SELECT * FROM unnest($1::int[], $2::text[]))
+    UNION
+    SELECT id, team_id, function_id, run_id, parent_run_id, distinct_id, person_id, flow_version, goal, created_at, expires_at
+    FROM conversion_watchers
+    WHERE expires_at > $5
+      AND (team_id, person_id) IN (SELECT * FROM unnest($3::int[], $4::text[]))`
+
+// Two index-friendly branches with UNION (dedupes rows that match both keys).
+// A single OR across distinct_id and person_id often forces Postgres into a
+// sequential scan; splitting lets each branch hit its own composite index.
+// Each branch correlates (team_id, id) as a tuple via `unnest(teams, ids)`, which
+// zips the parallel arrays row-wise — a job only matches when its team and its id
+// came from the SAME event. Filtering team_id and distinct_id independently with
+// ANY/ANY would match a job whose team and distinct_id came from two different
+// events in the batch (a cross-team false-positive candidate). The function_id
+// filter further scopes to flows the matcher can act on.
+//
+// We deliberately do NOT filter by queue_name: a parked wait can sit on a queue
+// other than 'hogflow'. When a step (e.g. email) routes the invocation to a
+// dedicated queue, the following wait parks on that queue, so a queue_name='hogflow'
+// filter would silently miss it. function_id already scopes to hogflow jobs, and
+// waking the job (scheduled = NOW()) lets whichever worker owns that queue resume it.
+const PARKED_LOOKUP_SQL = `SELECT id, team_id, function_id, parent_run_id, action_id, distinct_id, person_id, scheduled, status
+    FROM cyclotron_jobs
+    WHERE ((status = 'available' AND scheduled > $6) OR status = 'running')
+      AND function_id = ANY($5::uuid[])
+      AND (team_id, distinct_id) IN (SELECT * FROM unnest($1::int[], $2::text[]))
+    UNION
+    SELECT id, team_id, function_id, parent_run_id, action_id, distinct_id, person_id, scheduled, status
+    FROM cyclotron_jobs
+    WHERE ((status = 'available' AND scheduled > $6) OR status = 'running')
+      AND function_id = ANY($5::uuid[])
+      AND (team_id, person_id) IN (SELECT * FROM unnest($3::int[], $4::text[]))`
+
+function shiftPlaceholders(sql: string, by: number): string {
+    return sql.replace(/\$(\d+)/g, (_, n) => `$${Number(n) + by}`)
+}
+
 // Past this, the rest of a batch is looked up without the check, so slow or numerous filters cannot hold the batch.
 const FILTER_FIRST_BUDGET_MS = 50
 
@@ -244,10 +291,7 @@ type ParkedCandidate = {
 
 type PendingWakeWrite = {
     id: string
-    wakes: Record<
-        string,
-        { kind: 'match' | 'recheck'; eventName?: string; eventUuid?: string; eventTimestamp?: string }
-    >
+    wakes: Record<string, Omit<PendingWakeEntry, 'at'>>
 }
 
 // A distinct_id repointed by a merge: the distinct_id and the survivor person it now resolves to.
@@ -306,6 +350,7 @@ type MatchedJob = {
     eventName?: string
     eventUuid?: string
     eventTimestamp?: string
+    nextMatch?: WaitMatchEvent
     // Distinct id + name/uuid of the event that satisfied the conversion goal, so the matcher can
     // emit the `$workflows_conversion` PostHog event for the converting person.
     conversionDistinctId?: string
@@ -369,9 +414,13 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     private eventWakes: BatchCoalescer<HogFunctionInvocationGlobals>
     private eventArrivals = new WeakMap<HogFunctionInvocationGlobals, Date>()
     private filterFirst: FilterFirstMode
+    private combinedLookup: boolean
+    private preparedLookups: boolean
 
     constructor(config: TConfig, deps: CdpConsumerBaseDeps) {
         super(config, deps)
+        this.combinedLookup = config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_COMBINED_LOOKUP
+        this.preparedLookups = config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_PREPARED_LOOKUPS
         this.filterFirst = parseFilterFirstMode(config.CDP_HOGFLOW_SUBSCRIPTION_MATCHER_FILTER_FIRST)
         this.postgres = deps.postgres
         this.pinnedGoalsMode = parseFilterFirstMode(
@@ -607,22 +656,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 }
             }
         }
-        if (watcherCheck.lookup.length > 0) {
-            const conversionsCounted = await this.claimConversionWatchers(
-                indexBatch(watcherCheck.lookup),
-                filterGlobalsFor,
-                eventsOnly,
-                earliestArrival,
-                arrivedAt,
-                watcherCheck.noteMatch
-            )
-            counterHogflowMatcherConversionsCounted.inc(conversionsCounted)
-        }
-
         // Build the set of actionable flows from the in-memory hogflow cache (same pattern as
         // cdp-events). Only flows with a wait_until_condition step or an event-based conversion
-        // goal can ever be woken; scoping to them keeps the function_id list in findParkedJobs
-        // small and skips cyclotron entirely when a batch has none.
+        // goal can ever be woken; scoping to them keeps the function_id list in the parked-job lookup
+        // small and skips it entirely when a batch has none.
         const hogflows: Record<string, HogFlow> = {}
         for (const flows of Object.values(hogFlowsByTeam)) {
             for (const flow of flows) {
@@ -630,10 +667,6 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                     hogflows[flow.id] = flow
                 }
             }
-        }
-
-        if (Object.keys(hogflows).length === 0) {
-            return
         }
 
         const actionableFlowsByTeam = new Map<number, HogFlow[]>()
@@ -645,32 +678,46 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             }
             return flows
         }
-        const parkedCheck = await this.checkFilters(
-            filterFirst,
-            'parked',
-            invocationGlobals,
-            filterBudgetMs,
-            (globals, spent) =>
-                this.couldMoveRun(actionableFlowsOf(globals.project.id), filterGlobalsFor(globals), spent)
-        )
-        if (parkedCheck.lookup.length === 0) {
+        const parkedCheck =
+            Object.keys(hogflows).length > 0
+                ? await this.checkFilters(filterFirst, 'parked', invocationGlobals, filterBudgetMs, (globals, spent) =>
+                      this.couldMoveRun(actionableFlowsOf(globals.project.id), filterGlobalsFor(globals), spent)
+                  )
+                : null
+
+        const watcherIndexed = watcherCheck.lookup.length > 0 ? indexBatch(watcherCheck.lookup) : null
+        const parkedIndexed =
+            parkedCheck && parkedCheck.lookup.length > 0
+                ? parkedCheck.lookup === invocationGlobals
+                    ? indexed
+                    : indexBatch(parkedCheck.lookup)
+                : null
+        if (!watcherIndexed && !parkedIndexed) {
             return
         }
-        const { distinctTeamIds, distinctIds, personTeamIds, personIds, byDistinctId, byPersonId } =
-            parkedCheck.lookup === invocationGlobals ? indexed : indexBatch(parkedCheck.lookup)
-
-        const candidates = await this.findParkedJobs(
-            distinctTeamIds,
-            distinctIds,
-            personTeamIds,
-            personIds,
-            Object.keys(hogflows),
+        const { watcherRows, parkedCandidates: candidates } = await this.lookUpCandidates(
+            watcherIndexed,
+            parkedIndexed ? { indexed: parkedIndexed, functionIds: Object.keys(hogflows) } : null,
             source,
             earliestArrival
         )
-        if (candidates.length === 0) {
+
+        if (watcherIndexed) {
+            const conversionsCounted = await this.claimConversionWatchers(
+                watcherIndexed,
+                watcherRows,
+                filterGlobalsFor,
+                eventsOnly,
+                arrivedAt,
+                watcherCheck.noteMatch
+            )
+            counterHogflowMatcherConversionsCounted.inc(conversionsCounted)
+        }
+
+        if (!parkedCheck || !parkedIndexed || candidates.length === 0) {
             return
         }
+        const { byDistinctId, byPersonId } = parkedIndexed
         counterHogflowMatcherCandidatesEvaluated.inc(candidates.length)
 
         const matchedJobs: MatchedJob[] = []
@@ -727,19 +774,16 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                 : undefined
             const action = eventsOnly && parkedOn?.type === 'wait_until_condition' ? eventsOnlyWait(parkedOn) : parkedOn
 
-            // Any single matching event is enough. Stop early once both flags are set.
-            let stepMatched = false
+            // Two step matches, because one of them may be the run's own trigger event, which the wake skips.
+            const stepMatches: WaitMatchEvent[] = []
             let recheckMatched = false
-            let stepMatchedEventName: string | undefined
-            let stepMatchedEventUuid: string | undefined
-            let stepMatchedEventTimestamp: string | undefined
             let conversionMatched = false
             let conversionDistinctId: string | undefined
             let conversionEventName: string | undefined
             let conversionEventUuid: string | undefined
             for (const globals of candidateGlobals) {
                 const filterGlobals = filterGlobalsFor(globals)
-                if (!stepMatched && !recheckMatched && action?.type === 'wait_until_condition') {
+                if (stepMatches.length < 2 && !recheckMatched && action?.type === 'wait_until_condition') {
                     if (source === 'person' && conditionNeedsRunGlobals(action)) {
                         recheckMatched = true
                     } else if (
@@ -748,11 +792,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                             actionId: action.id,
                         })
                     ) {
-                        stepMatched = true
                         parkedCheck.noteMatch(globals)
-                        stepMatchedEventName = globals.event.event
-                        stepMatchedEventUuid = globals.event.uuid
-                        stepMatchedEventTimestamp = globals.event.timestamp
+                        if (stepMatches[0]?.eventUuid !== globals.event.uuid) {
+                            stepMatches.push(waitMatchEvent(globals))
+                        }
                     }
                 }
                 if (!conversionMatched && (await this.evaluateConversionEvents(hogflow, filterGlobals, eventsOnly))) {
@@ -763,10 +806,11 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                     conversionEventName = globals.event.event
                     conversionEventUuid = globals.event.uuid
                 }
-                if (stepMatched && conversionMatched) {
+                if (stepMatches.length === 2 && conversionMatched) {
                     break
                 }
             }
+            const stepMatched = stepMatches.length > 0
 
             // Collect a job when its wait step matched OR a conversion matched. Conversion matches are
             // collected even on measurement-only (non-exit) flows: processMatchedJobs reads the job's
@@ -783,9 +827,8 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                     recheckMatched,
                     conversionMatched,
                     exitsOnConversion: exitsOnConversion(hogflow),
-                    eventName: stepMatchedEventName,
-                    eventUuid: stepMatchedEventUuid,
-                    eventTimestamp: stepMatchedEventTimestamp,
+                    ...stepMatches[0],
+                    nextMatch: stepMatches[1],
                     conversionDistinctId,
                     conversionEventName,
                     conversionEventUuid,
@@ -815,6 +858,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                                   eventName: m.eventName,
                                   eventUuid: m.eventUuid,
                                   eventTimestamp: m.eventTimestamp,
+                                  next: m.nextMatch ?? null,
                               }
                             : { kind: 'recheck' },
                     },
@@ -833,9 +877,8 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         for (const w of writes) {
             const merged: PendingWakeWrite['wakes'] = Object.assign(Object.create(null), wakesById.get(w.id))
             for (const [actionId, wake] of Object.entries(w.wakes)) {
-                if (merged[actionId]?.kind !== 'match') {
-                    merged[actionId] = wake
-                }
+                const kept = merged[actionId]
+                merged[actionId] = kept?.kind === 'match' ? (withNextMatch(kept, wake) ?? kept) : wake
             }
             wakesById.set(w.id, merged)
         }
@@ -853,7 +896,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             const updateWakes: string[] = []
             const updateWakeNow: boolean[] = []
             for (const row of locked.rows) {
-                const existing = (row.pending_wake ?? {}) as Record<string, { kind: string; at: string }>
+                const existing = (row.pending_wake ?? {}) as Record<string, PendingWakeEntry>
                 const dequeuedAt = new Date(row.last_transition).getTime()
                 const changed: PendingWakeWrite['wakes'] = Object.create(null)
                 for (const [actionId, wake] of Object.entries(wakesById.get(row.id) ?? {})) {
@@ -863,6 +906,10 @@ export class CdpHogflowSubscriptionMatcherConsumer<
                         current && (row.status === 'available' || new Date(current.at).getTime() >= dequeuedAt)
                     // A fresh match carries the event, which a later re-check of the same step would lose.
                     if (fresh && (current.kind === 'match' || wake.kind === 'recheck')) {
+                        const extended = current.kind === 'match' ? withNextMatch(current, wake) : undefined
+                        if (extended) {
+                            changed[actionId] = extended
+                        }
                         continue
                     }
                     changed[actionId] = wake
@@ -990,52 +1037,78 @@ export class CdpHogflowSubscriptionMatcherConsumer<
         return false
     }
 
-    private async findParkedJobs(
-        distinctTeamIds: number[],
-        distinctIds: string[],
-        personTeamIds: number[],
-        personIds: string[],
-        functionIds: string[],
+    // With the combined lookup on, a batch that needs both lookups sends them as one query, so the database sees
+    // one round trip, parse and plan instead of two. Each side keeps its own statement, and its own index plan.
+    private async lookUpCandidates(
+        watchers: IndexedBatch | null,
+        parked: { indexed: IndexedBatch; functionIds: string[] } | null,
         source: WakeSource,
         earliestArrival: Date
-    ): Promise<ParkedCandidate[]> {
-        // Two index-friendly branches with UNION (dedupes rows that match both keys).
-        // A single OR across distinct_id and person_id often forces Postgres into a
-        // sequential scan; splitting lets each branch hit its own composite index.
-        // Each branch correlates (team_id, id) as a tuple via `unnest(teams, ids)`, which
-        // zips the parallel arrays row-wise — a job only matches when its team and its id
-        // came from the SAME event. Filtering team_id and distinct_id independently with
-        // ANY/ANY would match a job whose team and distinct_id came from two different
-        // events in the batch (a cross-team false-positive candidate). The function_id
-        // filter further scopes to flows the matcher can act on.
-        //
-        // We deliberately do NOT filter by queue_name: a parked wait can sit on a queue
-        // other than 'hogflow'. When a step (e.g. email) routes the invocation to a
-        // dedicated queue, the following wait parks on that queue, so a queue_name='hogflow'
-        // filter would silently miss it. function_id already scopes to hogflow jobs, and
-        // waking the job (scheduled = NOW()) lets whichever worker owns that queue resume it.
-        const stopTimer = histogramHogflowMatcherFindParkedJobs.startTimer({ stream: source })
-        let result
-        try {
-            result = await this.cyclotronPool.query(
-                `SELECT id, team_id, function_id, parent_run_id, action_id, distinct_id, person_id, scheduled, status
-             FROM cyclotron_jobs
-             WHERE ((status = 'available' AND scheduled > $6) OR status = 'running')
-               AND function_id = ANY($5::uuid[])
-               AND (team_id, distinct_id) IN (SELECT * FROM unnest($1::int[], $2::text[]))
-             UNION
-             SELECT id, team_id, function_id, parent_run_id, action_id, distinct_id, person_id, scheduled, status
-             FROM cyclotron_jobs
-             WHERE ((status = 'available' AND scheduled > $6) OR status = 'running')
-               AND function_id = ANY($5::uuid[])
-               AND (team_id, person_id) IN (SELECT * FROM unnest($3::int[], $4::text[]))`,
-                [distinctTeamIds, distinctIds, personTeamIds, personIds, functionIds, earliestArrival]
-            )
-        } finally {
-            stopTimer()
+    ): Promise<{ watcherRows: any[]; parkedCandidates: ParkedCandidate[] }> {
+        const watcherParams = watchers
+            ? [
+                  watchers.distinctTeamIds,
+                  watchers.distinctIds,
+                  watchers.personTeamIds,
+                  watchers.personIds,
+                  earliestArrival,
+              ]
+            : []
+        const parkedParams = parked
+            ? [
+                  parked.indexed.distinctTeamIds,
+                  parked.indexed.distinctIds,
+                  parked.indexed.personTeamIds,
+                  parked.indexed.personIds,
+                  parked.functionIds,
+                  earliestArrival,
+              ]
+            : []
+        let watcherRows: any[] = []
+        let parkedRows: any[] = []
+        if (watchers && parked && this.combinedLookup) {
+            const stopWatcherTimer = histogramHogflowMatcherFindWatchers.startTimer()
+            const stopParkedTimer = histogramHogflowMatcherFindParkedJobs.startTimer({ stream: source })
+            let rows: any[]
+            try {
+                rows = await this.runLookup(
+                    'hogflow-matcher-watchers-and-parked',
+                    `SELECT 'watcher' AS source, id, team_id, function_id, run_id, parent_run_id::text AS parent_run_id,
+                        NULL::text AS action_id, distinct_id, person_id, flow_version, goal, created_at, expires_at,
+                        NULL::timestamptz AS scheduled, NULL::text AS status
+                     FROM (${WATCHER_LOOKUP_SQL}) w
+                     UNION ALL
+                     SELECT 'parked' AS source, id, team_id, function_id, NULL::uuid, parent_run_id, action_id, distinct_id,
+                        person_id, NULL::int, NULL::jsonb, NULL::timestamptz, NULL::timestamptz, scheduled, status::text
+                     FROM (${shiftPlaceholders(PARKED_LOOKUP_SQL, watcherParams.length)}) p`,
+                    [...watcherParams, ...parkedParams]
+                )
+            } finally {
+                stopWatcherTimer()
+                stopParkedTimer()
+            }
+            watcherRows = rows.filter((row) => row.source === 'watcher')
+            parkedRows = rows.filter((row) => row.source === 'parked')
+        } else {
+            if (watchers) {
+                const stopTimer = histogramHogflowMatcherFindWatchers.startTimer()
+                try {
+                    watcherRows = await this.runLookup('hogflow-matcher-watchers', WATCHER_LOOKUP_SQL, watcherParams)
+                } finally {
+                    stopTimer()
+                }
+            }
+            if (parked) {
+                const stopTimer = histogramHogflowMatcherFindParkedJobs.startTimer({ stream: source })
+                try {
+                    parkedRows = await this.runLookup('hogflow-matcher-parked', PARKED_LOOKUP_SQL, parkedParams)
+                } finally {
+                    stopTimer()
+                }
+            }
         }
 
-        return result.rows.map((row) => ({
+        const parkedCandidates: ParkedCandidate[] = parkedRows.map((row) => ({
             id: row.id,
             teamId: row.team_id,
             functionId: row.function_id,
@@ -1047,6 +1120,13 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             scheduledAt: new Date(row.scheduled).getTime(),
             status: row.status,
         }))
+        return { watcherRows, parkedCandidates }
+    }
+
+    private async runLookup(name: string, text: string, values: unknown[]): Promise<any[]> {
+        // A named statement is planned once per connection instead of on every lookup.
+        const query = this.preparedLookups ? { name, text, values } : { text, values }
+        return (await this.cyclotronPool.query(query)).rows
     }
 
     // Only ever resumes runs. Conversions are counted by claimConversionWatchers, which is what keeps
@@ -1144,36 +1224,18 @@ export class CdpHogflowSubscriptionMatcherConsumer<
      */
     private async claimConversionWatchers(
         indexed: IndexedBatch,
+        rows: any[],
         filterGlobalsFor: (globals: HogFunctionInvocationGlobals) => FilterGlobals,
         eventsOnly: boolean,
-        earliestArrival: Date,
         arrivedAt: (globals: HogFunctionInvocationGlobals) => Date,
         noteMatch: (globals: HogFunctionInvocationGlobals) => void = () => {}
     ): Promise<number> {
-        const { distinctTeamIds, distinctIds, personTeamIds, personIds, byDistinctId, byPersonId } = indexed
+        const { byDistinctId, byPersonId } = indexed
 
-        const stopTimer = histogramHogflowMatcherFindWatchers.startTimer()
-        let found
-        try {
-            found = await this.cyclotronPool.query(
-                `SELECT id, team_id, function_id, run_id, parent_run_id, distinct_id, person_id, flow_version, goal, created_at, expires_at
-                 FROM conversion_watchers
-                 WHERE expires_at > $5
-                   AND (team_id, distinct_id) IN (SELECT * FROM unnest($1::int[], $2::text[]))
-                 UNION
-                 SELECT id, team_id, function_id, run_id, parent_run_id, distinct_id, person_id, flow_version, goal, created_at, expires_at
-                 FROM conversion_watchers
-                 WHERE expires_at > $5
-                   AND (team_id, person_id) IN (SELECT * FROM unnest($3::int[], $4::text[]))`,
-                [distinctTeamIds, distinctIds, personTeamIds, personIds, earliestArrival]
-            )
-        } finally {
-            stopTimer()
-        }
-        if (found.rows.length === 0) {
+        if (rows.length === 0) {
             return 0
         }
-        counterHogflowMatcherWatchersEvaluated.inc(found.rows.length)
+        counterHogflowMatcherWatchersEvaluated.inc(rows.length)
 
         const converted: {
             row: any
@@ -1182,7 +1244,7 @@ export class CdpHogflowSubscriptionMatcherConsumer<
             eventName?: string
             eventUuid?: string
         }[] = []
-        for (const row of found.rows) {
+        for (const row of rows) {
             // A watcher with no usable goal can never convert. Skipping it keeps a malformed row from
             // throwing out of the whole batch, which also carries the unrelated wake path.
             if (!row.goal || typeof row.goal !== 'object') {
@@ -2439,17 +2501,45 @@ async function evaluateWaitWake(
     if (source === 'person' && conditionNeedsRunGlobals(wait)) {
         return { kind: 'recheck' }
     }
+    const matches: WaitMatchEvent[] = []
     for (const globals of candidateGlobals) {
-        if (await matchesWaitUntilCondition(wait, filterGlobalsFor(globals), { hogFlowId, actionId: wait.id })) {
-            return {
-                kind: 'match',
-                eventName: globals.event.event,
-                eventUuid: globals.event.uuid,
-                eventTimestamp: globals.event.timestamp,
+        if (
+            matches[0]?.eventUuid !== globals.event.uuid &&
+            (await matchesWaitUntilCondition(wait, filterGlobalsFor(globals), { hogFlowId, actionId: wait.id }))
+        ) {
+            matches.push(waitMatchEvent(globals))
+            if (matches.length === 2) {
+                break
             }
         }
     }
-    return null
+    if (matches.length === 0) {
+        return null
+    }
+    return { kind: 'match', ...matches[0], next: matches[1] ?? null }
+}
+
+// A later match fills a kept match's empty second slot, so a kept trigger event cannot hide it.
+function withNextMatch(
+    kept: PendingWakeWrite['wakes'][string],
+    wake: PendingWakeWrite['wakes'][string]
+): PendingWakeWrite['wakes'][string] | undefined {
+    if (kept.next || wake.kind !== 'match') {
+        return undefined
+    }
+    const later = [wake, wake.next].find((m) => m && m.eventUuid !== kept.eventUuid)
+    if (!later) {
+        return undefined
+    }
+    const { at: _at, ...match } = kept as PendingWakeEntry
+    return {
+        ...match,
+        next: { eventName: later.eventName, eventUuid: later.eventUuid, eventTimestamp: later.eventTimestamp },
+    }
+}
+
+function waitMatchEvent(globals: HogFunctionInvocationGlobals): WaitMatchEvent {
+    return { eventName: globals.event.event, eventUuid: globals.event.uuid, eventTimestamp: globals.event.timestamp }
 }
 
 type MatchOutcome = { state: Buffer; wake: boolean }
@@ -2468,13 +2558,16 @@ function applyMatchToState(stateBuffer: Buffer, m: MatchedJob): MatchOutcome | n
         // A matched wait_until_condition step resumes the job, tagged so the resume reads as an event
         // match rather than a timeout.
         if (m.stepMatched) {
-            if (updatedState.currentAction) {
+            const match = matchNotFromTrigger(updatedState, m, m.nextMatch)
+            if (!match) {
+                counterWaitWakeByTriggerEventIgnored.labels({ path: 'parked' }).inc()
+            } else if (updatedState.currentAction) {
                 updatedState.currentAction = {
                     ...updatedState.currentAction,
                     eventMatched: true,
-                    eventMatchedEvent: m.eventName,
-                    eventMatchedEventUuid: m.eventUuid,
-                    eventMatchedEventTimestamp: m.eventTimestamp,
+                    eventMatchedEvent: match.eventName,
+                    eventMatchedEventUuid: match.eventUuid,
+                    eventMatchedEventTimestamp: match.eventTimestamp,
                 }
                 changed = true
                 wake = true

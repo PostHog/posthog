@@ -10,6 +10,8 @@ import {
     toolResultAnalyticsProperties,
     type ToolResultPayload,
 } from '@/lib/build-tool-result'
+import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-knowledge-content'
+import { readClientConversation } from '@/lib/client-conversation'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
     ExecCommandError,
@@ -35,9 +37,12 @@ import { resolveMetricCatalogMode } from '@/lib/metric-catalog'
 import { challengeStepUpBeforeRun } from '@/lib/missing-scope'
 import { getPostHogClient } from '@/lib/posthog'
 import { sanitizeErrorToken } from '@/lib/posthog/analytics'
-import { byteLength, responseTokenBudget } from '@/lib/response-budget'
+import { observedNames } from '@/lib/request-properties'
+import { byteLength } from '@/lib/response-budget'
 import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
+import { isSkillServed } from '@/skills/served-skills'
+import type { SkillCatalog } from '@/skills/skill-catalog'
 import {
     createExecTool,
     describeApiValidationError,
@@ -76,7 +81,7 @@ import {
     trackToolsList,
     type ToolCallAnalyticsMeta,
 } from './analytics'
-import { MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
+import { MCP_SERVED_SKILLS_LIST_FLAG, MCP_TIME_SERIES_CHARTS_FLAG } from './constants'
 import {
     type GuidanceEngine,
     type GuidanceNotice,
@@ -224,8 +229,9 @@ export class ToolExecutor {
             return [...this.instructionsBuilder.buildExecToolEntries(state), ...(renderUiEntry ? [renderUiEntry] : [])]
         }
 
-        const nameSet = new Set(state.allTools.map((t) => t.name))
-        const filteredTools = this.catalog.getPreBuiltEntries().filter((e) => nameSet.has(e.name))
+        // The resolver can rewrite a description for this request, so it wins over the catalog's static entry.
+        const descriptions = new Map(state.allTools.map((t) => [t.name, t.description]))
+        const filteredTools = this.catalog.getPreBuiltEntries().filter((e) => descriptions.has(e.name))
 
         const tools = filteredTools.map((entry) => {
             if (entry.name === EXECUTE_SQL_TOOL_NAME) {
@@ -234,7 +240,8 @@ export class ToolExecutor {
                     description: this.instructionsBuilder.formatExecuteSqlDescription(state, { inlineReference: true }),
                 }
             }
-            return entry
+            const description = descriptions.get(entry.name)
+            return description === undefined || description === entry.description ? entry : { ...entry, description }
         })
         return this.instructionsBuilder.isLearnToolEnabled(state)
             ? [...tools, this.instructionsBuilder.buildLearnToolEntry()]
@@ -279,6 +286,13 @@ export class ToolExecutor {
             rawRequestMeta && typeof rawRequestMeta === 'object' && !Array.isArray(rawRequestMeta)
                 ? (rawRequestMeta as Record<string, unknown>)
                 : undefined
+        const clientConversation = readClientConversation(
+            {
+                userAgent: state.requestContext.clientUserAgent,
+                clientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
+            },
+            requestMeta
+        )
         const carriedContextHandle =
             hooks?.carriedContextHandle ??
             Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId)
@@ -307,6 +321,9 @@ export class ToolExecutor {
             }
         }
         const callState = stateForToolCall(state, analyticsMeta.intent)
+        // A copy, because batch items share one request context and a new conversation replaces it.
+        callState.requestContext = { ...callState.requestContext, clientConversation }
+        callState.context.trackEvent = state.reqCtx.trackEventFor(callState.context, callState.requestContext)
         callState.carriedContextHandle = carriedContextHandle
         callState.carriedContextSessionKey = carriedContextSessionKey
         const callParams = { ...params, arguments: args }
@@ -493,6 +510,7 @@ export class ToolExecutor {
         args: Record<string, unknown>
         preparedCall: PreparedToolCall | undefined
     } {
+        const requestMetaKeys = requestMeta ? observedNames(Object.keys(requestMeta)) : undefined
         try {
             const carriesContext = Boolean(requestContext.mcpSessionId || requestContext.mcpConversationId)
             const prepared = getPostHogClient().prepareToolCall(toolName, rawArgs, {
@@ -508,13 +526,14 @@ export class ToolExecutor {
                     llmModel: prepared.llmModel,
                     llmModelSource: prepared.llmModelSource,
                     llmModelMissingReason: prepared.llmModel ? undefined : getModelMissingReason(rawArgs.llm_model),
+                    requestMetaKeys,
                 },
                 args: prepared.args ?? rawArgs,
                 preparedCall: prepared,
             }
         } catch {
             return {
-                analyticsMeta: { llmModelMissingReason: 'capture_error' },
+                analyticsMeta: { llmModelMissingReason: 'capture_error', requestMetaKeys },
                 args: rawArgs,
                 preparedCall: undefined,
             }
@@ -588,9 +607,15 @@ export class ToolExecutor {
                 markNoncanonicalMetricRun(tool.name, await tool.handler(state.context, validation.data)),
                 ignoredKeys
             )
+            await clearBusinessKnowledgeContentAfterSourceCreate(tool.name, state.context)
 
             if (isContextSwitch) {
-                void state.reqCtx.trackContextSwitchEvent(tool.name, state.context, previousContext)
+                void state.reqCtx.trackContextSwitchEvent(
+                    tool.name,
+                    state.context,
+                    previousContext,
+                    state.requestContext
+                )
             }
 
             toolCallsTotal.inc({ tool: tool.name, status: 'success' })
@@ -628,7 +653,7 @@ export class ToolExecutor {
                     appendTimeSeriesChartData: drawsTimeSeriesCharts(state),
                 })
             }
-            response = this.capResponse(response, tool.name, state, validation.data, guidance)
+            response = this.capResponse(response, tool.name, state, guidance)
 
             const guided = attachGuidanceNotice(response, guidance)
             void trackToolCall(
@@ -753,20 +778,15 @@ export class ToolExecutor {
         response: ToolResultPayload,
         toolName: string,
         state: ResolvedState,
-        args: unknown,
         guidance: GuidanceNotice | undefined
     ): ToolResultPayload {
-        const clientLimit = state.clientProfile.capabilities.toolResultTokenLimit
         const capped = capResponseToBudget(
             response,
-            responseTokenBudget(clientLimit, args),
+            state.clientProfile.capabilities.toolResultTokenLimit,
             guidance?.text ? byteLength(guidance.text) : 0
         )
         if (capped !== response) {
-            toolResponsesShortenedTotal.inc({
-                tool: toolName,
-                budget: clientLimit === undefined ? 'default' : 'client',
-            })
+            toolResponsesShortenedTotal.inc({ tool: toolName })
         }
         return capped
     }
@@ -916,13 +936,7 @@ export class ToolExecutor {
                           resultEmpty: execMetrics.resultEmpty,
                       })
             const duration = Date.now() - startMs
-            const response = this.capResponse(
-                built,
-                execToolName(),
-                state,
-                execMetrics.innerToolName ? parseExecCallInnerArgs(validation.data.command) : undefined,
-                guidance
-            )
+            const response = this.capResponse(built, execToolName(), state, guidance)
             const guided = attachGuidanceNotice(response, guidance, {
                 jsonOutput: execMetrics.innerOutputFormat === 'json',
             })
@@ -1023,6 +1037,15 @@ export class ToolExecutor {
         }
     }
 
+    private servedSkillCatalog(state: ResolvedState): SkillCatalog | undefined {
+        const catalog = this.skillCatalogService?.getCatalog()
+        if (!catalog || state.toolFeatureFlags?.[MCP_SERVED_SKILLS_LIST_FLAG] !== true) {
+            return catalog
+        }
+        const consumer = getEffectiveMCPClientContext(state.requestContext, state.sessionContext).mcpConsumer
+        return catalog.filter((name) => isSkillServed(name, { featureFlags: state.toolFeatureFlags, consumer }))
+    }
+
     /**
      * What this connection knows about the built-in PostHog skill catalog.
      *
@@ -1031,12 +1054,17 @@ export class ToolExecutor {
      * is the case where an agent told to load a built-in skill has nowhere else to
      * go. A catalog that never loaded reports every name as absent, so the message
      * falls back to the store's own.
+     *
+     * A connection with `learn` is told to run it, so only a skill `learn` serves
+     * counts as built-in there. A connection without `learn` reads its installed
+     * copy, which holds every skill in the release.
      */
     private builtInSkillHint(state: ResolvedState): BuiltInSkillHint {
-        const catalog = this.skillCatalogService?.getCatalog()
+        const learnAvailable = this.instructionsBuilder.execSkillsEnabled(state)
+        const catalog = learnAvailable ? this.servedSkillCatalog(state) : this.skillCatalogService?.getCatalog()
         return {
             isBuiltIn: (name) => catalog?.has(name) === true,
-            learnAvailable: this.instructionsBuilder.execSkillsEnabled(state),
+            learnAvailable,
         }
     }
 
@@ -1124,10 +1152,7 @@ export class ToolExecutor {
                 mcpClientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
                 toolResultTokenLimit: state.clientProfile.capabilities.toolResultTokenLimit,
                 guidanceBytes,
-                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(
-                    state,
-                    this.skillCatalogService?.getCatalog()
-                ),
+                learnCatalog: this.instructionsBuilder.buildExecLearnCatalog(state, this.servedSkillCatalog(state)),
                 flagGatedTools: state.flagGatedTools,
                 ...(state.heldTools ? { heldTools: state.heldTools } : {}),
                 builtInSkillHint: this.builtInSkillHint(state),
