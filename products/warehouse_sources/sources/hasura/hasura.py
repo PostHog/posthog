@@ -1,4 +1,5 @@
 import json
+import threading
 from collections import defaultdict
 from collections.abc import Iterator
 from decimal import Decimal
@@ -10,9 +11,12 @@ import requests
 from products.warehouse_sources.sources.hasura.settings import (
     ADMIN_SECRET_HEADER,
     DEFAULT_GRAPHQL_PATH,
+    MAX_RESPONSE_BYTES,
     OFFSET_PAGE_SIZE,
     PAGE_SIZE,
     REQUEST_TIMEOUT,
+    RESPONSE_DEADLINE_SECONDS,
+    RESPONSE_READ_CHUNK_BYTES,
     VALIDATION_TIMEOUT,
     HasuraColumn,
     HasuraTable,
@@ -42,6 +46,7 @@ UNORDERED_TABLE_ERROR = "Hasura can't page through the table"
 NAMING_CONVENTION_ERROR = "Hasura uses the graphql-default naming convention"
 NAMESPACE_ERROR = "Hasura puts its root fields under a namespace"
 REQUEST_FAILED_ERROR = "Hasura request failed"
+RESPONSE_TOO_LARGE_ERROR = "Hasura response exceeded the size limit"
 URL_NOT_ALLOWED_ERROR = "PostHog can't connect to this Hasura URL"
 # Postgres stops a query that runs longer than its `statement_timeout`; Hasura passes the text on.
 STATEMENT_TIMEOUT_ERROR = "canceling statement due to statement timeout"
@@ -116,8 +121,12 @@ def resolve_graphql_url(raw_url: str) -> str:
     # Error messages and logs show the URL, so it must not carry a credential of its own.
     if parts.username or parts.password:
         raise HasuraConfigError("Remove the user name and password from the Hasura GraphQL endpoint URL.")
+    # Hasura authenticates with a header. A query string could carry a gateway credential that the
+    # source form shows and the logs keep, so the URL can't have one.
+    if parts.query:
+        raise HasuraConfigError("Remove the query string from the Hasura GraphQL endpoint URL.")
     path = parts.path.rstrip("/") or DEFAULT_GRAPHQL_PATH
-    url = urlunsplit(("https", parts.netloc, path, parts.query, ""))
+    url = urlunsplit(("https", parts.netloc, path, "", ""))
     # The host is user input. Reject localhost, cloud metadata, internal domains and private IPs
     # before the secret leaves the worker. This runs at validation and again on every sync.
     allowed, reason = is_url_allowed(url)
@@ -158,7 +167,8 @@ def _columns_of(object_type: dict[str, Any]) -> tuple[HasuraColumn, ...]:
     columns = []
     for field in object_type.get("fields") or []:
         named = _named_type(field.get("type"))
-        if named.get("kind") not in ("SCALAR", "ENUM") or _is_list(field.get("type")):
+        # A list of scalars (a Postgres array column) is a column too. Object relationships are not.
+        if named.get("kind") not in ("SCALAR", "ENUM"):
             continue
         # A computed field whose SQL function needs arguments can't be selected without them.
         if any(_is_required(arg.get("type")) for arg in field.get("args") or []):
@@ -169,6 +179,7 @@ def _columns_of(object_type: dict[str, Any]) -> tuple[HasuraColumn, ...]:
                 scalar=str(named.get("name")),
                 nullable=not _is_required(field.get("type")),
                 enum=named.get("kind") == "ENUM",
+                is_list=_is_list(field.get("type")),
             )
         )
     return tuple(columns)
@@ -307,6 +318,45 @@ def _decode(content: bytes, url: str, *, require_data: bool = True, exact: bool 
     return data
 
 
+def _stream_under_cap(response: requests.Response) -> bytes:
+    # Decoded chunks, checked as they arrive, so a compressed body can't inflate past the cap at once.
+    chunks: list[bytes] = []
+    size = 0
+    for chunk in response.raw.stream(RESPONSE_READ_CHUNK_BYTES, decode_content=True):
+        size += len(chunk)
+        if size > MAX_RESPONSE_BYTES:
+            raise HasuraGraphQLError(f"{RESPONSE_TOO_LARGE_ERROR} of {MAX_RESPONSE_BYTES} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _read_capped(response: requests.Response) -> bytes:
+    """Read the body under a size cap and a wall-clock deadline.
+
+    The endpoint is user input, so it can send an unbounded body, or drip bytes just inside the read
+    timeout. The read runs on a daemon thread, and closing the response stops a read that is past the
+    deadline.
+    """
+    result: dict[str, Any] = {}
+
+    def drain() -> None:
+        try:
+            result["body"] = _stream_under_cap(response)
+        except BaseException as error:  # raised to the caller after the join
+            result["error"] = error
+
+    reader = threading.Thread(target=drain, name="hasura-response-reader", daemon=True)
+    reader.start()
+    reader.join(RESPONSE_DEADLINE_SECONDS)
+    if reader.is_alive():
+        response.close()
+        raise HasuraTimeoutError(f"{REQUEST_FAILED_ERROR}: the response took longer than {RESPONSE_DEADLINE_SECONDS}s")
+    response.close()
+    if "error" in result:
+        raise result["error"]
+    return result.get("body", b"")
+
+
 class HasuraClient:
     def __init__(self, graphql_url: str, admin_secret: str) -> None:
         self.url = resolve_graphql_url(graphql_url)
@@ -319,7 +369,9 @@ class HasuraClient:
 
     def _send(self, query: str, variables: dict[str, Any] | None, timeout: tuple[float, float]) -> bytes:
         try:
-            response = self.session.post(self.url, json={"query": query, "variables": variables or {}}, timeout=timeout)
+            response = self.session.post(
+                self.url, json={"query": query, "variables": variables or {}}, timeout=timeout, stream=True
+            )
         except requests.RequestException as error:
             # The requests message repeats the full URL, query string included, so it is replaced.
             # `from None` keeps that text out of the chained traceback in error tracking too.
@@ -330,9 +382,13 @@ class HasuraClient:
             raise HasuraRequestError(
                 f"{REQUEST_FAILED_ERROR}: {type(error).__name__} for {safe_url(self.url)}"
             ) from None
-        raise_for_retryable_status(response, vendor="Hasura", url=self.url)
-        raise_for_status_redacted(response, url=self.url)
-        return response.content
+        try:
+            raise_for_retryable_status(response, vendor="Hasura", url=self.url)
+            raise_for_status_redacted(response, url=self.url)
+        except Exception:
+            response.close()
+            raise
+        return _read_capped(response)
 
     # A read timeout is left to the activity retry, which resumes from the saved cursor later.
     @vendor_retry(retry_on=(HasuraRequestError,))

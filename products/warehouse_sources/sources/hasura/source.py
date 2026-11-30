@@ -7,6 +7,7 @@ from products.warehouse_sources.sources.hasura.hasura import (
     NAMESPACE_ERROR,
     NAMING_CONVENTION_ERROR,
     REQUEST_FAILED_ERROR,
+    RESPONSE_TOO_LARGE_ERROR,
     STATEMENT_TIMEOUT_ERROR,
     TABLE_MISSING_ERROR,
     UNORDERED_TABLE_ERROR,
@@ -115,6 +116,7 @@ class HasuraSource(ResumableSource[HasuraSourceConfig, HasuraResumeConfig]):
             UNORDERED_TABLE_ERROR: "This table has no primary key and no column to order by, so PostHog can't page through it. Add a primary key in your database, then sync again.",
             NAMING_CONVENTION_ERROR: "Your Hasura source uses the graphql-default naming convention. Switch it to hasura-default to sync it.",
             NAMESPACE_ERROR: "Your Hasura source puts its root fields under a namespace. Remove the namespace in Hasura to sync it.",
+            RESPONSE_TOO_LARGE_ERROR: "A response from your Hasura endpoint was larger than 256 MB. Tables with very wide rows can't sync yet.",
             URL_NOT_ALLOWED_ERROR: None,
         }
 

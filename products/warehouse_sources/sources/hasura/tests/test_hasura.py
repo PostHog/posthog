@@ -29,10 +29,7 @@ from products.warehouse_sources.sources.sdk.testing import (
 )
 
 MODULE = "products.warehouse_sources.sources.hasura.hasura"
-# The query string stands in for a gateway key, which error messages must not repeat.
-CONFIG = HasuraSourceConfig(
-    graphql_url="https://acme.hasura.app/v1/graphql?apikey=gateway-key", admin_secret="adm1n-s3cret"
-)
+CONFIG = HasuraSourceConfig(graphql_url="https://acme.hasura.app/v1/graphql", admin_secret="adm1n-s3cret")
 # Hasura v2.48.5 answered a wrong admin secret with this body, at HTTP 200.
 ACCESS_DENIED_BODY = {
     "errors": [
@@ -108,6 +105,9 @@ def _types() -> list[dict[str, Any]]:
             "updated_at": _scalar("timestamptz"),
             "legacy_at": _scalar("datetime"),
             "ship_date": _scalar("date"),
+            # Postgres array columns: lists of scalars.
+            "tags": _ref("LIST", of=_ref("NON_NULL", of=_scalar("String"))),
+            "scores": _ref("LIST", of=_ref("NON_NULL", of=_scalar("Int"))),
         },
         extra=[
             # An object relationship, an array relationship and a computed field that needs an argument.
@@ -169,7 +169,18 @@ def _types() -> list[dict[str, Any]]:
         _object("accounts", {"id": _scalar("uuid", required=True), "name": _scalar("String")}),
         _order_by(
             "orders",
-            ["id", "customer", "total", "meta", "status", "created_at", "updated_at", "legacy_at", "ship_date"],
+            [
+                "id",
+                "customer",
+                "total",
+                "meta",
+                "status",
+                "created_at",
+                "updated_at",
+                "legacy_at",
+                "ship_date",
+                "scores",
+            ],
             ["account"],
         ),
         _order_by("line_items", ["order_id", "line_no", "sku"]),
@@ -261,6 +272,8 @@ def _orders(count: int) -> list[dict[str, Any]]:
             "updated_at": f"2024-02-{count + 1 - i:02d}T12:00:00+00:00",
             "legacy_at": f"2024-04-{i:02d}T00:00:00.123Z",
             "ship_date": f"2024-03-{i:02d}",
+            "tags": ["a", "b"],
+            "scores": [i],
         }
         for i in range(1, count + 1)
     ]
@@ -288,6 +301,8 @@ def test_get_schemas_discovers_tables_keys_and_incremental_columns() -> None:
         "updated_at",
         "legacy_at",
         "ship_date",
+        "tags",
+        "scores",
     ]
     assert orders.detected_primary_keys == ["id"]
     # `datetime` (legacy_at) is SQL Server's or BigQuery's, which differ in precision, so it is not offered.
@@ -387,6 +402,15 @@ def test_request_failures_hide_the_query_string(
     assert (len(result.requests) > 1) is resent
 
 
+def test_an_oversized_response_stops_the_read() -> None:
+    with mock.patch(f"{MODULE}.MAX_RESPONSE_BYTES", 2048):
+        result = _driver().run("orders", FakeHasura({"orders": _orders(20)}), should_use_incremental_field=False)
+
+    assert isinstance(result.raised, HasuraGraphQLError)
+    assert "Hasura response exceeded the size limit of 2048 bytes" in str(result.raised)
+    assert result.rows == []
+
+
 def test_full_refresh_walks_keyset_pages_until_an_empty_page() -> None:
     fake = FakeHasura({"orders": _orders(5)})
 
@@ -403,6 +427,8 @@ def test_full_refresh_walks_keyset_pages_until_an_empty_page() -> None:
         {"id": {"_gt": 5}},
     ]
     assert all(variables["orderBy"] == [{"id": "asc"}] for variables in fake.page_variables)
+    # Array columns are selected like any other column.
+    assert " tags scores " in result.requests[-1].json()["query"]
     assert result.response is not None
     assert result.response.primary_keys == ["id"] and result.response.sort_mode is None
     assert result.committed_states[-1] == HasuraResumeConfig(keys=["id"], last_values=[5])
@@ -596,7 +622,6 @@ def test_extraction_errors(
 
     assert isinstance(result.raised, expected_error)
     assert expected_message in str(result.raised)
-    assert "gateway-key" not in str(result.raised)
 
 
 @pytest.mark.parametrize(
@@ -638,6 +663,7 @@ def test_resolve_graphql_url_normalizes_the_endpoint(raw: str, expected: str) ->
         ("", (True, None), HasuraConfigError, "Enter the URL"),
         ("http://acme.hasura.app/v1/graphql", (True, None), HasuraConfigError, "must be an https URL"),
         ("https://user:pw@acme.hasura.app/v1/graphql", (True, None), HasuraConfigError, "Remove the user name"),
+        ("https://acme.hasura.app/v1/graphql?apikey=k", (True, None), HasuraConfigError, "Remove the query string"),
         ("https://10.0.0.5/v1/graphql", (False, "private IP"), HasuraConfigError, "this Hasura URL: private IP"),
         # A DNS blip is not a policy decision, so a sync retries it.
         (
