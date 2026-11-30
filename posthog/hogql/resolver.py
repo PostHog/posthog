@@ -18,6 +18,7 @@ from posthog.hogql.database.direct_clickhouse_table import DirectClickHouseTable
 from posthog.hogql.database.models import (
     DateDatabaseField,
     DateTimeDatabaseField,
+    FieldTraverser,
     FunctionCallTable,
     LazyTable,
     SavedQuery,
@@ -55,11 +56,10 @@ from posthog.hogql.errors import (
 from posthog.hogql.escape_sql import quote_hogql_identifier, safe_identifier
 from posthog.hogql.functions import find_hogql_posthog_function
 from posthog.hogql.functions.action import matches_action
-from posthog.hogql.functions.clickhouse.conversions import NUMERIC_CONVERSION_ALIASES
 from posthog.hogql.functions.cohort import cohort_query_node
 from posthog.hogql.functions.core import validate_function_args
 from posthog.hogql.functions.explain_csp_report import explain_csp_report
-from posthog.hogql.functions.mapping import HOGQL_CLICKHOUSE_FUNCTIONS
+from posthog.hogql.functions.mapping import FUNCTION_ALIASES, HOGQL_CLICKHOUSE_FUNCTIONS
 from posthog.hogql.functions.posthog import BOT_DETECTION_FUNCTIONS
 from posthog.hogql.functions.prompt_jev import PromptJevCall, is_decision_call
 from posthog.hogql.functions.recording_button import recording_button
@@ -1728,7 +1728,10 @@ class Resolver(CloningVisitor):
             # `select table.* from something() as table`, and not with `select something().* from something()`.
             if node.column_aliases:
                 # Build alias→original mapping from the table's visible columns
-                asterisk_fields = list(database_table.get_asterisk().keys())
+                # A column-aliased table cannot resolve a join, so traversers stay out of the mapping.
+                asterisk_fields = [
+                    key for key, field in database_table.get_asterisk().items() if not isinstance(field, FieldTraverser)
+                ]
                 if len(node.column_aliases) > len(asterisk_fields):
                     raise QueryError(
                         f"Table has {len(asterisk_fields)} column(s) available for aliasing "
@@ -2275,7 +2278,7 @@ class Resolver(CloningVisitor):
         finally:
             self._inside_posthog_macro_expansion = False
 
-    def visit_call(self, node: ast.Call):
+    def visit_call(self, node: ast.Call) -> ast.Expr:
         """Visit function calls."""
 
         if is_decision_call(node.name):
@@ -2293,9 +2296,9 @@ class Resolver(CloningVisitor):
             node = self._copy(node)
             node.name = "toDate"
 
-        if node.name in NUMERIC_CONVERSION_ALIASES:
+        if node.name in FUNCTION_ALIASES:
             node = self._copy(node)
-            node.name = NUMERIC_CONVERSION_ALIASES[node.name]
+            node.name = FUNCTION_ALIASES[node.name]
 
         # Expand *COLUMNS(...) in function arguments
         expanded_args: list[ast.Expr] = []

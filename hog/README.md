@@ -22,6 +22,19 @@ npx hog setup                                                 # run once without
 - On Alpine and other musl systems, hog needs `libstdc++` and `libgcc`. Install them first, as in `apk add libstdc++ libgcc`.
 - The npm package `hog` is a small launcher. npm, pnpm and bun install only the `@posthog/hog-<platform>` package with `hog` and `hog-worker` for your machine.
 
+### Shell completion
+
+`hog completion <shell>` prints a script that completes commands, options and their values when you press Tab, in bash, zsh and fish.
+Homebrew installs it for you. Otherwise, save it once:
+
+```bash
+echo 'eval "$(hog completion bash)"' >> ~/.bashrc                 # bash
+hog completion zsh > "${fpath[1]}/_hog"                          # zsh, or eval it in ~/.zshrc after compinit
+hog completion fish > ~/.config/fish/completions/hog.fish        # fish
+```
+
+The script asks hog for the suggestions on each Tab, so it stays current when hog updates.
+
 ### Updates
 
 `hog upgrade` updates hog, and `hog upgrade --check` only says whether a newer version is out. hog never updates itself on its own.
@@ -148,6 +161,7 @@ The commands `posthog-cli` keeps under `exp` (`query`, `endpoints`, `logs`, `tas
 | `hog schema status`                       | Checks each generated SDK against PostHog. Exits with code 1 when one is missing or out of date.                                  |
 | `hog config check`, `hog config schema`   | Check `posthog.json` against its schema, or print the schema.                                                                     |
 | `hog commands`                            | Lists every command, its arguments, options and scopes.                                                                           |
+| `hog completion <shell>`                  | Prints the Tab completion script for bash, zsh or fish. See [Shell completion](#shell-completion).                                |
 | `hog upgrade`                             | Updates hog. `--check` only reports, `--version` picks a version, and `--channel` picks stable or beta. See [Updates](#updates).  |
 | `hog feedback [message]`                  | Sends feedback about hog or PostHog to the PostHog team. `-` reads it from stdin. See [Feedback](#feedback).                      |
 
@@ -168,7 +182,14 @@ The plan to replace posthog-cli with hog, and its calendar, is in the [posthog-c
 | A pipe or a script     | JSON                                      | Same as an agent                                                            |
 
 `-o text` or `-o json` overrides the default, and `--raw` prints a command's full result as JSON.
-Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
+
+A person at a terminal with color also sees PostHog's colors:
+
+- `hog --version` starts with the logo's four colors. Scripts and pipes still get the version alone.
+- The spinners use them too: the colors rotate while hog waits for an approval, and a tiny bar chart moves while a query runs.
+- `hog` alone and the end of `hog setup` draw the logomark, 5 lines tall. It needs a terminal with millions of colors (`COLORTERM=truecolor`), and hog asks the terminal whether its background is dark or light (OSC 11, or `COLORFGBG` when it's set). A light terminal gets the full-color logomark, a dark one a cream version. A terminal that doesn't answer gets no logo.
+- `NO_COLOR` turns all of it off.
+  Every error ends with the `hog feedback` command to report it, with `--area` set to the command that failed. Agents get it as `feedback` in the error JSON. Errors from `hog feedback` itself and a cancelled prompt don't have it.
 
 The exit code says what happened, so a script or an agent can branch without reading stderr:
 

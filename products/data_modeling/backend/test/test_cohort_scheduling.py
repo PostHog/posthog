@@ -4,12 +4,14 @@ from unittest import TestCase
 
 from parameterized import parameterized
 
+from products.data_modeling.backend.facade.enums import MaterializationRunTrigger
 from products.data_modeling.backend.logic.cohort_scheduling import (
     Tier,
     bucket_into_cadence_tiers,
     dag_id_from_schedule_id,
     format_tier,
     interval_seconds_from_schedule_id,
+    job_run_trigger,
     plan_schedule_reconciliation,
     tier_schedule_id,
     tier_sort_key,
@@ -140,3 +142,27 @@ class TestPlanScheduleReconciliation(TestCase):
         plan = plan_schedule_reconciliation(DAG_ID, {Tier(H24): {"a"}}, existing)
         self.assertEqual(set(plan.to_create), {tier_schedule_id(DAG_ID, H24)})
         self.assertEqual(plan.to_delete, existing)
+
+
+class TestJobRunTrigger(TestCase):
+    @parameterized.expand(
+        [
+            ("tier_run", f"execute-dag-{DAG_ID}:3600-2026-01-05T10:00:00Z", False, MaterializationRunTrigger.SCHEDULED),
+            (
+                "anchored_tier_run",
+                f"execute-dag-{DAG_ID}:86400:120-2026-01-05T02:00:00Z",
+                False,
+                MaterializationRunTrigger.SCHEDULED,
+            ),
+            (
+                "dag_run_a_person_started",
+                f"execute-dag-{DAG_ID}-2026-01-05T09:15:00Z",
+                True,
+                MaterializationRunTrigger.MANUAL,
+            ),
+            ("single_model_run_a_person_started", None, True, MaterializationRunTrigger.MANUAL),
+            ("run_another_product_started", None, False, None),
+        ]
+    )
+    def test_job_run_trigger(self, _name, parent_workflow_id, manually_triggered, expected):
+        self.assertEqual(job_run_trigger(parent_workflow_id, manually_triggered), expected)
