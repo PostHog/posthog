@@ -103,7 +103,10 @@ func GetInstallSteps() []InstallStep {
 		{
 			Name: "Copy instance settings to .env",
 			Skip: func(cfg InstallConfig) (bool, string) {
-				return !cfg.IsUpgrade, "new install"
+				if !cfg.IsUpgrade {
+					return true, "new install"
+				}
+				return !FileExists("docker-compose.yml"), "no existing stack"
 			},
 			Run: func(cfg InstallConfig) InstallResult {
 				copied, err := CopyInstanceSettingsToEnv()
