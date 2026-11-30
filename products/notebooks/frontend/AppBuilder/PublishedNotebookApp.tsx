@@ -25,6 +25,7 @@ import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
 import { PublishedNotebookQuery } from './PublishedNotebookQuery'
+import { ViewerComputeCell } from './ViewerComputeCell'
 import { viewerWidgetSession } from './viewerWidgetFrames'
 
 export default function PublishedNotebookApp({
@@ -110,8 +111,8 @@ function AppSession({
                         )
                 ) && (
                     <p className="text-secondary">
-                        Filters update native SQL and widgets connected to it. Other components use their published
-                        results.
+                        Filters update native SQL and its connected widgets. Run Python and connected queries to apply
+                        your current inputs.
                     </p>
                 )}
             {error && (
@@ -157,8 +158,8 @@ function AppSession({
                         selectedId={null}
                         canInteract
                         onInput={changeInputs}
-                        renderOutput={(cell, block) => {
-                            if (cell.type !== 'component' || cell.tagName !== 'SQLV2') {
+                        renderOutput={(cell, block, saved) => {
+                            if (cell.type !== 'component') {
                                 return undefined
                             }
                             const selection = block.selection
@@ -192,7 +193,8 @@ function AppSession({
                                     )
                                 }
                             }
-                            return (
+                            const sql = cell.tagName === 'SQLV2'
+                            const savedOutput = sql ? (
                                 <PublishedNotebookQuery
                                     cell={cell}
                                     sessionId={sessionId}
@@ -203,7 +205,22 @@ function AppSession({
                                     selectionColumn={selection?.column}
                                     onSelectResultRow={selection ? select : undefined}
                                 />
+                            ) : (
+                                saved
                             )
+                            if (cell.tagName === 'PythonV2' || (sql && cell.props.connectionId)) {
+                                return (
+                                    <ViewerComputeCell
+                                        key={cell.id}
+                                        viewer={viewer}
+                                        revision={release.revision}
+                                        cell={cell}
+                                        variables={variables}
+                                        saved={savedOutput}
+                                    />
+                                )
+                            }
+                            return sql ? savedOutput : undefined
                         }}
                         onSource={(node) => router.actions.push(urls.notebook(shortId), {}, { node })}
                     />
