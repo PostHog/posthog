@@ -1,21 +1,18 @@
-# Products that do not pass hoglint's Isolated level: the full Django backend
-# suite still runs on every change they make.
+# Backend products that did not pass Hoglint's Isolated level when this list was
+# frozen: the full Django backend suite still runs on every change they make.
 #
-# DO NOT EDIT BY HAND. This file is the mechanical output of
-# `hogli product:lint --regenerate-baseline`, which reads the `level:isolated`
-# lines of hoglint.ledger. Hand-editing turns a ratchet back into a curated
-# allowlist, which is the thing it exists to prevent.
-#
-# Adding a line needs DevEx review (see .github/CODEOWNERS). New products should
-# not need one: `hogli product:bootstrap <name>` scaffolds a product that passes
-# the Isolated level from its first commit.
+# This list only shrinks. `hogli product:lint --all` fails on a line that is
+# added relative to the pull request's base, even with DevEx review. A new
+# product, or one that stops passing, must pass the Isolated level instead:
+# `hogli product:bootstrap <name>` scaffolds a product that passes it from its
+# first commit.
 #
 # Getting off this list: build the facade (contracts.py + real api.py) and fix
 # what `hoglint watched --level isolated` names under the product's reasons.
 # /isolating-product-facade-contracts walks the migration.
 #
-# Once `hoglint check --write-ledger` records the product as passing, regenerate
-# this file and its line drops out.
+# A product that passes the level may keep its line. To remove the lines of
+# the products that pass, run `hogli product:lint --regenerate-baseline`.
 
 access_control
 ai_observability

@@ -66,9 +66,18 @@ def cmd_bootstrap(
 @click.option(
     "--regenerate-baseline",
     is_flag=True,
-    help="Rewrite products/isolation_baseline.txt from the current tree (adding a line needs DevEx review)",
+    help="Remove the lines of products/isolation_baseline.txt whose products pass the Isolated level. Never adds a line",
 )
-def cmd_lint(name: str | None, lint_all: bool, regenerate_baseline: bool) -> None:
+@click.option(
+    "--base",
+    default=None,
+    help="With --all: the commit whose isolation baseline a line must already be in. Fails when git cannot resolve it. "
+    "Default: the merge base with origin/master, skipped when that is missing",
+)
+def cmd_lint(name: str | None, lint_all: bool, regenerate_baseline: bool, base: str | None) -> None:
+    if base is not None and not lint_all:
+        raise click.UsageError("--base only combines with --all")
+
     if regenerate_baseline:
         if name or lint_all:
             raise click.UsageError("--regenerate-baseline takes no product name and does not combine with --all")
@@ -76,7 +85,7 @@ def cmd_lint(name: str | None, lint_all: bool, regenerate_baseline: bool) -> Non
         return
 
     if lint_all:
-        lint_all_products()
+        lint_all_products(base)
         return
 
     if not name:

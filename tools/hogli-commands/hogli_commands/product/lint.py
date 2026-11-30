@@ -76,7 +76,7 @@ def lint_product(name: str, verbose: bool = True, structure: dict | None = None)
     return issues
 
 
-def lint_all_products() -> None:
+def lint_all_products(base: str | None) -> None:
     product_dirs = backend_product_dirs()
 
     strict = [d.name for d in product_dirs if has_contracts_module(d / "backend")]
@@ -100,16 +100,19 @@ def lint_all_products() -> None:
         click.echo("")
 
     click.echo("─ isolation baseline")
-    baseline_issues = check_baseline()
+    baseline = check_baseline(base)
+    baseline_issues = baseline.issues
+    baseline_file = str(ISOLATION_BASELINE.relative_to(REPO_ROOT))
     if baseline_issues:
         click.echo(f"  ✗ {len(baseline_issues)} issue(s)")
         for issue in baseline_issues:
             click.echo(f"    → {issue}")
-            _gh_annotation(
-                "error", "products", "isolation baseline", issue, file=str(ISOLATION_BASELINE.relative_to(REPO_ROOT))
-            )
+            _gh_annotation("error", "products", "isolation baseline", issue, file=baseline_file)
     else:
         click.echo("  ✓ ok")
+    for hint in baseline.hints:
+        click.echo(f"    · {hint}")
+        _gh_annotation("notice", "products", "isolation baseline", hint, file=baseline_file)
     click.echo("")
 
     if failed or baseline_issues:

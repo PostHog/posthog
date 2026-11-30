@@ -184,19 +184,23 @@ Hoglint derives the watched files from the tree; `hoglint watched --level isolat
 ### New products must be isolated
 
 `hoglint.ledger` records each product that passes the Isolated level as a `level:isolated <product>` line.
-`products/isolation_baseline.txt` lists every backend product without that line, and `hogli product:lint --all` fails when the ledger and that file disagree in either direction.
-A new product not on the list must pass the level; a product that starts to pass it drops off the list.
-Adding a line exempts the product from isolation and keeps the full Django backend suite running on every change it makes, which is why DevEx owns the file in `.github/CODEOWNERS`.
-Regenerate it after the ledger gains or loses a product's line:
+`products/isolation_baseline.txt` lists the backend products that did not pass the level when the list was frozen, and the list only shrinks.
+`hogli product:lint --all` fails on a backend product that does not pass the level and is not on the list, and on a line that a pull request adds, even with DevEx review.
+So a new product, or one that stops passing, must pass the level.
+A product that starts to pass may keep its line, and `product:lint` only prints a hint for it.
+To remove the lines of the products that pass, run:
 
 ```bash
 bin/hogli product:lint --regenerate-baseline
 ```
 
+The command never adds a line.
+DevEx owns the file in `.github/CODEOWNERS`, so a removal still gets a DevEx review.
+
 `hogli product:bootstrap` scaffolds a product that is already isolated: real facade and contracts.
 The scaffold passes Hoglint's Isolated level from its first commit, so bootstrap ends with `hoglint check --write-ledger`, which adds the product's `level:isolated` line.
 Commit `hoglint.ledger` in a commit of its own, after the product, so that a reviewer sees the ledger change apart from the code. `hoglint compare` fails a pull request that lacks the line.
-A change that makes a product stop passing the level needs a person: the product is then not isolated, and the full Django backend suite runs on every change it makes.
+A change that makes a product stop passing the level needs a person, who passes `--drop-levels` to `hoglint check --write-ledger`. A product that is not on the list then fails `product:lint` too, so it has to pass the level again.
 
 ### Manual setup
 
