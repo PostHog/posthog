@@ -33,11 +33,17 @@ from products.ai_observability.backend.api import (
     ScoreDefinitionViewSet,
     TraceReviewViewSet,
 )
+from products.ai_observability.backend.presentation.views.error_first_seen import ErrorFirstSeenViewSet
+from products.ai_observability.backend.presentation.views.error_new_count import ErrorNewCountViewSet
+from products.ai_observability.backend.presentation.views.errors import ErrorViewSet
 from products.ai_observability.backend.presentation.views.session_people import SessionPeopleViewSet
 from products.ai_observability.backend.presentation.views.session_previews import SessionPreviewsViewSet
 from products.ai_observability.backend.presentation.views.session_resource import SESSION_LOOKUP
 from products.ai_observability.backend.presentation.views.session_turns import SessionTurnsViewSet
 from products.ai_observability.backend.presentation.views.sessions import SessionViewSet
+from products.ai_observability.backend.presentation.views.tool_trace_calls import ToolTraceCallsViewSet
+from products.ai_observability.backend.presentation.views.tool_trace_shares import ToolTraceSharesViewSet
+from products.ai_observability.backend.presentation.views.tools import ToolViewSet
 from products.ai_observability.backend.presentation.views.trace_clusters import TraceClustersViewSet
 from products.ai_observability.backend.presentation.views.trace_evaluations import TraceEvaluationsViewSet
 from products.ai_observability.backend.presentation.views.trace_exports import TraceExportViewSet
@@ -117,6 +123,34 @@ def register_routes(routers: RouterRegistry) -> None:
         ("exports", TraceExportViewSet, "project_ai_observability_trace_exports"),
     ]:
         traces_router.register(prefix, viewset, basename, ["team_id", TRACE_LOOKUP])
+    # Registered before the errors, so that the error route does not read "first_seen" or "new_count" as an error key.
+    routers.projects.register(
+        r"ai_observability/errors/first_seen",
+        ErrorFirstSeenViewSet,
+        "project_ai_observability_error_first_seen",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"ai_observability/errors/new_count",
+        ErrorNewCountViewSet,
+        "project_ai_observability_error_new_count",
+        ["team_id"],
+    )
+    routers.projects.register(r"ai_observability/errors", ErrorViewSet, "project_ai_observability_errors", ["team_id"])
+    # Registered before the tools, so that the tool route does not read "trace_shares" or "trace_calls" as a tool key.
+    routers.projects.register(
+        r"ai_observability/tools/trace_shares",
+        ToolTraceSharesViewSet,
+        "project_ai_observability_tool_trace_shares",
+        ["team_id"],
+    )
+    routers.projects.register(
+        r"ai_observability/tools/trace_calls",
+        ToolTraceCallsViewSet,
+        "project_ai_observability_tool_trace_calls",
+        ["team_id"],
+    )
+    routers.projects.register(r"ai_observability/tools", ToolViewSet, "project_ai_observability_tools", ["team_id"])
     routers.root.register(r"llm_proxy", LLMProxyViewSet, "llm_proxy")
     # @me/spend is only useful where billing data is available; mirrors the
     # CLOUD/DEBUG/TEST gate the registration carried inline.
