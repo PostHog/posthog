@@ -1842,7 +1842,7 @@ Note: The official portal links directly to the bundled OpenAPI file, which list
 
 ## BambooHR — **thin**
 
-Today (33): `applicant_statuses`, `application_details`, `applications`, `archived_custom_fields`, `ats_locations`, `clock_entries`, `custom_field_list_values`, `custom_fields`, `employee_compensation`, `employee_employment_status`, `employee_goal_comments`, `employee_goals`, `employee_job_info`, `employee_time_off_balances`, `employee_time_off_policies`, `employees`, `holidays`, `hour_entries`, `job_openings`, `locations`, `meta_fields`, `meta_lists`, `meta_users`, `time_off_policies`, `time_off_requests`, `time_off_types`, `time_tracking_configurations`, `time_tracking_employees`, `time_tracking_kiosks`, `time_tracking_time_clocks`, `timesheet_entries`, `timesheets`, `whos_out`
+Today (42): `applicant_statuses`, `application_details`, `applications`, `archived_custom_fields`, `ats_locations`, `benefit_coverages`, `benefit_deduction_types`, `clock_entries`, `company_benefits`, `custom_field_list_values`, `custom_fields`, `custom_reports`, `datasets`, `employee_benefits`, `employee_compensation`, `employee_employment_status`, `employee_goal_comments`, `employee_goals`, `employee_job_info`, `employee_time_off_balances`, `employee_time_off_policies`, `employee_trainings`, `employees`, `holidays`, `hour_entries`, `job_openings`, `locations`, `meta_fields`, `meta_lists`, `meta_users`, `time_off_policies`, `time_off_requests`, `time_off_types`, `time_tracking_configurations`, `time_tracking_employees`, `time_tracking_kiosks`, `time_tracking_time_clocks`, `timesheet_entries`, `timesheets`, `training_categories`, `training_types`, `whos_out`
 
 Diffed against: <https://documentation.bamboohr.com/sitemap.xml>
 
@@ -1854,10 +1854,10 @@ Diffed against: <https://documentation.bamboohr.com/sitemap.xml>
 - [x] `GET company locations / list locations` — lookup resolving the location ID on employees (high)
 - [x] `GET who's out` — resolved out-of-office calendar, commonly wanted alongside time_off_requests (medium)
 - [x] `GET goals + goal comments` — performance goals and progress updates per employee (medium)
-- [ ] `GET employee trainings + training types + training categories` — completion facts plus the lookup tables that name them (medium)
-- [ ] `GET company benefits, employee benefits, benefit coverages, deduction types` — benefits enrollment and its lookup tables - a major HRIS reporting area (medium)
-- [ ] `GET list datasets + get data from dataset (Workforce Analytics)` — the vendor's own analytics datasets, discoverable at sync time (medium)
-- [ ] `GET list reports + get report by id / get company report` — saved company reports, the shape most BambooHR admins already think in (medium)
+- [x] `GET employee trainings + training types + training categories` — completion facts plus the lookup tables that name them (medium). Built as `employee_trainings` (per-employee fan-out), `training_types` and `training_categories`.
+- [x] `GET company benefits, employee benefits, benefit coverages, deduction types` — benefits enrollment and its lookup tables - a major HRIS reporting area (medium). Built as `company_benefits`, `employee_benefits` (one request per company benefit plan, filtered in a JSON body), `benefit_coverages` and `benefit_deduction_types` (grouped sub-types get their own rows).
+- [x] `GET list datasets + get data from dataset (Workforce Analytics)` — the vendor's own analytics datasets, discoverable at sync time (medium). Built `datasets` from List Datasets (v1.2). Skipped Get Data from Dataset: it is a POST query where the caller picks the field list, so the row shape is set per request, not a fixed table.
+- [x] `GET list reports + get report by id / get company report` — saved company reports, the shape most BambooHR admins already think in (medium). Built `custom_reports` from List Reports. Skipped Get Report by ID: each saved report has its own customer-chosen columns and its rows have no id, so it is not a fixed table. Skipped Get Company Report: BambooHR marks it deprecated in favor of Get Report by ID.
 - [x] `GET /api/v1/time-tracking/timesheets` — pay-period timesheets with hour totals and approval state, from the newer time-tracking API (high)
 - [x] `GET /api/v1/time-tracking/hour-entries` — hour entries per timesheet, from the newer time-tracking API (high)
 - [x] `GET /api/v1/time-tracking/clock-entries` — clock-in/clock-out entries per timesheet, from the newer time-tracking API (high)

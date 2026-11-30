@@ -5,10 +5,13 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
+import structlog
 from requests import Request, Response
+from requests.exceptions import HTTPError
 
 from products.warehouse_sources.sources.bamboohr.settings import (
     BAMBOOHR_ENDPOINTS,
+    COMPANY_BENEFITS,
     EMPLOYEE_TABLE_EMPLOYEE_ID,
     EMPLOYEE_TABLE_LAST_CHANGED,
     ENCODED_PARENT_ID,
@@ -31,6 +34,7 @@ from products.warehouse_sources.sources.sdk import (
     build_dependent_resource,
     make_tracked_session,
     parse_datetime_value,
+    reach_safe_point,
     rest_api_resource,
     validate_via_probe,
 )
@@ -56,6 +60,12 @@ EMPLOYEE_TABLE_HISTORY_START = datetime(2000, 1, 1, tzinfo=UTC)
 FIRST_PAGE_NUMBER = 0
 # Endpoint whose rows the goal-comment iterator walks to reach each goal.
 GOAL_COMMENTS_PARENT = "employee_goals"
+logger = structlog.get_logger(__name__)
+
+# The employee benefits endpoint reads its filter from a GET body, and BambooHR warns that a
+# gateway can strip that body. The endpoint then refuses the request with a 400.
+EMPLOYEE_BENEFITS_FILTER_REJECTED = "BambooHR refused the plan filter of the employee benefits request"
+EMPLOYEE_BENEFIT_PLAN_REFUSED = "BambooHR refused the enrollments of benefit plan"
 
 # A BambooHR company subdomain is the "<company>" slug from <company>.bamboohr.com — letters, digits,
 # and hyphens only. It's an editable, non-secret field spliced straight into the request path, so pin
@@ -133,16 +143,18 @@ class BambooHRPaginator(BaseNextUrlPaginator):
         return "BambooHRPaginator(_links.next|links.next)"
 
 
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def _page_from_url(url: Any) -> int | None:
     if not isinstance(url, str):
         return None
     values = parse_qs(urlsplit(url).query).get("page")
-    if not values:
-        return None
-    try:
-        return int(values[0])
-    except ValueError:
-        return None
+    return _as_int(values[0]) if values else None
 
 
 class BambooHRPageLinksPaginator(BasePaginator):
@@ -193,6 +205,10 @@ class BambooHRPageLinksPaginator(BasePaginator):
             # forward rather than truncating the table. The step is always +1 on the page we
             # last asked for, so the walk cannot revisit a page it already fetched.
             next_page = (self.page or 0) + 1
+        elif self.page is not None and next_page <= self.page:
+            # A link that does not move forward would fetch the same pages again with no end.
+            self._has_next_page = False
+            return
         self.page = next_page
         self._has_next_page = True
 
@@ -215,6 +231,45 @@ class BambooHRApplicationsPaginator(BambooHRPageLinksPaginator):
         return "BambooHRApplicationsPaginator(paginationComplete|nextPageUrl)"
 
 
+class BambooHRNextPagePaginator(BambooHRPageLinksPaginator):
+    """Walks the custom reports endpoint by the ``pagination`` object of each response.
+
+    The endpoint clamps an out-of-range page to the last page instead of answering empty, so the
+    walk must never ask past the last page. ``current_page`` and ``total_pages`` bound it; the page
+    number in ``next_page`` is the fallback when they are missing.
+    """
+
+    def update_state(self, response: Response, data: Optional[list[Any]] = None) -> None:
+        self._has_next_page = False
+        try:
+            payload = response.json()
+        except Exception:
+            return
+        pagination = payload.get("pagination") if isinstance(payload, dict) else None
+        if not data or not isinstance(pagination, dict) or not pagination.get("next_page"):
+            return
+        # The first request sends no page, and the endpoint then serves page 1.
+        served = _as_int(pagination.get("current_page")) or self.page or 1
+        if self.page is not None and served < self.page:
+            return
+        total_pages = _as_int(pagination.get("total_pages"))
+        if total_pages is not None:
+            if served >= total_pages:
+                return
+            next_page = served + 1
+        else:
+            linked_page = _page_from_url(pagination["next_page"])
+            if linked_page is None or linked_page <= served:
+                logger.warning("BambooHR custom reports gave no next page number", next_page=pagination["next_page"])
+                return
+            next_page = linked_page
+        self.page = next_page
+        self._has_next_page = True
+
+    def __str__(self) -> str:
+        return "BambooHRNextPagePaginator(pagination.current_page|total_pages|next_page)"
+
+
 def _paginator_for(config: BambooHREndpointConfig) -> BasePaginator:
     if config.pagination == "single":
         return SinglePagePaginator()
@@ -224,6 +279,8 @@ def _paginator_for(config: BambooHREndpointConfig) -> BasePaginator:
         return BambooHRApplicationsPaginator()
     if config.pagination == "page_links":
         return BambooHRPageLinksPaginator()
+    if config.pagination == "next_page":
+        return BambooHRNextPagePaginator()
     return BambooHRPaginator()
 
 
@@ -278,6 +335,37 @@ def _encode_parent_id(field: str) -> Callable[[dict[str, Any]], dict[str, Any]]:
         return {**row, ENCODED_PARENT_ID: quote(str(row[field]), safe="")}
 
     return encode
+
+
+def _training_type_row(row: dict[str, Any]) -> dict[str, Any]:
+    # A type with no category carries an empty array instead of null, which would give the
+    # column two types.
+    if isinstance(row.get("category"), dict):
+        return row
+    return {**row, "category": None}
+
+
+def _deduction_type_rows(row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Give each grouped sub-type a row of its own, pointing at its direct parent.
+
+    Grouped parent ids are string slugs and leaf ids are integers, so every id is kept as a string.
+    """
+    rows: list[dict[str, Any]] = []
+    pending: list[tuple[Any, str | None]] = [(row, None)]
+    while pending:
+        item, parent_id = pending.pop()
+        if not isinstance(item, dict) or item.get("id") is None:
+            continue
+        item_id = str(item["id"])
+        rows.append({**{k: v for k, v in item.items() if k != "subTypes"}, "id": item_id, "parentId": parent_id})
+        pending.extend((sub_type, item_id) for sub_type in reversed(item.get("subTypes") or []))
+    return rows
+
+
+ROW_MAPS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | list[dict[str, Any]]]] = {
+    "training_types": _training_type_row,
+    "benefit_deduction_types": _deduction_type_rows,
+}
 
 
 def _employee_table_rows(body: Any) -> Iterator[dict[str, Any]]:
@@ -412,6 +500,64 @@ def _goal_comment_pages(client: RESTClient, config: BambooHREndpointConfig) -> I
                 yield rows
 
 
+def _employee_benefit_rows(group: Any) -> Iterator[dict[str, Any]]:
+    """Flatten one ``employeeBenefits`` entry into a row per enrollment record.
+
+    The employee id and pay frequency exist only on the group, so both are stamped onto each record.
+    """
+    if not isinstance(group, dict) or group.get("employeeId") is None:
+        return
+    employee_id = str(group["employeeId"])
+    for record in group.get("employeeBenefit") or []:
+        if isinstance(record, dict):
+            yield {**record, EMPLOYEE_TABLE_EMPLOYEE_ID: employee_id, "payFrequency": group.get("payFrequency")}
+
+
+def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) -> Iterator[list[dict[str, Any]]]:
+    """Ask for the enrollments of each company benefit plan in turn.
+
+    The endpoint refuses a request with no filter, and filters only by employee, plan or effective
+    date. There are far fewer plans than employees, so one request per plan is the cheapest walk.
+    """
+    # A 400 on every plan means the gateway dropped the filter body. A 400 on some plans only is
+    # about those plans, and it fails the sync: a full refresh without them would delete their rows.
+    filter_accepted = False
+    refused: list[tuple[int, HTTPError]] = []
+    for benefit in _rows_for(client, BAMBOOHR_ENDPOINTS[COMPANY_BENEFITS]):
+        company_benefit_id = _as_int(benefit.get("id"))
+        if company_benefit_id is None:
+            continue
+        rows: list[dict[str, Any]] = []
+        try:
+            for page in client.paginate(
+                path=config.path,
+                # The filter goes in a JSON body even though the method is GET.
+                json={"filters": {"companyBenefitId": company_benefit_id}},
+                paginator=SinglePagePaginator(),
+                data_selector=config.data_key,
+                data_selector_required=True,
+            ):
+                for group in page:
+                    rows.extend(_employee_benefit_rows(group))
+        except HTTPError as err:
+            if err.response is None or err.response.status_code != 400:
+                raise
+            refused.append((company_benefit_id, err))
+        else:
+            filter_accepted = True
+        if filter_accepted and refused:
+            plan_id, refusal = refused[0]
+            raise ValueError(f"{EMPLOYEE_BENEFIT_PLAN_REFUSED} {plan_id}: {refusal}") from refusal
+        if rows:
+            yield rows
+        else:
+            # Nothing is buffered between plans, so a plan with no enrollments is a safe point.
+            reach_safe_point()
+    if refused:
+        _, refusal = refused[0]
+        raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {refusal}") from refusal
+
+
 def _employee_table_since(should_use_incremental_field: bool, db_incremental_field_last_value: Any) -> datetime:
     if not should_use_incremental_field:
         return EMPLOYEE_TABLE_HISTORY_START
@@ -444,6 +590,14 @@ def bamboohr_source(
         return SourceResponse(
             name=endpoint,
             items=lambda: _goal_comment_pages(client, config),
+            primary_keys=config.primary_keys,
+        )
+
+    if config.custom_iterator == "employee_benefits":
+        client = _rest_client(base_url, api_key)
+        return SourceResponse(
+            name=endpoint,
+            items=lambda: _employee_benefit_pages(client, config),
             primary_keys=config.primary_keys,
         )
 
@@ -518,6 +672,7 @@ def bamboohr_source(
                     "data_selector": data_selector,
                     "data_selector_required": data_selector_required,
                 },
+                "data_map": ROW_MAPS.get(endpoint),
             }
         ],
     }
