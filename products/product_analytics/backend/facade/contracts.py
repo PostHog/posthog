@@ -14,6 +14,7 @@ loses a field surfaces at the facade boundary instead of further down the caller
 
 from dataclasses import field
 from datetime import date, datetime
+from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
@@ -27,6 +28,18 @@ from products.product_analytics.backend.facade.enums import (
     InsightDataCheckSkipReason,
     InsightDataChecksStatus,
 )
+
+
+@dataclass(frozen=True)
+class InsightSummary:
+    """The name and dates of a saved insight, for products that link to one."""
+
+    id: int
+    short_id: str
+    name: str
+    created_at: datetime | None
+    last_modified_at: datetime | None
+    deleted: bool
 
 
 @dataclass(frozen=True)
@@ -53,6 +66,53 @@ class TrendsQueryRunResult:
     last_refresh: datetime | None = None
 
 
+class SeriesValuesFeature(StrEnum):
+    """A kind of filter the stored path reproduces. A comparison is reported for each one a query used."""
+
+    EVENT_NAME = "event_name"
+    EVENT_PROPERTY_FILTERS = "event_property_filters"
+
+
+class SeriesValuesBlocker(StrEnum):
+    """Why a query gets no stored values."""
+
+    NO_COUNT_QUERY = "no_count_query"
+    MULTIPLE_SERIES = "multiple_series"
+    ALL_TIME_RANGE = "all_time_range"
+    BREAKDOWN = "breakdown"
+    OTHER_AGGREGATE = "other_aggregate"
+    OTHER_INTERVAL = "other_interval"
+    SAMPLING = "sampling"
+    UNSUPPORTED_CLAUSE = "unsupported_clause"
+    UNSUPPORTED_FILTER = "unsupported_filter"
+    UNSUPPORTED_TIME_RANGE = "unsupported_time_range"
+    TIMEZONE = "timezone"
+    PROPERTY_ACCESS_RULES = "property_access_rules"
+    NO_FINISHED_BUCKET = "no_finished_bucket"
+    PARTIAL_HOUR = "partial_hour"
+    DATE_RANGE_TOO_LONG = "date_range_too_long"
+    NOT_READY = "not_ready"
+
+
+@dataclass(frozen=True)
+class PrecomputedSeriesValues:
+    """Stored Trends values for every finished bucket, keyed by the naive bucket start in the team timezone.
+
+    ``features`` are the kinds of filter the query used, so a comparison can be reported for each one.
+    """
+
+    values: dict[datetime, float]
+    freshly_built: bool = False
+    features: frozenset[SeriesValuesFeature] = frozenset()
+
+
+@dataclass(frozen=True)
+class SeriesValuesUnavailable:
+    """Why stored Trends values cannot serve a query."""
+
+    reason: SeriesValuesBlocker
+
+
 @dataclass(frozen=True)
 class TrendsActorsDateWindow:
     """The time window of the events that the actors of one Trends data point have.
@@ -71,6 +131,12 @@ class SavedInsightDefinition:
     short_id: str
     name: str | None
     query: dict[str, Any]
+
+
+class InsightSeriesNotReady(Exception):
+    def __init__(self, query_id: str | None = None) -> None:
+        super().__init__(query_id)
+        self.query_id = query_id
 
 
 @dataclass(frozen=True)
@@ -147,11 +213,29 @@ class SavedTrendsInsight:
 
 
 @dataclass(frozen=True)
+class AgentInsightRead:
+    short_id: str
+    read_days: tuple[date, ...]
+
+
+@dataclass(frozen=True)
 class ViewableInsight:
     id: int
     short_id: str
     # The saved name, else the generated one. None when the insight has neither.
     name: str | None
+
+
+@dataclass(frozen=True)
+class InsightActionReference:
+    """A live saved insight whose query or filters reference an action."""
+
+    id: int
+    short_id: str
+    name: str | None
+    derived_name: str | None
+    created_at: datetime | None
+    created_by_id: int | None
 
 
 @dataclass(frozen=True)
@@ -182,3 +266,57 @@ class InsightDashboardContext:
     filters: dict[str, Any]
     tile_filters: dict[str, Any] | None = None
     variables: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class OrganizationEventsRetention:
+    """The period an organization set for its projects, its default, and the periods its admins can set, in months."""
+
+    organization_months: int | None
+    default_months: int
+    default_is_grandfathered: bool
+    plan_months: int
+    min_months: int
+    max_months: int
+    months_choices: list[int]
+    next_cleanup_on: date
+
+
+@dataclass(frozen=True)
+class ScheduledEventsDeletion:
+    deletes_on: date
+    deletes_before: date
+
+
+@dataclass(frozen=True)
+class ProjectEventsRetention:
+    project_months: int | None
+    next_deletion: ScheduledEventsDeletion | None
+    scheduled_pass_on: date | None
+    first_pass_on: date
+    default_period_deletes: bool
+
+
+@dataclass(frozen=True)
+class ChartExplanationAuthor:
+    """The person who saved a chart explanation, directly or through an agent."""
+
+    id: int
+    first_name: str
+    last_name: str
+    email: str
+
+
+@dataclass(frozen=True)
+class ChartExplanation:
+    """A saved walkthrough of one saved trends insight, which a link opens beside the chart.
+
+    ``data`` is the explanation document the insight page draws. The API validates its shape on
+    the way in, and the backend stores it without reading it.
+    """
+
+    id: UUID
+    insight_id: int
+    data: dict[str, Any]
+    created_by: ChartExplanationAuthor | None
+    created_at: datetime

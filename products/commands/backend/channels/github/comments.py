@@ -3,30 +3,30 @@
 A comment passes these silent checks, in this order, before the shared steps in
 ``logic/dispatcher.py``:
 
-1. A project on this installation is in the rollout. Until one is, nothing below runs and the bot
+1. No PostHog GitHub App posted the comment. PostHog's own agents post with a person's token
+   through these apps, and a command in their text must not start more PostHog work.
+2. A project on this installation is in the rollout. Until one is, nothing below runs and the bot
    says nothing.
-2. The comment is new to us. Ingress dedups the delivery, and this claims the comment itself, so
+3. The comment is new to us. Ingress dedups the delivery, and this claims the comment itself, so
    a redelivery or a second consumer path cannot run one comment twice.
-3. The commenter is within their rate limit. This runs before any GitHub call, so a flood of
+4. The commenter is within their rate limit. This runs before any GitHub call, so a flood of
    comments costs no GitHub quota.
-4. GitHub says the commenter's account, matched by its numeric id, can write to the repository.
+5. GitHub says the commenter's account, matched by its numeric id, can write to the repository.
    The webhook's `author_association` only filtered noise; organization members can lack write
    access to a given repository.
 
-The commenter's PostHog accounts are matched on GitHub's numeric user id, never on the login. A
-login can be renamed and then claimed by someone else, but the id stays with the account. Only
-identities that GitHub itself confirmed to PostHog count: the GitHub account a user connected in
-PostHog, or the one they log in with. A login typed into a profile or saved on a project
-integration does not.
+The commenter's PostHog accounts come from ``posthog.github.requesters``, which matches them on
+GitHub's numeric user id. When a GitHub App posted the comment, the commenter is the person whose
+token it used, and every check runs on that person.
 """
 
-from datetime import datetime
+from django.conf import settings
 
 import structlog
-from social_django.models import UserSocialAuth
 
+from posthog.github.requesters import GITHUB_WRITE_PERMISSIONS, users_linked_to_github_account
+from posthog.models.instance_setting import get_instance_setting
 from posthog.models.user import User
-from posthog.models.user_integration import UserIntegration
 
 from ...logic.admission import claim, release, rolled_out_team_ids, within_rate_limit
 from ...logic.commands import Answer, CommandRequest, DispatchOutcome, FollowUpAddress, PullRequestRef
@@ -38,28 +38,24 @@ from .intake import CommentCommandRequest
 logger = structlog.get_logger(__name__)
 
 ROLLOUT_FLAG = "github-commands"
-_WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
 
 def _claim_key(comment_id: int) -> str:
     return f"commands:github_comment:{comment_id}"
 
 
-def _linked_users(github_user_id: int) -> list[User]:
-    """The active users linked to the GitHub account, most recently linked first."""
-    links = [
-        *UserIntegration.objects.filter(
-            kind=UserIntegration.IntegrationKind.GITHUB,
-            # The id arrives as a JSON number from the GitHub OAuth flow. Older rows may hold a string.
-            config__github_user__id__in=[github_user_id, str(github_user_id)],
-        ).values_list("user_id", "created_at"),
-        *UserSocialAuth.objects.filter(provider="github", uid=str(github_user_id)).values_list("user_id", "created"),
-    ]
-    linked_at: dict[int, datetime] = {}
-    for user_id, created_at in links:
-        linked_at[user_id] = max(created_at, linked_at.get(user_id, created_at))
-    users = User.objects.filter(id__in=linked_at, is_active=True)
-    return sorted(users, key=lambda user: (linked_at[user.id], user.id), reverse=True)
+def _is_posthog_app(app_slug: str) -> bool:
+    """Whether the comment came through the PostHog GitHub App or the Stamphog App.
+
+    Without the PostHog App's slug, no app can be told apart from it, so every app counts as PostHog's.
+    """
+    posthog_app_slug = get_instance_setting("GITHUB_APP_SLUG")
+    if not posthog_app_slug:
+        return True
+    own_slugs = {posthog_app_slug.lower()}
+    if settings.STAMPHOG_GITHUB_APP_SLUG:
+        own_slugs.add(settings.STAMPHOG_GITHUB_APP_SLUG.lower())
+    return app_slug.lower() in own_slugs
 
 
 class GitHubCommentChannel:
@@ -83,10 +79,15 @@ class GitHubCommentChannel:
             ambiguous=comment.ambiguous,
             requester=f"@{comment.commenter_login}",
             requested_via="a pull request comment",
+            channel="github",
+            github_login=comment.commenter_login,
+            posted_by_app=bool(comment.app_slug),
         )
 
     def admit(self) -> Admission | DispatchOutcome:
         comment = self._comment
+        if comment.app_slug and _is_posthog_app(comment.app_slug):
+            return "posthog_app"
         # Before any GitHub call: the App is installed on repositories of organizations that never
         # turned commands on, and the bot must stay silent there.
         team_ids = rolled_out_team_ids(ROLLOUT_FLAG, self.request.subject)
@@ -110,7 +111,7 @@ class GitHubCommentChannel:
             # Nothing ran, so a redelivery may try again.
             release(_claim_key(comment.comment_id))
             return "permission_lookup_failed"
-        if permission not in _WRITE_PERMISSIONS:
+        if permission not in GITHUB_WRITE_PERMISSIONS:
             return "no_write_access"
         self._react("eyes")
         subject = open_subject(self.request.subject, team_ids, github=self._github)
@@ -119,7 +120,7 @@ class GitHubCommentChannel:
         return Admission(team_ids=team_ids, subject=subject)
 
     def linked_users(self) -> list[User]:
-        return _linked_users(self._comment.commenter_github_id)
+        return users_linked_to_github_account(self._comment.commenter_github_id)
 
     def reply(self, message: str) -> None:
         comment = self._comment

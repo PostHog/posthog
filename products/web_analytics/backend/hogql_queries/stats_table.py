@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from functools import cached_property
 from typing import Literal, Optional, Union, cast
 
+import structlog
+
 from posthog.schema import (
     CachedWebStatsTableQueryResponse,
     EventPropertyFilter,
@@ -18,7 +20,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
-from posthog.hogql.constants import LimitContext
+from posthog.hogql.constants import MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY, HogQLGlobalSettings, LimitContext
 from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import (
     get_property_key,
@@ -27,9 +29,10 @@ from posthog.hogql.property import (
     get_property_value,
     property_to_expr,
 )
+from posthog.hogql.query import execute_hogql_query
 from posthog.hogql.visitor import TraversingVisitor
 
-from posthog.clickhouse.query_tagging import clear_tag
+from posthog.clickhouse.query_tagging import clear_tag, tag_queries
 from posthog.hogql_queries.paginators import HogQLHasMorePaginator
 
 from products.web_analytics.backend.hogql_queries.first_pageview_attribution import (
@@ -57,6 +60,21 @@ from products.web_analytics.backend.hogql_queries.stats_table_strategies import 
     StatsTableQueryStrategy,
 )
 from products.web_analytics.backend.hogql_queries.web_analytics_query_runner import WebAnalyticsQueryRunner, map_columns
+from products.web_analytics.backend.hogql_queries.web_dimensional_precompute import (
+    WEB_BOUNCES_DIMENSIONAL_READ_TABLE,
+    WEB_STATS_DIMENSIONAL_READ_TABLE,
+)
+from products.web_analytics.backend.hogql_queries.web_dimensional_read import (
+    DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY,
+    DimensionalReadFailure,
+    DimensionalStatsTableQueryBuilder,
+    classify_dimensional_read_failure,
+    dimensional_precompute_stale,
+    dimensional_precomputed_at,
+    reads_dimensional,
+    reads_top_k_paths,
+    ready_dimensional_job_ids,
+)
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import lazy_precompute_ineligible_reason
 from products.web_analytics.backend.hogql_queries.web_stats_frustration_lazy_precompute import (
     can_use_lazy_precompute as can_use_frustration_lazy_precompute,
@@ -71,6 +89,8 @@ from products.web_analytics.backend.hogql_queries.web_stats_paths_lazy_precomput
     can_use_lazy_precompute as can_use_paths_lazy_precompute,
     execute_lazy_precomputed_read as execute_paths_lazy_precomputed_read,
 )
+
+logger = structlog.get_logger(__name__)
 
 BREAKDOWN_NULL_DISPLAY = "(none)"
 BREAKDOWN_REFERRER_PREFIX = "referrer:"
@@ -121,35 +141,41 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
         )
 
         self.preaggregated_query_builder = StatsTablePreAggregatedQueryBuilder(self)
+        # Set by `_calculate` when it serves the dimensional read.
+        self.dimensional_query_builder: Optional[DimensionalStatsTableQueryBuilder] = None
+
+    def _is_preaggregated_shape(self) -> bool:
+        return (
+            not self.query.includeAvgTimeOnPage
+            and not self.query.conversionGoal
+            and self.preaggregated_query_builder.can_use_preaggregated_tables()
+        )
 
     def _can_serve_preaggregated(self) -> bool:
         return bool(
-            self.modifiers
-            and self.modifiers.useWebAnalyticsPreAggregatedTables
-            and self.preaggregated_query_builder.can_use_preaggregated_tables()
-            and not self.query.includeAvgTimeOnPage
-            and not self.query.conversionGoal
+            self.modifiers and self.modifiers.useWebAnalyticsPreAggregatedTables and self._is_preaggregated_shape()
+        )
+
+    def _preaggregated_strategy(
+        self, builder: StatsTablePreAggregatedQueryBuilder, prefix: str
+    ) -> ResolvedStatsTableStrategy:
+        if self.query.breakdownBy == WebStatsBreakdown.PAGE:
+            strategy = f"{prefix}_path_breakdown"
+        elif self.query.breakdownBy == WebStatsBreakdown.INITIAL_PAGE and self.query.includeBounceRate:
+            strategy = f"{prefix}_entry_bounce"
+        else:
+            strategy = prefix
+        return ResolvedStatsTableStrategy(
+            strategy=strategy,
+            build_query=builder.get_query,
+            uses_preaggregated_tables=True,
         )
 
     def _resolve_strategy(self) -> ResolvedStatsTableStrategy:
+        if self.dimensional_query_builder is not None:
+            return self._preaggregated_strategy(self.dimensional_query_builder, "stats_table_dimensional")
         if self._can_serve_preaggregated():
-            if self.query.breakdownBy == WebStatsBreakdown.PAGE:
-                return ResolvedStatsTableStrategy(
-                    strategy="stats_table_preaggregated_path_breakdown",
-                    build_query=self.preaggregated_query_builder.get_query,
-                    uses_preaggregated_tables=True,
-                )
-            if self.query.breakdownBy == WebStatsBreakdown.INITIAL_PAGE and self.query.includeBounceRate:
-                return ResolvedStatsTableStrategy(
-                    strategy="stats_table_preaggregated_entry_bounce",
-                    build_query=self.preaggregated_query_builder.get_query,
-                    uses_preaggregated_tables=True,
-                )
-            return ResolvedStatsTableStrategy(
-                strategy="stats_table_preaggregated",
-                build_query=self.preaggregated_query_builder.get_query,
-                uses_preaggregated_tables=True,
-            )
+            return self._preaggregated_strategy(self.preaggregated_query_builder, "stats_table_preaggregated")
 
         strategy = self._get_strategy()
         return ResolvedStatsTableStrategy(
@@ -218,6 +244,10 @@ class WebStatsTableQueryRunner(WebAnalyticsQueryRunner[WebStatsTableQueryRespons
         # entry-attributed runs must not share cache entries — and rolling the
         # flag back to 0% must instantly serve the old key again.
         variant = super().get_cache_key_variant()
+        if reads_dimensional(self):
+            variant = f"{variant}_dim"
+        if reads_top_k_paths(self):
+            variant = f"{variant}_topk"
         effective_breakdown = self._effective_breakdown()
         if effective_breakdown != self.query.breakdownBy:
             return f"{variant}_{effective_breakdown.value}"
@@ -801,6 +831,25 @@ WHERE and(
         return field, direction
 
     def _calculate(self):
+        self.dimensional_query_builder = None
+        live_blocking_error: Exception | None = None
+        if self._is_preaggregated_shape():
+            job_ids = ready_dimensional_job_ids(
+                self, tables=(WEB_STATS_DIMENSIONAL_READ_TABLE, WEB_BOUNCES_DIMENSIONAL_READ_TABLE)
+            )
+            if job_ids is not None:
+                self.dimensional_query_builder = DimensionalStatsTableQueryBuilder(self, job_ids)
+                try:
+                    return self._calculate_from_query()
+                except Exception as error:
+                    failure = classify_dimensional_read_failure(error)
+                    if failure is DimensionalReadFailure.RERAISE:
+                        raise
+                    logger.exception("web_stats_dimensional_read_failed", team_id=self.team.pk)
+                    self.dimensional_query_builder = None
+                    if failure is DimensionalReadFailure.SKIP_LIVE:
+                        live_blocking_error = error
+
         # Ask only the family that owns this shape. Trying all three in turn made the other two
         # refuse a query they could never have served, and each refusal recorded its own rejection
         # reason, so the last gate to run decided what the read reported.
@@ -819,10 +868,23 @@ WHERE and(
             if lazy_result is not None:
                 return self._build_response_from_lazy(lazy_result)
 
+        if live_blocking_error is not None and not self._can_serve_preaggregated():
+            raise live_blocking_error
+        return self._calculate_from_query()
+
+    def _calculate_from_query(self) -> WebStatsTableQueryResponse:
         # Preflight only when the live query will actually run as the id-set
         # shape — pre-aggregated serving must not pay a discarded events scan.
-        if self.should_use_session_id_set and not self._can_serve_preaggregated():
+        if (
+            self.should_use_session_id_set
+            and self.dimensional_query_builder is None
+            and not self._can_serve_preaggregated()
+        ):
             self._session_id_set_selectivity_ok = self._check_session_id_set_selectivity()
+
+        builder = self.dimensional_query_builder
+        if builder is not None and builder.wants_top_k_paths():
+            self._run_top_k_candidates(builder)
 
         query = self.to_query()
 
@@ -847,11 +909,18 @@ WHERE and(
             bypass_warehouse_access_control=self.bypass_warehouse_access_control,
             timings=self.timings,
             modifiers=modifiers,
+            settings=HogQLGlobalSettings(max_bytes_before_external_group_by=MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY),
+            **self._hogql_context_kwargs(),
         )
 
         results = self.paginator.results
 
         assert results is not None
+
+        if builder is not None and builder.top_k_active and not builder.top_k_bound_holds(results, response.columns):
+            builder.top_k_disabled = True
+            tag_queries(web_analytics_dimensional_top_k="bound_failed")
+            return self._calculate_from_query()
 
         results_mapped = map_columns(
             results,
@@ -885,17 +954,42 @@ WHERE and(
             else WebAnalyticsPreComputeStrategy.LIVE
         )
 
+        dimensional_job_ids = self.dimensional_query_builder.job_ids if self.dimensional_query_builder else None
+        # The two-phase read's HogQL lists every candidate path, including paths outside this page, and shared
+        # insights return the HogQL to their viewers.
+        hogql = None if builder is not None and builder.top_k_active else response.hogql
         return WebStatsTableQueryResponse(
             columns=columns,
             results=results_mapped,
             timings=response.timings,
             types=response.types,
-            hogql=response.hogql,
+            hogql=hogql,
             modifiers=self.modifiers,
             preComputeStrategy=strategy,
             preComputeIneligibleReason=lazy_precompute_ineligible_reason(strategy),
+            preComputeStale=dimensional_precompute_stale(dimensional_job_ids),
+            preComputedAt=dimensional_precomputed_at(dimensional_job_ids),
             **self.paginator.response_params(),
         )
+
+    def _run_top_k_candidates(self, builder: DimensionalStatsTableQueryBuilder) -> None:
+        modifiers = self.modifiers.model_copy() if self.modifiers else HogQLQueryModifiers()
+        modifiers.convertToProjectTimezone = False
+        response = execute_hogql_query(
+            query_type="web_stats_dimensional_top_k_candidates",
+            query=builder.top_k_candidates_query(),
+            team=self.team,
+            user=self.user,
+            timings=self.timings,
+            modifiers=modifiers,
+            limit_context=self.limit_context,
+            settings=HogQLGlobalSettings(
+                max_bytes_before_external_group_by=DIMENSIONAL_TOP_K_PHASE_1_MAX_BYTES_BEFORE_EXTERNAL_GROUP_BY
+            ),
+            **self._hogql_context_kwargs(),
+        )
+        builder.set_top_k_candidates(response.results or [])
+        tag_queries(web_analytics_dimensional_top_k="candidates")
 
     def _join_with_aggregation_value(self, breakdown_value: str, row: list):
         if self.query.breakdownBy != WebStatsBreakdown.LANGUAGE:

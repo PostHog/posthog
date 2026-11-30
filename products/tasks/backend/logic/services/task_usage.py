@@ -1,5 +1,4 @@
 import hmac
-import json
 import time
 import hashlib
 from collections.abc import Sequence
@@ -10,9 +9,9 @@ from uuid import UUID
 
 from django.conf import settings
 from django.core.cache import cache
+from django.db.models import Q
 from django.utils import timezone
 
-import requests
 import structlog
 
 from posthog.hogql import ast
@@ -23,6 +22,8 @@ from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.dataclasses import frozen
 from posthog.models import Team
 
+from products.tasks.backend.facade.contracts import ComputeBillingMeter
+from products.tasks.backend.logic.services.compute_quota import ai_credits_compute_origins
 from products.tasks.backend.logic.services.sandbox_pricing import (
     COMPUTE_RATE_CARDS,
     calculate_sandbox_compute_cost,
@@ -32,7 +33,6 @@ from products.tasks.backend.models import SandboxSession, Task, TaskClientProven
 
 TASK_USAGE_SIGNATURE_HEADER = "X-PostHog-Task-Usage-Signature"
 TASK_USAGE_TIMESTAMP_HEADER = "X-PostHog-Task-Usage-Timestamp"
-TASK_USAGE_CROSS_REGION_TIMEOUT_SECONDS = (3, 15)
 TASK_USAGE_INTERNAL_PATH = "/api/code/internal/task_usage/"
 TASK_TOKEN_COST_CACHE_TIMEOUT_SECONDS = 60
 
@@ -49,10 +49,29 @@ class TaskUsage:
         return self.token_cost_usd + self.compute_cost_usd
 
 
+@frozen
+class TaskComputeCost:
+    """Billed sandbox compute. Every session copies its task's origin and client, so one meter bills all of it."""
+
+    cost_usd: Decimal
+    # None when no meter bills the task's compute.
+    billing_meter: ComputeBillingMeter | None
+
+    def __post_init__(self) -> None:
+        if self.billing_meter is None and self.cost_usd:
+            raise ValueError("Compute that no meter bills has no cost")
+
+
+_NO_COMPUTE_COST = TaskComputeCost(cost_usd=Decimal(0), billing_meter=None)
+
+
 def get_task_usage(*, team_id: int, task_id: UUID, task_created_at: datetime) -> TaskUsage:
+    token_cost = get_task_token_cost(team_id=team_id, task_id=task_id, task_created_at=task_created_at)
+    compute = get_task_compute_cost(team_id=team_id, task_id=task_id)
     return TaskUsage(
-        token_cost_usd=_get_task_token_cost(team_id=team_id, task_id=task_id, task_created_at=task_created_at),
-        compute_cost_usd=_get_task_compute_cost(team_id=team_id, task_id=task_id),
+        token_cost_usd=token_cost,
+        # PostHog Desktop reads this, so it shows only the compute that its own meter bills.
+        compute_cost_usd=compute.cost_usd if compute.billing_meter == ComputeBillingMeter.POSTHOG_CODE else Decimal(0),
     )
 
 
@@ -73,53 +92,20 @@ def sign_task_usage_request(body: bytes, secret: str, *, timestamp: int | None =
     return TaskUsageRequestSignature(signature=signature, timestamp=request_timestamp)
 
 
-def _get_task_token_cost(*, team_id: int, task_id: UUID, task_created_at: datetime) -> Decimal:
+def get_task_token_cost(*, team_id: int, task_id: UUID, task_created_at: datetime) -> Decimal:
+    """The task's model spend, cached for a minute because it is a ClickHouse query over `$ai_generation` events."""
     cache_key = _task_token_cost_cache_key(team_id=team_id, task_id=task_id, task_created_at=task_created_at)
     cached = cache.get(cache_key)
     if cached is not None:
         return Decimal(str(cached))
 
-    if settings.CLOUD_DEPLOYMENT == "EU":
-        token_cost = _get_cross_region_task_token_cost(
-            team_id=team_id, task_id=task_id, task_created_at=task_created_at
-        )
-    else:
-        token_cost = get_local_task_token_cost(team_id=team_id, task_id=task_id, task_created_at=task_created_at)
+    token_cost = get_local_task_token_cost(team_id=team_id, task_id=task_id, task_created_at=task_created_at)
     cache.set(cache_key, str(token_cost), timeout=TASK_TOKEN_COST_CACHE_TIMEOUT_SECONDS)
     return token_cost
 
 
 def _task_token_cost_cache_key(*, team_id: int, task_id: UUID, task_created_at: datetime) -> str:
     return f"task_token_cost:v2:{team_id}:{task_id}:{task_created_at.isoformat()}"
-
-
-def _get_cross_region_task_token_cost(*, team_id: int, task_id: UUID, task_created_at: datetime) -> Decimal:
-    secret = settings.PERSONAL_SPEND_CROSS_REGION_SECRET
-    if not secret:
-        logger.error("task_usage.cross_region_not_configured")
-        raise TaskTokenUsageUnavailable("Cross-region task usage is not configured")
-
-    body = json.dumps(
-        {"team_id": team_id, "task_id": str(task_id), "task_created_at": task_created_at.isoformat()}
-    ).encode()
-    signed = sign_task_usage_request(body, secret)
-    target = f"{settings.SITE_URL if settings.DEBUG else 'https://us.posthog.com'}{TASK_USAGE_INTERNAL_PATH}"
-    try:
-        response = requests.post(
-            target,
-            data=body,
-            headers={
-                "Content-Type": "application/json",
-                TASK_USAGE_SIGNATURE_HEADER: signed.signature,
-                TASK_USAGE_TIMESTAMP_HEADER: signed.timestamp,
-            },
-            timeout=TASK_USAGE_CROSS_REGION_TIMEOUT_SECONDS,
-        )
-        response.raise_for_status()
-        return Decimal(str(response.json()["token_cost_usd"]))
-    except (requests.RequestException, ValueError, KeyError, TypeError) as error:
-        logger.exception("task_usage.cross_region_request_failed", error_type=type(error).__name__)
-        raise TaskTokenUsageUnavailable("Cross-region task usage is unavailable") from error
 
 
 # The internal project the gateways capture `$ai_generation` into is region-local: each region's
@@ -152,14 +138,24 @@ def _internal_llm_analytics_team() -> Team:
         raise TaskTokenUsageUnavailable("The internal AI observability project is not readable here") from error
 
 
+# The products a task's own agent bills its generations to. A Slack task's agent bills `slack_app`,
+# so a `posthog_code`-only filter prices every Slack task at zero. Other products can tag the same
+# task id, such as `background_agents`, and stay out.
+TASK_AGENT_AI_PRODUCTS = ("posthog_code", "slack_app")
+
+
 def get_local_task_token_cost(*, team_id: int, task_id: UUID, task_created_at: datetime) -> Decimal:
+    # Only generations the AI gateway sent count, as in billing. Capture strips the `$ai_gateway*`
+    # namespace from client events, so anyone with the project token can send `$ai_generation`
+    # with any `$ai_total_cost_usd`, but cannot set the verified marker.
     query = parse_select(
         """
         SELECT round(sum(toFloat(properties.$ai_total_cost_usd)), 6)
         FROM events
         WHERE equals(event, '$ai_generation')
+            AND in(toString(properties.$ai_gateway_verified), ('true', '1'))
             AND greaterOrEquals(timestamp, {task_created_at})
-            AND equals(properties.ai_product, 'posthog_code')
+            AND in(properties.ai_product, {ai_products})
             AND equals(toString(properties.team_id), {team_id})
             AND (
                 equals(properties.task_id, {task_id})
@@ -174,6 +170,7 @@ def get_local_task_token_cost(*, team_id: int, task_id: UUID, task_created_at: d
                 "task_created_at": ast.Constant(value=task_created_at),
                 "team_id": ast.Constant(value=str(team_id)),
                 "task_id": ast.Constant(value=str(task_id)),
+                "ai_products": ast.Constant(value=list(TASK_AGENT_AI_PRODUCTS)),
             },
             team=_internal_llm_analytics_team(),
             query_type="TaskUsageTokenCost",
@@ -239,6 +236,7 @@ def get_local_task_run_token_costs(
             count() OVER () AS total_run_count
         FROM events
         WHERE equals(event, '$ai_generation')
+            AND in(toString(properties.$ai_gateway_verified), ('true', '1'))
             AND greaterOrEquals(timestamp, {generated_after})
             AND equals(properties.task_origin_product, {origin_product})
             AND equals(toString(properties.team_id), {team_id})
@@ -260,33 +258,45 @@ def get_local_task_run_token_costs(
     return {str(row[0]): Decimal(str(row[1])) for row in rows if row[0] and row[1] is not None}
 
 
-def _get_task_compute_cost(*, team_id: int, task_id: UUID) -> Decimal:
+def get_task_compute_cost(*, team_id: int, task_id: UUID, run_id: UUID | None = None) -> TaskComputeCost:
+    """The billed sandbox compute of a task, or of one of its runs. It reads only Postgres, unlike the token cost."""
     if not COMPUTE_RATE_CARDS:
-        return Decimal(0)
+        return _NO_COMPUTE_COST
 
     rate_cards = validate_compute_rate_cards(COMPUTE_RATE_CARDS)
     calculated_at = timezone.now()
     pricing_start = rate_cards[0].effective_at
     # Rates are published ahead of the date they take effect, so until then nothing is priced.
     if calculated_at <= pricing_start:
-        return Decimal(0)
+        return _NO_COMPUTE_COST
 
+    # The same sessions the usage report bills: PostHog Desktop's into `posthog_code` credits when a
+    # first-party client created the task, and the origins AI_CREDITS_COMPUTE_BILLED_ORIGINS lists
+    # into `ai_credits`, whatever their client.
+    task = Task.objects.filter(team_id=team_id, id=task_id).values_list("origin_product", "client_provenance").first()
+    if task is None:
+        return _NO_COMPUTE_COST
+    origin, client_provenance = task
+    if origin in ai_credits_compute_origins():
+        meter = ComputeBillingMeter.AI_CREDITS
+        billed = Q(origin_product=origin)
+    elif origin == Task.OriginProduct.USER_CREATED and client_provenance in TaskClientProvenance.values:
+        meter = ComputeBillingMeter.POSTHOG_CODE
+        billed = Q(origin_product=origin, client_provenance__in=TaskClientProvenance.values)
+    else:
+        return _NO_COMPUTE_COST
     sessions = SandboxSession.objects.for_team(team_id).filter(
-        task_run__task_id=task_id,
-        client_provenance__in=TaskClientProvenance.values,
-        user_attributed_at__isnull=False,
-        origin_product=Task.OriginProduct.USER_CREATED,
+        billed, task_run__task_id=task_id, user_attributed_at__isnull=False
     )
-    return sum(
+    if run_id is not None:
+        sessions = sessions.filter(task_run_id=run_id)
+    cost = sum(
         (
             calculate_sandbox_compute_cost(
-                session,
-                pricing_start,
-                calculated_at,
-                calculated_at=calculated_at,
-                rate_cards=rate_cards,
+                session, pricing_start, calculated_at, calculated_at=calculated_at, rate_cards=rate_cards
             ).total_cost_usd
             for session in sessions.iterator()
         ),
         Decimal(0),
     )
+    return TaskComputeCost(cost_usd=cost, billing_meter=meter)

@@ -33,6 +33,7 @@ import { PropertyFilterType, RecordingUniversalFilters, UniversalFiltersGroup } 
 import { clampDurationFilter, durationFilterError, MAX_ACTIVE_LABEL } from '../durationBounds'
 import { scannerExperimentScope } from '../experimentTargeting'
 import { replayScannerLogic } from '../replayScannerLogic'
+import { scannerEstimateLogic } from '../scannerEstimateLogic'
 import { overlayEditorFilters } from '../scannerQueryFilters'
 import { scannerSavedFilterLogic } from '../scannerSavedFilterLogic'
 import { ExperimentScopeFilter } from './ExperimentScopeFilter'
@@ -201,7 +202,8 @@ function ExperimentTargeting({ scannerId }: { scannerId: string }): JSX.Element 
 }
 
 export function ScannerTriggers({ scannerId }: { scannerId: string }): JSX.Element {
-    const { scanner, scannerEstimate, scannerEstimateLoading } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scanner } = useValues(replayScannerLogic({ id: scannerId }))
+    const { scannerEstimate, scannerEstimateLoading } = useValues(scannerEstimateLogic({ id: scannerId }))
     const { groupsTaxonomicTypes } = useValues(groupsModel)
     useMountedLogic(scannerSavedFilterLogic({ scannerId }))
     const scannerFilterTypes = [...SCANNER_BASE_FILTER_TYPES, ...groupsTaxonomicTypes]
@@ -275,8 +277,7 @@ export function ScannerTriggers({ scannerId }: { scannerId: string }): JSX.Eleme
                                 <LemonBanner type="warning">
                                     <span className="text-xs">
                                         No recordings from the last {noMatchWindowDays} days match these conditions, so
-                                        this scanner has nothing to scan. Widen the filters, or pick a broader option
-                                        under Session coverage.
+                                        this scanner has nothing to scan. Widen the filters.
                                     </span>
                                 </LemonBanner>
                             ) : (

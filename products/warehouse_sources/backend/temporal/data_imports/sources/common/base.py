@@ -2,7 +2,7 @@ import datetime
 import functools
 import dataclasses
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import TYPE_CHECKING, Any, Generic, Optional, TypeVar, Union, cast
 
 import structlog
@@ -10,6 +10,7 @@ import structlog
 from posthog.dataclasses import frozen
 
 from products.warehouse_sources.backend.facade.codebase_detection import Detection, NotDetectable
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_events import WebhookEvents
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import WebhookSourceManager
 
 if TYPE_CHECKING:
@@ -20,6 +21,7 @@ if TYPE_CHECKING:
 
 from products.warehouse_sources.backend.facade.source_config import (
     SourceConfig,
+    SourceFieldConfig,
     SourceFieldCredentialAccountSelectConfig,
     SourceFieldFileUploadConfig,
     SourceFieldInputConfig,
@@ -36,6 +38,14 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.con
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.credential_kind import (
     default_credential_kind,
 )
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.legacy_oauth import LegacyOAuthGrant
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.oauth_pointers import (
+    OAuthPointer,
+    PointerPath,
+    declared_oauth_pointer_paths,
+    find_in_use_oauth_slot,
+    pointer_at,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.resumable import ResumableSourceManager
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.schema import SourceSchema
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.source_helpers import (
@@ -48,7 +58,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.typ
     SourceResponse,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.generated_configs import get_config_for_source
-from products.warehouse_sources.backend.types import ExternalDataSourceType, IncrementalField
+from products.warehouse_sources.backend.types import IncrementalField, SourceKey
 
 logger = structlog.get_logger(__name__)
 
@@ -106,12 +116,116 @@ FieldType = Union[
 
 SourceCredentialsValidationResult = tuple[bool, str | None]
 
+# Field names that say where stored credentials connect, and as which account, for any source that
+# declares them. The input of the default `credential_identity_fields`.
+GENERIC_IDENTITY_FIELDS: frozenset[str] = frozenset(
+    {
+        "host",
+        "port",
+        "instance_url",
+        "connection_string",
+        "ssh_tunnel",
+        "user",
+        "username",
+        "account",
+        "account_id",
+        "account_sid",
+    }
+)
+
+
+def _declared_field_names(fields: Iterable[SourceFieldConfig]) -> Iterator[str]:
+    """The names of the form fields at any depth: in switch groups and in the options of a select."""
+    for field in fields:
+        yield field.name
+        if isinstance(field, SourceFieldSwitchGroupConfig):
+            yield from _declared_field_names(field.fields)
+        elif isinstance(field, SourceFieldSelectConfig):
+            for option in field.options:
+                yield from _declared_field_names(option.fields or [])
+
+
 # Label used by sources whose vendor has no meaningful API versioning. Version strings are
 # opaque vendor labels (Stripe date versions, semver, names) — never parsed or ordered.
 UNVERSIONED_API_VERSION = "v1"
 
 # Wall-clock bound on `probe_new_data` before the import falls back to the full sync.
 FAST_RETURN_PROBE_TIMEOUT = datetime.timedelta(minutes=2)
+
+
+type JsonValue = None | bool | int | float | str | list[JsonValue] | dict[str, JsonValue]
+
+
+def _flat_stored_select_fields(
+    fields: list[FieldType], flat_stored_selects: Iterable[str]
+) -> Iterator[tuple[SourceFieldSelectConfig, set[str]]]:
+    """Each select in `flat_stored_selects`, with the names its branches used to store at the top level."""
+    top_level_names = {field.name for field in fields}
+    for field in fields:
+        if isinstance(field, SourceFieldSelectConfig) and field.name in flat_stored_selects:
+            # A name that is also a top-level field belongs to that field, as it does in config parsing.
+            branch_names = {
+                option_field.name for option in field.options for option_field in option.fields or []
+            } - top_level_names
+            yield field, branch_names
+
+
+def nest_flat_select_containers(
+    job_inputs: dict[str, Any],
+    fields: list[FieldType],
+    flat_stored_selects: Iterable[str],
+    stored: dict[str, Any] | None = None,
+) -> dict[str, JsonValue]:
+    """Return a copy of job_inputs with the fields of a select branch held only in the select's container.
+
+    A select in `flat_stored_selects` took over fields that older configs and API clients still send at
+    the top level. When the container exists too, a top-level value wins only where it differs from
+    `stored` and the container leaves that field unchanged.
+    """
+    nested = dict(job_inputs)
+    for field, branch_names in _flat_stored_select_fields(fields, flat_stored_selects):
+        flat = {name: nested.pop(name) for name in sorted(branch_names) if name in nested}
+        if not flat:
+            continue
+        container = job_inputs.get(field.name)
+        stored_container = (stored or {}).get(field.name)
+        stored_values = stored_container if isinstance(stored_container, dict) else {}
+        if not isinstance(container, dict):
+            options = {option.value for option in field.options}
+            if container not in (None, "") and not (isinstance(container, str) and container in options):
+                nested.update(flat)
+                continue
+            # A select sent as a bare string names the chosen branch, as config parsing reads it.
+            nested[field.name] = {"selection": container or field.defaultValue, **flat}
+            continue
+        # An update without a selection keeps the stored branch, as the update merge reads it.
+        if container.get("selection", stored_values.get("selection", field.defaultValue)) != field.defaultValue:
+            continue
+        merged = dict(container)
+        for name, value in flat.items():
+            if value in (None, "") or value == stored_values.get(name):
+                continue
+            if merged.get(name) in (None, "", stored_values.get(name)):
+                merged[name] = value
+        nested[field.name] = merged
+    return nested
+
+
+def keep_flat_branch_copies(
+    job_inputs: dict[str, Any], fields: list[FieldType], flat_stored_selects: Iterable[str]
+) -> dict[str, JsonValue]:
+    """Return a copy of job_inputs with the default branch of each `flat_stored_selects` select also at the top level.
+
+    Workers and API clients from before the select existed read those fields at the top level only.
+    Remove this once no such worker can run and the API response no longer promises the flat fields.
+    """
+    flattened = dict(job_inputs)
+    for field, branch_names in _flat_stored_select_fields(fields, flat_stored_selects):
+        container = job_inputs.get(field.name)
+        if not isinstance(container, dict) or container.get("selection") != field.defaultValue:
+            continue
+        flattened.update({name: container[name] for name in branch_names if container.get(name) is not None})
+    return flattened
 
 
 def error_message_matches(error_msg: str, patterns: Iterable[str]) -> bool:
@@ -208,6 +322,11 @@ class _BaseSource(ABC, Generic[ConfigType]):
     # instead of naming the source type.
     supports_xmin: bool = False
 
+    # `False` for sources whose incremental sync can replace rows by origin (a file) instead of merging
+    # them on a key. A history table orders each key's versions, so the API offers it only where this
+    # stays `True`.
+    supports_incremental_history: bool = True
+
     # Direct-only connectors opt out so API clients cannot create a source that is accepted by
     # discovery but can never run a scheduled import.
     supports_scheduled_sync: bool = True
@@ -278,7 +397,7 @@ class _BaseSource(ABC, Generic[ConfigType]):
 
     @property
     @abstractmethod
-    def source_type(self) -> ExternalDataSourceType:
+    def source_type(self) -> SourceKey:
         raise NotImplementedError()
 
     @property
@@ -404,6 +523,19 @@ class _BaseSource(ABC, Generic[ConfigType]):
         """
         raise NotImplementedError()
 
+    def describe_pinned_schema(
+        self, config: ConfigType, team_id: int, name: str, schema_metadata: Mapping[str, Any]
+    ) -> SourceSchema | None:
+        """Describe a pinned schema from the definition stored on it, without discovery.
+
+        Discovery can't report a pinned schema (see `SCHEMA_PINNED_METADATA_KEY`), so callers ask
+        this first. A source that can rebuild the schema from `schema_metadata` checks that the
+        credentials can read the schema's own data, raises the errors a sync raises when they
+        can't, and returns the schema. `None` means the caller uses `validate_credentials` and
+        `get_schemas`, as for any other schema.
+        """
+        return None
+
     def _placeholder_config(self) -> ConfigType:
         """Build a credential-free config instance for static, no-network schema listing.
 
@@ -448,14 +580,21 @@ class _BaseSource(ABC, Generic[ConfigType]):
         raise NotImplementedError()
 
     def parse_config(self, job_inputs: dict) -> ConfigType:
-        return self._config_class.from_dict(job_inputs)
+        return self._config_class.from_dict(
+            nest_flat_select_containers(job_inputs, self.get_source_config.fields, self.flat_stored_selects)
+        )
 
     def validate_config(self, job_inputs: dict) -> tuple[bool, list[str]]:
-        return self._config_class.validate_dict(job_inputs)
+        return self._config_class.validate_dict(
+            nest_flat_select_containers(job_inputs, self.get_source_config.fields, self.flat_stored_selects)
+        )
+
+    # Selects that took over fields this source used to declare at the top level.
+    flat_stored_selects: frozenset[str] = frozenset()
 
     def serialize_config(self, config: ConfigType) -> dict[str, Any]:
         """Serialize parsed config for storage. Sources may retain rollout-compatible fields."""
-        return config.to_dict()
+        return keep_flat_branch_copies(config.to_dict(), self.get_source_config.fields, self.flat_stored_selects)
 
     @property
     def webhook_template(self) -> Optional["HogFunctionTemplateDC"]:
@@ -471,7 +610,7 @@ class _BaseSource(ABC, Generic[ConfigType]):
     def _vendor_label(self) -> str:
         # The label is for a message only, so a source config that cannot build must not hide the result.
         try:
-            return self.get_source_config.label or str(self.source_type.value)
+            return self.get_source_config.label or str(self.source_type)
         except Exception:
             return "the vendor"
 
@@ -522,6 +661,26 @@ class _BaseSource(ABC, Generic[ConfigType]):
         return []
 
     @property
+    def credential_identity_fields(self) -> frozenset[str]:
+        """Connection fields that say where the stored credentials connect, and as which account.
+
+        When other sources or products share the credentials row, a change to one of these fields makes a
+        new row, so the other users keep their connection. The default is ``connection_host_fields`` plus
+        each name in ``GENERIC_IDENTITY_FIELDS`` that the source declares as a form field (at any depth) or
+        stores as a config attribute."""
+        declared = set(_declared_field_names(self.get_source_config.fields))
+        declared |= {config_field.name for config_field in dataclasses.fields(self._config_class)}
+        return frozenset(self.connection_host_fields) | (GENERIC_IDENTITY_FIELDS & declared)
+
+    @property
+    def integration_id_fields_point_at_integrations(self) -> bool:
+        """True when each ``*_integration_id`` field of the inputs holds the id of a core ``Integration`` row.
+
+        The reconcile command checks that each such id points at a row. Override it to False when the source
+        keeps its OAuth rows in another model."""
+        return True
+
+    @property
     def credential_kind(self) -> str | None:
         """The ``Integration`` kind that holds this source's typed-in credentials, or None when the source has none.
 
@@ -544,6 +703,39 @@ class _BaseSource(ABC, Generic[ConfigType]):
 
         return derive_credential_auth_type(self.get_source_config)
 
+    def has_legacy_oauth_tokens(self, job_inputs: Mapping[str, Any]) -> bool:
+        """Check for legacy OAuth tokens without network calls."""
+        return False
+
+    def legacy_oauth_keys(self) -> tuple[str, ...]:
+        return ()
+
+    def adopt_legacy_oauth(self, job_inputs: Mapping[str, Any]) -> LegacyOAuthGrant | None:
+        """Prepare a grant for storage. This method can make network calls and raise LegacyOAuthGrantUnusable.
+
+        None means the inputs hold no legacy OAuth tokens to move into a row.
+        """
+        return None
+
+    def in_use_oauth_slot(self, job_inputs: Mapping[str, Any]) -> PointerPath | None:
+        """Where ``job_inputs`` keep the OAuth pointer (`*_integration_id`) that the sync uses, or None.
+
+        The default walks the form: an OAuth field under a select option or a switch group is in use only when
+        that option is selected or the group is on. Override it for a pointer that no form field declares
+        (Slack's legacy ``slack_integration_id``), together with ``oauth_pointer_paths``. Raises
+        `OAuthPointerShapeError` when the inputs cannot tell which field is in use."""
+        return find_in_use_oauth_slot(self.get_source_config.fields, job_inputs)
+
+    def in_use_oauth_pointer(self, job_inputs: Mapping[str, Any]) -> OAuthPointer | None:
+        """The OAuth pointer that the sync of these inputs uses, or None. Do not override: override
+        ``in_use_oauth_slot``."""
+        return pointer_at(job_inputs, self.in_use_oauth_slot(job_inputs))
+
+    @property
+    def oauth_pointer_paths(self) -> frozenset[PointerPath]:
+        """Every place in ``job_inputs`` that can hold an OAuth pointer, also under options that are not selected."""
+        return declared_oauth_pointer_paths(self.get_source_config.fields)
+
     def is_unreachable_validation_error(self, error: str) -> bool:
         """Whether a ``validate_credentials`` message means only that the host could not be reached
         over the network. The update serializer may then save the change with a warning for a team
@@ -560,11 +752,6 @@ class _BaseSource(ABC, Generic[ConfigType]):
         (Custom's ``auth_oauth2_integration_id``, GitHub's legacy ``repository``). Given both the
         incoming and existing inputs so a source can gate on context. Default: none."""
         return []
-
-    # Feature flag a team must have before the API lets it discover tables for or create a source of
-    # this type. `SourceConfig.featureFlag` only hides the source in the UI, so a source that must
-    # not be reachable through the API without the flag sets this as well.
-    requires_team_feature_flag: str | None = None
 
     # Top-level ``job_inputs`` keys that hold server-written runtime state, such as a pointer to an
     # uploaded file. They are neither credentials nor settings a person picks, so they stay in
@@ -630,6 +817,10 @@ class _BaseSource(ABC, Generic[ConfigType]):
     def manual_sync_refusal(self, source_model: "ExternalDataSource") -> str | None:
         """Why a user can't start a sync of the source's schemas now, as a message for the user, or None
         when they can. For a source whose inputs can't run a sync yet, such as one that waits for a file."""
+        return None
+
+    def uploaded_file_name(self, source_model: "ExternalDataSource") -> str | None:
+        """The name of the file the source imports, for a source that imports an uploaded file. None by default."""
         return None
 
 
@@ -748,6 +939,13 @@ class WebhookSource(_BaseSource[ConfigType], Generic[ConfigType]):
     def get_webhook_source_manager(self, inputs: SourceInputs) -> WebhookSourceManager:
         raise NotImplementedError()
 
+    def webhook_events(self, schema_name: str) -> WebhookEvents | None:
+        """How one table's webhook rows fill the event columns, so the table can keep history.
+
+        None when the table has no change time to order its events by, or already keeps one row per event.
+        """
+        return None
+
     def create_webhook(
         self, config: ConfigType, webhook_url: str, team_id: int, api_version: str | None = None
     ) -> WebhookCreationResult:
@@ -779,9 +977,12 @@ class WebhookSource(_BaseSource[ConfigType], Generic[ConfigType]):
     def missing_webhook_inputs(self, inputs: dict[str, Any]) -> list[str]:
         """Names of required ``webhookFields`` the hog function has no value for, from its serialized inputs.
 
-        While one is missing the webhook accepts and drops every delivery. Override where the
-        provider stores the credential under another input, so a configured webhook is not reported.
+        While one is missing the webhook accepts and drops every delivery, unless the signature check is
+        bypassed. Override where the provider stores the credential under another input, so a configured
+        webhook is not reported.
         """
+        if (inputs.get("bypass_signature_check") or {}).get("value"):
+            return []
         return [
             field.name
             for field in (self.get_source_config.webhookFields or [])

@@ -1,9 +1,10 @@
 import hmac
 import json
 from collections.abc import Mapping
+from uuid import uuid4
 
 from posthog.test.base import BaseTest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 from django.core.cache import caches
 from django.http import HttpResponse
@@ -24,36 +25,54 @@ from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
 
-from products.review_hog.backend.label_reviews import BOT_LABEL_COMMENT
+from products.review_hog.backend.facade.review_status_types import HeadReviewState, HeadReviewStatus
 from products.review_hog.backend.models import (
     ReviewInstallationClaim,
     ReviewProjectSettings,
     ReviewReport,
+    ReviewReportArtefact,
     ReviewRepository,
     ReviewRepositoryPerson,
     ReviewUserSettings,
 )
 from products.review_hog.backend.ownership import OwnedRepositoryPrefilter
 from products.review_hog.backend.pull_request_events import accept_pull_request_event
-from products.review_hog.backend.reviewer.tools.github_client import GitHubAPIError
-from products.review_hog.backend.tasks import process_authored_pr_event, process_label_event
+from products.review_hog.backend.receivers import queue_stamphog_handoff
+from products.review_hog.backend.review_cadence import ReviewCadence
+from products.review_hog.backend.reviewer.artefact_content import TurnMarkerArtefact
+from products.review_hog.backend.reviewer.progress import record_run_outcome
+from products.review_hog.backend.tasks import process_authored_pr_event, process_stamphog_handoff
+from products.review_hog.backend.temporal.client import QueuedReviewModes, QueuedReviewRequest
 from products.review_hog.backend.webhook_consumers import WEBHOOK_CONSUMERS
+from products.signals.backend.facade.taxonomy import ArtefactAttribution
+from products.stamphog.backend.facade.contracts import ApprovalGateCheck
+from products.stamphog.backend.facade.enums import ReviewRunStatus, ReviewVerdict
+from products.stamphog.backend.facade.finished_review_hooks import FinishedReviewRun
 
 _QUEUE = "products.review_hog.backend.tasks.process_authored_pr_event.delay"
-_LABEL_QUEUE = "products.review_hog.backend.tasks.process_label_event.delay"
+_HANDOFF_QUEUE = "products.review_hog.backend.tasks.process_stamphog_handoff.delay"
 _START = "products.review_hog.backend.temporal.client.start_review_pr_workflow"
+_QUEUE_ROUTING = "products.review_hog.backend.automatic_reviews.queue_routing_after_external_review"
+_GATE_CHECK = "products.review_hog.backend.automatic_reviews.check_approval_gates"
+_QUEUED_MODES = "products.review_hog.backend.temporal.client.queued_review_modes"
 _BUSY = "products.review_hog.backend.temporal.client.workflow_running"
-_GITHUB = "products.review_hog.backend.label_reviews.github_api_request"
-_GITHUB_LIST = "products.review_hog.backend.label_reviews.github_api_get_paginated"
+_HEAD_STATUS = "products.review_hog.backend.stamphog_handoff.HeadReviewStatusLookup.status"
 _SECRET = "test-review-hog-webhook-secret"
 _HEAD_SHA = "a" * 40
 _DISPATCH_METRIC = "posthog_review_hog_authored_pr_review_total"
+_MODE_METRIC = "posthog_review_hog_automatic_review_mode_total"
 _INSTALLATION_ID = "1234"
 _REPO_ID = 5001
+_REQUESTER_ID = 4242
+_TEAM_REQUEST_QUEUE = "products.review_hog.backend.tasks.process_review_team_request.delay"
 
 
 def _dispatch_count(outcome: str) -> float:
     return REGISTRY.get_sample_value(_DISPATCH_METRIC, {"outcome": outcome}) or 0.0
+
+
+def _mode_count(review_mode: str, reason: str) -> float:
+    return REGISTRY.get_sample_value(_MODE_METRIC, {"review_mode": review_mode, "reason": reason}) or 0.0
 
 
 def _payload(
@@ -81,13 +100,21 @@ def _payload(
     }
 
 
-def _label_payload(
-    *, label: str = "posthog-review", sender: str = "OctoCat", sender_type: str = "User", login: str = "OctoCat"
+def _review_request_payload(
+    *, team_slug: str = "posthog-review", sender: Mapping[str, object] | None = None
 ) -> dict[str, object]:
     return {
-        **_payload(action="labeled", login=login),
+        **_payload(action="review_requested"),
+        "requested_team": {"id": 1, "slug": team_slug},
+        "sender": sender or {"id": _REQUESTER_ID, "login": "OctoCat", "type": "User"},
+    }
+
+
+def _label_payload(label: str) -> dict[str, object]:
+    return {
+        **_payload(action="labeled"),
         "label": {"name": label},
-        "sender": {"login": sender, "type": sender_type},
+        "sender": {"login": "OctoCat", "type": "User"},
     }
 
 
@@ -156,6 +183,7 @@ class TestAuthoredPRWebhook(SimpleTestCase):
             github_repo_id=_REPO_ID,
             draft=draft,
             skip_agent_review=False,
+            action=action,
         )
 
     @parameterized.expand(
@@ -218,46 +246,39 @@ class TestAuthoredPRWebhook(SimpleTestCase):
 
         assert enqueue.called == expected_enqueue
 
-    @parameterized.expand(
-        [
-            ("person_adds_the_label", "posthog-review", "OctoCat", "User", True),
-            ("person_adds_the_retired_label", "reviewhog", "OctoCat", "User", False),
-            ("label_name_ignores_case", "PostHog-Review", "OctoCat", "User", True),
-            # The task explains the refusal on the pull request and removes the label.
-            ("bot_adds_the_label", "posthog-review", "renovate[bot]", "Bot", True),
-            ("another_label", "bug", "OctoCat", "User", False),
-        ]
-    )
+    @parameterized.expand([("review_label", "posthog-review"), ("legacy_label", "reviewhog")])
     @patch(_QUEUE)
-    @patch(_LABEL_QUEUE)
-    def test_a_review_label_queues_a_label_review(
-        self,
-        _name: str,
-        label: str,
-        sender: str,
-        sender_type: str,
-        expected_enqueue: bool,
-        label_enqueue: MagicMock,
-        enqueue: MagicMock,
-    ) -> None:
-        body = json.dumps(_label_payload(label=label, sender=sender, sender_type=sender_type)).encode()
-
-        assert self._post(body).status_code == 202
+    def test_a_review_label_starts_no_review(self, _name: str, label: str, enqueue: MagicMock) -> None:
+        assert self._post(json.dumps(_label_payload(label)).encode()).status_code == 202
 
         enqueue.assert_not_called()
-        if expected_enqueue:
-            label_enqueue.assert_called_once_with(
+
+    @parameterized.expand(
+        [
+            ("review_team", _review_request_payload(), True),
+            ("another_team", _review_request_payload(team_slug="team-devex"), False),
+            ("bot_sender", _review_request_payload(sender={"id": 1, "login": "assigner[bot]", "type": "Bot"}), False),
+        ]
+    )
+    @patch(_TEAM_REQUEST_QUEUE)
+    @patch(_QUEUE)
+    def test_a_review_team_request_queues_a_requested_review(
+        self, _name: str, payload: dict[str, object], expected: bool, enqueue: MagicMock, enqueue_request: MagicMock
+    ) -> None:
+        assert self._post(json.dumps(payload).encode()).status_code == 202
+
+        enqueue.assert_not_called()
+        if expected:
+            enqueue_request.assert_called_once_with(
                 installation_id=_INSTALLATION_ID,
                 repository="PostHog/posthog",
                 github_repo_id=_REPO_ID,
                 pr_number=42,
-                author_login="octocat",
-                head_branch="feature",
-                labeler_login=sender,
-                labeled_by_bot=sender_type == "Bot",
+                requester_github_id=_REQUESTER_ID,
+                requester_login="OctoCat",
             )
         else:
-            label_enqueue.assert_not_called()
+            enqueue_request.assert_not_called()
 
     @patch(_QUEUE)
     def test_non_post_does_not_enqueue(self, enqueue: MagicMock) -> None:
@@ -319,14 +340,14 @@ class TestAuthoredPRReviewTask(BaseTest):
         )
 
     def _queued_event(
-        self, login: str = "OctoCat", *, draft: bool = False, labels: tuple[str, ...] = ()
+        self, login: str = "OctoCat", *, draft: bool = False, labels: tuple[str, ...] = (), action: str = "opened"
     ) -> Mapping[str, object]:
         with patch(_QUEUE) as enqueue:
-            accept_pull_request_event(_payload(login=login, draft=draft, labels=labels))
+            accept_pull_request_event(_payload(login=login, draft=draft, labels=labels, action=action))
         enqueue.assert_called_once()
         return enqueue.call_args.kwargs
 
-    def _expected_start(self, *, team_id: int, user_id: int) -> dict[str, object]:
+    def _expected_start(self, *, team_id: int, user_id: int, marks_ready: bool = True) -> dict[str, object]:
         return {
             "pr_url": "https://github.com/PostHog/posthog/pull/42",
             "team_id": team_id,
@@ -337,16 +358,24 @@ class TestAuthoredPRReviewTask(BaseTest):
             "review_mode": "flash",
             "trigger_source": "automatic",
             "requested_head_sha": _HEAD_SHA,
+            "trigger_action": "opened",
+            "marks_ready": marks_ready,
             "installation_id": _INSTALLATION_ID,
             "github_repo_id": _REPO_ID,
         }
 
     @parameterized.expand(
-        [("own_flash_default",), ("listed_by_the_project",), ("repository_exception",), ("draft_by_default",)]
+        [
+            ("own_flash_default",),
+            ("listed_by_the_project",),
+            ("repository_exception",),
+            ("draft_in_a_repository_that_reviews_drafts",),
+        ]
     )
     @patch(_START)
     def test_eligible_author_schedules_flash_in_the_owning_project(self, setup: str, start: MagicMock) -> None:
-        if setup not in ("own_flash_default", "draft_by_default"):
+        drafts = setup == "draft_in_a_repository_that_reviews_drafts"
+        if setup not in ("own_flash_default", "draft_in_a_repository_that_reviews_drafts"):
             self.preferences.preferences = {}
             self.preferences.save(update_fields=["preferences"])
         if setup == "listed_by_the_project":
@@ -357,11 +386,16 @@ class TestAuthoredPRReviewTask(BaseTest):
         if setup == "repository_exception":
             self.repository.flash_for = "everyone"
             self.repository.save()
+        if drafts:
+            self.repository.review_drafts = True
+            self.repository.save()
         started_before = _dispatch_count("started")
 
-        process_authored_pr_event.run(**self._queued_event(draft=setup == "draft_by_default"))
+        process_authored_pr_event.run(**self._queued_event(draft=drafts))
 
-        start.assert_called_once_with(**self._expected_start(team_id=self.team.id, user_id=self.user.id))
+        start.assert_called_once_with(
+            **self._expected_start(team_id=self.team.id, user_id=self.user.id, marks_ready=not drafts)
+        )
         assert _dispatch_count("started") - started_before == 1.0
         # The first sighting stores GitHub's id, so a later rename keeps the row.
         self.repository.refresh_from_db()
@@ -369,26 +403,45 @@ class TestAuthoredPRReviewTask(BaseTest):
 
     @parameterized.expand(
         [
-            ("opted_out", "not_opted_in"),
-            ("repository_removed", "repository_not_added"),
-            ("inactive", "bot_skipped"),
-            ("left_org", "bot_skipped"),
-            ("unmapped", "bot_skipped"),
-            ("missing_installation", "installation_mismatch"),
-            ("full_review_published", "full_review_published"),
-            ("draft_with_drafts_off", "draft_skipped"),
-            ("skip_agent_review_label", "label_skipped"),
+            ("opted_out", "not_opted_in", True),
+            ("repository_removed", "repository_not_added", False),
+            ("inactive", "bot_skipped", True),
+            ("left_org", "bot_skipped", True),
+            ("unmapped", "bot_skipped", True),
+            ("missing_installation", "installation_mismatch", True),
+            ("full_review_published", "full_review_published", True),
+            ("automatically_reviewed", "follow_up_skipped", False),
+            ("ready_event_after_a_ready_review", "follow_up_skipped", True),
+            ("draft_with_drafts_off", "draft_skipped", False),
+            ("draft_in_a_repository_without_drafts", "draft_skipped", False),
+            ("skip_agent_review_label", "label_skipped", True),
         ]
     )
+    @patch(_GATE_CHECK)
+    @patch(_QUEUE_ROUTING)
     @patch(_START)
     def test_queued_events_recheck_ownership_consent_and_membership(
-        self, change: str, expected_outcome: str, start: MagicMock
+        self,
+        change: str,
+        expected_outcome: str,
+        expect_reported: bool,
+        start: MagicMock,
+        report: MagicMock,
+        gate_check: MagicMock,
     ) -> None:
+        self.repository.deep_review_gated_prs = True
+        self.repository.save()
         queued = self._queued_event(
-            draft=change == "draft_with_drafts_off",
+            draft=change in ("draft_with_drafts_off", "draft_in_a_repository_without_drafts"),
             labels=("skip-agent-review",) if change == "skip_agent_review_label" else (),
+            action={
+                "automatically_reviewed": "synchronize",
+                "ready_event_after_a_ready_review": "ready_for_review",
+            }.get(change, "opened"),
         )
         if change == "draft_with_drafts_off":
+            self.repository.review_drafts = True
+            self.repository.save()
             self.preferences.preferences = {"default_review_mode": "flash", "review_drafts": False}
             self.preferences.save(update_fields=["preferences"])
         elif change == "opted_out":
@@ -412,6 +465,16 @@ class TestAuthoredPRReviewTask(BaseTest):
                 base_branch="master",
                 published_heads_by_mode={"full": _HEAD_SHA},
             )
+        elif change in ("automatically_reviewed", "ready_event_after_a_ready_review"):
+            ReviewReport.objects.for_team(self.team.id).create(
+                team=self.team,
+                repository="PostHog/posthog",
+                pr_number=42,
+                head_branch="feature",
+                base_branch="master",
+                automatic_reviewed_head_sha="earlier-head",
+                automatic_reviewed_draft=False,
+            )
         elif change == "unmapped":
             self.github_identity.delete()
         outcome_before = _dispatch_count(expected_outcome)
@@ -419,25 +482,208 @@ class TestAuthoredPRReviewTask(BaseTest):
         process_authored_pr_event.run(**queued)
 
         start.assert_not_called()
+        gate_check.assert_not_called()
         assert _dispatch_count(expected_outcome) - outcome_before == 1.0
+        if expect_reported:
+            report.assert_called_once_with(
+                team_id=self.team.id, repository="PostHog/posthog", pr_number=42, head_sha=_HEAD_SHA
+            )
+        else:
+            report.assert_not_called()
 
-    @parameterized.expand([("connector_runs_it", True, "started"), ("no_connector", False, "bot_no_connector")])
+    def _report(self, **fields: object) -> ReviewReport:
+        return ReviewReport.objects.for_team(self.team.id).create(
+            team=self.team,
+            repository="PostHog/posthog",
+            pr_number=42,
+            head_branch="feature",
+            base_branch="master",
+            **fields,
+        )
+
+    def _turn_marker(self, report: ReviewReport, review_mode: str) -> None:
+        ReviewReportArtefact.add_turn_marker(
+            team_id=self.team.id,
+            report_id=str(report.id),
+            content=TurnMarkerArtefact(
+                head_sha="b" * 40,
+                run_index=1,
+                review_mode=review_mode,
+                reviewhog_version="v",
+                reviewhog_fingerprint="f",
+                publishes=True,
+            ),
+            attribution=ArtefactAttribution.system(),
+        )
+
+    @parameterized.expand(
+        [
+            ("needs_human", "full", "needs_human", True),
+            ("gates_pass", "flash", "gates_pass", True),
+            ("gates_unknown", "flash", "gates_unknown", True),
+            ("draft", "flash", "draft", False),
+            ("switch_off", "flash", "switch_off", False),
+            ("head_already_reviewed", "flash", "head_already_reviewed", False),
+            ("deep_attempt_replaced_by_a_standard_attempt", "flash", "deep_turn_exists", False),
+            ("deep_turn_failed_before_it_started", "flash", "deep_turn_exists", False),
+            ("deep_request_running_before_its_marker", "flash", "deep_turn_exists", False),
+            ("requested_deep_review_waiting", "flash", "deep_turn_exists", False),
+            # This dispatch replaces the waiting automatic request, so the gates decide again for the new head.
+            ("automatic_deep_request_waiting", "full", "needs_human", True),
+            ("queue_unreadable", "flash", "deep_turn_unknown", False),
+        ]
+    )
+    @patch(_START)
+    def test_a_repository_switch_makes_the_automatic_review_deep_when_stamphog_needs_a_person(
+        self, setup: str, expected_mode: str, expected_reason: str, expect_checked: bool, start: MagicMock
+    ) -> None:
+        self.repository.deep_review_gated_prs = setup != "switch_off"
+        self.repository.review_drafts = setup == "draft"
+        # A head with its automatic review reaches the depth choice only when the cadence reviews pushes.
+        self.repository.review_pushes = setup == "head_already_reviewed"
+        self.repository.save()
+        queued = QueuedReviewModes()
+        if setup == "head_already_reviewed":
+            self._report(automatic_reviewed_head_sha=_HEAD_SHA)
+        elif setup == "deep_attempt_replaced_by_a_standard_attempt":
+            report = self._report()
+            self._turn_marker(report, "full")
+            self._turn_marker(report, "flash")
+        elif setup == "deep_turn_failed_before_it_started":
+            record_run_outcome(
+                self.team.id,
+                str(self._report().id),
+                stage="review",
+                outcome="failed",
+                reason="review_failed",
+                run_index=1,
+                review_mode="full",
+            )
+        elif setup == "deep_request_running_before_its_marker":
+            queued = QueuedReviewModes(active=(QueuedReviewRequest(review_mode="full", automatic=True),))
+        elif setup == "requested_deep_review_waiting":
+            queued = QueuedReviewModes(pending=(QueuedReviewRequest(review_mode="full", automatic=False),))
+        elif setup == "automatic_deep_request_waiting":
+            queued = QueuedReviewModes(pending=(QueuedReviewRequest(review_mode="full", automatic=True),))
+        answer = {
+            "needs_human": ApprovalGateCheck(needs_human=True, failed_gates=("size",)),
+            "automatic_deep_request_waiting": ApprovalGateCheck(needs_human=True, failed_gates=("deny-list", "tier")),
+            "gates_pass": ApprovalGateCheck(needs_human=False, failed_gates=()),
+        }.get(setup)
+        before = _mode_count(expected_mode, expected_reason)
+        event = self._queued_event(draft=setup == "draft")
+
+        with (
+            patch(_GATE_CHECK, return_value=answer) as gate_check,
+            patch(
+                _QUEUED_MODES,
+                side_effect=RuntimeError("Temporal did not answer") if setup == "queue_unreadable" else None,
+                return_value=queued,
+            ),
+            patch(_QUEUE_ROUTING) as report_to_stamphog,
+        ):
+            process_authored_pr_event.run(**event)
+
+        start.assert_called_once_with(
+            **{
+                **self._expected_start(team_id=self.team.id, user_id=self.user.id, marks_ready=setup != "draft"),
+                "review_mode": expected_mode,
+            }
+        )
+        if expect_checked:
+            gate_check.assert_called_once_with(
+                team_id=self.team.id, repository="PostHog/posthog", pr_number=42, head_sha=_HEAD_SHA
+            )
+        else:
+            gate_check.assert_not_called()
+        assert _mode_count(expected_mode, expected_reason) - before == 1.0
+        # A Deep turn starts no silent stamphog review, so stamphog routes the ready head now instead of after the turn.
+        reported = [call(team_id=self.team.id, repository="PostHog/posthog", pr_number=42, head_sha=_HEAD_SHA)]
+        assert report_to_stamphog.call_args_list == (reported if expected_mode == "full" else [])
+
+    @parameterized.expand(
+        [
+            ("push_in_a_repository_that_reviews_pushes", "synchronize", True),
+            ("ready_event_after_a_draft_review", "ready_for_review", False),
+        ]
+    )
+    @patch(_QUEUE_ROUTING)
+    @patch(_START)
+    def test_follow_up_events_start_a_turn_when_the_cadence_has_one(
+        self, _name: str, action: str, review_pushes: bool, start: MagicMock, report: MagicMock
+    ) -> None:
+        self.repository.review_pushes = review_pushes
+        self.repository.save()
+        ReviewReport.objects.for_team(self.team.id).create(
+            team=self.team,
+            repository="PostHog/posthog",
+            pr_number=42,
+            head_branch="feature",
+            base_branch="master",
+            automatic_reviewed_head_sha="earlier-head",
+            automatic_reviewed_draft=True,
+        )
+        started_before = _dispatch_count("started")
+
+        process_authored_pr_event.run(**self._queued_event(action=action))
+
+        assert start.call_args.kwargs["trigger_action"] == action
+        assert _dispatch_count("started") - started_before == 1.0
+
+    @parameterized.expand(
+        [
+            ("by_installation", _INSTALLATION_ID, ReviewCadence(review_drafts=False, review_pushes=False)),
+            ("by_name_only", None, None),
+        ]
+    )
+    def test_the_cadence_lookup_finds_the_repository_by_installation_when_the_account_name_is_a_placeholder(
+        self, _name: str, installation_id: str | None, expected: ReviewCadence | None
+    ) -> None:
+        self.integration.config = {"installation_id": _INSTALLATION_ID, "account": {"name": "placeholder"}}
+        self.integration.save(update_fields=["config"])
+
+        cadence = ReviewCadence.load(self.team.id, "PostHog/posthog", installation_id=installation_id)
+
+        assert cadence == expected
+
+    @parameterized.expand(
+        [
+            ("connector_runs_it", True, False, "started", False),
+            ("no_connector", False, False, "bot_no_connector", False),
+            ("draft_in_a_repository_without_drafts", True, True, "draft_skipped", False),
+            # The connector's own draft switch is off, and it must not apply to a bot's pull request.
+            ("draft_in_a_repository_that_reviews_drafts", True, True, "started", True),
+        ]
+    )
     @patch(_START)
     def test_bot_pull_requests_run_as_the_connector_when_the_project_reviews_bots(
-        self, _name: str, has_connector: bool, expected_outcome: str, start: MagicMock
+        self,
+        _name: str,
+        has_connector: bool,
+        draft: bool,
+        expected_outcome: str,
+        repository_drafts: bool,
+        start: MagicMock,
     ) -> None:
         ReviewProjectSettings.objects.for_team(self.team.id).create(
             team=self.team, bot_prs=ReviewProjectSettings.BotPullRequests.RUN
         )
+        if repository_drafts:
+            self.repository.review_drafts = True
+            self.repository.save()
+            self.preferences.preferences = {"default_review_mode": "flash", "review_drafts": False}
+            self.preferences.save(update_fields=["preferences"])
         if not has_connector:
             self.integration.created_by = None
             self.integration.save(update_fields=["created_by"])
         outcome_before = _dispatch_count(expected_outcome)
 
-        process_authored_pr_event.run(**self._queued_event(login="dependabot[bot]"))
+        process_authored_pr_event.run(**self._queued_event(login="dependabot[bot]", draft=draft))
 
-        if has_connector:
-            start.assert_called_once_with(**self._expected_start(team_id=self.team.id, user_id=self.user.id))
+        if expected_outcome == "started":
+            start.assert_called_once_with(
+                **self._expected_start(team_id=self.team.id, user_id=self.user.id, marks_ready=not draft)
+            )
         else:
             start.assert_not_called()
         assert _dispatch_count(expected_outcome) - outcome_before == 1.0
@@ -461,7 +707,7 @@ class TestAuthoredPRReviewTask(BaseTest):
         start.assert_called_once_with(**self._expected_start(team_id=other_team.id, user_id=self.user.id))
 
 
-class TestLabelReviewTask(BaseTest):
+class TestStamphogHandoffTask(BaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.connector = User.objects.create_and_join(self.organization, "connector@example.com", None)
@@ -482,37 +728,56 @@ class TestLabelReviewTask(BaseTest):
             team=self.team, installation_id=_INSTALLATION_ID, full_name="PostHog/posthog", selected=True
         )
         self.enterContext(patch(_BUSY, return_value=False))
+        self.enterContext(patch(_HEAD_STATUS, return_value=None))
         self.start = self.enterContext(patch(_START))
-        self.github = self.enterContext(patch(_GITHUB))
-        self.github_comments = self.enterContext(patch(_GITHUB_LIST, return_value=[]))
-        self.enterContext(patch("products.review_hog.backend.label_reviews.GitHubIntegration.get_access_token"))
 
-    def _queued_event(self, payload: dict[str, object]) -> Mapping[str, object]:
-        with patch(_LABEL_QUEUE) as enqueue:
-            accept_pull_request_event(payload)
+    def _finished(self, author_login: str, *, request_external_review: bool = True) -> FinishedReviewRun:
+        return FinishedReviewRun(
+            run_id=uuid4(),
+            team_id=self.team.id + 1000,
+            repository="PostHog/posthog",
+            pr_number=42,
+            status=ReviewRunStatus.COMPLETED,
+            verdict=ReviewVerdict.REFUSED,
+            head_sha=_HEAD_SHA,
+            author_login=author_login,
+            head_branch="feature",
+            request_external_review=request_external_review,
+        )
+
+    def _queued_handoff(self, author_login: str) -> Mapping[str, object]:
+        with patch(_HANDOFF_QUEUE) as enqueue:
+            queue_stamphog_handoff(self._finished(author_login))
         enqueue.assert_called_once()
         return enqueue.call_args.kwargs
 
-    def _run(self, payload: dict[str, object]) -> None:
-        process_label_event.run(**self._queued_event(payload))
+    def _run(self, author_login: str = "octocat") -> None:
+        process_stamphog_handoff.run(**self._queued_handoff(author_login))
 
-    @parameterized.expand([("the_author_owns_it", "OctoCat", "author"), ("no_owner", "stranger", "connector")])
-    def test_a_label_review_runs_as_the_owner_else_as_the_connector(
+    @parameterized.expand([("the_author_owns_it", "octocat", "author"), ("no_owner", "stranger", "connector")])
+    def test_a_handoff_runs_as_the_owner_else_as_the_connector(
         self, _name: str, author_login: str, run_as: str
     ) -> None:
-        self._run(_label_payload(login=author_login))
+        self._run(author_login)
 
         self.start.assert_called_once_with(
             pr_url="https://github.com/PostHog/posthog/pull/42",
             team_id=self.team.id,
             user_id=self.user.id if run_as == "author" else self.connector.id,
             publish=True,
-            trigger_source="label",
+            trigger_source="stamphog",
             review_mode="flash",
+            requested_head_sha=_HEAD_SHA,
         )
 
-    def test_a_label_after_a_published_deep_review_runs_deep(self) -> None:
-        # A Standard request after a published Deep review is dropped, so the label would do nothing.
+    def test_a_finished_run_that_asks_for_no_review_queues_nothing(self) -> None:
+        with patch(_HANDOFF_QUEUE) as enqueue:
+            queue_stamphog_handoff(self._finished("octocat", request_external_review=False))
+
+        enqueue.assert_not_called()
+
+    def test_a_handoff_after_a_published_deep_review_runs_deep(self) -> None:
+        # A Standard request after a published Deep review is dropped, so the handoff would do nothing.
         ReviewReport.objects.for_team(self.team.id).create(
             team=self.team,
             repository="posthog/posthog",
@@ -522,68 +787,39 @@ class TestLabelReviewTask(BaseTest):
             published_heads_by_mode={"full": _HEAD_SHA},
         )
 
-        self._run(_label_payload())
+        self._run()
 
         assert self.start.call_args.kwargs["review_mode"] == "full"
 
     @parameterized.expand(
         [
-            ("another_bot", "posthog-review", "renovate[bot]", False),
-            ("stamphog_hands_off", "posthog-review", "stamphog[bot]", True),
-        ]
-    )
-    def test_only_stamphog_may_label_as_a_bot(self, _name: str, label: str, sender: str, starts: bool) -> None:
-        self._run(_label_payload(label=label, sender=sender, sender_type="Bot"))
-
-        assert self.start.called == starts
-        calls = [(call.args[0], call.args[1]) for call in self.github.call_args_list]
-        if starts:
-            assert calls == []
-        else:
-            assert calls == [
-                ("DELETE", "/repos/PostHog/posthog/issues/42/labels/posthog-review"),
-                ("POST", "/repos/PostHog/posthog/issues/42/comments"),
-            ]
-
-    def test_a_retried_bot_label_refusal_comments_once(self) -> None:
-        queued = self._queued_event(_label_payload(sender="renovate[bot]", sender_type="Bot"))
-        gone = GitHubAPIError("gone", status=404)
-        # The second POST fails after GitHub stored the comment, so the third run finds it and skips.
-        self.github.side_effect = [
-            GitHubAPIError("boom", status=502),
-            gone,
-            GitHubAPIError("boom", status=502),
-            gone,
-        ]
-        posted = {"body": BOT_LABEL_COMMENT, "user": {"login": "posthog[bot]", "type": "Bot"}}
-        self.github_comments.side_effect = [[], [posted]]
-
-        for _ in range(2):
-            with self.assertRaises(GitHubAPIError):
-                process_label_event.run(**queued)
-        process_label_event.run(**queued)
-
-        calls = [call.args[0] for call in self.github.call_args_list]
-        assert calls == ["DELETE", "DELETE", "POST", "DELETE"]
-        self.start.assert_not_called()
-
-    @parameterized.expand(
-        [
             ("repository_not_added", "repository_not_added"),
+            ("integration_missing", "integration_missing"),
             ("no_run_user", "no_run_user"),
+            ("head_pending", "head_already_reviewed"),
+            ("head_completed", "head_already_reviewed"),
         ]
     )
-    def test_a_label_without_an_owning_project_or_run_user_starts_nothing(self, change: str, outcome: str) -> None:
-        queued = self._queued_event(_label_payload(login="stranger"))
+    def test_a_handoff_that_has_nothing_to_start_starts_nothing(self, change: str, outcome: str) -> None:
+        queued = self._queued_handoff("stranger")
         if change == "repository_not_added":
             self.repository.delete()
-        else:
+        elif change == "integration_missing":
+            self.integration.team = Team.objects.create(organization=self.organization)
+            self.integration.save(update_fields=["team"])
+        elif change == "no_run_user":
             self.integration.created_by = None
             self.integration.save(update_fields=["created_by"])
-        before = REGISTRY.get_sample_value("posthog_review_hog_label_review_total", {"outcome": outcome}) or 0.0
+        else:
+            state = HeadReviewState.PENDING if change == "head_pending" else HeadReviewState.COMPLETED
+            status = HeadReviewStatus(
+                state=state, review_kind="", findings_count=0, published=False, head_sha=_HEAD_SHA
+            )
+            self.enterContext(patch(_HEAD_STATUS, return_value=status))
+        before = REGISTRY.get_sample_value("posthog_review_hog_stamphog_handoff_total", {"outcome": outcome}) or 0.0
 
-        process_label_event.run(**queued)
+        process_stamphog_handoff.run(**queued)
 
         self.start.assert_not_called()
-        after = REGISTRY.get_sample_value("posthog_review_hog_label_review_total", {"outcome": outcome}) or 0.0
+        after = REGISTRY.get_sample_value("posthog_review_hog_stamphog_handoff_total", {"outcome": outcome}) or 0.0
         assert after - before == 1.0

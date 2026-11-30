@@ -16,17 +16,18 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { ProductKey } from '~/queries/schema/schema-general'
 
 import { IngestionLimitBanner } from '../components/IngestionLimitBanner'
+import { RecordingsBlockBanner } from '../components/RecordingsBlockBanner'
 import { ReplayVisionFeedbackButton } from '../components/ReplayVisionFeedbackButton'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { getReplayVisionEditDisabledReason } from '../utils/accessControl'
 import { formatCreditsRange } from '../utils/credits'
 import { quotaBannerState } from '../utils/quotaProjection'
-import { LegacyExperimentTargetingBanner } from './components/LegacyExperimentTargetingBanner'
 import { ScannerObservationsTable } from './components/ScannerObservationsTable'
 import { ScannerOverview } from './components/ScannerOverview'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
+import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
 
 const ScannerAlertsTab = lazyWithRetry(() =>
     import('./components/ScannerAlertsTab').then((module) => ({ default: module.ScannerAlertsTab }))
@@ -53,6 +54,8 @@ export function ReplayScannerSceneComponent(): JSX.Element {
 
     const scannerLogic = replayScannerLogic({ id: scannerId })
     useAttachedLogic(scannerLogic, replayScannerSceneLogic)
+    // Keeps the in-flight poll and its grace window alive on tabs that never read the stats.
+    useAttachedLogic(scannerObservationStatsLogic({ id: scannerId }), replayScannerSceneLogic)
 
     const { scanner, scannerLoading } = useValues(scannerLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
@@ -117,8 +120,8 @@ export function ReplayScannerSceneComponent(): JSX.Element {
             />
 
             <IngestionLimitBanner />
+            <RecordingsBlockBanner />
             <QuotaBanner />
-            {experimentScanners && <LegacyExperimentTargetingBanner scanner={scanner} />}
 
             <LemonTabs
                 // Only an experiment scanner has a Variants tab, so a stale ?tab=variants falls back.

@@ -10,6 +10,9 @@ from parameterized import parameterized
 from rest_framework import status
 from rest_framework.response import Response
 
+from posthog.models.organization import OrganizationMembership
+from posthog.models.team import Team
+
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.data_modeling.backend.facade.models import DataModelingJob, DataModelingJobEngine, DataWarehouseSavedQuery
@@ -21,6 +24,9 @@ from products.warehouse_sources.backend.facade.models import (
     ExternalDataSchema,
     ExternalDataSource,
 )
+from products.warehouse_sources.backend.facade.types import ExternalDataJobStatus
+
+_MW = "products.data_warehouse.backend.presentation.views.data_warehouse.managed_warehouse"
 
 
 class TestDataWarehouseAPI(APIBaseTest):
@@ -155,40 +161,57 @@ class TestDataWarehouseAPI(APIBaseTest):
 
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.BillingManager")
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.get_cached_instance_license")
-    def test_basic_calculation_with_billing_data(self, mock_license, mock_billing_manager):
-        """trackedBillingRows from billing; pending = db_total - tracked; totalRows = tracked + pending"""
+    def test_total_rows_counts_only_this_teams_billable_rows(self, mock_license, mock_billing_manager):
         endpoint = f"/api/projects/{self.team.id}/data_warehouse/total_rows_stats"
 
+        # Billing's usage summary is organization-wide, so it must not reach this project's total.
         mock_billing_manager.return_value.get_billing.return_value = {
             "billing_period": {
                 "current_period_start": "2023-08-01T00:00:00Z",
                 "current_period_end": "2023-09-01T00:00:00Z",
                 "interval": "month",
             },
-            "usage_summary": {"rows_synced": {"usage": 100}},
+            "usage_summary": {"rows_synced": {"usage": 25_000}},
         }
 
-        source = ExternalDataSource.objects.create(
-            source_id="test-id", connection_id="conn-id", destination_id="dest-id", team=self.team, source_type="Stripe"
-        )
-        schema = ExternalDataSchema.objects.create(name="test", team=self.team, source=source)
-
-        job = ExternalDataJob.objects.create(
-            pipeline_id=source.pk,
-            schema=schema,
-            team=self.team,
-            rows_synced=150,
-            billable=True,
-        )
-        ExternalDataJob.objects.filter(pk=job.pk).update(created_at=datetime(2023, 8, 15, tzinfo=UTC))
+        other_team = Team.objects.create(organization=self.organization, name="Other project")
+        in_period = datetime(2023, 8, 15, tzinfo=UTC)
+        for team, rows_synced, job_status, finished_at, destination_ids, billable in [
+            (self.team, 150, ExternalDataJobStatus.COMPLETED, in_period, [], True),
+            # Bills once per destination.
+            (self.team, 20, ExternalDataJobStatus.COMPLETED, in_period, ["one", "two"], True),
+            # Created before the period, so only its finish puts it inside.
+            (self.team, 5, ExternalDataJobStatus.COMPLETED, datetime(2023, 8, 1, 0, 30, tzinfo=UTC), [], True),
+            (self.team, 80, ExternalDataJobStatus.COMPLETED, in_period, [], False),
+            (self.team, 70, ExternalDataJobStatus.FAILED, in_period, [], True),
+            (self.team, 60, ExternalDataJobStatus.RUNNING, None, [], True),
+            (self.team, 40, ExternalDataJobStatus.COMPLETED, datetime(2023, 7, 31, tzinfo=UTC), [], True),
+            (self.team, 30, ExternalDataJobStatus.COMPLETED, datetime(2023, 9, 1, tzinfo=UTC), [], True),
+            (other_team, 500, ExternalDataJobStatus.COMPLETED, in_period, [], True),
+        ]:
+            source = ExternalDataSource.objects.create(
+                source_id="test-id", connection_id="conn-id", destination_id="dest-id", team=team, source_type="Stripe"
+            )
+            schema = ExternalDataSchema.objects.create(name="test", team=team, source=source)
+            job = ExternalDataJob.objects.create(
+                pipeline_id=source.pk,
+                schema=schema,
+                team=team,
+                rows_synced=rows_synced,
+                billable=billable,
+                status=job_status,
+                finished_at=finished_at,
+                destination_ids=destination_ids,
+            )
+            ExternalDataJob.objects.filter(pk=job.pk).update(created_at=datetime(2023, 7, 31, 23, 0, tzinfo=UTC))
 
         response = self.client.get(endpoint)
         data = response.json()
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(data["tracked_billing_rows"], 100)
-        self.assertEqual(data["pending_billing_rows"], 50)
-        self.assertEqual(data["total_rows"], 150)
+        self.assertEqual(data["total_rows"], 195)
+        self.assertNotIn("tracked_billing_rows", data)
+        self.assertNotIn("pending_billing_rows", data)
 
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.BillingManager")
     @patch("products.data_warehouse.backend.presentation.views.data_warehouse.get_cached_instance_license")
@@ -526,7 +549,7 @@ class TestDataWarehouseAPI(APIBaseTest):
             finished_at=timezone.now(),
         )
 
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(11):
             response = self.client.get(f"{endpoint}?days=1")
             data = response.json()
 
@@ -562,7 +585,7 @@ class TestDataWarehouseAPI(APIBaseTest):
             finished_at=timezone.now() - timedelta(days=10),
         )
 
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(11):
             response = self.client.get(f"{endpoint}?days=30")
             data = response.json()
 
@@ -668,7 +691,7 @@ class TestDataWarehouseAPI(APIBaseTest):
         )
         DataModelingJob.objects.filter(pk=modeling_job.pk).update(created_at=today_start + timedelta(hours=4))
 
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(11):
             response = self.client.get(f"{endpoint}?days=7")
             data = response.json()
 
@@ -1092,6 +1115,73 @@ class TestDataHealthIssuesPersonalAPIKey(APIBaseTest):
         value = self.create_personal_api_key_with_scopes(scopes)
         response = self._get(value)
         assert response.status_code == status.HTTP_403_FORBIDDEN, response.json()
+
+
+class TestHoglakeCredentialsPersonalAPIKeyScopes(APIBaseTest):
+    """GET and POST /hoglake_credentials share one route, and DRF gives the POST the GET's
+    action kwargs. The viewset's dangerously_get_required_scopes splits them, so a read-only
+    key can list but not mint a credential."""
+
+    CONFIG_AUTO_LOGIN = False
+
+    def setUp(self):
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    def _call(self, method: str, value: str):
+        return getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/data_warehouse/hoglake_credentials/",
+            {"name": "laptop", "scope": "read"},
+            content_type="application/json",
+            headers={"authorization": f"Bearer {value}"},
+        )
+
+    @patch(f"{_MW}.list_hoglake_credentials", return_value=Response({"hoglake_credentials": []}))
+    @patch(f"{_MW}.create_hoglake_credential", return_value=Response({"client_id": "hlc_0"}, status=201))
+    def test_read_key_lists_but_cannot_create(self, create, list_):
+        value = self.create_personal_api_key_with_scopes(["warehouse_view:read"])
+
+        assert self._call("get", value).status_code == status.HTTP_200_OK
+        assert self._call("post", value).status_code == status.HTTP_403_FORBIDDEN
+        create.assert_not_called()
+
+    @patch(f"{_MW}.create_hoglake_credential", return_value=Response({"client_id": "hlc_0"}, status=201))
+    def test_write_key_creates(self, create):
+        value = self.create_personal_api_key_with_scopes(["warehouse_view:write"])
+
+        assert self._call("post", value).status_code == status.HTTP_201_CREATED
+        create.assert_called_once()
+
+
+class TestMyHoglakeCredentialsPersonalAPIKeyScopes(APIBaseTest):
+    """GET and POST /my_hoglake_credentials share one route, like /hoglake_credentials."""
+
+    CONFIG_AUTO_LOGIN = False
+
+    def _call(self, method: str, value: str):
+        return getattr(self.client, method)(
+            f"/api/projects/{self.team.id}/data_warehouse/my_hoglake_credentials/",
+            {"name": "laptop", "scope": "read", "team_ids": [self.team.id]},
+            content_type="application/json",
+            headers={"authorization": f"Bearer {value}"},
+        )
+
+    @patch(f"{_MW}.list_my_hoglake_credentials", return_value=Response({"hoglake_credentials": []}))
+    @patch(f"{_MW}.create_my_hoglake_credential", return_value=Response({"client_id": "hlc_0"}, status=201))
+    def test_read_key_lists_but_cannot_create(self, create, list_):
+        value = self.create_personal_api_key_with_scopes(["warehouse_view:read"])
+
+        assert self._call("get", value).status_code == status.HTTP_200_OK
+        assert self._call("post", value).status_code == status.HTTP_403_FORBIDDEN
+        create.assert_not_called()
+
+    @patch(f"{_MW}.create_my_hoglake_credential", return_value=Response({"client_id": "hlc_0"}, status=201))
+    def test_write_key_creates(self, create):
+        value = self.create_personal_api_key_with_scopes(["warehouse_view:write"])
+
+        assert self._call("post", value).status_code == status.HTTP_201_CREATED
+        create.assert_called_once()
 
 
 class TestDataHealthIssuesReadsTheNewestRun(APIBaseTest):

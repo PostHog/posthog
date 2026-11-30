@@ -1,8 +1,7 @@
-import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin, _create_event, flush_persons_and_events
 from unittest.mock import patch
@@ -14,6 +13,7 @@ from parameterized import parameterized
 
 from posthog.clickhouse.query_tagging import Feature, Product, get_query_tags
 
+from products.tasks.backend.facade.contracts import ComputeBillingMeter
 from products.tasks.backend.logic.services import task_usage
 from products.tasks.backend.logic.services.sandbox_pricing import ComputeRateCard
 from products.tasks.backend.models import SandboxSession, Task, TaskClientProvenance, TaskRun
@@ -47,6 +47,7 @@ class TestTaskUsageQueryTagging(SimpleTestCase):
         # A region's generations are captured into the internal project in that same region, and
         # `LLM_ANALYTICS_INTERNAL_TEAM_ID` is 2 in both — reading it in the EU would price every EU
         # run at zero.
+        cache.clear()
         with (
             self.settings(CLOUD_DEPLOYMENT=region, LLM_ANALYTICS_INTERNAL_TEAM_ID=2),
             patch.object(task_usage.Team.objects, "get", return_value=object()) as team_get,
@@ -59,8 +60,13 @@ class TestTaskUsageQueryTagging(SimpleTestCase):
                 generated_after=datetime(2026, 8, 1, tzinfo=UTC),
                 product=Product.SIGNALS,
             )
+            task_usage.get_task_token_cost(
+                team_id=1,
+                task_id=UUID("00000000-0000-0000-0000-000000000002"),
+                task_created_at=datetime(2026, 8, 1, tzinfo=UTC),
+            )
 
-        assert team_get.call_args.kwargs["pk"] == expected_team_id
+        assert [call.kwargs["pk"] for call in team_get.call_args_list] == [expected_team_id, expected_team_id]
 
     def test_costs_are_unavailable_outside_a_billing_region(self) -> None:
         with (
@@ -110,11 +116,14 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
         )
 
     def test_token_cost_only_includes_generations_for_the_task_and_product(self) -> None:
-        for team_id, task_id, product, cost in (
-            (self.team.id, str(self.task.id), "posthog_code", 2.5),
-            (self.team.id, str(self.task.id), "background_agents", 10),
-            (self.team.id, "00000000-0000-0000-0000-000000000001", "posthog_code", 20),
-            (self.team.id + 1, str(self.task.id), "posthog_code", 40),
+        for team_id, task_id, product, cost, verified in (
+            (self.team.id, str(self.task.id), "posthog_code", 2.5, True),
+            (self.team.id, str(self.task.id), "slack_app", 1.25, True),
+            (self.team.id, str(self.task.id), "background_agents", 10, True),
+            (self.team.id, "00000000-0000-0000-0000-000000000001", "posthog_code", 20, True),
+            (self.team.id + 1, str(self.task.id), "posthog_code", 40, True),
+            # Sent with the project token, not by the gateway: capture strips the verified marker.
+            (self.team.id, str(self.task.id), "posthog_code", 999, False),
         ):
             _create_event(
                 event="$ai_generation",
@@ -126,6 +135,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_id": task_id,
                     "ai_product": product,
                     "$ai_total_cost_usd": cost,
+                    **({"$ai_gateway_verified": True} if verified else {}),
                 },
             )
         flush_persons_and_events()
@@ -137,9 +147,9 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                 task_created_at=self.task.created_at,
             )
 
-        assert usage.token_cost_usd == Decimal("2.5")
+        assert usage.token_cost_usd == Decimal("3.75")
         assert usage.compute_cost_usd == 0
-        assert usage.total_cost_usd == Decimal("2.5")
+        assert usage.total_cost_usd == Decimal("3.75")
 
     def test_run_token_costs_group_by_run_and_key_on_the_origin_product(self) -> None:
         # `ai_product` can't stand in for `task_origin_product`: a scout run reports
@@ -149,12 +159,14 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
         priced_run = "11111111-1111-1111-1111-111111111111"
         second_run = "22222222-2222-2222-2222-222222222222"
         unattributed_run = "33333333-3333-3333-3333-333333333333"
-        for team_id, task_run_id, origin_product, cost in (
-            (self.team.id, priced_run, "signals_scout", 2.5),
-            (self.team.id, priced_run, "signals_scout", 1),
-            (self.team.id, second_run, "signals_scout", 4),
-            (self.team.id, priced_run, "user_created", 10),
-            (self.team.id + 1, priced_run, "signals_scout", 40),
+        for team_id, task_run_id, origin_product, cost, verified in (
+            (self.team.id, priced_run, "signals_scout", 2.5, True),
+            (self.team.id, priced_run, "signals_scout", 1, True),
+            (self.team.id, second_run, "signals_scout", 4, True),
+            (self.team.id, priced_run, "user_created", 10, True),
+            (self.team.id + 1, priced_run, "signals_scout", 40, True),
+            # Sent with the project token, not by the gateway: capture strips the verified marker.
+            (self.team.id, priced_run, "signals_scout", 999, False),
         ):
             _create_event(
                 event="$ai_generation",
@@ -166,6 +178,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_run_id": task_run_id,
                     "task_origin_product": origin_product,
                     "$ai_total_cost_usd": cost,
+                    **({"$ai_gateway_verified": True} if verified else {}),
                 },
             )
         flush_persons_and_events()
@@ -210,6 +223,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_run_id": task_run_id,
                     "task_origin_product": origin_product,
                     "$ai_total_cost_usd": 1,
+                    "$ai_gateway_verified": True,
                 },
             )
         flush_persons_and_events()
@@ -239,6 +253,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                     "task_run_id": str(run_id),
                     "task_origin_product": "signals_scout",
                     "$ai_total_cost_usd": 1,
+                    "$ai_gateway_verified": True,
                 },
             )
         flush_persons_and_events()
@@ -265,6 +280,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                 "team_id": self.team.id,
                 "task_run_id": task_run_id,
                 "task_origin_product": "signals_scout",
+                "$ai_gateway_verified": True,
             }
             if cost is not None:
                 properties["$ai_total_cost_usd"] = cost
@@ -317,7 +333,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
 
         with (
             patch.object(task_usage, "COMPUTE_RATE_CARDS", (rate_card,)),
-            patch.object(task_usage, "_get_task_token_cost", return_value=Decimal(0)),
+            patch.object(task_usage, "get_task_token_cost", return_value=Decimal(0)),
             patch.object(task_usage.timezone, "now", return_value=rate_start + timedelta(minutes=1)),
         ):
             usage = task_usage.get_task_usage(
@@ -325,8 +341,69 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
                 task_id=self.task.id,
                 task_created_at=self.task.created_at,
             )
+            compute = task_usage.get_task_compute_cost(team_id=self.team.id, task_id=self.task.id)
 
         assert usage.compute_cost_usd == Decimal("0.60")
+        assert compute == task_usage.TaskComputeCost(
+            cost_usd=Decimal("0.60"), billing_meter=ComputeBillingMeter.POSTHOG_CODE
+        )
+
+    @parameterized.expand(
+        [
+            ("posthog_ai_billed", Task.OriginProduct.POSTHOG_AI, ["posthog_ai", "slack"], Decimal("0.20")),
+            ("slack_billed", Task.OriginProduct.SLACK, ["posthog_ai", "slack"], Decimal("0.20")),
+            ("posthog_ai_unbilled", Task.OriginProduct.POSTHOG_AI, [], Decimal(0)),
+            # PostHog Desktop credits bill only tasks that a first-party client created.
+            ("user_created_without_a_first_party_client", Task.OriginProduct.USER_CREATED, [], Decimal(0)),
+        ]
+    )
+    def test_compute_cost_includes_ai_credits_origins_only_while_they_are_billed(
+        self, _name: str, origin: str, billed_origins: list[str], expected: Decimal
+    ) -> None:
+        rate_start = datetime(2026, 8, 1, tzinfo=UTC)
+        rate_card = ComputeRateCard(
+            version="test",
+            effective_at=rate_start,
+            expires_at=None,
+            cpu_core_second_usd=Decimal("0.01"),
+            memory_gib_second_usd=Decimal("0.01"),
+        )
+        task = Task.objects.create(
+            team=self.team, created_by=self.user, title="AI task", description="", origin_product=origin
+        )
+        run = TaskRun.objects.create(task=task, team=self.team)
+        SandboxSession.objects.unscoped().create(
+            team=self.team,
+            task_run=run,
+            sandbox_id="sandbox-ai",
+            origin_product=origin,
+            client_provenance=None,
+            cpu_cores=1,
+            memory_gb=1,
+            ttl_seconds=3600,
+            burstable=False,
+            created_at=rate_start,
+            ttl_expires_at=rate_start + timedelta(hours=1),
+            user_attributed_at=rate_start,
+            ended_at=rate_start + timedelta(seconds=10),
+        )
+
+        with (
+            self.settings(AI_CREDITS_COMPUTE_BILLED_ORIGINS=billed_origins),
+            patch.object(task_usage, "COMPUTE_RATE_CARDS", (rate_card,)),
+            patch.object(task_usage, "get_task_token_cost", return_value=Decimal(0)),
+            patch.object(task_usage.timezone, "now", return_value=rate_start + timedelta(minutes=1)),
+        ):
+            usage = task_usage.get_task_usage(team_id=self.team.id, task_id=task.id, task_created_at=task.created_at)
+            run_compute = task_usage.get_task_compute_cost(team_id=self.team.id, task_id=task.id, run_id=run.id)
+            other_run_compute = task_usage.get_task_compute_cost(team_id=self.team.id, task_id=task.id, run_id=uuid4())
+
+        assert run_compute == task_usage.TaskComputeCost(
+            cost_usd=expected, billing_meter=ComputeBillingMeter.AI_CREDITS if billed_origins else None
+        )
+        assert other_run_compute.cost_usd == 0
+        # PostHog Desktop reads the task usage, so it must not show compute that the AI credits meter bills.
+        assert usage.compute_cost_usd == 0
 
     def test_usage_is_reported_before_the_first_rate_card_takes_effect(self) -> None:
         rate_start = datetime(2026, 8, 1, tzinfo=UTC)
@@ -356,7 +433,7 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
 
         with (
             patch.object(task_usage, "COMPUTE_RATE_CARDS", (rate_card,)),
-            patch.object(task_usage, "_get_task_token_cost", return_value=Decimal("2.5")),
+            patch.object(task_usage, "get_task_token_cost", return_value=Decimal("2.5")),
             patch.object(task_usage.timezone, "now", return_value=rate_start - timedelta(days=1)),
         ):
             usage = task_usage.get_task_usage(
@@ -368,45 +445,12 @@ class TestTaskUsage(ClickhouseTestMixin, APIBaseTest):
         assert usage.compute_cost_usd == Decimal(0)
         assert usage.total_cost_usd == Decimal("2.5")
 
-    def test_eu_token_cost_uses_cross_region_source(self) -> None:
-        with (
-            self.settings(
-                CLOUD_DEPLOYMENT="EU",
-                PERSONAL_SPEND_CROSS_REGION_SECRET="secret",
-                DEBUG=False,
-            ),
-            patch.object(task_usage.requests, "post") as post,
-        ):
-            post.return_value.json.return_value = {"token_cost_usd": 1.25}
-            token_cost = task_usage._get_task_token_cost(
-                team_id=self.team.id,
-                task_id=self.task.id,
-                task_created_at=self.task.created_at,
-            )
-
-        assert token_cost == Decimal("1.25")
-        assert post.call_args.args[0] == "https://us.posthog.com/api/code/internal/task_usage/"
-        assert json.loads(post.call_args.kwargs["data"]) == {
-            "team_id": self.team.id,
-            "task_id": str(self.task.id),
-            "task_created_at": self.task.created_at.isoformat(),
-        }
-
-    def test_eu_token_cost_is_unavailable_without_cross_region_secret(self) -> None:
-        with (
-            self.settings(CLOUD_DEPLOYMENT="EU", PERSONAL_SPEND_CROSS_REGION_SECRET=""),
-            self.assertRaises(task_usage.TaskTokenUsageUnavailable),
-        ):
-            task_usage._get_task_token_cost(
-                team_id=self.team.id, task_id=self.task.id, task_created_at=self.task.created_at
-            )
-
     def test_token_cost_is_cached(self) -> None:
         with patch.object(task_usage, "get_local_task_token_cost", return_value=Decimal("1.25")) as get_cost:
-            first = task_usage._get_task_token_cost(
+            first = task_usage.get_task_token_cost(
                 team_id=self.team.id, task_id=self.task.id, task_created_at=self.task.created_at
             )
-            second = task_usage._get_task_token_cost(
+            second = task_usage.get_task_token_cost(
                 team_id=self.team.id, task_id=self.task.id, task_created_at=self.task.created_at
             )
 

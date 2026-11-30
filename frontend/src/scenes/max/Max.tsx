@@ -25,6 +25,8 @@ import { maxGlobalLogic } from 'scenes/max/maxGlobalLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 import { urls } from 'scenes/urls'
 
+import { MAX_SIDE_PANEL_ID, REPORT_AI_PANEL, SCOUT_AI_PANEL, SIDE_PANEL_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { SidePanelPaneHeader } from '~/layout/navigation-3000/sidepanel/components/SidePanelPaneHeader'
 import { SidePanelContentContainer } from '~/layout/navigation-3000/sidepanel/SidePanelContentContainer'
 import { sidePanelLogic } from '~/layout/navigation-3000/sidepanel/sidePanelLogic'
@@ -34,15 +36,12 @@ import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import { SidePanelTab } from '~/types'
 
-import { runnerPanelLogic } from 'products/posthog_ai/frontend/api/logics'
 import { DebugLogsMenu } from 'products/posthog_ai/frontend/api/primitives'
-import { REPORT_AI_PANEL } from 'products/signals/frontend/inbox/inboxTaskKickoffLogic'
-import { SCOUT_AI_PANEL } from 'products/signals/frontend/inbox/logics/scoutAiLogic'
 
 import { AiFirstMaxInstance } from './components/AiFirstMaxInstance'
 import { AnimatedBackButton } from './components/AnimatedBackButton'
 import { MaxNotConfigured } from './components/MaxNotConfigured'
-import { MAX_SIDE_PANEL_ID, PhaiSidePanelChat } from './components/PhaiSidePanelChat'
+import { PhaiSidePanelChat } from './components/PhaiSidePanelChat'
 import { PhaiViewToggle } from './components/PhaiViewToggle'
 import { SidebarQuestionInput } from './components/SidebarQuestionInput'
 import { SidebarQuestionInputWithSuggestions } from './components/SidebarQuestionInputWithSuggestions'
@@ -51,7 +50,7 @@ import { ConversationHistory } from './ConversationHistory'
 import { HistoryPreview } from './HistoryPreview'
 import { Intro } from './Intro'
 import { mainFocusUrl } from './mainFocusUrl'
-import { MaxLogicProps, SIDE_PANEL_PANEL_ID, maxLogic } from './maxLogic'
+import { MaxLogicProps, maxLogic } from './maxLogic'
 import { MaxThreadLogicProps, maxThreadLogic } from './maxThreadLogic'
 import { SandboxComposerSurfaces, Thread } from './Thread'
 
@@ -188,7 +187,7 @@ export const MaxInstance = React.memo(function MaxInstance({
     } = useValues(maxLogic(logicProps))
     const { startNewConversation, goBack } = useActions(maxLogic(logicProps))
     const { openSidePanelMax } = useActions(maxGlobalLogic)
-    const { isMaxAvailable, effectivePhaiView } = useValues(maxGlobalLogic)
+    const { isMaxAvailable, isTaskRunnerAvailable, effectivePhaiView } = useValues(maxGlobalLogic)
     // The new posthog_ai view's back button walks its own panel view state (run -> history -> composer)
     // rather than legacy Max's conversation stack — mounting this tiny headless logic in legacy view is
     // harmless (unconditional hooks).
@@ -233,8 +232,8 @@ export const MaxInstance = React.memo(function MaxInstance({
         conversationId,
     })
 
-    const content = !isMaxAvailable ? (
-        <MaxNotConfigured />
+    const content = !(isTaskView ? isTaskRunnerAvailable : isMaxAvailable) ? (
+        <MaxNotConfigured needsOpenAiKey={!isTaskView} />
     ) : (
         <BindLogic logic={maxLogic} props={logicProps}>
             <BindLogic logic={maxThreadLogic} props={threadProps}>

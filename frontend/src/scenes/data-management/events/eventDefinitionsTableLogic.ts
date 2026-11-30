@@ -7,21 +7,28 @@ import { lemonToast } from '@posthog/lemon-ui'
 
 import api, { PaginatedResponse } from 'lib/api'
 import { convertPropertyGroupToProperties } from 'lib/components/PropertyFilters/utils'
-import { EVENT_DEFINITIONS_PER_PAGE, PROPERTY_DEFINITIONS_PER_EVENT } from 'lib/constants'
+import { EVENT_DEFINITIONS_PER_PAGE, FEATURE_FLAGS, PROPERTY_DEFINITIONS_PER_EVENT } from 'lib/constants'
+import { FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { objectsEqual } from 'lib/utils/objects'
+import { truncate } from 'lib/utils/strings'
 import { parseTagsFilter } from 'lib/utils/url'
 import { projectLogic } from 'scenes/projectLogic'
 
-import { AnyPropertyFilter, EventDefinition, EventDefinitionType, PropertyDefinition } from '~/types'
+import { AnyPropertyFilter, EventDefinition, EventDefinitionType, JsonType, PropertyDefinition } from '~/types'
 
-import { eventDefinitionsBulkUpdateVerifiedCreate } from 'products/event_definitions/frontend/generated/api'
+import {
+    eventDefinitionsBulkUpdateHiddenCreate,
+    eventDefinitionsBulkUpdateVerifiedCreate,
+} from 'products/event_definitions/frontend/generated/api'
 import type {
+    EventDefinitionBulkUpdateHiddenResponseApi,
     EventDefinitionBulkUpdateVerifiedResponseApi,
     PaginatedEnterpriseEventDefinitionListApi,
 } from 'products/event_definitions/frontend/generated/api.schemas'
 
 import type {
     BulkUpdateTagsUUIDErrorApi,
+    EventDefinitionBulkUpdateHiddenItemApi,
     EventDefinitionBulkUpdateVerifiedItemApi,
 } from '../../../../../products/event_definitions/frontend/generated/api.schemas'
 
@@ -52,6 +59,11 @@ export interface BulkVerifiedResult extends EventDefinitionBulkUpdateVerifiedRes
     verified: boolean
 }
 
+export interface BulkHiddenResult extends EventDefinitionBulkUpdateHiddenResponseApi {
+    // Echoes the requested target so the success toast can describe the direction (hide vs unhide).
+    hidden: boolean
+}
+
 const DEFAULT_FILTERS: Filters = {
     event: '',
     properties: [],
@@ -59,6 +71,20 @@ const DEFAULT_FILTERS: Filters = {
     ordering: 'event',
     tags: undefined,
     verified: undefined,
+}
+
+// Event properties are untrusted input of any size, so the example is capped before the table renders it.
+const MAX_PROPERTY_EXAMPLE_LENGTH = 200
+
+function formatPropertyExample(value: JsonType | undefined): string | undefined {
+    if (value === undefined) {
+        return undefined
+    }
+    try {
+        return truncate(JSON.stringify(value), MAX_PROPERTY_EXAMPLE_LENGTH)
+    } catch {
+        return undefined
+    }
 }
 
 export function createDefinitionKey(event?: EventDefinition, property?: PropertyDefinition): string {
@@ -77,6 +103,69 @@ export function normalizePropertyDefinitionEndpointUrl(
         ...(url ? combineUrl(url).searchParams : {}),
         ...searchParams,
     })
+}
+
+/**
+ * Patches the page a bulk request started on, not whatever is current now: the user may have
+ * navigated while it was in flight. Returns the value the eventDefinitions reducer should hold.
+ */
+function patchPinnedPage(
+    cache: Record<string, any>,
+    cacheKey: string | undefined,
+    current: EventDefinitionsPaginatedResponse,
+    patchDefinition: (definition: EventDefinition) => EventDefinition
+): EventDefinitionsPaginatedResponse {
+    if (!cacheKey) {
+        return current
+    }
+    const onScreen = current.current === cacheKey
+    const source: EventDefinitionsPaginatedResponse | undefined =
+        cache.apiCache?.[cacheKey] ?? (onScreen ? current : undefined)
+    if (!source) {
+        return current
+    }
+    const patched = { ...source, results: source.results.map(patchDefinition) }
+    cache.apiCache = { ...cache.apiCache, [cacheKey]: patched }
+    // Only replace what's on screen if it's still that same page.
+    return onScreen ? patched : current
+}
+
+/**
+ * Drops every cached event definition page except the one just patched. A bulk edit can change any
+ * of them, and a page that filters on the edited field can gain or lose rows, so they load again.
+ */
+function dropOtherCachedPages(cache: Record<string, any>, keepKey: string | undefined): void {
+    if (!keepKey) {
+        return
+    }
+    const listPath = keepKey.split('?')[0]
+    cache.apiCache = Object.fromEntries(
+        Object.entries(cache.apiCache ?? {}).filter(([key]) => key === keepKey || key.split('?')[0] !== listPath)
+    )
+}
+
+function toastBulkResult(doneLabel: string, updatedCount: number, skippedCount: number): void {
+    if (updatedCount > 0) {
+        lemonToast.success(`${doneLabel} ${updatedCount} event${updatedCount !== 1 ? 's' : ''}`)
+    }
+    if (skippedCount > 0) {
+        lemonToast.warning(`${skippedCount} event${skippedCount !== 1 ? 's' : ''} skipped`)
+    }
+    if (updatedCount === 0 && skippedCount === 0) {
+        lemonToast.info('No events needed updating')
+    }
+}
+
+function filtersFromSearchParams(searchParams: Record<string, any>): Filters {
+    const { event, event_type, ordering, tags, verified } = searchParams
+    return {
+        ...DEFAULT_FILTERS,
+        ...(event !== undefined && { event }),
+        ...(event_type !== undefined && { event_type }),
+        ...(ordering !== undefined && { ordering }),
+        ...(parseTagsFilter(tags) !== undefined && { tags: parseTagsFilter(tags) }),
+        ...(verified !== undefined && { verified: verified === 'true' || verified === true }),
+    }
 }
 
 function normalizeEventDefinitionEndpointUrl({
@@ -111,7 +200,11 @@ export interface EventDefinitionsTableLogicProps {
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface eventDefinitionsTableLogicValues {
+    featureFlags: FeatureFlagsSet // featureFlagLogic
     currentProjectId: number | null // projectLogic
+    bulkEditLoading: boolean
+    bulkHiddenResult: BulkHiddenResult | null
+    bulkHiddenResultLoading: boolean
     bulkVerifiedResult: BulkVerifiedResult | null
     bulkVerifiedResultLoading: boolean
     eventDefinitionPropertiesLoading: string[]
@@ -121,11 +214,47 @@ export interface eventDefinitionsTableLogicValues {
     eventPropertiesCacheMapLoading: boolean
     filters: Filters
     paramsFromFilters: Record<string, any>
+    showBulkHide: boolean
     showVerifiedFilter: boolean
 }
 
 // Generated by kea-typegen. Update if you're an agent, ignore if you're human.
 export interface eventDefinitionsTableLogicActions {
+    applyBulkHiddenUpdates: (
+        updates: {
+            hidden: boolean
+            id: string
+        }[]
+    ) => {
+        updates: {
+            hidden: boolean
+            id: string
+        }[]
+    }
+    applyBulkHiddenUpdatesFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    applyBulkHiddenUpdatesSuccess: (
+        eventDefinitions: EventDefinitionsPaginatedResponse,
+        payload?: {
+            updates: {
+                hidden: boolean
+                id: string
+            }[]
+        }
+    ) => {
+        eventDefinitions: EventDefinitionsPaginatedResponse
+        payload?: {
+            updates: {
+                hidden: boolean
+                id: string
+            }[]
+        }
+    }
     applyBulkTagUpdates: (
         updates: {
             id: number | string
@@ -194,6 +323,41 @@ export interface eventDefinitionsTableLogicActions {
                 id: string
                 verified: boolean
             }[]
+        }
+    }
+    bulkUpdateHidden: ({ ids, hidden }: { hidden: boolean; ids: string[]; onSuccess?: () => void }) => {
+        ids: string[]
+        hidden: boolean
+        onSuccess?: () => void
+    }
+    bulkUpdateHiddenFailure: (
+        error: string,
+        errorObject?: any
+    ) => {
+        error: string
+        errorObject?: any
+    }
+    bulkUpdateHiddenSuccess: (
+        bulkHiddenResult: {
+            hidden: boolean
+            skipped: BulkUpdateTagsUUIDErrorApi[]
+            updated: EventDefinitionBulkUpdateHiddenItemApi[]
+        },
+        payload?: {
+            ids: string[]
+            hidden: boolean
+            onSuccess?: () => void
+        }
+    ) => {
+        bulkHiddenResult: {
+            hidden: boolean
+            skipped: BulkUpdateTagsUUIDErrorApi[]
+            updated: EventDefinitionBulkUpdateHiddenItemApi[]
+        }
+        payload?: {
+            ids: string[]
+            hidden: boolean
+            onSuccess?: () => void
         }
     }
     bulkUpdateVerified: ({ ids, verified }: { ids: string[]; onSuccess?: () => void; verified: boolean }) => {
@@ -289,7 +453,11 @@ export interface eventDefinitionsTableLogicActions {
     setEventDefinitionPropertiesLoading: (ids: string[]) => {
         ids: string[]
     }
-    setFilters: (filters: Partial<Filters>) => {
+    setFilters: (
+        filters: Partial<Filters>,
+        debounce?: boolean
+    ) => {
+        debounce: boolean
         filters: Partial<Filters>
     }
     setLocalEventDefinition: (definition: EventDefinition) => {
@@ -347,6 +515,8 @@ export interface eventDefinitionsTableLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         showVerifiedFilter: (eventDefinitions: EventDefinitionsPaginatedResponse, filters: Filters) => boolean
+        bulkEditLoading: (bulkVerifiedResultLoading: boolean, bulkHiddenResultLoading: boolean) => boolean
+        showBulkHide: (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet) => boolean
         paramsFromFilters: (filters: Filters) => Record<string, any>
     }
 }
@@ -363,16 +533,17 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
     props({} as EventDefinitionsTableLogicProps),
     key((props) => props.key || 'scene'),
     connect(() => ({
-        values: [projectLogic, ['currentProjectId']],
+        values: [featureFlagLogic, ['featureFlags'], projectLogic, ['currentProjectId']],
     })),
     actions({
         loadEventDefinitions: (url: string | null = '') => ({ url }),
         loadEventExample: (definition: EventDefinition) => ({ definition }),
         loadPropertiesForEvent: (definition: EventDefinition, url: string | null = '') => ({ definition, url }),
-        setFilters: (filters: Partial<Filters>) => ({ filters }),
+        setFilters: (filters: Partial<Filters>, debounce: boolean = true) => ({ filters, debounce }),
         setLocalEventDefinition: (definition: EventDefinition) => ({ definition }),
         applyBulkTagUpdates: (updates: { id: number | string; tags: string[] }[]) => ({ updates }),
         applyBulkVerifiedUpdates: (updates: { id: string; verified: boolean }[]) => ({ updates }),
+        applyBulkHiddenUpdates: (updates: { id: string; hidden: boolean }[]) => ({ updates }),
         setLocalPropertyDefinition: (event: EventDefinition, definition: PropertyDefinition) => ({ event, definition }),
         setEventDefinitionPropertiesLoading: (ids: string[]) => ({ ids }),
     }),
@@ -415,7 +586,6 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                         return cache.apiCache[url]
                     }
 
-                    await breakpoint(200)
                     cache.eventsStartTime = performance.now()
                     // nosemgrep: prefer-codegen-api -- Legacy raw API call with a URL built at runtime and an unchecked response type. Use a generated function if one covers this endpoint.
                     const response = await api.get(url)
@@ -479,33 +649,37 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                     return result
                 },
                 applyBulkVerifiedUpdates: ({ updates }) => {
-                    // Patch the page the request started on (pinned in bulkUpdateVerified), not
-                    // whatever is current now — the user may have navigated while it was in flight.
-                    const cacheKey: string | undefined = cache.bulkVerifiedCacheKey
-                    if (!cacheKey || updates.length === 0) {
+                    if (updates.length === 0) {
                         return values.eventDefinitions
                     }
                     const verifiedById = new Map(updates.map((u) => [String(u.id), u.verified] as const))
-                    const patch = (list: EventDefinitionsPaginatedResponse): EventDefinitionsPaginatedResponse => ({
-                        ...list,
-                        results: list.results.map((d) =>
-                            verifiedById.has(String(d.id)) ? { ...d, verified: verifiedById.get(String(d.id)) } : d
-                        ),
+                    return patchPinnedPage(cache, cache.bulkVerifiedCacheKey, values.eventDefinitions, (d) => {
+                        const verified = verifiedById.get(String(d.id))
+                        if (verified === undefined) {
+                            return d
+                        }
+                        // Like the server, verifying also unhides the event and cancels a scheduled delete
+                        return verified
+                            ? { ...d, verified, hidden: false, scheduled_deletion_at: null }
+                            : { ...d, verified }
                     })
-
-                    const onScreen = values.eventDefinitions.current === cacheKey
-                    const source = cache.apiCache?.[cacheKey] ?? (onScreen ? values.eventDefinitions : undefined)
-                    if (!source) {
+                },
+                applyBulkHiddenUpdates: ({ updates }) => {
+                    if (updates.length === 0) {
                         return values.eventDefinitions
                     }
-                    const patched = patch(source)
-                    cache.apiCache = {
-                        ...cache.apiCache,
-                        [cacheKey]: patched,
-                    }
-
-                    // Only replace what's on screen if it's still that same page.
-                    return onScreen ? patched : values.eventDefinitions
+                    const hiddenById = new Map(updates.map((u) => [String(u.id), u.hidden] as const))
+                    dropOtherCachedPages(cache, cache.bulkHiddenCacheKey)
+                    return patchPinnedPage(cache, cache.bulkHiddenCacheKey, values.eventDefinitions, (d) => {
+                        const hidden = hiddenById.get(String(d.id))
+                        if (hidden === undefined) {
+                            return d
+                        }
+                        // Like the server, hiding also unverifies the event and unhiding cancels a scheduled delete
+                        return hidden
+                            ? { ...d, hidden, verified: false, verified_by: undefined, verified_at: undefined }
+                            : { ...d, hidden, scheduled_deletion_at: null }
+                    })
                 },
             },
         ],
@@ -528,6 +702,26 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                         verified,
                     })
                     return { verified, ...response }
+                },
+            },
+        ],
+        bulkHiddenResult: [
+            null as BulkHiddenResult | null,
+            {
+                bulkUpdateHidden: async ({
+                    ids,
+                    hidden,
+                }: {
+                    ids: string[]
+                    hidden: boolean
+                    onSuccess?: () => void
+                }) => {
+                    cache.bulkHiddenCacheKey = values.eventDefinitions.current
+                    const response = await eventDefinitionsBulkUpdateHiddenCreate(String(values.currentProjectId), {
+                        ids,
+                        hidden,
+                    })
+                    return { hidden, ...response }
                 },
             },
         ],
@@ -560,7 +754,7 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                     breakpoint()
 
                     // Fetch one event as example and cache (only if events have been captured)
-                    let exampleEventProperties: Record<string, string> = {}
+                    let exampleEventProperties: Record<string, JsonType> = {}
                     if (definition.last_seen_at) {
                         const exampleUrl = api.events.determineListEndpoint({ event: definition.name }, 1)
                         if (exampleUrl && exampleUrl in (cache.apiCache ?? {})) {
@@ -587,7 +781,7 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                             ) + 1,
                         results: response.results.map((prop: PropertyDefinition) => ({
                             ...prop,
-                            example: exampleEventProperties?.[prop.name]?.toString(),
+                            example: formatPropertyExample(exampleEventProperties?.[prop.name]),
                         })),
                     }
 
@@ -637,6 +831,16 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
                 filters.verified !== undefined ||
                 (eventDefinitions.results.length > 0 && 'verified' in eventDefinitions.results[0]),
         ],
+        bulkEditLoading: [
+            (s) => [s.bulkVerifiedResultLoading, s.bulkHiddenResultLoading],
+            (bulkVerifiedResultLoading: boolean, bulkHiddenResultLoading: boolean): boolean =>
+                bulkVerifiedResultLoading || bulkHiddenResultLoading,
+        ],
+        showBulkHide: [
+            (s) => [s.showVerifiedFilter, s.featureFlags],
+            (showVerifiedFilter: boolean, featureFlags: FeatureFlagsSet): boolean =>
+                showVerifiedFilter && !!featureFlags[FEATURE_FLAGS.EVENT_DEFINITIONS_BULK_HIDE],
+        ],
         // Convert filters to API params
         paramsFromFilters: [
             (s) => [s.filters],
@@ -657,7 +861,12 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
         ],
     })),
     listeners(({ actions, values, cache }) => ({
-        setFilters: async () => {
+        setFilters: async ({ debounce }, breakpoint) => {
+            if (debounce) {
+                cache.filtersLoadPending = true
+                await breakpoint(200)
+            }
+            cache.filtersLoadPending = false
             actions.loadEventDefinitions()
         },
         bulkUpdateVerifiedSuccess: ({ bulkVerifiedResult, payload }) => {
@@ -669,20 +878,26 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
             // Clear the selection only now that the request succeeded, so a failure leaves it
             // intact for the user to retry without re-selecting everything.
             payload?.onSuccess?.()
-            if (updated.length > 0) {
-                lemonToast.success(
-                    `${verified ? 'Verified' : 'Unverified'} ${updated.length} event${updated.length !== 1 ? 's' : ''}`
-                )
-            }
-            if (skipped.length > 0) {
-                lemonToast.warning(`${skipped.length} event${skipped.length !== 1 ? 's' : ''} skipped`)
-            }
-            if (updated.length === 0 && skipped.length === 0) {
-                lemonToast.info('No events needed updating')
-            }
+            toastBulkResult(verified ? 'Verified' : 'Unverified', updated.length, skipped.length)
         },
         bulkUpdateVerifiedFailure: () => {
             lemonToast.error('Failed to update verification status')
+        },
+        bulkUpdateHiddenSuccess: ({ bulkHiddenResult, payload }) => {
+            if (!bulkHiddenResult) {
+                return
+            }
+            const { hidden, updated, skipped } = bulkHiddenResult
+            actions.applyBulkHiddenUpdates(updated)
+            if (updated.length > 0 && values.eventDefinitions.current !== cache.bulkHiddenCacheKey) {
+                // The user moved to another page while the request ran, and its cached copy is gone
+                actions.loadEventDefinitions(values.eventDefinitions.current)
+            }
+            payload?.onSuccess?.()
+            toastBulkResult(hidden ? 'Hid' : 'Unhid', updated.length, skipped.length)
+        },
+        bulkUpdateHiddenFailure: () => {
+            lemonToast.error('Failed to update hidden status')
         },
         loadEventDefinitionsSuccess: () => {
             if (cache.eventsStartTime !== undefined) {
@@ -720,22 +935,18 @@ export const eventDefinitionsTableLogic = kea<eventDefinitionsTableLogicType>([
             }
         },
     })),
-    urlToAction(({ actions, values }) => ({
+    urlToAction(({ actions, values, cache }) => ({
         '/data-management/events': (_, searchParams) => {
-            const { event, event_type, ordering, tags, verified } = searchParams
-
-            const filtersFromUrl: Filters = {
-                ...DEFAULT_FILTERS,
-                ...(event !== undefined && { event }),
-                ...(event_type !== undefined && { event_type }),
-                ...(ordering !== undefined && { ordering }),
-                ...(parseTagsFilter(tags) !== undefined && { tags: parseTagsFilter(tags) }),
-                ...(verified !== undefined && { verified: verified === 'true' || verified === true }),
-            }
+            const filtersFromUrl = filtersFromSearchParams(searchParams)
 
             if (!objectsEqual(values.filters, filtersFromUrl)) {
-                actions.setFilters(filtersFromUrl)
-            } else if (!values.eventDefinitions.results.length && !values.eventDefinitionsLoading) {
+                actions.setFilters(filtersFromUrl, false)
+            } else if (
+                // A debounced filter change already writes this URL, so loading here would skip the debounce
+                !cache.filtersLoadPending &&
+                !values.eventDefinitions.results.length &&
+                !values.eventDefinitionsLoading
+            ) {
                 actions.loadEventDefinitions()
             }
         },

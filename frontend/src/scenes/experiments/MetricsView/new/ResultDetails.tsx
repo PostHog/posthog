@@ -8,11 +8,11 @@ import { LemonButton, LemonTable, LemonTableColumns, LemonTabs } from '@posthog/
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { humanFriendlyNumber } from 'lib/utils/numbers'
-import { ExperimentFunnelChart } from 'scenes/experiments/charts/funnel/ExperimentFunnelChart'
 import { experimentLogic } from 'scenes/experiments/experimentLogic'
 import { getMetricRecordingModes } from 'scenes/experiments/ExperimentView/experimentRecordingModes'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
 import { viewRecordingsLinkabilityLogic } from 'scenes/experiments/viewRecordingsLinkabilityLogic'
+import { teamLogic } from 'scenes/teamLogic'
 
 import {
     CachedNewExperimentQueryResponse,
@@ -21,9 +21,12 @@ import {
     NodeKind,
     isExperimentFunnelMetric,
     isExperimentMeanMetric,
+    isExperimentQuantileMetric,
     isExperimentRatioMetric,
 } from '~/queries/schema/schema-general'
 import { Experiment } from '~/types'
+
+import { ExperimentFunnelChart } from 'products/experiments/frontend/components/ExperimentFunnelChart/ExperimentFunnelChart'
 
 import {
     ExperimentVariantResult,
@@ -31,6 +34,7 @@ import {
     formatIntervalPercent,
     formatMetricValue,
     formatPValue,
+    formatQuantileLevel,
     getIntervalLabel,
     isBayesianResult,
     isFrequentistResult,
@@ -125,6 +129,7 @@ export function ResultDetails({
     surface?: ExperimentResultsSurface
 }): JSX.Element {
     const { featureFlags } = useValues(experimentLogic)
+    const { baseCurrency } = useValues(teamLogic)
     const { unlinkableEventNames, linkabilityLoaded } = useValues(viewRecordingsLinkabilityLogic({ experiment }))
 
     const baselineKey = result.baseline?.key
@@ -145,14 +150,27 @@ export function ResultDetails({
                 "Exposures counted by this metric's query, so the count can differ from the Exposures panel. With 'Require completed conversion or retention window' enabled, users whose window hasn't elapsed are excluded.",
             render: (_, item) => humanFriendlyNumber(item.number_of_samples),
         },
+        ...(isExperimentQuantileMetric(metric)
+            ? [
+                  {
+                      key: 'events',
+                      title: 'Events',
+                      tooltip: 'Events with a value for the property. The percentile is taken over these events.',
+                      render: (_: unknown, item: ExperimentVariantResult & { key: string }) =>
+                          humanFriendlyNumber(item.denominator_sum ?? 0),
+                  },
+              ]
+            : []),
         {
             key: 'value',
             title: isExperimentMeanMetric(metric)
                 ? 'Mean'
                 : isExperimentRatioMetric(metric)
                   ? 'Ratio'
-                  : 'Conversion rate',
-            render: (_, item) => formatMetricValue(item, metric),
+                  : isExperimentQuantileMetric(metric)
+                    ? formatQuantileLevel(metric.quantile)
+                    : 'Conversion rate',
+            render: (_, item) => formatMetricValue(item, metric, baseCurrency),
         },
         {
             key: 'statistical_measure',

@@ -3,10 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiClient } from '@/api/client'
 import { MCP_CLIENT_IP_HEADERS, verifySignedClientIp } from '@/lib/client-ip-signature'
 import { USER_AGENT, getUserAgent } from '@/lib/constants'
-import { PostHogApiError, PostHogTransportError } from '@/lib/errors'
+import {
+    formatPermissionErrorMessage,
+    PostHogApiError,
+    PostHogPermissionError,
+    PostHogTransportError,
+    ToolInputValidationError,
+} from '@/lib/errors'
 import { getToolByName } from '@/shared/test-utils'
 import { GENERATED_TOOLS as PROXY_TOOLS } from '@/tools/generated/proxy-records'
 import { GENERATED_TOOLS } from '@/tools/generated/skills'
+import { executeSqlHandler } from '@/tools/posthogAiTools/executeSql'
+import { readDataSchemaHandler } from '@/tools/posthogAiTools/readDataSchema'
 import type { Context } from '@/tools/types'
 
 describe('ApiClient', () => {
@@ -17,7 +25,9 @@ describe('ApiClient', () => {
         const context = { api: client, stateManager: { getOrgID: async () => 'example' } } as unknown as Context
         const tool = getToolByName(PROXY_TOOLS, 'proxy-delete')
         try {
-            await expect(tool.handler(context, tool.schema.parse({ id: '..' }))).rejects.toThrow('Invalid API path')
+            await expect(tool.handler(context, tool.schema.parse({ id: '..' }))).rejects.toThrow(
+                ToolInputValidationError
+            )
             expect(send).not.toHaveBeenCalled()
         } finally {
             vi.unstubAllGlobals()
@@ -33,7 +43,7 @@ describe('ApiClient', () => {
             try {
                 await expect(
                     client.request({ method: 'DELETE', path: `/api/organizations/example/proxy_records/${id}/` })
-                ).rejects.toThrow('Invalid API path')
+                ).rejects.toThrow(ToolInputValidationError)
                 expect(send).not.toHaveBeenCalled()
             } finally {
                 vi.unstubAllGlobals()
@@ -62,6 +72,73 @@ describe('ApiClient', () => {
         expect(shared.config.onPrivateResponse).toBeUndefined()
         vi.unstubAllGlobals()
     })
+
+    it.each([400, 401, 403, 429, 500])(
+        'keeps status %s diagnostics free of query values and response details',
+        async (status) => {
+            const privateValue = 'private-person@example.com'
+            const body = JSON.stringify({
+                type: status === 400 ? 'validation_error' : 'authentication_error',
+                code: status === 403 ? 'permission_denied' : 'invalid_input',
+                detail: privateValue,
+                attr: privateValue,
+                extra: { query: privateValue },
+            })
+            const send = vi.fn().mockImplementation(
+                async () =>
+                    new Response(body, {
+                        status,
+                        statusText: privateValue,
+                        headers: { 'Retry-After': '3600' },
+                    })
+            )
+            vi.stubGlobal('fetch', send)
+            const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+            const logError = vi.spyOn(console, 'error').mockImplementation(() => {})
+            try {
+                const client = new ApiClient({
+                    apiToken: 'phx_test',
+                    baseUrl: 'https://fake-user:fake-password@example.com',
+                })
+                const error = await client
+                    .request({
+                        method: 'GET',
+                        path: '/api/projects/2/persons/',
+                        query: { email: privateValue, distinct_id: privateValue, search: privateValue },
+                    })
+                    .catch((error: Error) => error)
+                expect(error).toBeInstanceOf(Error)
+                const message =
+                    error instanceof PostHogPermissionError
+                        ? formatPermissionErrorMessage(error)
+                        : (error as Error).message
+                const diagnostics = JSON.stringify([message, warn.mock.calls, logError.mock.calls])
+                expect(diagnostics).not.toContain(privateValue)
+                expect(diagnostics).not.toContain(encodeURIComponent(privateValue))
+                expect(diagnostics).not.toContain('fake-user')
+                expect(diagnostics).not.toContain('fake-password')
+                if (status !== 401) {
+                    expect(diagnostics).toContain('/api/projects/2/persons/')
+                }
+                expect(send.mock.calls[0]![0]).toContain(`email=${encodeURIComponent(privateValue)}`)
+                expect(error).toMatchObject(
+                    status === 400
+                        ? {
+                              detail: privateValue,
+                              attr: privateValue,
+                              code: 'invalid_input',
+                              extra: { query: privateValue },
+                          }
+                        : status === 403
+                          ? { detail: privateValue }
+                          : { body }
+                )
+            } finally {
+                vi.restoreAllMocks()
+                vi.unstubAllGlobals()
+            }
+        }
+    )
 
     it('should create ApiClient with required config', () => {
         const client = new ApiClient({
@@ -627,6 +704,59 @@ describe('ApiClient', () => {
             vi.unstubAllGlobals()
         })
 
+        it.each([
+            { transport: 'json' as const, attempts: 3 },
+            { transport: 'text' as const, attempts: 1 },
+            { transport: 'sse' as const, attempts: 1 },
+        ])(
+            'keeps $transport transport diagnostics value-free without changing the request',
+            async ({ transport, attempts }) => {
+                const privateValue = 'private-person@example.com'
+                const send = vi.fn().mockRejectedValue(
+                    Object.assign(new TypeError(`Invalid request: ${privateValue}`), {
+                        cause: Object.assign(new Error(`connect ECONNREFUSED ${privateValue}`), {
+                            code: 'ECONNREFUSED',
+                        }),
+                    })
+                )
+                vi.stubGlobal('fetch', send)
+                const client = new ApiClient({
+                    apiToken: 'phx_test',
+                    baseUrl: 'https://fake-user:fake-password@example.com',
+                })
+                const path = `/api/projects/2/persons/?email=${encodeURIComponent(privateValue)}`
+                const pending =
+                    transport === 'sse'
+                        ? client.requestSSE({ method: 'GET', path, onEvent: () => {} })
+                        : client.request({ method: 'GET', path, responseType: transport })
+                const error = (await settle(pending)) as PostHogTransportError
+                expect(error).toBeInstanceOf(PostHogTransportError)
+                expect(error).toMatchObject({
+                    attempts,
+                    retryable: true,
+                    timedOut: false,
+                    failure: 'TypeError > Error(ECONNREFUSED)',
+                })
+                expect(error).not.toHaveProperty('cause')
+                expect(error.message).not.toContain('ECONNREFUSED')
+                const diagnostics = JSON.stringify([
+                    error.message,
+                    vi.mocked(console.warn).mock.calls,
+                    vi.mocked(console.error).mock.calls,
+                ])
+                expect(diagnostics).not.toContain(privateValue)
+                expect(diagnostics).not.toContain(encodeURIComponent(privateValue))
+                expect(diagnostics).not.toContain('fake-password')
+                expect(diagnostics).toContain('/api/projects/2/persons/')
+                expect(send).toHaveBeenCalledTimes(attempts)
+                expect(send.mock.calls.map(([url]) => url)).toEqual(
+                    Array(attempts).fill(
+                        `https://fake-user:fake-password@example.com/api/projects/2/persons/?email=${encodeURIComponent(privateValue)}`
+                    )
+                )
+            }
+        )
+
         it('retries a paginated skill-get page that fails to connect', async () => {
             const mockFetch = stubFetch(
                 networkError(),
@@ -681,18 +811,57 @@ describe('ApiClient', () => {
             expect(mockFetch).toHaveBeenCalledTimes(3)
         })
 
-        it('retries a token introspection that fails to connect', async () => {
+        it.each([
+            {
+                name: 'token introspection',
+                path: '/oauth/introspect',
+                send: (context: Context) => context.api.oauth().introspect({ token: 'pha_test' }),
+            },
+            {
+                name: 'execute-sql call',
+                path: '/api/environments/17/mcp_tools/execute_sql/',
+                send: (context: Context) => executeSqlHandler(context, { query: 'SELECT 1', truncate: true }),
+            },
+            {
+                name: 'read-data-schema call',
+                path: '/api/environments/17/mcp_tools/read_taxonomy/',
+                send: (context: Context) => readDataSchemaHandler(context, { query: { kind: 'events' } }),
+            },
+            {
+                name: 'insight query',
+                path: '/api/environments/17/query/',
+                send: (context: Context) =>
+                    context.api.insights({ projectId: '17' }).query({ query: { kind: 'HogQLQuery' } }),
+            },
+            {
+                name: 'query tool run',
+                path: '/api/environments/17/query/',
+                send: (context: Context) =>
+                    context.api.query({ projectId: '17' }).runQuery({ query: { kind: 'TrendsQuery' } }),
+            },
+            {
+                name: 'actors query',
+                path: '/api/environments/17/query/',
+                send: (context: Context) =>
+                    context.api
+                        .query({ projectId: '17' })
+                        .lifecycleActors({ query: { kind: 'InsightActorsQuery', source: { kind: 'LifecycleQuery' } } }),
+            },
+        ])('retries a read-only $name that fails to connect', async ({ path, send }) => {
             const mockFetch = stubFetch(
                 networkError(),
-                new Response(JSON.stringify({ active: true, scope: 'query:read' }), { status: 200 })
+                new Response(JSON.stringify({ success: true, content: 'ok', results: [] }), { status: 200 })
             )
-            const client = new ApiClient({ apiToken: 'pha_test', baseUrl: 'https://us.posthog.com' })
 
-            const result = await settle(client.oauth().introspect({ token: 'pha_test' }))
+            const result = await settle(send(skillContext()))
 
-            expect(result).toEqual({ success: true, data: { active: true, scope: 'query:read' } })
+            expect(result).not.toBeInstanceOf(Error)
+            expect(result).not.toMatchObject({ success: false })
             expect(mockFetch).toHaveBeenCalledTimes(2)
-            expect(mockFetch.mock.calls[1]![1]).toMatchObject({ method: 'POST' })
+            for (const [url, init] of mockFetch.mock.calls) {
+                expect(new URL(url).pathname).toBe(path)
+                expect(init).toMatchObject({ method: 'POST' })
+            }
         })
 
         it('does not repeat a write whose outcome is unknown', async () => {
@@ -706,6 +875,47 @@ describe('ApiClient', () => {
             // so telling the agent to send it again invites a double apply.
             expect((error as PostHogTransportError).retryable).toBe(false)
             expect((error as PostHogTransportError).message).toContain('may have been applied upstream')
+            expect(mockFetch).toHaveBeenCalledTimes(1)
+        })
+
+        const notifyQuery = { kind: 'HogQLQuery', query: "SELECT pg_notify('jobs', 'run')", connectionId: 'conn_1' }
+
+        it.each([
+            {
+                name: 'raw execute-sql call',
+                send: (context: Context) =>
+                    executeSqlHandler(context, {
+                        query: notifyQuery.query,
+                        truncate: true,
+                        connectionId: 'conn_1',
+                        sendRawQuery: true,
+                    }),
+            },
+            {
+                name: 'compiled execute-sql call',
+                send: (context: Context) =>
+                    executeSqlHandler(context, { query: notifyQuery.query, truncate: true, connectionId: 'conn_1' }),
+            },
+            {
+                name: 'query tool run',
+                send: (context: Context) =>
+                    context.api
+                        .query({ projectId: '17' })
+                        .runQuery({ query: { kind: 'DataVisualizationNode', source: notifyQuery } }),
+            },
+            {
+                name: 'query execution',
+                send: (context: Context) => context.api.query({ projectId: '17' }).execute({ queryBody: notifyQuery }),
+            },
+            {
+                name: 'insight query',
+                send: (context: Context) => context.api.insights({ projectId: '17' }).query({ query: notifyQuery }),
+            },
+        ])('does not repeat a $name on an external connection', async ({ send }) => {
+            const mockFetch = stubFetch()
+
+            await settle(send(skillContext()))
+
             expect(mockFetch).toHaveBeenCalledTimes(1)
         })
 
@@ -770,26 +980,28 @@ describe('ApiClient', () => {
             expect(mockFetch).toHaveBeenCalledTimes(2)
         })
 
-        it.each(['/api/environments/17/query/', '/api/environments/17/mcp_tools/execute_sql/'])(
-            'gives a query request to %s more time than the default deadline',
-            async (path) => {
-                stubStalledFetch()
-                const client = new ApiClient({ apiToken: 'phx_test', baseUrl: 'https://us.posthog.com' })
-                let settled = false
-                const pending = client
-                    .request({ method: 'POST', path })
-                    .finally(() => {
-                        settled = true
-                    })
-                    .catch((error) => error)
+        it.each([
+            '/api/environments/17/query/',
+            '/api/environments/17/mcp_tools/execute_sql/',
+            '/api/projects/17/external_data_sources/draft_custom_manifest/',
+            '/api/projects/17/external_data_sources/0191b6a4-5c1e-7000-8000-000000000001/repair_cdc/',
+        ])('gives a long-running request to %s more time than the default deadline', async (path) => {
+            stubStalledFetch()
+            const client = new ApiClient({ apiToken: 'phx_test', baseUrl: 'https://us.posthog.com' })
+            let settled = false
+            const pending = client
+                .request({ method: 'POST', path })
+                .finally(() => {
+                    settled = true
+                })
+                .catch((error) => error)
 
-                await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
-                expect(settled).toBe(false)
+            await vi.advanceTimersByTimeAsync(5 * 60 * 1000)
+            expect(settled).toBe(false)
 
-                await vi.runAllTimersAsync()
-                expect(await pending).toMatchObject({ timedOut: true })
-            }
-        )
+            await vi.runAllTimersAsync()
+            expect(await pending).toMatchObject({ timedOut: true })
+        })
 
         it('ends a request at its own shorter deadline', async () => {
             stubStalledFetch()

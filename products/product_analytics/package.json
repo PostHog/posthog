@@ -1,8 +1,7 @@
 {
     "name": "@posthog/products-product-analytics",
     "scripts": {
-        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short",
-        "backend:contract-check": "echo 'Contract files unchanged'"
+        "backend:test": "pytest -c ../../pytest.ini --rootdir ../.. backend/ -v --tb=short"
     },
     "dependencies": {
         "@posthog/quill": "workspace:*",
@@ -11,6 +10,7 @@
         "kea-loaders": "catalog:",
         "kea-router": "catalog:",
         "kea-subscriptions": "catalog:",
+        "lucide-react": "^0.577.0",
         "posthog-js": "catalog:"
     },
     "devDependencies": {
@@ -27,12 +27,14 @@
         "@posthog/icons": "catalog:",
         "@posthog/quill-components": "workspace:*",
         "@types/d3": "*",
+        "@types/d3-array": "*",
         "@types/react": "*",
         "@types/react-dom": "*",
         "@types/react-simple-maps": "*",
         "@xyflow/react": "*",
         "clsx": "*",
         "d3": "*",
+        "d3-array": "*",
         "elkjs": "*",
         "fuse.js": "*",
         "natural-orderby": "*",

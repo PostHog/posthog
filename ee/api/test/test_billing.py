@@ -29,6 +29,7 @@ from posthog.constants import AvailableFeature
 from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_integration import OrganizationIntegration
+from posthog.models.organization_ip_restrictions import OrganizationIPRestrictions
 from posthog.models.organization_provisioning import OrganizationProvisioning
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.project_secret_api_key import ProjectSecretAPIKey
@@ -295,7 +296,9 @@ class TestUnlicensedBillingAPI(APIBaseTest):
     @patch("ee.billing.billing_manager.http_session.get")
     @time_machine.travel("2022-01-01", tick=False)
     def test_billing_calls_the_service_without_token(self, mock_request):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -334,6 +337,23 @@ class TestUnlicensedBillingAPI(APIBaseTest):
 
 
 class TestBillingAPI(APILicensedTest):
+    @parameterized.expand([("/api/billing/get_invoices",), ("/api/billing/usage/team_options/",)])
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_published_billing_401_does_not_challenge_the_caller(self, path: str, mock_get: MagicMock) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+        mock_get.return_value = MagicMock(
+            status_code=401,
+            json=MagicMock(return_value={"extra": {"public_message": "Reconnect your billing account."}}),
+        )
+
+        response = self.client.get(path)
+
+        self.assertEqual(response.status_code, status.HTTP_502_BAD_GATEWAY)
+        self.assertEqual(response.json()["code"], "billing_service_error")
+        self.assertEqual(response.json()["detail"], "Billing could not answer this request. Try again in a moment.")
+        self.assertNotIn("WWW-Authenticate", response.headers)
+
     def test_billing_fails_for_old_license_type(self):
         self.license.key = "test_key"
         self.license.save()
@@ -346,7 +366,9 @@ class TestBillingAPI(APILicensedTest):
     @patch("ee.billing.billing_manager.http_session.get")
     @time_machine.travel("2022-01-01", tick=False)
     def test_billing_calls_the_service_with_appropriate_token(self, mock_request):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -390,7 +412,9 @@ class TestBillingAPI(APILicensedTest):
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_billing_returns_if_billing_exists(self, mock_request):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -505,7 +529,9 @@ class TestBillingAPI(APILicensedTest):
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_billing_returns_if_doesnt_exist(self, mock_request):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -719,7 +745,9 @@ class TestBillingAPI(APILicensedTest):
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_organization_available_product_features_updated_if_different(self, mock_request):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -761,7 +789,9 @@ class TestBillingAPI(APILicensedTest):
         self.organization.usage = None
         self.organization.save()
 
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -812,7 +842,9 @@ class TestBillingAPI(APILicensedTest):
     @patch("posthog.tasks.demo_create_data.create_data_for_demo_team.delay")
     @patch("ee.billing.billing_manager.http_session.get")
     def test_organization_usage_count_with_demo_project(self, mock_request, *args):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock | Response:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock | Response:
             mock = MagicMock()
             if "api/billing/portal" in url:
                 mock.status_code = 200
@@ -864,7 +896,9 @@ class TestBillingAPI(APILicensedTest):
 
     @patch("ee.billing.billing_manager.http_session.get")
     def test_org_trust_score_updated(self, mock_request):
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 404
 
@@ -924,7 +958,9 @@ class TestBillingAPI(APILicensedTest):
     ) -> None:
         """Normalize explicit forecasting values and preserve the downstream default when omitted."""
 
-        def mock_implementation(url: str, headers: Any = None, params: Any = None) -> MagicMock:
+        def mock_implementation(
+            url: str, headers: Any = None, params: Any = None, *, timeout: tuple[float, float] | None = None
+        ) -> MagicMock:
             mock = MagicMock()
             mock.status_code = 200
 
@@ -958,6 +994,114 @@ class TestBillingAPI(APILicensedTest):
 
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         mock_get_billing.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (
+                {"logs_retention_custom": 0},
+                "custom_limits_usd__logs_retention_custom",
+                "billing_limit_not_supported",
+                "billing_limit_not_supported",
+                "Remove logs_retention_custom from custom_limits_usd and retry.",
+            ),
+            (
+                {"logs": 50001},
+                "custom_limits_usd__logs",
+                "max_value",
+                "max_value",
+                "Enter a spending limit of $50,000 or less.",
+            ),
+            (
+                {"logs": 10},
+                "custom_limits_usd__logs",
+                "limit_below_current_spend",
+                "invalid_billing_limit",
+                "Choose a limit above this month's spend.",
+            ),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_returns_limit_validation_detail(
+        self,
+        limits: dict[str, int],
+        field: str,
+        upstream_code: str,
+        expected_code: str,
+        detail: str,
+        mock_patch: MagicMock,
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {
+            "type": "validation_error",
+            "code": upstream_code,
+            "attr": field,
+            "detail": "Internal diagnostic",
+            "extra": {"public_message": detail},
+        }
+        mock_patch.return_value = MagicMock(status_code=400, json=MagicMock(return_value=refusal))
+
+        response = self.client.patch(
+            "/api/billing/",
+            data={"custom_limits_usd": limits},
+            content_type="application/json",
+        )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {"type": "validation_error", "code": expected_code, "detail": detail, "attr": field}
+
+    @parameterized.expand(
+        [
+            ("legacy_response", "custom_limits_usd", {}),
+            ("legacy_reset", "reset_limit_next_period", {}),
+            ("blank_message", "custom_limits_usd__logs", {"extra": {"public_message": " "}}),
+            ("invalid_metadata", "custom_limits_usd__logs", {"extra": "diagnostic"}),
+            ("unsubmitted_field", "custom_limits_usd__private", {"extra": {"public_message": "Private guidance"}}),
+        ]
+    )
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_masks_unpublished_limit_errors(
+        self, _name: str, field: str, metadata: dict[str, Any], mock_patch: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {"type": "validation_error", "attr": field, "code": "internal_code", "detail": "Internal diagnostic"}
+        mock_patch.return_value = MagicMock(status_code=400, json=MagicMock(return_value={**refusal, **metadata}))
+
+        root = field.partition("__")[0]
+        value = "logs" if root == "reset_limit_next_period" else {"logs": 1}
+        response = self.client.patch("/api/billing/", {root: value}, content_type="application/json")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json() == {
+            "type": "validation_error",
+            "code": "invalid_billing_limit",
+            "detail": "Check the product key and any spending limit amount, then retry.",
+            "attr": root,
+        }
+
+    @parameterized.expand([(503, "custom_limits_usd"), (400, "todays_usage_by_usage_key")])
+    @patch("ee.billing.billing_manager.http_session.patch")
+    def test_patch_preserves_unexpected_billing_errors(
+        self, upstream_status: int, field: str, mock_patch: MagicMock
+    ) -> None:
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+        refusal = {
+            "type": "validation_error",
+            "attr": field,
+            "code": "internal",
+            "extra": {"public_message": "Private"},
+        }
+        mock_patch.return_value = MagicMock(status_code=upstream_status, json=MagicMock(return_value=refusal))
+
+        response = self.client.patch(
+            "/api/billing/", {"custom_limits_usd": {"logs": 1}}, content_type="application/json"
+        )
+
+        assert response.status_code == upstream_status
+        assert response.json()["type"] == "server_error"
+        assert "Private" not in response.content.decode()
 
     @patch("ee.billing.billing_manager.BillingManager.get_billing")
     @patch("ee.billing.billing_manager.BillingManager.update_billing")
@@ -1033,10 +1177,16 @@ class TestPortalBillingAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_302_FOUND)
         self.assertIn("https://billing.stripe.com/p/session/test_1234", cast(Any, response).url)
 
+    @parameterized.expand([(None,), ("Open invoices in Vercel.",)])
     @patch("ee.billing.billing_manager.http_session.get")
-    def test_portal_sends_a_vercel_billed_organization_to_its_vercel_invoices(self, mock_request):
+    def test_portal_sends_a_vercel_billed_organization_to_its_vercel_invoices(
+        self, public_message: str | None, mock_request: MagicMock
+    ) -> None:
         mock_request.return_value.status_code = 400
-        mock_request.return_value.json.return_value = VERCEL_BILLING_REFUSAL
+        body: dict[str, Any] = dict(VERCEL_BILLING_REFUSAL)
+        if public_message:
+            body["extra"] = {"public_message": public_message}
+        mock_request.return_value.json.return_value = body
 
         without_invoices_page = self.client.get("/api/billing/portal")
         OrganizationIntegration.objects.create(
@@ -1048,7 +1198,10 @@ class TestPortalBillingAPI(APILicensedTest):
         with_invoices_page = self.client.get("/api/billing/portal")
 
         assert without_invoices_page.status_code == status.HTTP_400_BAD_REQUEST
-        assert without_invoices_page.json() == VERCEL_BILLING_REFUSAL_RESPONSE
+        assert without_invoices_page.json() == {
+            **VERCEL_BILLING_REFUSAL_RESPONSE,
+            "detail": public_message or VERCEL_BILLING_REFUSAL_RESPONSE["detail"],
+        }
         assert with_invoices_page.status_code == status.HTTP_302_FOUND
         assert (
             cast(Any, with_invoices_page).url
@@ -1357,7 +1510,19 @@ class TestStartupApplicationBillingAPI(APILicensedTest):
     def test_startup_apply_owner_success(self, mock_apply_startup_program):
         mock_apply_startup_program.return_value = {"success": True}
 
-        response = self.client.post(self.url, self.data)
+        other, _, other_team = Organization.objects.bootstrap(self.user)
+        self.user.current_organization = other
+        self.user.current_team = other_team
+        self.user.save(update_fields=["current_organization", "current_team"])
+        with self.captureOnCommitCallbacks(execute=True):
+            OrganizationIPRestrictions.objects.create(
+                organization=self.organization, ip_restrictions=["203.0.113.0/24"]
+            )
+        denied = self.client.post(self.url, self.data, REMOTE_ADDR="198.51.100.7")
+        self.assertEqual(denied.status_code, status.HTTP_403_FORBIDDEN, denied.content)
+        self.assertEqual(denied.json()["code"], "ip_not_allowed")
+        mock_apply_startup_program.assert_not_called()
+        response = self.client.post(self.url, self.data, REMOTE_ADDR="203.0.113.7")
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json(), {"success": True})
@@ -1447,7 +1612,29 @@ class TestCouponClaimBillingAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(response.json()["success"], True)
         self.assertEqual(response.json()["code"], "TEST-CODE-123")
-        mock_claim_coupon.assert_called_once_with(self.organization, {"code": "TEST-CODE-123"})
+        mock_claim_coupon.assert_called_once_with(self.organization, {"code": "TEST-CODE-123"}, authorizer_actor=None)
+
+    @patch("ee.api.billing.report_user_action")
+    @patch("ee.billing.billing_manager.http_session.post")
+    def test_claim_coupon_billing_auth_error_is_not_reported_as_success(self, mock_post, mock_report):
+        """Regression: a 401 from the billing service must surface as an error.
+
+        `handle_billing_service_error` treated 401 as a "valid" code, so an auth
+        failure flowed back as a normal return, the view wrapped it in HTTP 200,
+        showed the success toast, and fired the redemption analytics event.
+        """
+        mock_post.return_value = MagicMock(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            json=lambda: {"detail": "Invalid signature", "code": "authentication_failed"},
+        )
+
+        response = self.client.post(self.url, {"campaign_slug": "hesoyam"})
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("Invalid signature", str(response.json()))
+        # Must NOT report a redemption for a failed claim
+        redemption_calls = [c for c in mock_report.call_args_list if "cheat code redeemed" in str(c)]
+        self.assertEqual(redemption_calls, [])
 
     def test_claim_coupon_non_admin_failure(self):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -1457,7 +1644,78 @@ class TestCouponClaimBillingAPI(APILicensedTest):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_claim_coupon_missing_code(self):
+    @patch("ee.billing.billing_manager.BillingManager.claim_coupon")
+    def test_claim_coupon_allowlisted_campaign_slug_as_member_escalates(self, mock_claim_coupon):
+        owner = self._create_user("owner@posthog.com")
+        owner_membership = OrganizationMembership.objects.get(user=owner, organization=self.organization)
+        owner_membership.level = OrganizationMembership.Level.OWNER
+        owner_membership.save()
+        admin = self._create_user("admin@posthog.com")
+        admin_membership = OrganizationMembership.objects.get(user=admin, organization=self.organization)
+        admin_membership.level = OrganizationMembership.Level.ADMIN
+        admin_membership.save()
+
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        mock_claim_coupon.return_value = {"success": True, "campaign": "Hesoyam Easter Egg"}
+
+        response = self.client.post(self.url, {"campaign_slug": "hesoyam"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        mock_claim_coupon.assert_called_once_with(
+            self.organization, {"campaign_slug": "hesoyam"}, authorizer_actor=owner
+        )
+
+    @parameterized.expand(
+        [
+            ("non_allowlisted", "definitely-not-allowlisted", status.HTTP_403_FORBIDDEN),
+            ("not_a_string", {"nested": "object"}, status.HTTP_400_BAD_REQUEST),
+        ]
+    )
+    @patch("ee.billing.billing_manager.BillingManager.claim_coupon")
+    def test_claim_coupon_campaign_slug_as_member_refused(
+        self, _name, campaign_slug, expected_status, mock_claim_coupon
+    ):
+        self.organization_membership.level = OrganizationMembership.Level.MEMBER
+        self.organization_membership.save()
+
+        response = self.client.post(self.url, {"campaign_slug": campaign_slug})
+
+        self.assertEqual(response.status_code, expected_status)
+        mock_claim_coupon.assert_not_called()
+
+    @patch("ee.billing.billing_manager.BillingManager.claim_coupon")
+    def test_claim_coupon_allowlisted_campaign_slug_as_admin_does_not_escalate(self, mock_claim_coupon):
+        owner = self._create_user("owner@posthog.com")
+        owner_membership = OrganizationMembership.objects.get(user=owner, organization=self.organization)
+        owner_membership.level = OrganizationMembership.Level.OWNER
+        owner_membership.save()
+
+        mock_claim_coupon.return_value = {"success": True, "campaign": "Hesoyam Easter Egg"}
+
+        response = self.client.post(self.url, {"campaign_slug": "hesoyam"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        mock_claim_coupon.assert_called_once_with(
+            self.organization, {"campaign_slug": "hesoyam"}, authorizer_actor=None
+        )
+
+    @patch("ee.billing.billing_manager.BillingManager.claim_coupon")
+    def test_claim_coupon_allowlisted_campaign_slug_as_owner_does_not_escalate(self, mock_claim_coupon):
+        self.organization_membership.level = OrganizationMembership.Level.OWNER
+        self.organization_membership.save()
+
+        mock_claim_coupon.return_value = {"success": True, "campaign": "Hesoyam Easter Egg"}
+
+        response = self.client.post(self.url, {"campaign_slug": "hesoyam"})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        mock_claim_coupon.assert_called_once_with(
+            self.organization, {"campaign_slug": "hesoyam"}, authorizer_actor=None
+        )
+
+    def test_claim_coupon_missing_code_and_slug(self):
         empty_data: dict[str, Any] = {}
 
         response = self.client.post(self.url, empty_data)
@@ -1468,8 +1726,8 @@ class TestCouponClaimBillingAPI(APILicensedTest):
             {
                 "type": "validation_error",
                 "code": "invalid_input",
-                "detail": "This field is required.",
-                "attr": "code",
+                "detail": "Either 'code' or 'campaign_slug' is required.",
+                "attr": "detail",
             },
         )
 
@@ -1634,7 +1892,7 @@ class TestPartnerBillingLockCoverage(SimpleTestCase):
     UNLOCKED_WRITE_ACTIONS = {
         "deactivate",
         "cancel_trial",
-        "patch",
+        "update_limits",
         "license",
         "authorize_status",
         "apply_startup_program",
@@ -1649,9 +1907,9 @@ class TestPartnerBillingLockCoverage(SimpleTestCase):
 
 
 class TestBillingAccessCoverage(SimpleTestCase):
-    MEMBER_READ_ACTIONS = {"list", "period", "get_invoices", "credits_overview", "coupons_overview"}
+    MEMBER_READ_ACTIONS = {"list", "period", "credits_overview", "coupons_overview"}
     USAGE_SPEND_READ_ACTIONS = {"usage", "usage_team_options", "spend", "usage_export", "spend_export"}
-    CHECKS_ACCESS_IN_METHOD_ACTIONS = {"apply_startup_program"}
+    CHECKS_ACCESS_IN_METHOD_ACTIONS = {"apply_startup_program", "claim_coupon"}
 
     def test_every_billing_action_requires_billing_access_or_is_explicitly_exempt(self) -> None:
         without_access = {
@@ -2408,16 +2666,25 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         mock_get_usage_data.assert_called_once()
 
+    @parameterized.expand(
+        [
+            ("limits_route", "/api/billing//", status.HTTP_403_FORBIDDEN),
+            ("list_route", "/api/billing/", status.HTTP_403_FORBIDDEN),
+            ("read_only_route", "/api/billing/period/", status.HTTP_405_METHOD_NOT_ALLOWED),
+        ]
+    )
     @patch("ee.billing.billing_manager.BillingManager.update_billing")
     @patch("ee.billing.grants.posthog_feature_flag_enabled", return_value=True)
-    def test_owner_only_billing_rejects_admin_limit_update(self, _mock_feature_enabled, mock_update_billing):
+    def test_owner_only_billing_rejects_admin_limit_update(
+        self, _name: str, url: str, expected_status: int, _mock_feature_enabled, mock_update_billing
+    ):
         response = self.client.patch(
-            "/api/billing//",
+            url,
             data={"custom_limits_usd": {"events": 10}},
             content_type="application/json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.status_code, expected_status)
         mock_update_billing.assert_not_called()
 
     def test_mutating_action_rejects_wildcard_personal_api_key(self):
@@ -2791,6 +3058,20 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
             self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN, path)
         mock_get_usage_csv.assert_not_called()
 
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_team_options_keep_published_errors_and_fall_back_on_unmarked_errors(self, mock_get):
+        upstream = MagicMock(status_code=403)
+        mock_get.return_value = upstream
+        upstream.json.return_value = {"extra": {"public_message": "Request billing access."}}
+        response = self.client.get("/api/billing/usage/team_options/")
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["detail"], "Request billing access.")
+
+        upstream.json.return_value = {"detail": "Internal diagnostic"}
+        response = self.client.get("/api/billing/usage/team_options/")
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"team_id_options": []})
+
     @patch("ee.billing.billing_manager.BillingManager.get_usage_team_options")
     @patch("ee.billing.grants.posthog_feature_flag_enabled")
     def test_member_team_options_are_scoped(self, mock_flag_eval: MagicMock, mock_get_team_options: MagicMock):
@@ -2881,6 +3162,60 @@ class TestBillingUsageAndSpendAPI(APILicensedTest):
         self.assertNotIn("start_date is invalid", response.content.decode())
 
 
+def _billing_rate_limited_response() -> Response:
+    response = Response()
+    response.status_code = status.HTTP_429_TOO_MANY_REQUESTS
+    response.headers["Retry-After"] = "30"
+    response._content = json.dumps({"detail": "Request was throttled. Expected available in 30 seconds."}).encode()
+    response.raw = MagicMock()
+    return response
+
+
+@patch(
+    "ee.billing.billing_manager.http_session.get", side_effect=lambda *args, **kwargs: _billing_rate_limited_response()
+)
+class TestBillingRateLimitedAPI(APILicensedTest):
+    def setUp(self):
+        super().setUp()
+        self.organization_membership.level = OrganizationMembership.Level.ADMIN
+        self.organization_membership.save()
+
+    def _assert_rate_limited(self, response: Any) -> None:
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        self.assertEqual(response.json()["code"], "billing_rate_limited")
+        self.assertEqual(response.headers["Retry-After"], "30")
+
+    def test_billing_list_returns_429(self, _mock_get):
+        self._assert_rate_limited(self.client.get("/api/billing/"))
+
+    def test_billing_usage_returns_429(self, _mock_get):
+        self._assert_rate_limited(self.client.get("/api/billing/usage/?start_date=2025-01-01"))
+
+    def test_billing_invoices_returns_429(self, _mock_get):
+        self._assert_rate_limited(self.client.get("/api/billing/get_invoices"))
+
+    def test_published_429_keeps_its_retry_after(self, mock_get):
+        upstream = _billing_rate_limited_response()
+        upstream._content = json.dumps(
+            {"detail": "internal", "extra": {"public_message": "Pause invoice polling."}}
+        ).encode()
+        mock_get.side_effect = None
+        mock_get.return_value = upstream
+
+        response = self.client.get("/api/billing/get_invoices")
+
+        self._assert_rate_limited(response)
+        self.assertEqual(response.json()["detail"], "Pause invoice polling.")
+        self.assertNotIn("internal", response.content.decode())
+
+    def test_billing_429_is_not_captured(self, _mock_get):
+        with patch("posthog.exceptions.capture_exception", return_value=None) as mock_capture_exception:
+            response = self.client.get("/api/billing/")
+
+        self.assertEqual(response.status_code, status.HTTP_429_TOO_MANY_REQUESTS)
+        mock_capture_exception.assert_not_called()
+
+
 class TestBillingPeriodAPI(APILicensedTest):
     def test_member_can_read_synced_organization_period(self):
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
@@ -2937,7 +3272,7 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
         [
             ("activate", "post", "/api/billing/activate", {"products": "all_products:"}, BILLING_ACCESS_DENIED_MESSAGE),
             ("deactivate", "post", "/api/billing/deactivate", {"products": "product_1"}, BILLING_ACCESS_DENIED_MESSAGE),
-            ("patch", "patch", "/api/billing//", {"custom_limits_usd": {}}, BILLING_ACCESS_DENIED_MESSAGE),
+            ("update_limits", "patch", "/api/billing//", {"custom_limits_usd": {}}, BILLING_ACCESS_DENIED_MESSAGE),
             (
                 "subscription_switch_plan",
                 "post",
@@ -2946,6 +3281,7 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
                 BILLING_ACCESS_DENIED_MESSAGE,
             ),
             ("portal", "get", "/api/billing/portal", None, BILLING_ACCESS_DENIED_MESSAGE),
+            ("get_invoices", "get", "/api/billing/get_invoices?status=open", None, BILLING_ACCESS_DENIED_MESSAGE),
             (
                 "activate_trial",
                 "post",
@@ -2994,12 +3330,6 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
         response = self.client.get("/api/billing")
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-    def test_get_invoices_still_accessible(self):
-        response = self.client.get("/api/billing/get_invoices")
-        self.assertIn(
-            response.status_code, [status.HTTP_200_OK, status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_302_FOUND]
-        )
-
     def test_credits_overview_still_accessible(self):
         response = self.client.get("/api/billing/credits/overview")
         self.assertIn(
@@ -3011,6 +3341,83 @@ class TestBillingPermissionDeniedForMembers(APILicensedTest):
         self.assertIn(
             response.status_code, [status.HTTP_200_OK, status.HTTP_301_MOVED_PERMANENTLY, status.HTTP_302_FOUND]
         )
+
+
+HOSTED_INVOICE_URL = "https://invoice.stripe.com/i/acct_test/test_invoice"
+
+
+@patch("ee.billing.billing_manager.http_session.get")
+class TestBillingGetInvoicesAccess(APILicensedTest):
+    """The invoice list carries the first invoice's hosted URL, which shows the invoice and lets
+    whoever holds it pay, so it needs full billing access like the portal."""
+
+    def _set_level(self, level: OrganizationMembership.Level) -> None:
+        self.organization_membership.level = level
+        self.organization_membership.save()
+
+    def test_invoices_preserve_a_published_conflict(self, mock_get):
+        message = "Wait for the current invoice to finish processing."
+        self._set_level(OrganizationMembership.Level.ADMIN)
+        mock_get.return_value = MagicMock(
+            status_code=409,
+            json=MagicMock(return_value={"detail": "Internal diagnostic", "extra": {"public_message": message}}),
+        )
+
+        response = self.client.get("/api/billing/get_invoices")
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(response.json()["detail"], message)
+        self.assertNotIn("Internal diagnostic", response.content.decode())
+
+    def _get_invoices(self, mock_get: MagicMock, owner_only_billing: bool) -> Any:
+        mock_get.return_value.status_code = 200
+        mock_get.return_value.json.return_value = {"count": 1, "portal_url": HOSTED_INVOICE_URL}
+        with patch("ee.billing.grants.posthog_feature_flag_enabled") as mock_flag:
+            mock_flag.side_effect = lambda key, *args, **kwargs: key == OWNER_ONLY_BILLING_FLAG and owner_only_billing
+            return self.client.get("/api/billing/get_invoices?status=open")
+
+    @parameterized.expand(
+        [
+            ("member", OrganizationMembership.Level.MEMBER, False, False),
+            ("member_owner_only_billing", OrganizationMembership.Level.MEMBER, True, False),
+            ("admin", OrganizationMembership.Level.ADMIN, False, True),
+            ("admin_owner_only_billing", OrganizationMembership.Level.ADMIN, True, False),
+            ("owner", OrganizationMembership.Level.OWNER, False, True),
+            ("owner_owner_only_billing", OrganizationMembership.Level.OWNER, True, True),
+        ]
+    )
+    def test_requires_billing_access(
+        self,
+        mock_get: MagicMock,
+        _name: str,
+        level: OrganizationMembership.Level,
+        owner_only_billing: bool,
+        allowed: bool,
+    ) -> None:
+        self._set_level(level)
+
+        response = self._get_invoices(mock_get, owner_only_billing)
+
+        if allowed:
+            self.assertEqual(response.status_code, status.HTTP_200_OK)
+            self.assertEqual(response.json(), {"link": HOSTED_INVOICE_URL, "count": 1})
+        else:
+            self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+            self.assertEqual(response.json()["detail"], BILLING_ACCESS_DENIED_MESSAGE)
+            self.assertNotIn(HOSTED_INVOICE_URL, response.content.decode())
+            mock_get.assert_not_called()
+
+    def test_deactivated_organization_can_still_list_invoices(self, mock_get: MagicMock) -> None:
+        # A deactivated organization is often blocked for an unpaid balance, so whoever can pay must
+        # still reach the invoice that settles it.
+        self._set_level(OrganizationMembership.Level.OWNER)
+        self.organization.is_active = False
+        self.organization.save()
+
+        response = self._get_invoices(mock_get, owner_only_billing=False)
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.json(), {"link": HOSTED_INVOICE_URL, "count": 1})
 
 
 class TestResolveTeamLabels(SimpleTestCase):

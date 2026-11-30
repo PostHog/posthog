@@ -10,15 +10,14 @@ from uuid import UUID
 from django.db.models import Case, CharField, Exists, F, ForeignKey, Model, OuterRef, Q, QuerySet, Value, When
 from django.db.models.functions import Cast
 
-import posthoganalytics
 from opentelemetry import trace
 
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
-from posthog.exceptions_capture import capture_exception
 from posthog.models import Organization, OrganizationMembership, Team, User
 from posthog.organization_caching import get_cached_organization_membership
-from posthog.scopes import API_SCOPE_OBJECTS, INTERNAL_API_SCOPE_OBJECTS, APIScopeObject
+from posthog.scopes.catalog import API_SCOPE_OBJECTS, APIScopeObject
+from posthog.scopes.exposure import INTERNAL_API_SCOPE_OBJECTS
 from posthog.settings import EE_AVAILABLE
 
 if TYPE_CHECKING:
@@ -65,6 +64,7 @@ ACCESS_CONTROL_MAX_OBJECTS_PER_RESOURCE = 1000
 
 ACCESS_CONTROL_RESOURCES: tuple[APIScopeObject, ...] = (
     "action",
+    "canvas",
     "customer_analytics",
     "data_catalog",
     "data_deletion",
@@ -81,17 +81,17 @@ ACCESS_CONTROL_RESOURCES: tuple[APIScopeObject, ...] = (
     "insight",
     "llm_analytics",
     "evaluation",
-    "tagger",
     "llm_skill",
     "ai_observability_clusters",
     "notebook",
     "revenue_analytics",
     "session_recording",
     "sharing_configuration",
-    "stamphog",
+    "code_review_approval",
     "survey",
     "ticket",
     "web_analytics",
+    "marketing_analytics",
     "activity_log",
     "business_knowledge",
     "error_tracking",
@@ -117,19 +117,20 @@ RESOURCE_INHERITANCE_MAP: dict[APIScopeObject, APIScopeObject] = {
     "llm_provider_key": "llm_analytics",
     "llm_prompt": "llm_analytics",
     "account": "customer_analytics",
+    # The account_note API scope split off `account`, and access control governs notes the way it governs
+    # accounts, through the Customer analytics rules.
+    "account_note": "customer_analytics",
     "customer_journey": "customer_analytics",
     "customer_task": "customer_analytics",
     "experiment_saved_metric": "experiment",
     "experiment_holdout": "experiment",
     "dashboard_template": "dashboard",
-    # Marketing analytics doesn't have its own RBAC resource yet — inherit from
-    # web_analytics so the existing per-team controls actually gate it (matches
-    # the frontend mapping in sceneTypes.ts: Scene.MarketingAnalytics ->
-    # AccessControlResourceType.WebAnalytics).
-    "marketing_analytics": "web_analytics",
     # Vision alerts are configured via the scanner's access level rather than a
     # separate resource.
     "vision_alert": "replay_scanner",
+    # The inbox API scope split off `task`, but access control still governs the inbox through the
+    # `task` rules, so a member restricted on tasks stays restricted on the inbox.
+    "inbox": "task",
 }
 
 # Every scope a rule write accepts: the project, the resource types with resource-level rules,
@@ -216,12 +217,18 @@ def resource_to_display_name(resource: APIScopeObject) -> str:
         return "LLM playground"
     if resource == "business_knowledge":
         return "business knowledge"
-    if resource == "stamphog":
-        # Product name: a proper noun, and it does not take a plural
-        return "Stamphog"
+    if resource == "canvas":
+        # Ends in "s" but is singular, so the rule below would leave it as "canvas"
+        return "canvases"
+    if resource == "code_review_approval":
+        # A feature name, not a collection of objects, so it takes no plural
+        return "code review auto-approval"
 
-    # Default: replace underscores and add 's' for plural
-    return f"{resource.replace('_', ' ')}s"
+    name = resource.replace("_", " ")
+    # Names such as "marketing analytics", "logs" and "metrics" are already plural
+    if name.endswith("s"):
+        return name
+    return f"{name}s"
 
 
 def ordered_access_levels(resource: APIScopeObject) -> list[AccessControlLevel]:
@@ -245,6 +252,9 @@ def default_access_level(resource: APIScopeObject) -> AccessControlLevel:
 def minimum_access_level(resource: APIScopeObject) -> AccessControlLevel:
     """Returns the minimum allowed access level for a resource. 'none' is not included if a minimum is specified."""
     if resource == "action":
+        return "viewer"
+    if resource == "canvas":
+        # Who can see a canvas at all is its space's choice, so these rules only narrow editing.
         return "viewer"
     return "none"
 
@@ -279,8 +289,9 @@ class ResolvedAccess:
       without the entitlement, where rules are never consulted)
     - "org_admin": rules never consulted — the admin bypass
     - "creator": rules never consulted — the user created the object
-    - "org_membership": the object is the organization itself — organizations have no access
-      rules; the level comes from the user's OrganizationMembership.level (admin or member)
+    - "org_membership": the level comes from the user's OrganizationMembership.level (admin or
+      member) — the object is the organization itself, which has no access rules, or a project
+      in an organization without the entitlement, where rules are never consulted
     """
 
     access_level: AccessControlLevel
@@ -297,7 +308,7 @@ class ResolvedAccess:
     # resource-wide or no rule decided.
     source_resource_id: Optional[str] = None
     # Display name of the member or role whose row decided. Enforcement never sets or reads
-    # it; the resolution preview fills it so explanations can name the deciding subject.
+    # it; the members table fills it so explanations can name the deciding subject.
     subject_name: Optional[str] = None
 
 
@@ -337,7 +348,7 @@ def model_to_resource(model: Model | type[Model]) -> Optional[APIScopeObject]:
         return "endpoint"
     # The workflow scope is "hog_flow" but the model is "hogflow"; its batch jobs and schedules have no
     # route of their own and inherit the parent workflow's access (same idea as endpointversion → endpoint).
-    if name in ("hogflow", "hogflowbatchjob", "hogflowschedule"):
+    if name in ("hogflow", "hogflowbatchjob", "hogflowschedule", "messagetemplate"):
         return "hog_flow"
     if name == "externaldatasource":
         return "external_data_source"
@@ -387,6 +398,17 @@ def _fallback_parent_fk(model: type[Model], parent_resource: APIScopeObject) -> 
     return None
 
 
+def _require_model_instance(obj: object, ref_method: str) -> None:
+    # model_to_resource() returns None for an object it cannot classify, and the object checks read
+    # None as "no access control applies". A facade contract would pass every check without this guard.
+    if isinstance(obj, Model):
+        return
+    raise TypeError(
+        f"Expected a Django model instance, got {type(obj).__name__}. For an object held as a "
+        f"contract, build an ObjectAccessRef and call {ref_method}() instead."
+    )
+
+
 def fallback_parent_object_id(obj: Model, parent_resource: APIScopeObject) -> Optional[str]:
     """Id of the object `obj` falls back to for access, or None when it has no such parent.
 
@@ -429,6 +451,19 @@ class ObjectAccessDecision:
     allowed_ids: frozenset[str]
 
 
+@frozen
+class ListAccessFilter:
+    """Which objects of a resource a list may show the user.
+
+    With `only_allowed`, the user has no resource-level access: the list keeps the allowed ids and
+    the user's own objects. Otherwise it drops the blocked ids, except the user's own objects.
+    """
+
+    only_allowed: bool
+    allowed_ids: frozenset[str]
+    blocked_ids: frozenset[str]
+
+
 class UserAccessControl:
     """
     UserAccessControl provides functions for checking unified access to all resources and objects from a Project level downwards.
@@ -440,11 +475,6 @@ class UserAccessControl:
         self._team = team
         self._cache: dict[str, list[AccessControl]] = {}
         self._sibling_team_access_controls: dict[int, UserAccessControl] = {}
-        # Divergences this instance already reported. An instance lives for one request, and one
-        # request resolves the same rules many times: project access several times, and each
-        # object in a list response. The events carry no object id, so these repeats are
-        # identical events. Report each distinct divergence once per request.
-        self._reported_resolved_access_divergences: set[tuple] = set()
         # Project-wide object-id resolutions, keyed by (resource, team, level). Each one scans the
         # resource and preloads its access controls, and one request asks for the same set several
         # times over. Narrowed lookups are never stored here, only whole-resource ones.
@@ -524,6 +554,7 @@ class UserAccessControl:
         # Pop from __dict__ rather than hasattr/delattr
         # hasattr on an un-computed cached_property would re-populate the value we're clearing
         self.__dict__.pop("_cached_access_controls", None)
+        self.__dict__.pop("_cached_access_controls_by_object", None)
         self.__dict__.pop("_dashboard_edit_limits", None)
         self.__dict__.pop("_is_project_admin", None)
         self.__dict__.pop("blocked_resource_ids_by_scope", None)
@@ -613,6 +644,13 @@ class UserAccessControl:
         # team__organization_id), so `_row_matches` never reads that attribute off these rows.
         return list(AccessControl.objects.filter(self._filter_options({"team_id": self._team.id})))
 
+    @cached_property
+    def _cached_access_controls_by_object(self) -> dict[tuple[str, str | None], list[_AccessControl]]:
+        access_controls_by_object: defaultdict[tuple[str, str | None], list[_AccessControl]] = defaultdict(list)
+        for access_control in self._cached_access_controls:
+            access_controls_by_object[(access_control.resource, access_control.resource_id)].append(access_control)
+        return dict(access_controls_by_object)
+
     @property
     def user(self) -> User:
         """The principal this access control was built for. Callers that run HogQL on a user's behalf
@@ -628,6 +666,11 @@ class UserAccessControl:
         return self._team
 
     @property
+    def organization_membership(self) -> Optional[OrganizationMembership]:
+        """The user's membership in this instance's organization, looked up once per instance."""
+        return self._organization_membership
+
+    @property
     def rbac_supported(self) -> bool:
         if not self._organization:
             return False
@@ -641,16 +684,11 @@ class UserAccessControl:
 
         return self._organization.is_feature_available(AvailableFeature.ACCESS_CONTROL)
 
-    @cached_property
-    def _is_most_specific_access_control_enabled(self) -> bool:
-        """True when this organization resolves access most-specific-first (RFC 557)."""
-        return bool(self._organization and self._organization.uses_most_specific_access_resolution)
-
     @property
     def is_organization_admin(self) -> bool:
         """Org owners/admins bypass object- and resource-level access control."""
         org_membership = self._organization_membership
-        return bool(org_membership and org_membership.level >= OrganizationMembership.Level.ADMIN)
+        return bool(org_membership and org_membership.effective_level >= OrganizationMembership.Level.ADMIN)
 
     def _is_creator(self, obj: Model) -> bool:
         # Compare ids so callers do not need created_by hydrated on the object.
@@ -729,6 +767,12 @@ class UserAccessControl:
         # Team-scoped lookups are served from the single bulk preload (filtered in memory);
         # org-scoped lookups fall through to a targeted query.
         if self._can_serve_from_preload(filters):
+            if set(filters) == {"team_id", "resource", "resource_id"}:
+                # Object and resource lookups are exact matches, so read them from the pool's index
+                # rather than scanning every row.
+                return list(
+                    self._cached_access_controls_by_object.get((filters["resource"], filters["resource_id"]), [])
+                )
             return [ac for ac in self._cached_access_controls if self._row_matches(ac, filters)]
 
         key = json.dumps(filters, sort_keys=True)
@@ -810,11 +854,12 @@ class UserAccessControl:
         """Fill self._cache for these filter groups. When every group is team-scoped they're served
         from the single bulk preload (_cached_access_controls) in memory - no extra query; otherwise
         a targeted OR-combined query is issued for them."""
-        if not filter_groups:
+        if not filter_groups or not self.access_controls_supported:
             return
 
         if all(self._can_serve_from_preload(filters) for filters in filter_groups):
-            self._fill_filters_cache(filter_groups, self._cached_access_controls)
+            # Lookups are answered from the pool, so loading it is all the preload has to do.
+            _ = self._cached_access_controls
             return
 
         q = Q()
@@ -856,15 +901,15 @@ class UserAccessControl:
         self, obj: Model, resource: Optional[APIScopeObject] = None, explicit=False, specific_only=False
     ) -> Optional[AccessControlLevel]:
         """
-        Access levels are strings - the order of which is determined at run time.
-        We find all relevant access controls and then return the highest value
+        The user's access level for `obj`, resolved most-specific-first.
 
         Args:
             obj: The model object to check access for
             resource: The resource type (auto-detected if not provided)
-            explicit: If True, only return explicit access controls (no fallback to default)
-            specific_only: If True, only consider access controls with roles or organization members
+            explicit: If True, return None when only the system default applies
+            specific_only: If True, return a level only when a member or role rule on the object decides
         """
+        _require_model_instance(obj, "access_level_for_ref")
 
         resource = resource or model_to_resource(obj)
         org_membership = self._organization_membership
@@ -872,54 +917,16 @@ class UserAccessControl:
         if not resource or not org_membership:
             return None
 
-        if self._is_most_specific_access_control_enabled:
-            resolved = self.resolve_most_specific_object_access(obj)
-            if resolved is None:
-                return None
-            if specific_only:
-                # Only a member or role row on the object itself is a specific rule.
-                decided_by_object_row = resolved.source == "object" and resolved.source_subject != "default"
-                return resolved.access_level if decided_by_object_row else None
-            if explicit and resolved.source == "system_default":
-                return None
-            return resolved.access_level
-
-        # Creators always have highest access
-        if self._is_creator(obj):
-            return highest_access_level(resource)
-
-        # Org admins always have highest access
-        if self.is_organization_admin:
-            return highest_access_level(resource)
-
-        if resource == "organization":
-            # Organization access is controlled via membership level only
-            if org_membership.level >= OrganizationMembership.Level.ADMIN:
-                return "admin"
-            return "member"
-
-        # If access controls aren't supported, then we return the default access level
-        if not self.access_controls_supported:
-            return default_access_level(resource) if not explicit else None
-
-        filters = self._access_controls_filters_for_object(resource, str(obj.id))  # type: ignore
-        access_controls = self._get_access_controls(filters)
-
-        # Filter to specific access controls if requested
+        resolved = self._resolved_object_access(obj)
+        if resolved is None:
+            return None
         if specific_only:
-            access_controls = [
-                ac for ac in access_controls if ac.role_id is not None or ac.organization_member_id is not None
-            ]
-            # If we're looking for specific access controls and there are none we don't want to return the default access level
-            if not access_controls:
-                return None
-
-        # If there is no specified controls on the resource then we return the default access level
-        if not access_controls:
-            return default_access_level(resource) if not explicit else None
-
-        # If there are access controls we pick the highest level the user has
-        return self._highest_access_from_rows(resource, access_controls).access_level
+            # Only a member or role row on the object itself is a specific rule.
+            decided_by_object_row = resolved.source == "object" and resolved.source_subject != "default"
+            return resolved.access_level if decided_by_object_row else None
+        if explicit and resolved.source == "system_default":
+            return None
+        return resolved.access_level
 
     @cached_property
     def _dashboard_edit_limits(self) -> dict[str, dict[str, str]]:
@@ -976,6 +983,7 @@ class UserAccessControl:
 
         Returns true or false if access controls are applied, otherwise None
         """
+        _require_model_instance(obj, "check_access_level_for_ref")
 
         resource = model_to_resource(obj)
         if not resource:
@@ -1021,6 +1029,7 @@ class UserAccessControl:
         3. The user is an org admin
         4. The user has "manager" access to the resource
         """
+        _require_model_instance(obj, "check_can_modify_access_levels_for_ref")
 
         if self._is_creator(obj):
             # TODO: Should this always be the case, even for projects?
@@ -1041,6 +1050,17 @@ class UserAccessControl:
 
         return project_admin_check
 
+    def check_can_modify_access_levels_for_ref(self, ref: ObjectAccessRef) -> bool:
+        """`check_can_modify_access_levels_for_object` for an object held only as a reference."""
+        self._target_for_ref(ref)  # validates the team and parent before the creator shortcut
+        if ref.resource == "project":
+            return self.check_can_modify_access_levels_for_object(cast(Team, self._team))
+        return (
+            self._is_creator_id(ref.created_by_id)
+            or self.check_access_level_for_object(cast(Team, self._team), required_level="admin", explicit=True)
+            or self.check_access_level_for_ref(ref, required_level="manager", explicit=True)
+        )
+
     def get_access_source_for_object(
         self, obj: Model, resource: Optional[APIScopeObject] = None
     ) -> Optional[AccessSource]:
@@ -1049,13 +1069,25 @@ class UserAccessControl:
         Returns None if the user has no access context.
         """
         resource = resource or model_to_resource(obj)
+        if not resource:
+            return None
+        return self._access_source(resource, str(obj.id), getattr(obj, "created_by_id", None))  # type: ignore[attr-defined]
+
+    def get_access_source_for_ref(self, ref: ObjectAccessRef) -> Optional[AccessSource]:
+        """`get_access_source_for_object` for an object held only as a reference."""
+        target = self._target_for_ref(ref)
+        return self._access_source(target.resource, target.object_id, target.created_by_id)
+
+    def _access_source(
+        self, resource: APIScopeObject, object_id: str, created_by_id: Optional[int]
+    ) -> Optional[AccessSource]:
         org_membership = self._organization_membership
 
-        if not resource or not org_membership:
+        if not org_membership:
             return None
 
         # Check if user is the creator
-        if self._is_creator(obj):
+        if self._is_creator_id(created_by_id):
             return AccessSource.CREATOR
 
         # Check if user is org admin
@@ -1067,7 +1099,7 @@ class UserAccessControl:
             return AccessSource.DEFAULT
 
         # Get cached access controls for this object
-        filters = self._access_controls_filters_for_object(resource, str(obj.id))  # type: ignore
+        filters = self._access_controls_filters_for_object(resource, object_id)
         cached_controls = self._get_access_controls(filters)
 
         # Check for explicit member access
@@ -1075,7 +1107,8 @@ class UserAccessControl:
             return AccessSource.EXPLICIT_MEMBER
 
         # Check for explicit role access
-        if any(ac.role_id in self._user_role_ids for ac in cached_controls if ac.role_id):
+        user_role_ids = {str(role_id) for role_id in self._user_role_ids}  # seeded as str, read from the DB as UUID
+        if any(str(ac.role_id) in user_role_ids for ac in cached_controls if ac.role_id):
             return AccessSource.EXPLICIT_ROLE
 
         # Check for project-level access
@@ -1110,18 +1143,11 @@ class UserAccessControl:
 
     def access_level_for_resource(self, resource: APIScopeObject) -> Optional[ResolvedAccess]:
         """
-        Access levels are strings - the order of which is determined at run time.
-        We find all relevant access controls and return the highest value, with the source rule
-        attached so callers can attribute it.
+        The user's access to one resource type, with the source rule attached so callers can
+        attribute it. The most specific subject that has rows decides.
         """
-
-        if self._is_most_specific_access_control_enabled:
-            return self.resolve_most_specific_resource_access(resource)
-
-        # Check if this resource inherits access from a parent resource
         parent_resource = RESOURCE_INHERITANCE_MAP.get(resource)
         if parent_resource:
-            # Use parent resource for access control checks
             return self.access_level_for_resource(parent_resource)
 
         if resource in RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS:
@@ -1132,13 +1158,9 @@ class UserAccessControl:
                 source_resource=resource,
             )
 
-        org_membership = self._organization_membership
-
-        if not resource or not org_membership:
-            # In any of these cases, we can't determine the access level
+        if not resource or not self._organization_membership:
             return None
 
-        # Org admins always have resource level access
         if self.is_organization_admin:
             return ResolvedAccess(
                 access_level=highest_access_level(resource),
@@ -1148,7 +1170,6 @@ class UserAccessControl:
             )
 
         if not self.access_controls_supported:
-            # If access controls aren't supported, then return the default access level
             return ResolvedAccess(
                 access_level=default_access_level(resource),
                 source="system_default",
@@ -1156,28 +1177,8 @@ class UserAccessControl:
                 source_resource=resource,
             )
 
-        filters = self._access_controls_filters_for_resource(resource)
-        access_controls = self._get_access_controls(filters)
-
-        if not access_controls:
-            return ResolvedAccess(
-                access_level=default_access_level(resource),
-                source="system_default",
-                source_subject=None,
-                source_resource=resource,
-            )
-
-        row = self._highest_access_from_rows(resource, access_controls)
-        access = ResolvedAccess(
-            access_level=row.access_level,
-            source="resource",
-            source_subject=self._row_subject(row),
-            source_resource=resource,
-        )
-        self._report_resolved_access_divergence(
-            "resource", resource, access, lambda: self.resolve_most_specific_resource_access(resource)
-        )
-        return access
+        rows = self._get_access_controls(self._access_controls_filters_for_resource(resource))
+        return self._resource_access_from_rows(resource, rows)
 
     def has_access_levels_for_resource(self, resource: APIScopeObject) -> bool:
         if not self._team:
@@ -1269,6 +1270,56 @@ class UserAccessControl:
 
         return False
 
+    def stored_rule_floor(self, resources: Iterable[APIScopeObject]) -> Optional[AccessControlLevel]:
+        """The lowest level the stored rules on ``resources`` can give this user in this team.
+
+        For a caller that copies access to a place that cannot follow PostHog's resolution, such as
+        a grant over a whole warehouse namespace. The floor holds whether or not the
+        organization is entitled to access control or roles. So a later change to either can only
+        raise what PostHog enforces above it, never drop it below.
+
+        Each scope (the resource, or one object) contributes its lowest candidate row. The
+        candidates are the user's member rows, if the scope has any. Otherwise they are the rows of
+        the user's roles and the default rows, because a role rule may not apply. Every resolution
+        picks one of the candidates or a level from a broader scope, which contributes on its own.
+        A ``project`` rule on this team contributes only when it denies the project.
+
+        ``None`` means no stored rule applies. This includes org admins, who bypass every rule.
+        """
+        membership = self._organization_membership
+        if not EE_AVAILABLE or not self._team or not membership or self.is_organization_admin:
+            return None
+        role_ids = list(
+            cast(Any, self._user)
+            .role_memberships.filter(role__organization_id=self._organization_id)
+            .valid_for_authorization()
+            .values_list("role_id", flat=True)
+        )
+        rows = AccessControl.objects.filter(team_id=self._team.id, resource__in=list(resources)).filter(
+            Q(organization_member=None, role=None)
+            | Q(organization_member_id=membership.id, role=None)
+            | Q(organization_member=None, role_id__in=role_ids)
+        )
+        rows_by_scope: dict[tuple[str, Optional[str]], list[AccessControl]] = defaultdict(list)
+        for row in rows:
+            rows_by_scope[(row.resource, row.resource_id)].append(row)
+
+        lowest: Optional[AccessControlLevel] = None
+        for (resource, resource_id), scope_rows in rows_by_scope.items():
+            member_rows = [row for row in scope_rows if row.organization_member_id is not None]
+            candidates = member_rows or scope_rows
+            if resource == "project":
+                if resource_id == str(self._team.id) and any(r.access_level == NO_ACCESS_LEVEL for r in candidates):
+                    return cast(AccessControlLevel, NO_ACCESS_LEVEL)
+                continue
+            order = ordered_access_levels(cast(APIScopeObject, resource))
+            for row in candidates:
+                # A level outside the order is unknown: count it as no access.
+                level = cast(AccessControlLevel, row.access_level if row.access_level in order else NO_ACCESS_LEVEL)
+                if lowest is None or order.index(level) < order.index(lowest):
+                    lowest = level
+        return lowest
+
     def effective_access_level_for_resource(self, resource: APIScopeObject) -> Optional[AccessControlLevel]:
         """
         Get the effective access level for a resource, considering both resource-level
@@ -1325,33 +1376,51 @@ class UserAccessControl:
         if not resource:
             return queryset
 
-        if include_all_if_admin and self.is_organization_admin:
+        model_has_creator = hasattr(model, "created_by")
+
+        access = self.list_access_filter(resource, include_all_if_admin=include_all_if_admin)
+        if access is None:
             return queryset
 
-        model_has_creator = hasattr(model, "created_by")
+        # Apply filtering logic based on resource-level access
+        if access.only_allowed:
+            # Resource-level "none": show only granted objects and the user's own objects, also
+            # when there are no grants at all. Logic-layer and background callers reach this
+            # filter with no permission layer above it, so it must fail closed on its own.
+            if model_has_creator:
+                queryset = queryset.filter(Q(id__in=access.allowed_ids) | Q(created_by=self._user))
+            else:
+                queryset = queryset.filter(id__in=access.allowed_ids)
+        elif access.blocked_ids:
+            # Standard case: exclude explicitly blocked objects
+            if model_has_creator:
+                queryset = queryset.exclude(Q(id__in=access.blocked_ids) & ~Q(created_by=self._user))
+            else:
+                queryset = queryset.exclude(id__in=access.blocked_ids)
+
+        return queryset
+
+    def list_access_filter(
+        self, resource: APIScopeObject, include_all_if_admin: bool = False
+    ) -> Optional[ListAccessFilter]:
+        """The rows of `resource` a list may show this user, as `filter_queryset_by_access_level` applies them.
+
+        A list that pages through a facade has no queryset to hand to that method, so it reads the
+        decision here and applies it in its own query. None means the list is not filtered.
+        """
+        if include_all_if_admin and self.is_organization_admin:
+            return None
 
         filters = self._access_controls_filters_for_queryset(resource)
         access_controls = self._get_access_controls(filters)
 
         decision = self._blocked_and_allowed_object_ids(resource, access_controls)
 
-        # Apply filtering logic based on resource-level access
-        if not self.has_resource_access(resource):
-            # Resource-level "none": show only granted objects and the user's own objects, also
-            # when there are no grants at all. Logic-layer and background callers reach this
-            # filter with no permission layer above it, so it must fail closed on its own.
-            if model_has_creator:
-                queryset = queryset.filter(Q(id__in=decision.allowed_ids) | Q(created_by=self._user))
-            else:
-                queryset = queryset.filter(id__in=decision.allowed_ids)
-        elif decision.blocked_ids:
-            # Standard case: exclude explicitly blocked objects
-            if model_has_creator:
-                queryset = queryset.exclude(Q(id__in=decision.blocked_ids) & ~Q(created_by=self._user))
-            else:
-                queryset = queryset.exclude(id__in=decision.blocked_ids)
-
-        return queryset
+        return ListAccessFilter(
+            only_allowed=not self.has_resource_access(resource),
+            allowed_ids=decision.allowed_ids,
+            blocked_ids=decision.blocked_ids,
+        )
 
     def _blocked_and_allowed_object_ids(
         self, resource: APIScopeObject, access_controls: list[_AccessControl]
@@ -1359,13 +1428,10 @@ class UserAccessControl:
         """Decide the blocked and the allowed object ids from a pool of object rows
         (rows with `resource_id` set).
 
-        Each object's rows resolve through `_object_rows_decision`, the same step the
-        object walk uses:
-
-        - decides "none": blocked, hidden from lists.
-        - explicit (member or role) grant: allowed, listed even without resource access.
-        - default grant: ignored here, because legacy precedence puts resource rules
-          above an object's default rules.
+        Each object's rows resolve through `_object_access_from_rows`, the
+        same step the object walk uses. An object that resolves to "none" is blocked and
+        hidden from lists. Any other object is allowed, and listed even without resource
+        access.
         """
         rows_by_object_id: dict[str, list[_AccessControl]] = defaultdict(list)
         for access_control in access_controls:
@@ -1373,22 +1439,13 @@ class UserAccessControl:
 
         blocked_resource_ids: set[str] = set()
         allowed_resource_ids: set[str] = set()
+        resource_access = self._access_without_object_rules(resource, None) if rows_by_object_id else None
 
         for resource_id, rows in rows_by_object_id.items():
-            if self._is_most_specific_access_control_enabled:
-                # The object has rows, so the resolver decides at the object rung and never
-                # falls back to the resource.
-                access = self._most_specific_object_access_from_rows(resource, rows)
-                if access.access_level == NO_ACCESS_LEVEL:
-                    blocked_resource_ids.add(resource_id)
-                else:
-                    allowed_resource_ids.add(resource_id)
-                continue
-
-            row = self._object_rows_decision(resource, rows)
-            if row.access_level == NO_ACCESS_LEVEL:
+            access = self._object_access_from_rows(resource, rows, resource_access=resource_access)
+            if access.access_level == NO_ACCESS_LEVEL:
                 blocked_resource_ids.add(resource_id)
-            elif self._row_subject(row) != "default":
+            else:
                 allowed_resource_ids.add(resource_id)
 
         return ObjectAccessDecision(
@@ -1471,11 +1528,8 @@ class UserAccessControl:
         """
         if self._team is None:
             return True
-        if self._is_most_specific_access_control_enabled:
-            access = self.resolve_most_specific_object_access(self._team)
-            return bool(access and access.access_level != NO_ACCESS_LEVEL)
-        level = self.access_level_for_object(self._team, "project")
-        return bool(level and level != NO_ACCESS_LEVEL)
+        access = self._resolved_object_access(self._team)
+        return bool(access and access.access_level != NO_ACCESS_LEVEL)
 
     @cached_property
     def blocked_resources(self) -> list[str]:
@@ -1611,7 +1665,7 @@ class UserAccessControl:
     # ------------------------------------------------------------
 
     def _object_access_level_precheck(
-        self, resource: APIScopeObject, is_creator: bool, explicit: bool = False
+        self, resource: APIScopeObject, is_creator: bool
     ) -> tuple[bool, Optional[ResolvedAccess]]:
         """Guard steps of object access resolution that don't need the object's own AC rows.
 
@@ -1642,7 +1696,7 @@ class UserAccessControl:
         if resource == "organization":
             # Organization access is controlled via membership level only
             membership_level: AccessControlLevel = (
-                "admin" if org_membership.level >= OrganizationMembership.Level.ADMIN else "member"
+                "admin" if org_membership.effective_level >= OrganizationMembership.Level.ADMIN else "member"
             )
             return True, ResolvedAccess(
                 access_level=membership_level,
@@ -1652,8 +1706,16 @@ class UserAccessControl:
             )
 
         if not self.access_controls_supported:
-            if explicit:
-                return True, None
+            if resource == "project":
+                # Without the entitlement a project is reached through the organization membership
+                # alone (UserTeamPermissions.effective_membership_level). Admins returned above, so
+                # the user is a plain member, not the "admin" that default_access_level names.
+                return True, ResolvedAccess(
+                    access_level="member",
+                    source="org_membership",
+                    source_subject=None,
+                    source_resource=resource,
+                )
             return True, ResolvedAccess(
                 access_level=default_access_level(resource),
                 source="system_default",
@@ -1687,108 +1749,6 @@ class UserAccessControl:
         return "default"
 
     @staticmethod
-    def _object_rows_decision(resource: APIScopeObject, rows: list[_AccessControl]) -> _AccessControl:
-        """Select the deciding row from one object's own rows, before any resource-level fallback.
-
-        Explicit-wins: when the object has any explicit (member or role) row, the highest
-        explicit row decides. Otherwise the highest default row decides. `rows` must be
-        non-empty.
-
-        Shared by the object walk and `_blocked_and_allowed_object_ids` so the per-object
-        checks and the queryset filters cannot drift.
-        """
-        explicit_rows = [ac for ac in rows if ac.role_id is not None or ac.organization_member_id is not None]
-        return UserAccessControl._highest_access_from_rows(resource, explicit_rows or rows)
-
-    def _object_access_level_from_rows(
-        self,
-        resource: APIScopeObject,
-        object_access_controls: list[_AccessControl],
-        explicit: bool = False,
-        fallback_parent_id: Optional[str] = None,
-    ) -> Optional[ResolvedAccess]:
-        """Row-based object access resolution. Explicit (role/member) object rows decide first. After
-        that, an object-level default of "none" is final and cannot be widened by a broader
-        resource-level grant, matching the list filter (`_blocked_and_allowed_object_ids`). Then
-        the fallback parent's object rows, then resource-level rows, then the parent's
-        resource-level rows, then the remaining object default rows, then the resource default.
-        Shared by `get_user_access_level` and `bulk_object_access_levels`, which read only
-        `.access_level`.
-        """
-        parent = RESOURCE_FALLBACK_MAP.get(resource) if fallback_parent_id else None
-
-        explicit_rows = [
-            ac for ac in object_access_controls if ac.role_id is not None or ac.organization_member_id is not None
-        ]
-        if explicit_rows:
-            row = self._object_rows_decision(resource, object_access_controls)
-            return ResolvedAccess(
-                access_level=row.access_level,
-                source="object",
-                source_subject=self._row_subject(row),
-                source_resource=resource,
-                source_resource_id=row.resource_id,
-            )
-
-        # A private object (an object-level default of "none") must not be widened by a broader
-        # resource-level grant. Decide on the object's own rows before the resource rung, so the
-        # retrieve path agrees with the list filter (`_blocked_and_allowed_object_ids`), which
-        # already treats the object default as a hard block.
-        if object_access_controls:
-            object_row = self._object_rows_decision(resource, object_access_controls)
-            if object_row.access_level == NO_ACCESS_LEVEL:
-                return ResolvedAccess(
-                    access_level=cast(AccessControlLevel, NO_ACCESS_LEVEL),
-                    source="object",
-                    source_subject=self._row_subject(object_row),
-                    source_resource=resource,
-                    source_resource_id=object_row.resource_id,
-                )
-
-        if parent:
-            parent_rows = self._get_access_controls(
-                self._access_controls_filters_for_object(parent, cast(str, fallback_parent_id))
-            )
-            if parent_rows:
-                row = self._highest_access_from_rows(parent, parent_rows)
-                return ResolvedAccess(
-                    access_level=row.access_level,
-                    source="parent_object",
-                    source_subject=self._row_subject(row),
-                    source_resource=parent,
-                    source_resource_id=row.resource_id,
-                )
-
-        if self.has_access_levels_for_resource(resource):
-            access_for_resource = self.access_level_for_resource(resource)
-            if access_for_resource:
-                return access_for_resource
-
-        if parent and self.has_access_levels_for_resource(parent):
-            access_for_parent = self.access_level_for_resource(parent)
-            if access_for_parent:
-                return replace(access_for_parent, source="parent_resource")
-
-        if object_access_controls:
-            row = self._highest_access_from_rows(resource, object_access_controls)
-            return ResolvedAccess(
-                access_level=row.access_level,
-                source="object",
-                source_subject=self._row_subject(row),
-                source_resource=resource,
-                source_resource_id=row.resource_id,
-            )
-
-        if explicit:
-            return None
-        return ResolvedAccess(
-            access_level=default_access_level(resource),
-            source="system_default",
-            source_subject=None,
-            source_resource=RESOURCE_INHERITANCE_MAP.get(resource, resource),
-        )
-
-    @staticmethod
     def _fallback_parent_id(obj: Model, resource: APIScopeObject) -> Optional[str]:
         parent = RESOURCE_FALLBACK_MAP.get(resource)
         return fallback_parent_object_id(obj, parent) if parent else None
@@ -1806,13 +1766,18 @@ class UserAccessControl:
 
     def _target_for_ref(self, ref: ObjectAccessRef) -> _ObjectAccessTarget:
         parent = RESOURCE_FALLBACK_MAP.get(ref.resource)
-        if parent:
-            # The parent id comes from the model's foreign key, which a reference does not carry.
-            # Resolution without it skips the parent's rules, so it can return the wrong level.
+        if parent and ref.fallback_parent is None:
+            # The parent id comes from the model's foreign key. Resolution without it skips the
+            # parent's rules, so it can return the wrong level.
             raise ValueError(
-                f"An ObjectAccessRef cannot resolve `{ref.resource}`, which inherits access from "
-                f"`{parent}`. Check access on the model instance instead."
+                f"An ObjectAccessRef for `{ref.resource}`, which inherits access from `{parent}`, needs "
+                "`fallback_parent`. Set it, or check access on the model instance instead."
             )
+        if not parent and ref.fallback_parent is not None:
+            raise ValueError(f"`{ref.resource}` has no fallback parent, so `fallback_parent` must stay unset.")
+        # A stated type keeps a changed map from reading the parent id as another type's id.
+        if parent and ref.fallback_parent is not None and ref.fallback_parent.resource != parent:
+            raise ValueError(f"`{ref.resource}` falls back to `{parent}`, not `{ref.fallback_parent.resource}`.")
         # The rule lookups are scoped to self._team, so a reference checked without a team, or against
         # another team, would resolve against the wrong rules.
         if self._team is None:
@@ -1823,41 +1788,27 @@ class UserAccessControl:
             resource=ref.resource,
             object_id=ref.id,
             created_by_id=ref.created_by_id,
-            fallback_parent_id=None,
+            fallback_parent_id=ref.fallback_parent.id if ref.fallback_parent else None,
         )
 
     def _resolved_access_for_target(
         self, target: _ObjectAccessTarget, explicit: bool = False
     ) -> Optional[ResolvedAccess]:
         """The enforced object resolution. Model instances and references both end here, so the
-        two entry points cannot drift."""
-        if self._is_most_specific_access_control_enabled:
-            resolved_access = self._most_specific_access_for_target(target)
-            if resolved_access is None or (explicit and resolved_access.source == "system_default"):
-                return None
-            return resolved_access
-
+        two entry points cannot drift. With `explicit`, an answer that only the system default
+        supplies is None."""
         resolved, access = self._object_access_level_precheck(
-            target.resource, self._is_creator_id(target.created_by_id), explicit=explicit
+            target.resource, self._is_creator_id(target.created_by_id)
         )
-        if resolved:
-            return access
-
-        object_access_controls = self._get_access_controls(
-            self._access_controls_filters_for_object(target.resource, target.object_id)
-        )
-        access = self._object_access_level_from_rows(
-            target.resource,
-            object_access_controls,
-            explicit=explicit,
-            fallback_parent_id=target.fallback_parent_id,
-        )
-        if not explicit:
-            # explicit=True changes the enforced answer but not the future one, so comparing
-            # there would report divergence that is really just the flag
-            self._report_resolved_access_divergence(
-                "object", target.resource, access, lambda: self._most_specific_access_for_target(target)
+        if not resolved:
+            object_rows = self._get_access_controls(
+                self._access_controls_filters_for_object(target.resource, target.object_id)
             )
+            access = self._object_access_from_rows(
+                target.resource, object_rows, fallback_parent_id=target.fallback_parent_id
+            )
+        if access is None or (explicit and access.source == "system_default"):
+            return None
         return access
 
     def _access_level_for_target(
@@ -1880,9 +1831,11 @@ class UserAccessControl:
         """`get_user_access_level` for an object the caller holds only as a reference."""
         return self._access_level_for_target(self._target_for_ref(ref), explicit=explicit)
 
-    def check_access_level_for_ref(self, ref: ObjectAccessRef, required_level: AccessControlLevel) -> bool:
+    def check_access_level_for_ref(
+        self, ref: ObjectAccessRef, required_level: AccessControlLevel, explicit: bool = False
+    ) -> bool:
         """`check_access_level_for_object` for an object the caller holds only as a reference."""
-        access_level = self.access_level_for_ref(ref)
+        access_level = self.access_level_for_ref(ref, explicit=explicit)
         if not access_level:
             return False
         return access_level_satisfied_for_resource(ref.resource, access_level, required_level)
@@ -1918,6 +1871,7 @@ class UserAccessControl:
 
         results: dict[str, Optional[AccessControlLevel]] = {}
         rows_by_object_id: Optional[dict[str, list[_AccessControl]]] = None
+        resource_access: Optional[ResolvedAccess] = None
 
         for object_id, created_by_id in objects:
             resolved, access = self._object_access_level_precheck(resource, self._is_creator_id(created_by_id))
@@ -1929,12 +1883,10 @@ class UserAccessControl:
                 rows_by_object_id = defaultdict(list)
                 for ac in self._get_access_controls(self._access_controls_filters_for_queryset(resource)):
                     rows_by_object_id[ac.resource_id].append(ac)
+                resource_access = self._access_without_object_rules(resource, None)
 
             object_rows = rows_by_object_id.get(object_id, [])
-            if self._is_most_specific_access_control_enabled:
-                access = self._most_specific_object_access_from_rows(resource, object_rows)
-            else:
-                access = self._object_access_level_from_rows(resource, object_rows)
+            access = self._object_access_from_rows(resource, object_rows, resource_access=resource_access)
             access = self._apply_dashboard_edit_limit(
                 _ObjectAccessTarget(
                     resource=resource, object_id=object_id, created_by_id=created_by_id, fallback_parent_id=None
@@ -1948,17 +1900,9 @@ class UserAccessControl:
     # ------------------------------------------------------------
     # Most-specific-wins resolution (RFC 557).
     #
-    # Enforced for organizations with `uses_most_specific_access_resolution` on. The enforced
-    # entry points (`get_user_access_level`, `access_level_for_resource`, the queryset filter,
-    # `bulk_object_access_levels`, `has_project_access`) branch to this section for them.
-    #
-    # The methods in this section come in three tiers:
-    # - Entry points (`resolve_most_specific_*_access`): apply the guards for the user, fetch
-    #   the rows, then delegate.
-    # - Resolvers (`_most_specific_*_access_from_rows`): resolve access from rows that are
-    #   already in memory.
-    # - The decision (`_most_specific_rows_decision`): select the row that decides for one
-    #   scope.
+    # The methods in this section come in two tiers:
+    # - Resolvers (`_*_access_from_rows`): resolve access from rows that are already in memory.
+    # - The decision (`_rows_decision`): select the row that decides for one scope.
     #
     # Resolution order, most specific first:
     # - Most specific subject first: member override -> max(role overrides) -> the object's
@@ -1966,97 +1910,53 @@ class UserAccessControl:
     # - When the resource is in RESOURCE_FALLBACK_MAP (e.g. `warehouse_table` ->
     #   `external_data_source`), access resolves as: rules on the object -> its parent ->
     #   the resource -> the parent's resource.
-    # The first rule found in this order decides, even when it gives a lower level.
-    # The legacy methods resolve differently: they take the highest level across the
-    # member and role overrides, and rules on the resource win over the object's own default.
-    #
-    # Do not call these methods directly for enforcement. Call `get_user_access_level`,
-    # `check_access_level_for_object`, or `access_level_for_resource`, which apply the
-    # organization's resolution mode.
+    # Object defaults apply only to subjects with resource access. Explicit object member/role
+    # rules can still share with subjects whose resolved resource access is none.
     # ------------------------------------------------------------
 
-    def resolve_most_specific_object_access(self, obj: Model) -> Optional[ResolvedAccess]:
-        """Resolve the user's access to one object. Future source of truth.
+    def _access_without_object_rules(
+        self, resource: APIScopeObject, parent: Optional[APIScopeObject]
+    ) -> ResolvedAccess:
+        if self.has_access_levels_for_resource(resource):
+            access_for_resource = self.access_level_for_resource(resource)
+            if access_for_resource:
+                return access_for_resource
 
-        This method has no `explicit` parameter. It always returns the full answer. For the
-        `explicit=True` behavior of the enforced methods, check
-        `resolved.source != "system_default"`.
-        """
-        target = self._target_for_object(obj)
-        if target is None:
-            return None
-        return self._apply_dashboard_edit_limit(target, self._most_specific_access_for_target(target))
+        if parent and self.has_access_levels_for_resource(parent):
+            access_for_parent = self.access_level_for_resource(parent)
+            if access_for_parent:
+                return replace(access_for_parent, source="parent_resource")
 
-    def _most_specific_access_for_target(self, target: _ObjectAccessTarget) -> Optional[ResolvedAccess]:
-        resolved, access = self._object_access_level_precheck(
-            target.resource, self._is_creator_id(target.created_by_id)
-        )
-        if resolved:
-            return access
-
-        object_rows = self._get_access_controls(
-            self._access_controls_filters_for_object(target.resource, target.object_id)
-        )
-        return self._most_specific_object_access_from_rows(
-            target.resource, object_rows, fallback_parent_id=target.fallback_parent_id
+        return ResolvedAccess(
+            access_level=default_access_level(resource),
+            source="system_default",
+            source_subject=None,
+            source_resource=RESOURCE_INHERITANCE_MAP.get(resource, resource),
         )
 
-    def resolve_most_specific_resource_access(self, resource: APIScopeObject) -> Optional[ResolvedAccess]:
-        """Resolve the user's access to one resource type. Future source of truth.
-
-        The guards are the same as in `access_level_for_resource`. Only the decision differs:
-        the most specific subject that has rows decides.
-        """
-        parent_resource = RESOURCE_INHERITANCE_MAP.get(resource)
-        if parent_resource:
-            return self.resolve_most_specific_resource_access(parent_resource)
-
-        if resource in RESOURCES_WITHOUT_RESOURCE_LEVEL_CONTROLS:
-            return ResolvedAccess(
-                access_level=default_access_level(resource),
-                source="system_default",
-                source_subject=None,
-                source_resource=resource,
-            )
-
-        if not resource or not self._organization_membership:
-            return None
-
-        if self.is_organization_admin:
-            return ResolvedAccess(
-                access_level=highest_access_level(resource),
-                source="org_admin",
-                source_subject=None,
-                source_resource=resource,
-            )
-
-        if not self.access_controls_supported:
-            return ResolvedAccess(
-                access_level=default_access_level(resource),
-                source="system_default",
-                source_subject=None,
-                source_resource=resource,
-            )
-
-        rows = self._get_access_controls(self._access_controls_filters_for_resource(resource))
-        return self._most_specific_resource_access_from_rows(resource, rows)
-
-    def _most_specific_object_access_from_rows(
+    def _object_access_from_rows(
         self,
         resource: APIScopeObject,
         object_rows: list[_AccessControl],
         fallback_parent_id: Optional[str] = None,
+        *,
+        resource_access: Optional[ResolvedAccess] = None,
     ) -> ResolvedAccess:
         """Resolve access to one object from its rows, which are already in memory.
 
         Scope order: the object's rows, the fallback parent's rows, the resource, the parent's
         resource, the system default. The parent's rows are fetched only when
-        `fallback_parent_id` is given.
+        `fallback_parent_id` is given. A default grant on either object scope cannot override
+        resolved resource-level no access; sharing with a member or role can.
         """
         parent = RESOURCE_FALLBACK_MAP.get(resource) if fallback_parent_id else None
 
-        row = self._most_specific_rows_decision(resource, object_rows)
+        row = self._rows_decision(resource, object_rows)
         if row:
+            if self._row_subject(row) == "default" and row.access_level != NO_ACCESS_LEVEL:
+                resource_access = resource_access or self._access_without_object_rules(resource, parent)
+                if resource_access.access_level == NO_ACCESS_LEVEL:
+                    return resource_access
             return ResolvedAccess(
                 access_level=row.access_level,
                 source="object",
@@ -2069,8 +1969,12 @@ class UserAccessControl:
             parent_rows = self._get_access_controls(
                 self._access_controls_filters_for_object(parent, cast(str, fallback_parent_id))
             )
-            parent_row = self._most_specific_rows_decision(parent, parent_rows)
+            parent_row = self._rows_decision(parent, parent_rows)
             if parent_row:
+                if self._row_subject(parent_row) == "default" and parent_row.access_level != NO_ACCESS_LEVEL:
+                    resource_access = resource_access or self._access_without_object_rules(resource, parent)
+                    if resource_access.access_level == NO_ACCESS_LEVEL:
+                        return resource_access
                 return ResolvedAccess(
                     access_level=parent_row.access_level,
                     source="parent_object",
@@ -2079,31 +1983,14 @@ class UserAccessControl:
                     source_resource_id=parent_row.resource_id,
                 )
 
-        if self.has_access_levels_for_resource(resource):
-            access_for_resource = self.resolve_most_specific_resource_access(resource)
-            if access_for_resource:
-                return access_for_resource
+        return resource_access or self._access_without_object_rules(resource, parent)
 
-        if parent and self.has_access_levels_for_resource(parent):
-            access_for_parent = self.resolve_most_specific_resource_access(parent)
-            if access_for_parent:
-                return replace(access_for_parent, source="parent_resource")
-
-        return ResolvedAccess(
-            access_level=default_access_level(resource),
-            source="system_default",
-            source_subject=None,
-            source_resource=RESOURCE_INHERITANCE_MAP.get(resource, resource),
-        )
-
-    def _most_specific_resource_access_from_rows(
-        self, resource: APIScopeObject, rows: list[_AccessControl]
-    ) -> ResolvedAccess:
+    def _resource_access_from_rows(self, resource: APIScopeObject, rows: list[_AccessControl]) -> ResolvedAccess:
         """Resolve access to one resource type from its rows, which are already in memory.
 
         The deciding row gives the level. Without rows, the system default applies.
         """
-        row = self._most_specific_rows_decision(resource, rows)
+        row = self._rows_decision(resource, rows)
         if row:
             return ResolvedAccess(
                 access_level=row.access_level,
@@ -2118,9 +2005,7 @@ class UserAccessControl:
             source_resource=resource,
         )
 
-    def _most_specific_rows_decision(
-        self, resource: APIScopeObject, rows: list[_AccessControl]
-    ) -> Optional[_AccessControl]:
+    def _rows_decision(self, resource: APIScopeObject, rows: list[_AccessControl]) -> Optional[_AccessControl]:
         """Select the deciding row for one scope (a single object, or a resource type).
 
         The most specific subject that has rows decides. The highest of that subject's
@@ -2136,59 +2021,6 @@ class UserAccessControl:
         for ac in rows:
             by_subject[self._row_subject(ac)].append(ac)
         return [group for group in by_subject.values() if group]
-
-    def _report_resolved_access_divergence(
-        self,
-        kind: Literal["object", "resource"],
-        resource: APIScopeObject,
-        current: Optional[ResolvedAccess],
-        proposed_fn: Callable[[], Optional[ResolvedAccess]],
-    ) -> None:
-        """Capture a PostHog event when the enforced resolution and the most-specific one disagree.
-
-        This is read-only telemetry for the resolution migration. It does not change the enforced
-        answer. `proposed_fn` runs only after the guards pass, so a skipped call does not pay
-        for the second resolution. Subclasses are skipped: SubjectAccessControl resolves
-        another subject's access for display, and those divergences do not describe this user.
-        """
-        if type(self) is not UserAccessControl or current is None:
-            return
-        try:
-            proposed = proposed_fn()
-            if proposed is None or current.access_level == proposed.access_level:
-                return
-
-            key = (kind, resource, current.access_level, proposed.access_level, current.source, proposed.source)
-            if key in self._reported_resolved_access_divergences:
-                return
-            self._reported_resolved_access_divergences.add(key)
-
-            order = ordered_access_levels(resource)
-            direction = (
-                "widens" if order.index(proposed.access_level) > order.index(current.access_level) else "narrows"
-            )
-            # The event carries no object ids and no emails. Aggregate counts are enough for the migration.
-            posthoganalytics.capture(
-                distinct_id=self._user.distinct_id,
-                event="most specific access control decision diverged",
-                properties={
-                    "kind": kind,
-                    "resource": resource,
-                    "direction": direction,
-                    "current_level": current.access_level,
-                    "current_source": current.source,
-                    "current_source_subject": current.source_subject,
-                    "proposed_level": proposed.access_level,
-                    "proposed_source": proposed.source,
-                    "proposed_source_subject": proposed.source_subject,
-                    "team_id": self._team.id if self._team else None,
-                    "organization_id": str(self._organization_id) if self._organization_id else None,
-                },
-            )
-        except Exception as e:
-            # Shadow code must never break the enforced answer. Failures surface in error
-            # tracking instead of disappearing, so a broken shadow resolver gets noticed.
-            capture_exception(e)
 
 
 def visible_teams_for_user(

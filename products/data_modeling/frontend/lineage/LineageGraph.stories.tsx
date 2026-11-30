@@ -3,12 +3,16 @@ import { fireEvent, waitFor, within } from '@testing-library/dom'
 import type { XYPosition } from '@xyflow/react'
 import { MakeLogicType, actions, kea, path, reducers, useActions, useValues } from 'kea'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import { mswDecorator } from '~/mocks/browser'
 import { DataModelingEdge, DataModelingNode } from '~/types'
 
 import { LineageGraph } from './LineageGraph'
+import { bridgeHiddenNodes, nodesWithHubs } from './lineageHiddenNodes'
 import { modelsLineageLogic } from './modelsLineageLogic'
 import { ModelsLineageTab } from './ModelsLineageTab'
+import { QuillModelsLineageTab } from './QuillModelsLineageTab'
 
 function mockNode(
     partial: Pick<DataModelingNode, 'id' | 'name' | 'type'> & Partial<DataModelingNode>
@@ -206,6 +210,47 @@ export const Canvas: Story = {
     ),
 }
 
+const HIDDEN_TYPES_NODES: DataModelingNode[] = [
+    mockNode({ id: 'orders', name: 'orders', type: 'table' }),
+    mockNode({ id: 'customers', name: 'customers', type: 'table' }),
+    mockNode({ id: 'payments', name: 'payments', type: 'table' }),
+    mockNode({ id: 'enriched_orders', name: 'enriched_orders', type: 'matview' }),
+    mockNode({ id: 'orders_api', name: 'orders_api', type: 'endpoint' }),
+    mockNode({ id: 'revenue_api', name: 'revenue_api', type: 'endpoint' }),
+    mockNode({ id: 'churn_api', name: 'churn_api', type: 'endpoint' }),
+    mockNode({ id: 'weekly_orders', name: 'weekly_orders', type: 'metric', metric_id: 'metric-weekly' }),
+    mockNode({ id: 'revenue_summary', name: 'revenue_summary', type: 'view', user_tag: 'finance' }),
+    mockNode({ id: 'monthly_report', name: 'monthly_report', type: 'matview' }),
+    mockNode({ id: 'forecast_api', name: 'forecast_api', type: 'endpoint' }),
+]
+const HIDDEN_TYPES_EDGES: DataModelingEdge[] = [
+    ...['orders', 'customers', 'payments'].map((source) => mockEdge(`${source}-hub`, source, 'enriched_orders')),
+    ...['orders_api', 'revenue_api', 'churn_api', 'weekly_orders'].map((target) =>
+        mockEdge(`hub-${target}`, 'enriched_orders', target)
+    ),
+    mockEdge('orders-summary', 'orders', 'revenue_summary'),
+    mockEdge('summary-report', 'revenue_summary', 'monthly_report'),
+    mockEdge('report-forecast', 'monthly_report', 'forecast_api'),
+]
+const HIDDEN_TYPES_VISIBLE_IDS = new Set(
+    HIDDEN_TYPES_NODES.filter((node) => ['table', 'view', 'endpoint'].includes(node.type)).map((node) => node.id)
+)
+const HIDDEN_TYPES_BRIDGING = bridgeHiddenNodes(
+    HIDDEN_TYPES_EDGES,
+    new Set(HIDDEN_TYPES_NODES.map((node) => node.id)),
+    HIDDEN_TYPES_VISIBLE_IDS
+)
+
+export const HiddenNodeTypes: Story = {
+    render: () => (
+        <LineageGraph
+            nodes={nodesWithHubs(HIDDEN_TYPES_NODES, HIDDEN_TYPES_VISIBLE_IDS, HIDDEN_TYPES_BRIDGING.hubNodeIds)}
+            edges={HIDDEN_TYPES_BRIDGING.edges}
+            variant="canvas"
+        />
+    ),
+}
+
 export const Selectable: Story = {
     render: () => <LineageGraph nodes={GRAPH_NODES} edges={GRAPH_EDGES} variant="canvas" selectable interactive />,
     play: async ({ canvasElement }) => {
@@ -275,6 +320,11 @@ const modelsTabDecorator = mswDecorator({
         '/api/environments/:team_id/data_modeling_edges/': { count: GRAPH_EDGES.length, results: GRAPH_EDGES },
     },
 })
+
+const CATALOG_PARAMETERS = {
+    featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV, FEATURE_FLAGS.DATA_CATALOG_RESTRUCTURE],
+    testOptions: { snapshotBrowsers: [] },
+}
 
 export const DraggableNodes: Story = {
     render: () => <ModelsLineageTab />,
@@ -457,6 +507,67 @@ export const SearchFocus: Story = {
             throw new Error('Cycling results must return focus to the search input')
         }
     },
+}
+
+export const TypeFilterKeepsHubs: Story = {
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    render: () => <ModelsLineageTab />,
+    decorators: [
+        mswDecorator({
+            get: {
+                '/api/environments/:team_id/data_modeling_nodes/': {
+                    count: HIDDEN_TYPES_NODES.length,
+                    results: HIDDEN_TYPES_NODES,
+                },
+                '/api/environments/:team_id/data_modeling_edges/': {
+                    count: HIDDEN_TYPES_EDGES.length,
+                    results: HIDDEN_TYPES_EDGES,
+                },
+            },
+        }),
+    ],
+    play: async ({ canvasElement }) => {
+        const canvas = within(canvasElement)
+        await canvas.findByText('weekly_orders')
+        modelsLineageLogic.actions.setTypeFilter(['table', 'view', 'endpoint'])
+        await waitFor(
+            () => {
+                const graph = canvasElement.querySelector<HTMLElement>('.react-flow')
+                const shownIds = [...(graph?.querySelectorAll('.react-flow__node') ?? [])].map(
+                    (node) => node.getAttribute('data-id') ?? ''
+                )
+                if (shownIds.includes('weekly_orders') || shownIds.includes('monthly_report')) {
+                    throw new Error('Hidden node types must leave the graph')
+                }
+                if (
+                    !graph?.querySelector(
+                        '.react-flow__node[data-id="enriched_orders"] [data-attr="lineage-collapsed-node"]'
+                    )
+                ) {
+                    throw new Error('A hidden node that joins many paths must stay as a collapsed hub')
+                }
+            },
+            { timeout: VIEWPORT_SETTLE_MS }
+        )
+    },
+}
+
+export const CatalogTypeFilterKeepsHubs: Story = {
+    ...TypeFilterKeepsHubs,
+    render: () => <QuillModelsLineageTab />,
+    parameters: CATALOG_PARAMETERS,
+}
+
+export const CatalogDraggableNodes: Story = {
+    ...DraggableNodes,
+    render: () => <QuillModelsLineageTab />,
+    parameters: CATALOG_PARAMETERS,
+}
+
+export const CatalogSearchFocus: Story = {
+    ...SearchFocus,
+    render: () => <QuillModelsLineageTab />,
+    parameters: CATALOG_PARAMETERS,
 }
 
 export const SelectorFocus: Story = {

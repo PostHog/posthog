@@ -1,7 +1,6 @@
 import { useActions } from 'kea'
 
 import { resolveFilterTestAccounts } from 'scenes/experiments/exposureContract'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
 
 import type { ExperimentExposureCriteria, ExperimentMetric } from '~/queries/schema/schema-general'
 import { isExperimentMetric } from '~/queries/utils'
@@ -17,6 +16,8 @@ import {
 import { MetricSourceModal } from 'products/experiments/frontend/modals/MetricSourceModal/MetricSourceModal'
 import { SharedMetricModal } from 'products/experiments/frontend/modals/SharedMetricModal/SharedMetricModal'
 import { sharedMetricModalLogic } from 'products/experiments/frontend/modals/SharedMetricModal/sharedMetricModalLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import type { MetricDataSources } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 import { EmptyMetricsPanel } from './EmptyMetricsPanel'
 import { MetricList } from './MetricList'
@@ -28,6 +29,8 @@ export type MetricsPanelProps = {
     onDeleteMetric: (metric: ExperimentMetric, context: MetricContext) => void
     onSaveSharedMetrics: (metrics: ExperimentMetric[], context: MetricContext) => void
     onSaveExposureCriteria: (exposureCriteria: ExperimentExposureCriteria) => void
+    /** Which data sources the metrics read, shared metrics included. */
+    metricDataSources: MetricDataSources
     compact?: boolean
 }
 
@@ -46,6 +49,7 @@ export const MetricsPanel = ({
     onDeleteMetric,
     onSaveSharedMetrics,
     onSaveExposureCriteria,
+    metricDataSources,
     compact,
 }: MetricsPanelProps): JSX.Element => {
     const { closeExperimentMetricModal } = useActions(experimentMetricModalLogic)
@@ -89,7 +93,7 @@ export const MetricsPanel = ({
                 </div>
             )}
 
-            <MetricSourceModal />
+            <MetricSourceModal experiment={experiment} />
             <ExperimentMetricModal
                 experiment={experiment}
                 exposureCriteria={experiment.exposure_criteria}
@@ -111,7 +115,7 @@ export const MetricsPanel = ({
                     closeSharedMetricModal()
                 }}
             />
-            <ExposureCriteriaModal onSave={onSaveExposureCriteria} />
+            <ExposureCriteriaModal onSave={onSaveExposureCriteria} metricDataSources={metricDataSources} />
         </div>
     )
 }

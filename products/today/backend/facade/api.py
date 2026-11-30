@@ -1,11 +1,14 @@
 """Facade for today. The only module other products and the presentation layer import."""
 
+from django.utils import timezone
+
 from posthog.models import Team, User
 
 from products.signals.backend.facade import api as signals
 
 from ..feature_flags import (
     is_enabled_for as is_enabled_for,
+    is_seasonal_checklist_enabled_for,
     may_ask_jev as may_ask_jev,
 )
 from ..logic import (
@@ -16,6 +19,7 @@ from ..logic import (
     report_page as report_pages,
 )
 from ..logic.jev import GatewayJev
+from ..logic.seasonal_checklist import seasonal_checklist
 from . import contracts
 
 
@@ -52,13 +56,35 @@ def report_figure_marks(*, team: Team, user: User, report_id: str) -> list[contr
     return report_pages.figure_marks(page, artefacts, _jev(team, user, figure_sources.FIGURE_MODEL))
 
 
-def get_highlights(*, team: Team, user: User, scopes: frozenset[str] | None) -> contracts.Highlights:
-    return highlights.get_highlights(team=team, user=user, scopes=scopes)
+def get_highlights(
+    *, team: Team, user: User, scopes: frozenset[str] | None, refresh: bool = False
+) -> contracts.Highlights:
+    return highlights.get_highlights(team=team, user=user, scopes=scopes, refresh=refresh)
 
 
 def get_pulse_pins(*, team: Team, user: User, scopes: frozenset[str] | None) -> contracts.PulsePins:
-    return contracts.PulsePins(pins=pulse_pins.get_pins(team=team, user_id=user.id, scopes=scopes))
+    choices = pulse_pins.get_choices(team=team, user_id=user.id, scopes=scopes)
+    return contracts.PulsePins(
+        pins=choices.pins,
+        hidden=pulse_pins.named_hidden(team=team, user=user, keys=choices.hidden, scopes=scopes),
+    )
 
 
-def set_pulse_pins(*, team: Team, user: User, pins: list[contracts.PulsePin]) -> contracts.PulsePins:
-    return contracts.PulsePins(pins=pulse_pins.set_pins(team=team, user_id=user.id, pins=pins))
+def set_pulse_pins(
+    *, team: Team, user: User, pins: list[contracts.PulsePin], scopes: frozenset[str] | None
+) -> contracts.PulsePins:
+    pulse_pins.set_pins(team=team, user_id=user.id, pins=pins)
+    return get_pulse_pins(team=team, user=user, scopes=scopes)
+
+
+def set_hidden_pulse_numbers(
+    *, team: Team, user: User, keys: list[str], scopes: frozenset[str] | None
+) -> contracts.HiddenPulseNumbers:
+    kept = pulse_pins.set_hidden(team=team, user_id=user.id, keys=keys)
+    return contracts.HiddenPulseNumbers(hidden=pulse_pins.named_hidden(team=team, user=user, keys=kept, scopes=scopes))
+
+
+def get_seasonal_checklist(*, team: Team, user: User) -> contracts.SeasonalChecklist | None:
+    if not is_seasonal_checklist_enabled_for(user, team):
+        return None
+    return seasonal_checklist(team, user, timezone.now())

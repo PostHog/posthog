@@ -1,10 +1,12 @@
 import re
+import time
 import dataclasses
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import ClassVar, cast
 
 import pyarrow as pa
+import pyarrow.fs as pa_fs
 import pyarrow.dataset as ds
 from deltalake import DeltaTable
 from deltalake.exceptions import DeltaError, DeltaProtocolError, TableNotFoundError
@@ -12,10 +14,7 @@ from structlog.types import FilteringBoundLogger
 
 from posthog.dataclasses import frozen
 
-from products.warehouse_sources.backend.temporal.data_imports.sources.common.file_parsing import (
-    FILE_PATH_COLUMN,
-    uses_brotli_compression,
-)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.file_parsing import FILE_PATH_COLUMN
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.errors import (
     ACCESS_DENIED_ERROR,
     DELTA_UNSUPPORTED_ERROR,
@@ -25,6 +24,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.common.obj
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.object_store.settings import (
     DELTA_BATCH_ROWS,
+    DELTA_MISSING_RETRY_DELAYS_SECONDS,
 )
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 
@@ -37,7 +37,7 @@ def _raise_if_access_denied(error: Exception, table_name: str) -> None:
     # HTTP status or the S3 error code inside the message.
     if _ACCESS_DENIED_MARKERS.search(str(error)):
         raise ObjectStorageError(
-            f"{ACCESS_DENIED_ERROR} for the Delta table '{table_name}'. Check that the key can read its folder."
+            f"{ACCESS_DENIED_ERROR} for the Delta table '{table_name}'. Check that these credentials can read its folder."
         ) from error
 
 
@@ -115,7 +115,6 @@ class DeltaRead:
         yielded = False
         try:
             for file_name, scan_fragments in scans:
-                self._refuse_brotli(scan_fragments if scan_fragments is not None else self.dataset.get_fragments())
                 for batch in self._scanner(scan_fragments, batch_rows).to_batches():
                     if batch.num_rows:
                         yielded = True
@@ -132,15 +131,6 @@ class DeltaRead:
             # An empty snapshot still has to reach the pipeline as a schema, or the table is dropped and
             # never recreated.
             yield self._tagged(self.dataset.schema.empty_table(), with_version, with_file_names, None)
-
-    def _refuse_brotli(self, fragments: Iterable[ds.Fragment]) -> None:
-        for fragment in fragments:
-            parquet_fragment = cast(ds.ParquetFileFragment, fragment)
-            if uses_brotli_compression(parquet_fragment.metadata):
-                raise ObjectStorageError(
-                    f"{FILE_PARSE_ERROR} '{parquet_fragment.path}' in the Delta table '{self.table_name}': Brotli "
-                    "compression isn't supported. Write the table with Snappy, Gzip, or Zstd compression instead."
-                )
 
     def _scanner(self, fragments: list[ds.FileFragment] | None, batch_rows: int) -> ds.Scanner:
         dataset: ds.Dataset = self.dataset
@@ -185,6 +175,7 @@ def plan_delta_read(
     stored: ObjectStorageDeltaCursor | None = None,
     logger: FilteringBoundLogger | None = None,
     by_file: bool = False,
+    data_filesystem: pa_fs.FileSystem | None = None,
 ) -> DeltaRead:
     """Pin the table's current version and decide what to read to bring the destination up to it.
 
@@ -197,12 +188,25 @@ def plan_delta_read(
     the files that are gone and of the files it reads. Such a read still rebuilds when the table was
     created again, when it is at an earlier version, when the stored version can't be read, and when
     the stored rows don't name their files.
+
+    `data_filesystem` reads the data files instead of delta-rs. It must be rooted at the table folder.
     """
     with _delta_errors(table_name):
-        table = DeltaTable(uri, storage_options=storage_options)
+        # A writer that replaces the table deletes its folder and writes it again, so a missing
+        # table can come back seconds later.
+        for attempt, delay in enumerate(DELTA_MISSING_RETRY_DELAYS_SECONDS, start=1):
+            try:
+                table = DeltaTable(uri, storage_options=storage_options)
+                break
+            except TableNotFoundError:
+                if logger is not None:
+                    logger.info("Delta table not found, retrying", table=table_name, attempt=attempt)
+                time.sleep(delay)
+        else:
+            table = DeltaTable(uri, storage_options=storage_options)
         version = table.version()
         cursor = ObjectStorageDeltaCursor(version=version, table_id=str(table.metadata().id), file_names=by_file)
-        dataset = cast(ds.FileSystemDataset, table.to_pyarrow_dataset())
+        dataset = cast(ds.FileSystemDataset, table.to_pyarrow_dataset(filesystem=data_filesystem))
 
     if logger is not None:
         logger.info("Reading Delta table snapshot", table=table_name, delta_version=cursor.version)
@@ -266,6 +270,15 @@ def iter_delta_tables(
     table_name: str,
     batch_rows: int = DELTA_BATCH_ROWS,
     logger: FilteringBoundLogger | None = None,
+    data_filesystem: pa_fs.FileSystem | None = None,
 ) -> Iterator[pa.Table]:
     """Stream one whole Delta snapshot."""
-    yield from plan_delta_read(uri, storage_options, table_name, logger=logger).iter_tables(batch_rows)
+    yield from plan_delta_read(
+        uri, storage_options, table_name, logger=logger, data_filesystem=data_filesystem
+    ).iter_tables(batch_rows)
+
+
+def check_delta_table(uri: str, storage_options: dict[str, str], table_name: str) -> None:
+    """Load the table's `_delta_log`, which needs the same read access as a sync, without reading data."""
+    with _delta_errors(table_name):
+        DeltaTable(uri, storage_options=storage_options, without_files=True)

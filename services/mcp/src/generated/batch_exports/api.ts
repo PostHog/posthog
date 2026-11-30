@@ -16,8 +16,10 @@ export const BatchExportsListParams = () => zod.object({
         ),
 })
 
+export const batchExportsListQueryLimitMax = 1000
+
 export const BatchExportsListQueryParams = () => zod.object({
-    limit: zod.number().optional().describe('Number of results to return per page.'),
+    limit: zod.number().max(batchExportsListQueryLimitMax).optional().describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
 })
 
@@ -75,6 +77,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 http_path: zod.string().describe('Databricks SQL warehouse HTTP path.'),
                                 catalog: zod.string().describe('Unity Catalog name.'),
                                 schema: zod.string().describe('Schema (database) name inside the catalog.'),
@@ -107,6 +115,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 container_name: zod.string().describe('Azure Blob Storage container name.'),
                                 prefix: zod
                                     .string()
@@ -160,6 +174,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 dataset_id: zod.string().describe('BigQuery dataset ID to write to.'),
                                 table_id: zod
                                     .string()
@@ -187,6 +207,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('PostgreSQL database name to connect to.'),
                                 schema: zod
                                     .string()
@@ -204,7 +230,7 @@ export const BatchExportsCreateBody = () => zod
                                     ),
                             })
                             .describe(
-                                'Typed configuration for a PostgreSQL batch-export destination.\n\nConnection credentials may live in a linked Integration (when one is provided) or\ninline in this config (legacy). Mirrors the non-credential fields of\n`PostgresBatchExportInputs` in `products\/batch_exports\/backend\/service.py`.'
+                                'Typed configuration for a PostgreSQL batch-export destination.\n\nConnection credentials live in the linked Integration, never here. Mirrors the\nnon-credential fields of `PostgresBatchExportInputs` in `products\/batch_exports\/backend\/service.py`.'
                             ),
                     })
                     .describe('Request shape for creating or updating a PostgreSQL batch-export destination.'),
@@ -218,6 +244,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -279,6 +311,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -336,6 +374,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Snowflake database to write to.'),
                                 warehouse: zod.string().describe('Snowflake compute warehouse to use.'),
                                 schema: zod
@@ -365,6 +409,12 @@ export const BatchExportsCreateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Redshift database name to connect to.'),
                                 host: zod
                                     .string()
@@ -413,25 +463,13 @@ export const BatchExportsCreateBody = () => zod
                                                 zod
                                                     .string()
                                                     .describe('ARN of an IAM role attached to the Redshift cluster.'),
-                                                zod.object({
-                                                    aws_access_key_id: zod.string(),
-                                                    aws_secret_access_key: zod.string(),
-                                                }),
                                             ])
                                             .describe(
-                                                'Authorization for Redshift to read staged files during COPY: the ARN of an IAM role attached to the cluster, inline AWS credentials, or the id of an aws-s3-kind Integration.'
+                                                'Authorization for Redshift to read staged files during COPY: an IAM role ARN or an AWS S3 integration ID.'
                                             ),
                                         bucket_credentials: zod
-                                            .union([
-                                                zod.number().describe('ID of an aws-s3-kind Integration.'),
-                                                zod.object({
-                                                    aws_access_key_id: zod.string(),
-                                                    aws_secret_access_key: zod.string(),
-                                                }),
-                                            ])
-                                            .describe(
-                                                'Credentials used to stage files in the S3 bucket: inline AWS credentials or the id of an aws-s3-kind Integration.'
-                                            ),
+                                            .number()
+                                            .describe('AWS S3 integration ID used to stage files in the S3 bucket.'),
                                     })
                                     .describe(
                                         'S3 staging configuration for a Redshift batch export running in COPY mode.'
@@ -440,7 +478,7 @@ export const BatchExportsCreateBody = () => zod
                                     .describe("S3 staging configuration, required when mode is 'COPY'."),
                             })
                             .describe(
-                                'Typed configuration for a Redshift batch-export destination.\n\nConnection credentials may live in a linked Integration (when one is provided) or inline in\nthis config (legacy). Mirrors the non-credential fields of `RedshiftBatchExportInputs` in\n`products\/batch_exports\/backend\/service.py`.'
+                                'Typed configuration for a Redshift batch-export destination.\n\nConnection credentials live in the linked Integration, never here. Mirrors the non-credential fields of `RedshiftBatchExportInputs` in\n`products\/batch_exports\/backend\/service.py`.'
                             ),
                     })
                     .describe('Request shape for creating or updating a Redshift batch-export destination.'),
@@ -616,6 +654,12 @@ export const BatchExportsCreateBody = () => zod
                         .describe(
                             'Replace negated person-property filters in the WHERE of an `events` query (such as `email not_icontains`) with `person_id NOT IN (SELECT id FROM persons WHERE <the filters fail>)`, so the query no longer joins every person. Applies only when every filtered person property has a materialized column, nothing else in the query reads that persons join, and the join would be a LEFT JOIN.'
                         ),
+                    optimizeCrossJoins: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Move eligible non-nullable equality filters from CROSS JOIN queries into ALL INNER JOIN constraints'
+                        ),
                     optimizeJoinedFilters: zod.union([zod.boolean(), zod.null()]).optional(),
                     optimizeProjections: zod.union([zod.boolean(), zod.null()]).optional(),
                     parserMode: zod
@@ -639,7 +683,7 @@ export const BatchExportsCreateBody = () => zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
                         .describe(
-                            "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table."
+                            "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table. Unset, it applies to a persons join from `posthog.flag_evaluations` or from the union of events and flag_evaluations, and to no other join."
                         ),
                     personsArgMaxVersion: zod.union([zod.enum(['auto', 'v1', 'v2']), zod.null()]).optional(),
                     personsJoinMode: zod.union([zod.enum(['inner', 'left']), zod.null()]).optional(),
@@ -659,6 +703,12 @@ export const BatchExportsCreateBody = () => zod
                         .optional(),
                     pushDownPredicates: zod.union([zod.boolean(), zod.null()]).optional(),
                     s3TableUseInvalidColumns: zod.union([zod.boolean(), zod.null()]).optional(),
+                    sessionFilterGlobalJoin: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Filter the sessions join of an events query by its session property filters and run it as a `GLOBAL LEFT JOIN`, so the sessions are read once instead of once per events shard. Applies only when every session filter is an equality or `IN` against non-empty strings, which are false for an event with no matching session.'
+                        ),
                     sessionIdPushdown: zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
@@ -691,7 +741,7 @@ export const BatchExportsCreateBody = () => zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
                         .describe(
-                            "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's `ph_new_events_schema` cookie applies, then the project's listing in the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS` instance setting, then the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA` instance setting. This is an internal rollout switch, and the project settings API ignores it."
+                            "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's tab switch or `ph_new_events_schema` cookie applies, then the project. A project reads the native table once PostHog has moved it there. Before that, it can opt in early by storing `true` here in its project settings. A stored `false` is ignored."
                         ),
                     usePreaggregatedIntermediateResults: zod.union([zod.boolean(), zod.null()]).optional(),
                     usePreaggregatedTableTransforms: zod
@@ -818,6 +868,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 http_path: zod.string().describe('Databricks SQL warehouse HTTP path.'),
                                 catalog: zod.string().describe('Unity Catalog name.'),
                                 schema: zod.string().describe('Schema (database) name inside the catalog.'),
@@ -850,6 +906,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 container_name: zod.string().describe('Azure Blob Storage container name.'),
                                 prefix: zod
                                     .string()
@@ -903,6 +965,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 dataset_id: zod.string().describe('BigQuery dataset ID to write to.'),
                                 table_id: zod
                                     .string()
@@ -930,6 +998,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('PostgreSQL database name to connect to.'),
                                 schema: zod
                                     .string()
@@ -949,7 +1023,7 @@ export const BatchExportsPartialUpdateBody = () => zod
                                     ),
                             })
                             .describe(
-                                'Typed configuration for a PostgreSQL batch-export destination.\n\nConnection credentials may live in a linked Integration (when one is provided) or\ninline in this config (legacy). Mirrors the non-credential fields of\n`PostgresBatchExportInputs` in `products\/batch_exports\/backend\/service.py`.'
+                                'Typed configuration for a PostgreSQL batch-export destination.\n\nConnection credentials live in the linked Integration, never here. Mirrors the\nnon-credential fields of `PostgresBatchExportInputs` in `products\/batch_exports\/backend\/service.py`.'
                             ),
                     })
                     .describe('Request shape for creating or updating a PostgreSQL batch-export destination.'),
@@ -963,6 +1037,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -1024,6 +1104,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 bucket_name: zod.string().describe('Name of the destination bucket.'),
                                 region: zod.string().describe("Region the bucket is in (e.g. 'us-east-1')."),
                                 prefix: zod.string().describe('Object key prefix applied to every exported file.'),
@@ -1081,6 +1167,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Snowflake database to write to.'),
                                 warehouse: zod.string().describe('Snowflake compute warehouse to use.'),
                                 schema: zod
@@ -1110,6 +1202,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                             ),
                         config: zod
                             .object({
+                                use_new_events_schema: zod
+                                    .boolean()
+                                    .optional()
+                                    .describe(
+                                        'Whether this export reads the new events table. Use it to try the new table on one export, such as a copy of a production export, before your other exports move. Setting it to false does not keep the export on the old table after all exports move.'
+                                    ),
                                 database: zod.string().describe('Redshift database name to connect to.'),
                                 host: zod
                                     .string()
@@ -1160,25 +1258,13 @@ export const BatchExportsPartialUpdateBody = () => zod
                                                 zod
                                                     .string()
                                                     .describe('ARN of an IAM role attached to the Redshift cluster.'),
-                                                zod.object({
-                                                    aws_access_key_id: zod.string(),
-                                                    aws_secret_access_key: zod.string(),
-                                                }),
                                             ])
                                             .describe(
-                                                'Authorization for Redshift to read staged files during COPY: the ARN of an IAM role attached to the cluster, inline AWS credentials, or the id of an aws-s3-kind Integration.'
+                                                'Authorization for Redshift to read staged files during COPY: an IAM role ARN or an AWS S3 integration ID.'
                                             ),
                                         bucket_credentials: zod
-                                            .union([
-                                                zod.number().describe('ID of an aws-s3-kind Integration.'),
-                                                zod.object({
-                                                    aws_access_key_id: zod.string(),
-                                                    aws_secret_access_key: zod.string(),
-                                                }),
-                                            ])
-                                            .describe(
-                                                'Credentials used to stage files in the S3 bucket: inline AWS credentials or the id of an aws-s3-kind Integration.'
-                                            ),
+                                            .number()
+                                            .describe('AWS S3 integration ID used to stage files in the S3 bucket.'),
                                     })
                                     .describe(
                                         'S3 staging configuration for a Redshift batch export running in COPY mode.'
@@ -1187,7 +1273,7 @@ export const BatchExportsPartialUpdateBody = () => zod
                                     .describe("S3 staging configuration, required when mode is 'COPY'."),
                             })
                             .describe(
-                                'Typed configuration for a Redshift batch-export destination.\n\nConnection credentials may live in a linked Integration (when one is provided) or inline in\nthis config (legacy). Mirrors the non-credential fields of `RedshiftBatchExportInputs` in\n`products\/batch_exports\/backend\/service.py`.'
+                                'Typed configuration for a Redshift batch-export destination.\n\nConnection credentials live in the linked Integration, never here. Mirrors the non-credential fields of `RedshiftBatchExportInputs` in\n`products\/batch_exports\/backend\/service.py`.'
                             ),
                     })
                     .describe('Request shape for creating or updating a Redshift batch-export destination.'),
@@ -1365,6 +1451,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                         .describe(
                             'Replace negated person-property filters in the WHERE of an `events` query (such as `email not_icontains`) with `person_id NOT IN (SELECT id FROM persons WHERE <the filters fail>)`, so the query no longer joins every person. Applies only when every filtered person property has a materialized column, nothing else in the query reads that persons join, and the join would be a LEFT JOIN.'
                         ),
+                    optimizeCrossJoins: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Move eligible non-nullable equality filters from CROSS JOIN queries into ALL INNER JOIN constraints'
+                        ),
                     optimizeJoinedFilters: zod.union([zod.boolean(), zod.null()]).optional(),
                     optimizeProjections: zod.union([zod.boolean(), zod.null()]).optional(),
                     parserMode: zod
@@ -1388,7 +1480,7 @@ export const BatchExportsPartialUpdateBody = () => zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
                         .describe(
-                            "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table."
+                            "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table. Unset, it applies to a persons join from `posthog.flag_evaluations` or from the union of events and flag_evaluations, and to no other join."
                         ),
                     personsArgMaxVersion: zod.union([zod.enum(['auto', 'v1', 'v2']), zod.null()]).optional(),
                     personsJoinMode: zod.union([zod.enum(['inner', 'left']), zod.null()]).optional(),
@@ -1408,6 +1500,12 @@ export const BatchExportsPartialUpdateBody = () => zod
                         .optional(),
                     pushDownPredicates: zod.union([zod.boolean(), zod.null()]).optional(),
                     s3TableUseInvalidColumns: zod.union([zod.boolean(), zod.null()]).optional(),
+                    sessionFilterGlobalJoin: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Filter the sessions join of an events query by its session property filters and run it as a `GLOBAL LEFT JOIN`, so the sessions are read once instead of once per events shard. Applies only when every session filter is an equality or `IN` against non-empty strings, which are false for an event with no matching session.'
+                        ),
                     sessionIdPushdown: zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
@@ -1440,7 +1538,7 @@ export const BatchExportsPartialUpdateBody = () => zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
                         .describe(
-                            "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's `ph_new_events_schema` cookie applies, then the project's listing in the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS` instance setting, then the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA` instance setting. This is an internal rollout switch, and the project settings API ignores it."
+                            "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's tab switch or `ph_new_events_schema` cookie applies, then the project. A project reads the native table once PostHog has moved it there. Before that, it can opt in early by storing `true` here in its project settings. A stored `false` is ignored."
                         ),
                     usePreaggregatedIntermediateResults: zod.union([zod.boolean(), zod.null()]).optional(),
                     usePreaggregatedTableTransforms: zod
@@ -1845,6 +1943,12 @@ export const FileDownloadBatchExportsCreateBody = () => zod.union([
                         .describe(
                             'Replace negated person-property filters in the WHERE of an `events` query (such as `email not_icontains`) with `person_id NOT IN (SELECT id FROM persons WHERE <the filters fail>)`, so the query no longer joins every person. Applies only when every filtered person property has a materialized column, nothing else in the query reads that persons join, and the join would be a LEFT JOIN.'
                         ),
+                    optimizeCrossJoins: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Move eligible non-nullable equality filters from CROSS JOIN queries into ALL INNER JOIN constraints'
+                        ),
                     optimizeJoinedFilters: zod.union([zod.boolean(), zod.null()]).optional(),
                     optimizeProjections: zod.union([zod.boolean(), zod.null()]).optional(),
                     parserMode: zod
@@ -1868,7 +1972,7 @@ export const FileDownloadBatchExportsCreateBody = () => zod.union([
                         .union([zod.boolean(), zod.null()])
                         .optional()
                         .describe(
-                            "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table."
+                            "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table. Unset, it applies to a persons join from `posthog.flag_evaluations` or from the union of events and flag_evaluations, and to no other join."
                         ),
                     personsArgMaxVersion: zod.union([zod.enum(['auto', 'v1', 'v2']), zod.null()]).optional(),
                     personsJoinMode: zod.union([zod.enum(['inner', 'left']), zod.null()]).optional(),
@@ -1888,6 +1992,12 @@ export const FileDownloadBatchExportsCreateBody = () => zod.union([
                         .optional(),
                     pushDownPredicates: zod.union([zod.boolean(), zod.null()]).optional(),
                     s3TableUseInvalidColumns: zod.union([zod.boolean(), zod.null()]).optional(),
+                    sessionFilterGlobalJoin: zod
+                        .union([zod.boolean(), zod.null()])
+                        .optional()
+                        .describe(
+                            'Filter the sessions join of an events query by its session property filters and run it as a `GLOBAL LEFT JOIN`, so the sessions are read once instead of once per events shard. Applies only when every session filter is an equality or `IN` against non-empty strings, which are false for an event with no matching session.'
+                        ),
                     sessionIdPushdown: zod
                         .union([zod.boolean(), zod.null()])
                         .optional()
@@ -1920,7 +2030,7 @@ export const FileDownloadBatchExportsCreateBody = () => zod.union([
                         .union([zod.boolean(), zod.null()])
                         .optional()
                         .describe(
-                            "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's `ph_new_events_schema` cookie applies, then the project's listing in the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS` instance setting, then the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA` instance setting. This is an internal rollout switch, and the project settings API ignores it."
+                            "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's tab switch or `ph_new_events_schema` cookie applies, then the project. A project reads the native table once PostHog has moved it there. Before that, it can opt in early by storing `true` here in its project settings. A stored `false` is ignored."
                         ),
                     usePreaggregatedIntermediateResults: zod.union([zod.boolean(), zod.null()]).optional(),
                     usePreaggregatedTableTransforms: zod
@@ -2153,6 +2263,12 @@ export const FileDownloadBatchExportsCountRowsCreateBody = () => zod
                     .describe(
                         'Replace negated person-property filters in the WHERE of an `events` query (such as `email not_icontains`) with `person_id NOT IN (SELECT id FROM persons WHERE <the filters fail>)`, so the query no longer joins every person. Applies only when every filtered person property has a materialized column, nothing else in the query reads that persons join, and the join would be a LEFT JOIN.'
                     ),
+                optimizeCrossJoins: zod
+                    .union([zod.boolean(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Move eligible non-nullable equality filters from CROSS JOIN queries into ALL INNER JOIN constraints'
+                    ),
                 optimizeJoinedFilters: zod.union([zod.boolean(), zod.null()]).optional(),
                 optimizeProjections: zod.union([zod.boolean(), zod.null()]).optional(),
                 parserMode: zod
@@ -2176,7 +2292,7 @@ export const FileDownloadBatchExportsCountRowsCreateBody = () => zod
                     .union([zod.boolean(), zod.null()])
                     .optional()
                     .describe(
-                        "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table."
+                        "Push an `id IN (SELECT person_id FROM <left table> WHERE …)` predicate into the joined persons subquery, so the latest-version lookup only reads persons that the outer query's left-table filters can reach. Applies only to a persons join from the query's own FROM table. Unset, it applies to a persons join from `posthog.flag_evaluations` or from the union of events and flag_evaluations, and to no other join."
                     ),
                 personsArgMaxVersion: zod.union([zod.enum(['auto', 'v1', 'v2']), zod.null()]).optional(),
                 personsJoinMode: zod.union([zod.enum(['inner', 'left']), zod.null()]).optional(),
@@ -2194,6 +2310,12 @@ export const FileDownloadBatchExportsCountRowsCreateBody = () => zod
                 propertyGroupsMode: zod.union([zod.enum(['enabled', 'disabled', 'optimized']), zod.null()]).optional(),
                 pushDownPredicates: zod.union([zod.boolean(), zod.null()]).optional(),
                 s3TableUseInvalidColumns: zod.union([zod.boolean(), zod.null()]).optional(),
+                sessionFilterGlobalJoin: zod
+                    .union([zod.boolean(), zod.null()])
+                    .optional()
+                    .describe(
+                        'Filter the sessions join of an events query by its session property filters and run it as a `GLOBAL LEFT JOIN`, so the sessions are read once instead of once per events shard. Applies only when every session filter is an equality or `IN` against non-empty strings, which are false for an event with no matching session.'
+                    ),
                 sessionIdPushdown: zod
                     .union([zod.boolean(), zod.null()])
                     .optional()
@@ -2226,7 +2348,7 @@ export const FileDownloadBatchExportsCountRowsCreateBody = () => zod
                     .union([zod.boolean(), zod.null()])
                     .optional()
                     .describe(
-                        "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's `ph_new_events_schema` cookie applies, then the project's listing in the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA_TEAMS` instance setting, then the `CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA` instance setting. This is an internal rollout switch, and the project settings API ignores it."
+                        "Read events from the native JSON events table (`true`) or the legacy events table (`false`). When unset, a staff person's tab switch or `ph_new_events_schema` cookie applies, then the project. A project reads the native table once PostHog has moved it there. Before that, it can opt in early by storing `true` here in its project settings. A stored `false` is ignored."
                     ),
                 usePreaggregatedIntermediateResults: zod.union([zod.boolean(), zod.null()]).optional(),
                 usePreaggregatedTableTransforms: zod

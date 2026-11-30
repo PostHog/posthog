@@ -3,7 +3,7 @@ from typing import NoReturn
 from posthog.hogql import ast
 from posthog.hogql.context import HogQLContext
 from posthog.hogql.database.schema.numbers import NumbersTable
-from posthog.hogql.database.trino_locator import resolve_trino_table_locator
+from posthog.hogql.database.trino_locator import missing_trino_locator_error_code, resolve_trino_table_locator
 from posthog.hogql.printer.trino_functions import (
     TRINO_AGGREGATE_COMBINATORS,
     TRINO_ARRAY_INSERT_AGGREGATES,
@@ -77,6 +77,9 @@ _SPECIAL_CALLS = frozenset(
         "median",
         "medianif",
         "topk",
+        "anyheavy",
+        "anyheavyif",
+        "multimatchanyindex",
         "arraymax",
         "arrayenumerate",
         "arrayall",
@@ -277,11 +280,7 @@ class TrinoReadyValidator(TraversingVisitor):
             self._fail("TRINO_GLOBAL_JOIN_UNSUPPORTED", join_type, node)
         if node.table_final:
             self._fail("TRINO_FINAL_UNSUPPORTED", "FINAL", node)
-        if node.sample is not None and not (
-            node.sample.sample_value.left.value == 1
-            and node.sample.sample_value.right is None
-            and node.sample.offset_value is None
-        ):
+        if node.sample is not None and not node.sample.samples_all_rows():
             self._fail("TRINO_SAMPLE_UNSUPPORTED", "SAMPLE", node)
         super().visit_join_expr(node)
 
@@ -344,7 +343,7 @@ class TrinoReadyValidator(TraversingVisitor):
             and resolve_trino_table_locator(node.table, self.context) is None
         ):
             self._fail(
-                "TRINO_TABLE_LOCATOR_MISSING",
+                missing_trino_locator_error_code(node.table),
                 f"table {node.table.name or node.table.__class__.__name__}",
             )
 

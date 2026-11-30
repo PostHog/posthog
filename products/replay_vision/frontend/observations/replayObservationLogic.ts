@@ -1,4 +1,17 @@
-import { MakeLogicType, actions, afterMount, connect, kea, key, listeners, path, props, reducers, selectors } from 'kea'
+import {
+    MakeLogicType,
+    actions,
+    afterMount,
+    connect,
+    isBreakpoint,
+    kea,
+    key,
+    listeners,
+    path,
+    props,
+    reducers,
+    selectors,
+} from 'kea'
 import { combineUrl, router } from 'kea-router'
 
 import { lemonToast } from 'lib/lemon-ui/LemonToast'
@@ -142,7 +155,7 @@ export function observationParentBreadcrumb(
 }
 
 /** Canonical link to an observation's detail page, carrying list filters so prev/next honors them. */
-export function observationDetailUrl(id: string, filterParams: Record<string, string | number>): string {
+export function observationDetailUrl(id: string, filterParams: Record<string, string | number | boolean>): string {
     return combineUrl(urls.replayVisionObservation(id), filterParams).url
 }
 
@@ -360,7 +373,7 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
             sceneActions.setObservationStatus(observation.status)
         }
         return {
-            loadObservation: async () => {
+            loadObservation: async (_, breakpoint) => {
                 const teamId = teamLogic.values.currentTeamId
                 if (!teamId) {
                     actions.loadObservationFailure() // Clear the loading flag; a bare return spins forever.
@@ -373,9 +386,15 @@ export const replayObservationLogic = kea<replayObservationLogicType>([
                         props.id,
                         values.pageNeighbors ? undefined : values.neighborParams
                     )
+                    // The poll and the stream both reload, so a slow in-flight response must not land over a settled one.
+                    breakpoint()
                     actions.loadObservationSuccess(response)
                     syncScene(response)
                 } catch (error: any) {
+                    if (isBreakpoint(error)) {
+                        throw error
+                    }
+                    breakpoint()
                     // Only toast the initial load — background poll retries would otherwise spam one toast per tick.
                     if (!values.loadedObservation) {
                         lemonToast.error(`Failed to load observation${error.detail ? `: ${error.detail}` : ''}`)

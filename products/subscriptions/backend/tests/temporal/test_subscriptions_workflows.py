@@ -31,14 +31,14 @@ from posthog.models.instance_setting import set_instance_setting
 from posthog.models.integration import Integration
 from posthog.slo.types import SloArea, SloConfig, SloOperation, SloOutcome
 from posthog.temporal.common.slo_interceptor import SloInterceptor
-from posthog.temporal.exports.activities import export_asset_activity
+from posthog.temporal.exports.activities import export_asset_activity, export_assets_batch_activity
 from posthog.temporal.exports.types import ExportError
 from posthog.test.insight_queries import default_pageview_query
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.dashboards.backend.models.dashboard_tile import DashboardTile
 from products.exports.backend.models.exported_asset import ExportedAsset
-from products.exports.backend.tasks.failure_handler import ExcelColumnLimitExceeded
+from products.exports.backend.tasks.failure_handler import BrowserlessUnavailable, ExcelColumnLimitExceeded
 from products.product_analytics.backend.facade.models import Insight
 from products.subscriptions.backend.facade.contracts import (
     ProcessSubscriptionWorkflowInputs,
@@ -233,6 +233,7 @@ SUBSCRIPTION_SCHEDULE_ACTIVITIES: Sequence[Callable[..., Any]] = cast(
         validate_subscription_for_delivery,
         create_export_assets,
         export_asset_activity,
+        export_assets_batch_activity,
         deliver_subscription,
         deliver_subscription_v2,
         notify_subscription_delivery_failure,
@@ -249,6 +250,7 @@ SUBSCRIPTION_PROCESS_ACTIVITIES: Sequence[Callable[..., Any]] = cast(
         validate_subscription_for_delivery,
         create_export_assets,
         export_asset_activity,
+        export_assets_batch_activity,
         deliver_subscription,
         deliver_subscription_v2,
         notify_subscription_delivery_failure,
@@ -799,6 +801,96 @@ async def test_deliver_subscription_auto_disables_invalid_subscriptions(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "label, exception_types, send_error, expected_raise, expected_status, expected_enabled",
+    [
+        # No chart rendered, so the delivery is recorded as failed even though the email carried the reason.
+        ("owner_left", ["CreatorLeftOrganizationError"], None, None, "failed", False),
+        (
+            "owner_lost_access_to_every_tile",
+            ["TableAccessDeniedError", "TableAccessDeniedError"],
+            None,
+            None,
+            "failed",
+            False,
+        ),
+        # One denied tile still delivers the dashboard, with that tile showing why.
+        ("owner_lost_access_to_one_tile", ["TableAccessDeniedError", None], None, None, "partial", True),
+        # A permanent bounce raises out of the send, and the disable must still happen.
+        (
+            "owner_left_and_email_bounces",
+            ["CreatorLeftOrganizationError"],
+            EmailDeliveryError("permanent rejection"),
+            ApplicationError,
+            None,
+            False,
+        ),
+        # A transient failure is retried by Temporal, so the retry delivers the reason before any disable.
+        (
+            "owner_left_and_send_fails_transiently",
+            ["CreatorLeftOrganizationError"],
+            ConnectionError("smtp unreachable"),
+            ConnectionError,
+            None,
+            True,
+        ),
+    ],
+)
+async def test_deliver_subscription_sends_the_reason_then_disables_when_the_owner_cannot_run_it(
+    team, user, label, exception_types, send_error, expected_raise, expected_status, expected_enabled
+):
+    insight = await sync_to_async(Insight.objects.create)(team=team, short_id=f"own-{label[:5]}", name="owner")
+    asset_ids = []
+    for index, exception_type in enumerate(exception_types):
+        asset = await sync_to_async(ExportedAsset.objects.create)(
+            team=team,
+            insight=insight,
+            export_format="image/png",
+            content_location=None if exception_type else f"s3://bucket/{label}-{index}.png",
+            exception="denied" if exception_type else None,
+            exception_type=exception_type,
+        )
+        asset_ids.append(asset.id)
+    subscription = await sync_to_async(create_subscription)(
+        team=team,
+        insight=insight,
+        created_by=user,
+        target_type="email",
+        target_value="reader@example.com",
+        enabled=True,
+    )
+
+    with (
+        patch(
+            "products.subscriptions.backend.temporal.activities.send_email_subscription_report",
+            side_effect=send_error,
+        ) as send_report,
+        patch(
+            "products.subscriptions.backend.logic.auto_disable.send_notifications_for_disabled_subscription"
+        ) as send_disabled_email,
+        patch("products.subscriptions.backend.logic.auto_disable.create_notification") as create_notification,
+    ):
+        run = ActivityEnvironment().run(
+            deliver_subscription,
+            DeliverSubscriptionInputs(
+                subscription_id=subscription.id, exported_asset_ids=asset_ids, total_insight_count=len(asset_ids)
+            ),
+        )
+        if expected_raise is not None:
+            with pytest.raises(expected_raise):
+                await run
+        else:
+            result = await run
+            assert result.recipient_results[0].status == expected_status
+
+    send_report.assert_called_once()
+    send_disabled_email.assert_not_called()
+    create_notification.assert_not_called()
+    await sync_to_async(subscription.refresh_from_db)()
+    assert subscription.enabled is expected_enabled
+
+
+@pytest.mark.asyncio
 async def test_no_assets_does_not_auto_disable(team, user):
     """Empty `assets` at delivery time is a transient export-pipeline failure
     (genuine deletion is filtered upstream). Subscription stays enabled, the next
@@ -1089,7 +1181,6 @@ async def test_deliver_subscription_handles_slack_api_errors(team, user, slack_e
 @pytest.mark.asyncio
 async def test_create_export_assets_creates_exported_assets(
     mock_analytics: MagicMock,
-    temporal_client: Client,
     team,
     user,
 ):
@@ -1098,7 +1189,12 @@ async def test_create_export_assets_creates_exported_assets(
     insight = await sync_to_async(Insight.objects.create)(
         team=team, short_id="prep01", name="Prep Test", query=default_pageview_query()
     )
-    subscription = await sync_to_async(create_subscription)(team=team, insight=insight, created_by=user)
+    subscription = await sync_to_async(create_subscription)(
+        team=team,
+        insight=insight,
+        created_by=user,
+        delivery_config={"image_size": {"width": 1200, "height": 630}},
+    )
 
     env = ActivityEnvironment()
     result = await env.run(
@@ -1113,6 +1209,8 @@ async def test_create_export_assets_creates_exported_assets(
     assert asset.team_id == team.id
     assert asset.insight_id == insight.id
     assert asset.export_format == "image/png"
+    assert asset.export_context is not None
+    assert asset.export_context["image_size"] == {"width": 1200, "height": 630}
     # The exporter renders the insight as the asset's creator — without it the render is userless
     # and warehouse access control fails closed, breaking deliveries of warehouse-backed insights.
     assert asset.created_by_id == user.id
@@ -2164,6 +2262,86 @@ async def test_partial_export_failure_delivers_successful_assets(
         assert props["asset_errors"] == []
 
 
+@pytest.mark.parametrize("batch_render_enabled", [True, False], ids=["flag_on", "flag_off"])
+@patch("products.subscriptions.backend.logic.subscription_utils.feature_enabled_or_false")
+@patch("posthog.temporal.exports.activities.exporter")
+@patch("products.subscriptions.backend.logic.get_metric_meter")
+@patch("products.subscriptions.backend.temporal.activities.send_email_subscription_report")
+@time_machine.travel("2022-02-02T08:55:00.000Z", tick=False)
+@pytest.mark.asyncio
+async def test_batched_render_hands_back_only_what_the_batch_could_not_finish(
+    mock_send_email: MagicMock,
+    mock_metric_meter: MagicMock,
+    mock_exporter: MagicMock,
+    mock_flag: MagicMock,
+    team,
+    user,
+    batch_render_enabled: bool,
+):
+    mock_flag.return_value = batch_render_enabled
+    dashboard = await sync_to_async(Dashboard.objects.create)(team=team, name="batched", created_by=user)
+    insights = []
+    for i in range(3):
+        insight = await sync_to_async(Insight.objects.create)(team=team, short_id=f"br{i:02d}", name=f"Insight {i}")
+        await sync_to_async(DashboardTile.objects.create)(dashboard=dashboard, insight=insight)
+        insights.append(insight)
+    subscription = await sync_to_async(create_subscription)(team=team, dashboard=dashboard, created_by=user)
+    dropped_insight_id, broken_insight_id = insights[0].id, insights[1].id
+    rendered_one_by_one: list[int] = []
+
+    def save_render(asset_obj: ExportedAsset) -> None:
+        asset_obj.content_location = "s3://bucket/ok.png"
+        asset_obj.save(update_fields=["content_location"])
+
+    def fake_batched_export(assets: list[ExportedAsset], **kwargs: Any) -> dict[int, Exception]:
+        failures: dict[int, Exception] = {}
+        for asset_obj in assets:
+            if asset_obj.insight_id == dropped_insight_id:
+                failures[asset_obj.id] = BrowserlessUnavailable("Target page, context or browser has been closed")
+            elif asset_obj.insight_id == broken_insight_id:
+                failures[asset_obj.id] = QueryError("Invalid HogQL query")
+            else:
+                save_render(asset_obj)
+        return failures
+
+    def fake_export(asset_obj: ExportedAsset, **kwargs: Any) -> None:
+        if asset_obj.insight_id == broken_insight_id:
+            raise QueryError("Invalid HogQL query")
+        assert asset_obj.insight_id is not None
+        rendered_one_by_one.append(asset_obj.insight_id)
+        save_render(asset_obj)
+
+    mock_exporter.export_image_assets_batched = fake_batched_export
+    mock_exporter.export_asset_direct = fake_export
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue=settings.TEMPORAL_TASK_QUEUE,
+            workflows=[ProcessSubscriptionWorkflow],
+            activities=SUBSCRIPTION_PROCESS_ACTIVITIES,
+            workflow_runner=UnsandboxedWorkflowRunner(),
+            activity_executor=ThreadPoolExecutor(max_workers=10),
+            debug_mode=True,
+        ):
+            await env.client.execute_workflow(
+                ProcessSubscriptionWorkflow.run,
+                TrackedSubscriptionInputs(
+                    subscription_id=subscription.id,
+                    team_id=subscription.team_id,
+                    distinct_id=str(user.distinct_id),
+                ),
+                id=str(uuid.uuid4()),
+                task_queue=settings.TEMPORAL_TASK_QUEUE,
+            )
+
+    delivered_assets = mock_send_email.call_args_list[0][0][2]
+    assert len(delivered_assets) == 3
+    assert sorted(a.insight_id for a in delivered_assets if a.content_location) == [insights[0].id, insights[2].id]
+    expected_one_by_one = [dropped_insight_id] if batch_render_enabled else [insights[0].id, insights[2].id]
+    assert sorted(rendered_one_by_one) == expected_one_by_one
+
+
 @patch("posthog.temporal.exports.activities.exporter")
 @patch("posthog.slo.events.posthoganalytics")
 @patch("products.subscriptions.backend.logic.get_metric_meter")
@@ -2536,13 +2714,22 @@ async def test_generate_ai_report_consent_revoked_aborts_and_auto_disables(team,
     assert sub.enabled is False
 
 
-async def test_generate_ai_report_prompt_rejected_aborts_and_auto_disables(team, user):
+@pytest.mark.parametrize("creator_left_org", [False, True])
+async def test_generate_ai_report_prompt_rejected_aborts_and_auto_disables(team, user, creator_left_org):
     await _set_ai_consent(team, True)
     sub = await _create_ai_subscription(team, user)
     delivery = await _create_ai_delivery(sub)
+    if creator_left_org:
+        # The real report builder refuses before any LLM call, so the planner below must stay unused.
+        await sync_to_async(
+            OrganizationMembership.objects.filter(organization_id=team.organization_id, user=user).delete
+        )()
 
     with (
-        patch(_GENERATE_REPORT, side_effect=PromptRejectedError("Prompt is empty.")),
+        patch(
+            "products.subscriptions.backend.temporal.ai_subscription.delivery.generate_ai_report",
+            side_effect=PromptRejectedError("Prompt is empty."),
+        ) as generate_report,
         patch("products.subscriptions.backend.logic.auto_disable.send_notifications_for_disabled_subscription"),
     ):
         result = await ActivityEnvironment().run(
@@ -2550,6 +2737,7 @@ async def test_generate_ai_report_prompt_rejected_aborts_and_auto_disables(team,
         )
 
     assert result.aborted is True
+    assert generate_report.called is (not creator_left_org)
     # The PromptRejectedError detail must reach the delivery record, not be swallowed.
     assert any(r.error and r.error.get("type") == "PromptRejectedError" for r in result.recipient_results), (
         "prompt-rejected abort must carry the rejection detail in recipient_results"

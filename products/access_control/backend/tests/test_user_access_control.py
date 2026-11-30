@@ -11,7 +11,7 @@ from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.team.team import Team
 from posthog.models.user import User
 
-from products.access_control.backend.facade.contracts import ObjectAccessRef
+from products.access_control.backend.facade.contracts import FallbackParent, ObjectAccessRef
 from products.access_control.backend.facade.subject_access_control import SubjectAccessControl
 from products.access_control.backend.facade.user_access_control import (
     RESOURCE_INHERITANCE_MAP,
@@ -80,12 +80,11 @@ class BaseUserAccessControlTest(BaseTest):
 
 @pytest.mark.ee
 class TestUserAccessControl(BaseUserAccessControlTest):
-    @parameterized.expand([(False, False), (False, True), (True, False), (True, True)])
-    def test_preloaded_users_match_single_user_permissions(self, most_specific: bool, entitled: bool) -> None:
-        self.organization.uses_most_specific_access_resolution = most_specific
+    @parameterized.expand([(False,), (True,)])
+    def test_preloaded_users_match_single_user_permissions(self, entitled: bool) -> None:
         if not entitled:
             self.organization.available_product_features = []
-        self.organization.save()
+            self.organization.save()
         self.organization_membership.level = OrganizationMembership.Level.MEMBER
         self.organization_membership.save()
         dashboard = Dashboard.objects.create(team=self.team)
@@ -214,8 +213,10 @@ class TestUserAccessControl(BaseUserAccessControlTest):
 
         assert self.user_access_control.access_level_for_object(self.team) == "admin"
         assert self.user_access_control.check_access_level_for_object(self.team, "admin") is True
-        assert self.other_user_access_control.access_level_for_object(self.team) == "admin"
-        assert self.other_user_access_control.check_access_level_for_object(self.team, "admin") is True
+        # A plain member gets the same answer as effective_membership_level, not the "admin" default
+        assert self.other_user_access_control.access_level_for_object(self.team) == "member"
+        assert self.other_user_access_control.check_access_level_for_object(self.team, "member") is True
+        assert self.other_user_access_control.check_access_level_for_object(self.team, "admin") is False
         resource_access = self.user_access_control.access_level_for_resource("project")
         assert resource_access and resource_access.access_level == "admin"
         resource_access = self.other_user_access_control.access_level_for_resource("project")
@@ -350,11 +351,20 @@ class TestUserAccessControl(BaseUserAccessControlTest):
         assert ac_user in matching_acs
         assert ac_role in matching_acs
         assert ac_role_2 in matching_acs
-        # Legacy resolution: the highest matching row decides
-        self.organization.uses_most_specific_access_resolution = False
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
-        assert self.user_access_control.access_level_for_object(self.team) == "admin"
+        # The member's own row decides, not the highest matching row
+        assert self.user_access_control.access_level_for_object(self.team) == "member"
+
+    def test_object_lookup_returns_only_the_rows_of_that_object(self):
+        first = self._create_access_control(resource="dashboard", resource_id="first", access_level="none")
+        self._create_access_control(resource="dashboard", resource_id="second", access_level="viewer")
+        resource_wide = self._create_access_control(resource="dashboard", resource_id=None, access_level="editor")
+        self._create_access_control(resource="notebook", resource_id="first", access_level="none")
+        self._clear_uac_caches()
+        access = self.user_access_control
+
+        assert access._get_access_controls(access._access_controls_filters_for_object("dashboard", "first")) == [first]
+        assert access._get_access_controls(access._access_controls_filters_for_resource("dashboard")) == [resource_wide]
+        assert access._get_access_controls(access._access_controls_filters_for_object("dashboard", "third")) == []
 
     def test_org_admin_always_has_access(self):
         self._create_access_control(resource_id=self.team.id, access_level="none")
@@ -700,16 +710,6 @@ class TestUserAccessControlSerializer(BaseUserAccessControlTest):
         )
         assert serializer.get_user_access_level(obj) == "viewer"
 
-    def test_resource_level_takes_priority(self):
-        # Legacy resolution: resource-level rules beat the object's own default rule
-        self.organization.uses_most_specific_access_resolution = False
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
-        self._create_access_control(resource="dashboard", resource_id=None, access_level="editor")
-        self._create_access_control(resource="dashboard", resource_id=str(self.dashboard.id), access_level="viewer")
-        serializer = self.Serializer(self.dashboard, context={"user_access_control": self.user_access_control})
-        assert serializer.get_user_access_level(self.dashboard) == "editor"
-
     def test_object_rule_takes_priority_in_most_specific_mode(self):
         # Most-specific resolution: the object's own rule beats the resource level
         self.organization.uses_most_specific_access_resolution = True
@@ -744,9 +744,6 @@ class TestObjectDefaultDenyBeatsResourceGrant(BaseUserAccessControlTest):
         super().setUp()
         # The current user is not the creator, so the creator bypass does not apply
         self.private_dashboard = Dashboard.objects.create(team=self.team, created_by=self.other_user)
-        self.organization.uses_most_specific_access_resolution = False
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
 
     def _make_private_with_resource_grant(self, grant_subject: str = "project") -> None:
         self._create_access_control(
@@ -1029,28 +1026,6 @@ class TestUserAccessControlGetUserAccessLevel(BaseUserAccessControlTest):
         access_level = self.user_access_control.get_user_access_level(self.other_dashboard)
         assert access_level == "viewer"
 
-    def test_mixed_access_controls_highest_wins(self):
-        """Test that when multiple access controls exist, highest level wins"""
-        # Create multiple access controls with different levels
-        self._create_access_control(
-            resource="dashboard",
-            resource_id=str(self.other_dashboard.id),
-            access_level="viewer",
-            organization_member=self.organization_membership,
-        )
-        self._create_access_control(
-            resource="dashboard",
-            resource_id=str(self.other_dashboard.id),
-            access_level="editor",
-            role=self.role_a,
-        )
-
-        self.organization.uses_most_specific_access_resolution = False
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
-        access_level = self.user_access_control.get_user_access_level(self.other_dashboard)
-        assert access_level == "editor"  # Legacy resolution: higher level wins across member and role rows
-
     def test_member_row_beats_role_row_in_most_specific_mode(self):
         self.organization.uses_most_specific_access_resolution = True
         self.organization.save()
@@ -1213,16 +1188,25 @@ class TestUserAccessControlSpecificAccessLevelForObject(BaseUserAccessControlTes
         access_level = uac.specific_access_level_for_object(self.dashboard)
         assert access_level is None
 
-    def test_returns_none_for_unsupported_model(self):
-        """Test that returns None for unsupported models"""
-
-        class UnsupportedModel:
-            def __init__(self):
+    @parameterized.expand(
+        [
+            ("specific_access_level_for_object", lambda uac, obj: uac.specific_access_level_for_object(obj)),
+            ("access_level_for_object", lambda uac, obj: uac.access_level_for_object(obj)),
+            ("check_access_level_for_object", lambda uac, obj: uac.check_access_level_for_object(obj, "viewer")),
+            (
+                "check_can_modify_access_levels_for_object",
+                lambda uac, obj: uac.check_can_modify_access_levels_for_object(obj),
+            ),
+        ]
+    )
+    def test_raises_for_an_object_that_is_not_a_model(self, _name, call):
+        class DashboardContract:
+            def __init__(self, created_by_id: int):
                 self.id = 1
+                self.created_by_id = created_by_id
 
-        unsupported_obj = UnsupportedModel()
-        access_level = self.user_access_control.specific_access_level_for_object(unsupported_obj)  # type: ignore
-        assert access_level is None
+        with pytest.raises(TypeError, match="ObjectAccessRef"):
+            call(self.user_access_control, DashboardContract(created_by_id=self.user.id))
 
     def test_member_specific_access_control(self):
         """Test that member-specific access controls are detected"""
@@ -1259,51 +1243,6 @@ class TestUserAccessControlSpecificAccessLevelForObject(BaseUserAccessControlTes
 
         access_level = self.user_access_control.specific_access_level_for_object(self.other_dashboard)
         assert access_level is None  # Global controls are ignored
-
-    def test_highest_level_wins_for_multiple_specific_controls(self):
-        """Test that highest level wins when multiple specific controls exist"""
-        # Create multiple specific access controls
-        self._create_access_control(
-            resource="dashboard",
-            resource_id=str(self.other_dashboard.id),
-            access_level="viewer",
-            organization_member=self.organization_membership,
-        )
-        self._create_access_control(
-            resource="dashboard",
-            resource_id=str(self.other_dashboard.id),
-            access_level="editor",
-            role=self.role_a,
-        )
-
-        self.organization.uses_most_specific_access_resolution = False
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
-        access_level = self.user_access_control.specific_access_level_for_object(self.other_dashboard)
-        assert access_level == "editor"  # Legacy resolution: higher level wins
-
-    def test_mixed_member_and_role_controls(self):
-        """Test that both member and role controls are considered"""
-        # Create member-specific control
-        self._create_access_control(
-            resource="dashboard",
-            resource_id=str(self.other_dashboard.id),
-            access_level="viewer",
-            organization_member=self.organization_membership,
-        )
-        # Create role-specific control with higher level
-        self._create_access_control(
-            resource="dashboard",
-            resource_id=str(self.other_dashboard.id),
-            access_level="manager",
-            role=self.role_a,
-        )
-
-        self.organization.uses_most_specific_access_resolution = False
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
-        access_level = self.user_access_control.specific_access_level_for_object(self.other_dashboard)
-        assert access_level == "manager"  # Legacy resolution: role control with higher level wins
 
     def test_project_specific_access_control(self):
         """Test project-specific access controls"""
@@ -2224,6 +2163,23 @@ class TestUserAccessControlFallbackParent(BaseUserAccessControlTest):
             )
         self._clear_uac_caches()
 
+    @parameterized.expand([("sourced_table", True, "none"), ("self_managed_table", False, "editor")])
+    def test_ref_with_fallback_parent_resolves_like_the_model(self, _name, sourced, expected):
+        table = self.sourced_table if sourced else self.self_managed_table
+        self._apply({"this_source": "none"}, table)
+        ref = ObjectAccessRef(
+            resource="warehouse_table",
+            id=str(table.id),
+            team_id=self.team.id,
+            created_by_id=None,
+            fallback_parent=FallbackParent(
+                resource="external_data_source", id=str(self.source.id) if sourced else None
+            ),
+        )
+
+        assert self.user_access_control.access_level_for_ref(ref) == expected
+        assert self.user_access_control.get_user_access_level(table) == expected
+
     def _level(self, table):
         return self.user_access_control.get_user_access_level(table)
 
@@ -2277,13 +2233,6 @@ class TestUserAccessControlFallbackParent(BaseUserAccessControlTest):
             self._create_access_control(resource=resource, resource_id=resource_id, access_level=level)
         self._clear_uac_caches()
 
-    def _resolve(self, table, uac=None):
-        uac = uac or self.user_with_no_role_access_control
-        rows = uac._get_access_controls(uac._access_controls_filters_for_object("warehouse_table", str(table.id)))
-        return uac._object_access_level_from_rows(
-            "warehouse_table", rows, fallback_parent_id=UserAccessControl._fallback_parent_id(table, "warehouse_table")
-        )
-
     @parameterized.expand(
         [
             ("system_default_when_nothing_set", {}, ("editor", "system_default", None, "warehouse_objects"), None),
@@ -2308,7 +2257,7 @@ class TestUserAccessControlFallbackParent(BaseUserAccessControlTest):
         # reordered or mislabeled tier fails here instead of shipping a wrong "Based on …"
         self._apply_for_everyone(rules, self.sourced_table)
 
-        access = self._resolve(self.sourced_table)
+        access = self.user_with_no_role_access_control._resolved_object_access(self.sourced_table)
         assert access is not None
         actual = (
             access.access_level,
@@ -2387,6 +2336,16 @@ class TestUserAccessControlFallbackParent(BaseUserAccessControlTest):
         assert admin_access is not None
         assert (admin_access.access_level, admin_access.source) == ("manager", "org_admin")
 
+    def test_inherited_access_matches_enforcement_for_an_object_without_rules(self):
+        # Tables are closed to everyone, and one source is opened. The source default cannot open
+        # its tables, so "No override" must show the same level the table resolves to
+        self._apply_for_everyone({"all_tables": "none", "this_source": "viewer"}, self.sourced_table)
+
+        subject = SubjectAccessControl(self.user, self.team)
+        inherited = subject.inherited_access_for_object(self.sourced_table)
+        assert inherited is not None
+        assert inherited.access_level == subject.get_user_access_level(self.sourced_table) == "none"
+
     def test_precheck_outcomes_report_their_source(self):
         resolved, access = self.user_access_control._object_access_level_precheck("warehouse_table", is_creator=True)
         assert resolved and access is not None
@@ -2405,26 +2364,6 @@ class TestUserAccessControlFallbackParent(BaseUserAccessControlTest):
         )
         assert resolved and access is not None
         assert (access.access_level, access.source) == ("member", "org_membership")
-
-    def test_tie_between_member_and_role_reports_the_member(self):
-        self._create_access_control(
-            resource="warehouse_table",
-            resource_id=str(self.sourced_table.id),
-            access_level="editor",
-            organization_member=self.membership,
-        )
-        self._create_access_control(
-            resource="warehouse_table", resource_id=str(self.sourced_table.id), access_level="editor", role=self.role_a
-        )
-        self._clear_uac_caches()
-
-        access = self._resolve(self.sourced_table, self.user_access_control)
-        assert access is not None
-        assert (access.access_level, access.source, access.source_subject) == (
-            "editor",
-            "object",
-            "member",
-        )
 
     def test_resource_resolution_reports_its_source(self):
         self._create_access_control(resource="warehouse_objects", access_level="viewer")
@@ -2465,11 +2404,6 @@ class TestObjectAccessRefMatchesModel(BaseUserAccessControlTest):
         super().setUp()
         self.dashboard = Dashboard.objects.create(team=self.team, created_by=self.other_user)
 
-    def _use_resolution(self, most_specific: bool) -> None:
-        self.organization.uses_most_specific_access_resolution = most_specific
-        self.organization.save()
-        self.user_access_control = UserAccessControl(self.user, self.team)
-
     def _dashboard_ref(self) -> ObjectAccessRef:
         return ObjectAccessRef(
             resource="dashboard",
@@ -2480,20 +2414,16 @@ class TestObjectAccessRefMatchesModel(BaseUserAccessControlTest):
 
     @parameterized.expand(
         [
-            (f"{scenario}_{'most_specific' if most_specific else 'legacy'}", scenario, most_specific, expected)
-            for most_specific in (False, True)
-            for scenario, expected in [
-                ("default", "editor"),
-                ("creator", "manager"),
-                ("org_admin", "manager"),
-                ("object_default_none", "none"),
-                ("object_member_viewer", "viewer"),
-                ("resource_viewer", "viewer"),
-            ]
+            ("default", "editor"),
+            ("creator", "manager"),
+            ("org_admin", "manager"),
+            ("object_default_none", "none"),
+            ("object_member_viewer", "viewer"),
+            ("object_member_manager", "manager"),
+            ("resource_viewer", "viewer"),
         ]
     )
-    def test_ref_resolves_like_the_model(self, _name, scenario, most_specific, expected):
-        self._use_resolution(most_specific)
+    def test_ref_resolves_like_the_model(self, scenario, expected):
         if scenario == "creator":
             self.dashboard.created_by = self.user
             self.dashboard.save()
@@ -2502,11 +2432,11 @@ class TestObjectAccessRefMatchesModel(BaseUserAccessControlTest):
             self.organization_membership.save()
         elif scenario == "object_default_none":
             self._create_access_control(resource="dashboard", resource_id=str(self.dashboard.id), access_level="none")
-        elif scenario == "object_member_viewer":
+        elif scenario in ("object_member_viewer", "object_member_manager"):
             self._create_access_control(
                 resource="dashboard",
                 resource_id=str(self.dashboard.id),
-                access_level="viewer",
+                access_level=expected,
                 organization_member=self.organization_membership,
             )
         elif scenario == "resource_viewer":
@@ -2520,10 +2450,11 @@ class TestObjectAccessRefMatchesModel(BaseUserAccessControlTest):
             assert self.user_access_control.check_access_level_for_ref(
                 ref, required
             ) == self.user_access_control.check_access_level_for_object(self.dashboard, required)
+        assert self.user_access_control.check_can_modify_access_levels_for_ref(
+            ref
+        ) == self.user_access_control.check_can_modify_access_levels_for_object(self.dashboard)
 
-    @parameterized.expand([("legacy", False), ("most_specific", True)])
-    def test_project_level_none_matches_the_team(self, _name, most_specific):
-        self._use_resolution(most_specific)
+    def test_project_level_none_matches_the_team(self):
         self._create_access_control(resource="project", resource_id=str(self.team.id), access_level="none")
         self._clear_uac_caches()
 
@@ -2531,11 +2462,33 @@ class TestObjectAccessRefMatchesModel(BaseUserAccessControlTest):
         assert self.user_access_control.get_user_access_level(self.team) == "none"
         assert self.user_access_control.access_level_for_ref(ref) == "none"
         assert self.user_access_control.check_access_level_for_ref(ref, "member") is False
+        assert self.user_access_control.check_can_modify_access_levels_for_ref(
+            ref
+        ) == self.user_access_control.check_can_modify_access_levels_for_object(self.team)
 
-    def test_ref_for_fallback_resource_raises(self):
-        ref = ObjectAccessRef(resource="warehouse_table", id="1", team_id=self.team.id, created_by_id=None)
+    @parameterized.expand(
+        [
+            ("fallback_resource_without_parent", "warehouse_table", None, "external_data_source"),
+            (
+                "parent_on_resource_without_fallback",
+                "dashboard",
+                FallbackParent(resource="dashboard", id="1"),
+                "no fallback parent",
+            ),
+            (
+                "parent_of_another_type",
+                "warehouse_table",
+                FallbackParent(resource="warehouse_objects", id="1"),
+                "falls back to `external_data_source`",
+            ),
+        ]
+    )
+    def test_ref_with_wrong_fallback_parent_raises(self, _name, resource, fallback_parent, match):
+        ref = ObjectAccessRef(
+            resource=resource, id="1", team_id=self.team.id, created_by_id=None, fallback_parent=fallback_parent
+        )
 
-        with pytest.raises(ValueError, match="external_data_source"):
+        with pytest.raises(ValueError, match=match):
             self.user_access_control.access_level_for_ref(ref)
 
     @parameterized.expand([("another_team", True), ("no_team", False)])

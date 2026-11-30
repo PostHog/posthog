@@ -31,8 +31,7 @@ logger = logging.getLogger(__name__)
 
 POSTHOG_CODE_PRODUCT = "posthog_code"
 
-# Mirrors PRODUCTS[*].credit_bucket in services/llm-gateway/src/llm_gateway/products/config.py.
-# Both gateways refuse an exhausted bucket, and a mint checks it first so a capped or deactivated
+# The gateway refuses an exhausted bucket, and a mint checks it first so a capped or deactivated
 # org never gets a token.
 PRODUCT_CREDIT_BUCKET: dict[str, str] = {
     "posthog_ai": "ai_credits",
@@ -41,7 +40,7 @@ PRODUCT_CREDIT_BUCKET: dict[str, str] = {
     "workflows": "ai_credits",
 }
 
-# The legacy gateway's refusal for an exhausted Desktop bucket; the app matches on it.
+# The refusal for an exhausted Desktop bucket; the app matches on it.
 POSTHOG_CODE_CREDITS_EXHAUSTED_DETAIL = (
     "Your team has reached its PostHog Desktop usage limit for this billing period. "
     "See https://app.posthog.com/organization/billing for your usage and limits."
@@ -54,8 +53,8 @@ _MAX_CAP_DECIMAL_PLACES = 6
 _MIN_TTL_SECONDS = 60
 _MAX_TTL_SECONDS = 86400
 
-# One attempt on the web request path: the app falls back to the legacy gateway and retries later,
-# so a slow gateway must not hold the worker.
+# One attempt on the web request path: the app re-checks with backoff, so a slow gateway must not
+# hold the worker.
 _MINT_TIMEOUT_SECONDS = 3
 
 PosthogCodePlan = Literal["paid", "free"]
@@ -101,7 +100,7 @@ def record_gateway_token_refusal(surface: GatewayRefusalSurface, reason: str, *,
 def _team_credit_refusal(team_id: int, bucket: str) -> str | None:
     from posthog.models import Team  # noqa: PLC0415
 
-    from ee.billing.quota_limiting import QuotaResource, is_team_over_credit_budget  # noqa: PLC0415
+    from ee.billing.quota_limiting import QuotaResource, get_fresh_team_limited_resources  # noqa: PLC0415
 
     row = Team.objects.filter(id=team_id).values_list("api_token", "organization__is_active").first()
     if not row:
@@ -109,7 +108,7 @@ def _team_credit_refusal(team_id: int, bucket: str) -> str | None:
     api_token, org_active = row
     if org_active is False:
         return "org_deactivated"
-    if api_token and is_team_over_credit_budget(api_token, QuotaResource(bucket)):
+    if api_token and get_fresh_team_limited_resources(api_token)[QuotaResource(bucket)]:
         return f"{bucket}_exhausted"
     return None
 
@@ -197,11 +196,24 @@ def posthog_code_billing_synced(organization: "Organization") -> bool:
 _PAID_TRUST_MINIMUM = 7.0
 
 
-def posthog_code_trusted(organization: "Organization") -> bool:
-    """Whether the org's best trust score shows a paid invoice; a missing or malformed score counts as zero."""
+def best_customer_trust_score(organization: "Organization") -> float:
+    """The org's best trust score across billed resources; a missing or malformed score counts as zero.
+    Credit resources do not count: billing can score them from a default spend limit with no payment behind it."""
+    from ee.billing.quota_limiting import (  # noqa: PLC0415 — keeps the quota limiting stack off the facade import path
+        GRACE_PERIOD_EXEMPT_RESOURCES,
+    )
+
+    credit_resources = {resource.value for resource in GRACE_PERIOD_EXEMPT_RESOURCES}
     scores = organization.customer_trust_scores or {}
-    best = max((float(v) for v in scores.values() if isinstance(v, int | float)), default=0.0)
-    return best >= _PAID_TRUST_MINIMUM
+    return max(
+        (float(v) for k, v in scores.items() if k not in credit_resources and isinstance(v, int | float)),
+        default=0.0,
+    )
+
+
+def posthog_code_trusted(organization: "Organization") -> bool:
+    """Whether the org's best trust score shows a paid invoice."""
+    return best_customer_trust_score(organization) >= _PAID_TRUST_MINIMUM
 
 
 def _override_tier(raw: object) -> LimitTier | None:

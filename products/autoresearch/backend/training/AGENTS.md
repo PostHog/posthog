@@ -10,12 +10,14 @@ The other half is `../inference/`, which consumes what this package produces and
 ## What lives here
 
 - `runner.py`
-  The real path. `run_training()` creates the `AutoresearchTrainingRun` (status `RUNNING`) and fires `Task.create_and_run()` with `internal=True` and no repository, so the run shows up as an internal Task rather than in the normal Tasks list.
+  The real path. `run_training()` creates the `AutoresearchTrainingRun` (status `RUNNING`) and fires `Task.create_and_run()` with the unlisted `autoresearch.training` profile and no repository, so the run shows up as an internal Task rather than in the normal Tasks list.
   The brief carries user-authored text, so the sandbox token holds only `TRAINING_MCP_SCOPES` (the `execute-sql` reads, the autoresearch scopes, and `user:read`, which the PostHog MCP server needs to start a session), and an empty connector allowlist keeps the team's shared MCP connectors out of the sandbox.
+  `run_training()` lowers the requested iterations to the project's `max_iterations_per_run` (`../limits.py`), so scheduled and manual runs share one ceiling. The daily run cap is checked by its callers, inside the pipeline row lock.
   The task runs on the model and reasoning effort that `agent_run_config_for()` in `agent_model.py` resolves, and the run records the runtime adapter, model and effort in `agent_runtime_adapter`, `agent_model` and `agent_reasoning_effort`.
   `build_agent_description()` assembles the agent's brief — the target, the horizon, the population, and the contract for the bundle it must author.
   When the `autoresearch-report-notebook` flag is on for the launching user, the token also holds `REPORT_NOTEBOOK_MCP_SCOPES` and the brief adds two Finalize steps: before complete, the agent creates one report notebook and passes its `short_id` to complete. After complete, it adds the SQL and chart cells, because the run's model row (and so its `model_explanation`) exists only from then on. `report.md` stays required either way.
   The brief's worked `features.sql` reads events through a pre-filtered subquery (the event names the features use, the anchor persons, and the anchors' widest window) before it joins, because ClickHouse builds the hash table from the right side of a join and a direct events join reads the whole team's events.
+  The brief states the two limits of the fit at completion, from the constants: the fitted `model.pkl` must stay under `MAX_ARTIFACT_BYTES` (the readback cap of `fit_champion_model()`), and `features.sql` must finish inside `INTERACTIVE_QUERY_TIME_LIMIT_S` (`../query.py`), because the fit runs it under `INTERACTIVE_QUERY`. A model that breaks either limit rolls back.
   The brief also states the inference cutoff: the start of the prediction date in UTC (`ScoringWindow` in `../inference/scoring.py`), not `now()`.
   The brief's cost guidance is advice only. Cost does not enter champion selection, so the brief does not tell the agent to trade AUC for a cheaper query. A rescue run is the one exception, see the unscorable champion below.
   For a person column that events do not carry, the brief recommends `raw_persons` in a subquery filtered with `id IN (SELECT person_id FROM {anchors})`, never `LEFT JOIN persons`, because the persons table dedupes every person of the team before any filter applies.
@@ -35,9 +37,24 @@ The other half is `../inference/`, which consumes what this package produces and
   The safety net. `handle_task_run_completed()` is called from the `TaskRun` `post_save` signal registered in `../apps.py`, and runs synchronously in the Temporal worker thread.
   If the agent recorded iterations but never called complete, this finalizes through the same promotion path. If it recorded nothing, the run is marked failed — which is what produces `"Agent recorded no iterations before the run ended."`
   `run_training()` writes the `autoresearch_training_run_id` marker into `TaskRun.state` when it creates the task, and tasks refuses a patch to it. The marker names a run; ownership is proved by the run's server-stamped `task_run_id`, so a `TaskRun` may only finalize the run whose `task_run_id` is its own id.
+- `stale.py`
+  The backstop for the safety net. `fail_stale_training_runs()` closes every `pending` or `running` run with a `task_run_id` that is older than `STALE_TRAINING_RUN_AFTER` (twice the Tasks `MAX_SANDBOX_TTL_SECONDS`, read through the tasks facade).
+  When the `TaskRun` is terminal (`missed_handoff`), it calls `handle_task_run_completed()`, so the run ends with the outcome the receiver would have given it. When the `TaskRun` is still live or no longer exists (`lost_driver`), it fails the run and cancels the `TaskRun` best-effort. A cancel failure only logs.
+  Every failure re-reads the run under its row lock and changes only an open run, so a run that completes at the same time keeps its outcome. Each closed run logs `autoresearch_stale_training_run_reaped` and increments `autoresearch_stale_training_runs_reaped_total`, both with the case.
+  A run with no `task_run_id` (an external run from `open_training_run()`, or a stub) is not reaped.
+  Coordinator discovery calls it for all teams. `activity_kickoff_training` and the facade's `start_training` call it for their pipeline before the live-run check.
+- `stop.py`
+  `stop_training_run()` ends a live run when a person asks, through the `stop` action on the training-run viewset.
+  It fails the run under the same row lock and with the same `_fail_if_open()` as `stale.py`, then cancels the `TaskRun` best-effort. A run that completed first keeps its outcome.
+  The `ingestion.py` receiver then skips the run, because it is no longer `RUNNING`, so a stopped run never promotes a model. A first run's pipeline goes back to `draft`, so its definition can change again.
+  A stopped run keeps its iterations and still counts against the daily training run limit.
 - `promotion.py`
   Champion selection. `complete_training_run()` is the single entry point, used both by the training-run `complete` API action and by `ingestion.py`.
-  A challenger must beat the incumbent by `CHAMPION_PROMOTION_MARGIN` (0.005 holdout AUC) to be promoted — near-ties keep the incumbent rather than churning the champion on noise.
+  A challenger must beat the bar by `CHAMPION_PROMOTION_MARGIN` (0.005 holdout AUC) to be promoted — near-ties keep the incumbent rather than churning the champion on noise.
+  A holdout score compares only inside one materialization, so the bar is the run's baseline when it has one: the kept, scored iteration whose `baseline_of_model` is the current champion. It refits the champion's recipe, unchanged, on the run's materialization. The brief asks for it as iteration 0 when `needs_baseline()` is true for the champion. Recording accepts `baseline_of_model` only for the current champion, and on one iteration per run.
+  With a baseline, `_select_best_iteration()` selects the best other iteration when it beats the baseline by the margin (`promotion_reason` `beat_champion`), else the baseline itself (`refreshed`: the same recipe, fitted on fresh data). Either way the selected iteration becomes the champion, so after a run with a baseline the champion was fitted in that run. The new model records the baseline's score as `baseline_holdout_auc` in its metrics.
+  A `refreshed` run summary records `champion_promoted: false` and `champion_refreshed: true`, so the research schedule ends explore as for a run that found no better model. The fit, the scorability check and the rollback apply to a refresh as to any promotion, and a rollback sets both flags to false.
+  A run with no baseline compares the best iteration with the champion's stored `holdout_score`, as before, and logs `autoresearch_promotion_no_baseline`. A champion that any candidate replaces (`_replacement_reason()`: cold start, stub, unscorable, part-day anchors) needs no baseline, and the run ignores one.
   `_detect_uploaded_bundle()` decides whether the new model gets an `artifact_prefix` (bundle path) or only a recorded recipe (legacy path).
   The bundle is written once per run, so a losing iteration can overwrite it: the uploaded `features.sql` must match the `feature_sql` recorded by the selected iteration, whitespace aside, or promotion raises rather than publishing a champion whose recipe and score describe other code.
   `complete_training_run()` reads the bundle and enters the run's `team_scope()` before it opens the transaction, because the `TaskRun` safety net calls it from a worker thread with no request scope, and object-storage calls must not run under the row lock.
@@ -46,7 +63,7 @@ The other half is `../inference/`, which consumes what this package produces and
   A promoted bundle-backed model is fitted. A bundle-backed challenger is fitted only when it enters the shadow set (see `shadow_set.py`). The fit runs after commit and never changes the completion result.
   A successful challenger fit sets `metrics.model_fitted`, and a failed one only logs. A challenger without `model_fitted` stays out of the shadow set.
   After a champion fit, `check_scorability()` runs the bundle's `features.sql` against today's inference anchors under `BATCH_QUERY`. A passing check records `scorability_elapsed_s` and `scorability_rows_read` in the model metrics and sets `model_fitted`.
-  A failed fit, a failed check, or a check above `SCORABILITY_TIME_BUDGET_S` (half the batch query limit) rolls the promotion back under the pipeline lock: the candidate becomes a challenger with `not_promoted_reason` in its metrics, and the champion it archived comes back. A first champion that rolls back puts the pipeline back in the status it had before promotion. The rolled-back candidate has no `model_fitted`, so it never enters the shadow set.
+  A failed fit, a failed check, or a check above `SCORABILITY_TIME_BUDGET_S` (half the batch query limit) rolls the promotion back under the pipeline lock: the candidate becomes a challenger with `not_promoted_reason` in its metrics, and the champion it archived comes back. A first champion that rolls back puts the pipeline back in the status it had before promotion. The run summary then records `champion_promoted: false`, so the research schedule ends explore for it. A `bootstrapping` pipeline in this state (`awaiting_first_champion()` in `schedule.py`) keeps its research schedule, see `../temporal/AGENTS.md`, and the pipeline API returns the candidate's reason as `not_promoted_reason`. The rolled-back candidate has no `model_fitted`, so it never enters the shadow set.
   The rollback changes nothing when the candidate is no longer the champion. A scoring run that started with the candidate fails in `_require_still_champion()` before it emits.
   A recipe-only champion is not checked.
   A champion whose scheduled scoring runs failed with a repeatable `failure_kind` on the last two prediction dates, with no success after the first of them, is unscorable (`find_unscorable_champion()` in `../inference/failures.py`). Any candidate replaces it whatever the margin, with `promotion_reason` `replaced_unscorable` in the model metrics, and the fit and the scorability check still roll back a candidate that cannot score either. The brief tells the agent the failure kind and the onset date. A rescue run (see `../temporal/AGENTS.md`) also tells the agent to prefer a cheap model that scores over a higher holdout score.
@@ -82,7 +99,7 @@ The agent proposes, the backend disposes.
 2. The agent explores with HogQL, tries a feature set plus a model spec, evaluates on holdout, and records the result as an `AutoresearchIteration` with `status` `kept` or `discarded` and its own `agent_confidence`.
    Recording is live — rows appear during the run, not in a batch at the end.
 3. When it is satisfied it uploads the bundle and calls complete.
-4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin, and writes the `AutoresearchModel`.
+4. `complete_training_run()` reads the iterations, picks the best by holdout score, applies the promotion margin against the run's baseline (or the champion's stored score when the run has none), and writes the `AutoresearchModel`.
 
 The agent's `status` on an iteration and its confidence are _evidence_, not a decision. `_select_best_iteration()` is what actually chooses.
 
@@ -94,7 +111,7 @@ Two things routinely surprise people:
 ## Where the rest of the system meets this package
 
 - **Launched by** — the `train` API action in `../presentation/views/views.py`, the `autoresearch_train` management command, and `activity_kickoff_training` in `../temporal/workflows.py`.
-- **Finalized by** — the `complete` action on the training-run viewset, or `ingestion.py` via the `TaskRun` `post_save` signal wired in `../apps.py`.
+- **Finalized by** — the `complete` action on the training-run viewset, or `ingestion.py` via the `TaskRun` `post_save` signal wired in `../apps.py`, or `stale.py` when neither ran.
 - **Consumed by** — `../inference/`, which reads the champion's `artifact_prefix` and runs its bundle. `fit_champion_model()` in `../inference/sandbox.py` is what actually fits and persists `model.pkl` at completion time, for the champion and for a challenger that enters the shadow set. Shadow scoring loads that `model.pkl` the same way the champion's scoring does.
 - **Agent-facing surface** — the `autoresearch-training-runs-*` MCP tools in `../../mcp/tools.yaml`, backed by the viewsets in `../presentation/views/views.py`. The sandbox agent has no other way to write.
 - **Labels and features** — `../dataset/labeling.py` builds the training population the bundle is fitted against.

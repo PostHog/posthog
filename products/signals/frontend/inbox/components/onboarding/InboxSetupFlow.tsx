@@ -1,7 +1,7 @@
 import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect } from 'react'
 
-import { IconArrowLeft, IconArrowRight } from '@posthog/icons'
+import { IconArrowLeft } from '@posthog/icons'
 import { LemonBanner, LemonButton } from '@posthog/lemon-ui'
 
 import { GuidedWizardPanel } from 'lib/components/GuidedWizard/GuidedWizardPanel'
@@ -10,14 +10,14 @@ import { cn } from 'lib/utils/css-classes'
 
 import { inboxSetupLogic } from '../../logics/inboxSetupLogic'
 import { scoutSuggestionsLogic } from '../../logics/scoutSuggestionsLogic'
+import { InboxSetupContinueButton } from './InboxSetupContinueButton'
 import { InboxSetupGithubStep } from './InboxSetupGithubStep'
 import { InboxSetupScoutsStep } from './InboxSetupScoutsStep'
 import { InboxSetupSourcesStep } from './InboxSetupSourcesStep'
 
 export function InboxSetupFlow(): JSX.Element {
-    const { draft, ready, saving, error, activationDisabledReason, isFinalStep, currentTeamId } =
-        useValues(inboxSetupLogic)
-    const { startSetup, goToStep, activate, retry, reportStepViewed } = useActions(inboxSetupLogic)
+    const { draft, ready, saving, error, currentTeamId } = useValues(inboxSetupLogic)
+    const { startSetup, goToStep, retry, reportStepViewed } = useActions(inboxSetupLogic)
     useMountedLogic(scoutSuggestionsLogic)
     useEffect(() => {
         startSetup()
@@ -37,7 +37,7 @@ export function InboxSetupFlow(): JSX.Element {
                 )}
             >
                 <div className="shrink-0">
-                    <h1 className="text-2xl font-semibold m-0">Set up Self-Driving</h1>
+                    <h1 className="text-2xl font-semibold m-0">Set up Self-driving</h1>
                     <p className="mt-2 mb-0 max-w-2xl text-secondary">
                         Choose your sources and scouts, then review and activate.
                     </p>
@@ -45,13 +45,13 @@ export function InboxSetupFlow(): JSX.Element {
                 <GuidedWizardStepper
                     steps={[
                         { step: 'signals', label: 'Sources' },
-                        { step: 'scouts', label: 'Background agents' },
+                        { step: 'scouts', label: 'Scouts' },
                         { step: 'github', label: 'Review and activate' },
                     ]}
                     currentStep={draft.step}
                     onStepClick={saving || !ready ? undefined : goToStep}
                     className="shrink-0 flex-nowrap overflow-x-auto whitespace-nowrap py-1 [&>div]:shrink-0"
-                    aria-label="Self-Driving setup progress"
+                    aria-label="Self-driving setup progress"
                 />
                 <GuidedWizardPanel className={cn('p-5 @lg:p-6 space-y-6', isScoutsStep && 'flex min-h-0 flex-col')}>
                     {draft.step === 'signals' ? (
@@ -80,26 +80,7 @@ export function InboxSetupFlow(): JSX.Element {
                                 Back
                             </LemonButton>
                         )}
-                        <LemonButton
-                            type="primary"
-                            className="ml-auto"
-                            status="alt"
-                            loading={saving}
-                            disabledReason={
-                                !ready ? 'Loading your setup' : isFinalStep ? activationDisabledReason : undefined
-                            }
-                            sideIcon={isFinalStep ? undefined : <IconArrowRight />}
-                            onClick={() =>
-                                isFinalStep ? activate() : goToStep(draft.step === 'signals' ? 'scouts' : 'github')
-                            }
-                            data-attr="inbox-setup-continue"
-                        >
-                            {isFinalStep
-                                ? 'Activate Self-Driving'
-                                : draft.step === 'signals'
-                                  ? 'Continue to scouts'
-                                  : 'Continue'}
-                        </LemonButton>
+                        <InboxSetupContinueButton />
                     </div>
                 </GuidedWizardPanel>
             </div>

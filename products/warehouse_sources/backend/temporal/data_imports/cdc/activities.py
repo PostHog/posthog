@@ -9,6 +9,7 @@ validate_cdc_prerequisites_activity: Wraps prerequisite validator for Temporal.
 
 from __future__ import annotations
 
+import re
 import time
 import uuid
 import typing
@@ -30,6 +31,7 @@ from posthog.temporal.common.heartbeat_sync import HeartbeaterSync
 from posthog.temporal.common.shutdown import ShutdownMonitor, WorkerShuttingDownError
 from posthog.utils import get_machine_id
 
+from products.data_warehouse.backend.facade import api as data_warehouse_api
 from products.warehouse_sources.backend.logic.source_inputs import SourceInputsStore
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
@@ -40,15 +42,21 @@ from products.warehouse_sources.backend.models.external_data_schema import (
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.cdc import metrics
 from products.warehouse_sources.backend.temporal.data_imports.cdc.adapters import (
+    CDCSourceAdapter,
     cdc_supported_source_types,
     get_cdc_adapter,
     source_type_supports_cdc,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.batcher import (
     CDC_SEQ_COLUMN,
+    HISTORY_NAMING,
     ChangeEventBatcher,
+    HistoryNaming,
     enrich_delete_rows,
     enrich_toast_omitted_rows,
+    history_columns,
+    is_history_table_mode,
+    reserved_column_collisions,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.billing_expiry import (
     blocked_past_buffer_retention,
@@ -62,20 +70,42 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.broken import 
     clear_recovered_self_managed_lag,
     clear_slot_loss_markers,
     mark_cdc_broken,
+    mark_lost_slot_broken,
+    marks_slot_loss,
+    restore_missing_extraction_schedule,
 )
-from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import CDCBufferWriter, purge_buffer_prefix
+from products.warehouse_sources.backend.temporal.data_imports.cdc.buffer import (
+    BufferBacklog,
+    CDCBufferWriter,
+    measure_buffer_backlog,
+    measures_backlog_this_run,
+    purge_buffer_prefix,
+)
+from products.warehouse_sources.backend.temporal.data_imports.cdc.dispatch import (
+    close_buffer_write,
+    data_driven_load_enabled,
+    open_buffer_write,
+    proven_quiet,
+)
 from products.warehouse_sources.backend.temporal.data_imports.cdc.errors import (
     MAX_FRIENDLY_MESSAGE_LENGTH,
     CDCErrorCategory,
     CDCErrorInfo,
+    CDCMaskedKeyError,
+    CDCMaskingKeyError,
     CDCReservedColumnError,
     CDCSlotNotConfiguredError,
     classify_cdc_error,
 )
+from products.warehouse_sources.backend.temporal.data_imports.cdc.history_table import SourceHistoryNamings
 from products.warehouse_sources.backend.temporal.data_imports.cdc.load_resolution import has_engine_seq
 from products.warehouse_sources.backend.temporal.data_imports.cdc.naming import (
     CDC_EXTRACTION_WORKFLOW_ID_PREFIX,
     cdc_qualified_table_name,
+)
+from products.warehouse_sources.backend.temporal.data_imports.cdc.organization_deactivated import (
+    stop_cdc_for_deactivated_organization,
+    stopped_for_deactivation,
 )
 from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane import (
     BUFFER_LANE,
@@ -87,9 +117,16 @@ from products.warehouse_sources.backend.temporal.data_imports.cdc.snapshot_lane 
 from products.warehouse_sources.backend.temporal.data_imports.cdc.source_manager import (
     captures_to_buffer,
     has_queued_batches,
+    serves_buffered_lane,
     snapshot_can_start_in_buffer,
 )
-from products.warehouse_sources.backend.temporal.data_imports.cdc.types import ChangeEvent
+from products.warehouse_sources.backend.temporal.data_imports.cdc.types import CDCConfig, ChangeEvent
+from products.warehouse_sources.backend.temporal.data_imports.naming_convention import fold_column_name
+from products.warehouse_sources.backend.temporal.data_imports.organization_state import organization_deactivated
+from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.masking import (
+    protected_masked_columns,
+    value_masker,
+)
 from products.warehouse_sources.backend.temporal.data_imports.util import NonRetryableException
 from products.warehouse_sources.backend.temporal.data_imports.workflow_activities.create_job_model import (
     _build_schema_snapshot,
@@ -135,6 +172,8 @@ CDC_MAX_EXTRACTION_ATTEMPTS = 3
 # identical one says nothing new while burying the runs that do.
 CDC_FAILURE_VISIBILITY_COOLDOWN = dt.timedelta(hours=1)
 
+CDC_PAUSED_SCHEDULE_GRACE = dt.timedelta(days=1)
+
 # Per-peek bound on WAL changes. A large backlog is drained over several passes (and, if needed,
 # several scheduled runs) instead of one unbounded read that risks the 2h activity timeout and
 # re-decodes from the slot start on every retry. The slot advances after each pass, so the next
@@ -149,6 +188,18 @@ CDC_MAX_CHANGES_LIMIT_CAP = 800_000
 CDC_READ_SOFT_DEADLINE_SECONDS = 90 * 60
 # Heartbeat at most this often while fetching WAL rows (the activity heartbeat timeout is 10m).
 CDC_READ_HEARTBEAT_INTERVAL_SECONDS = 30.0
+
+
+# A schedule names each workflow it starts after the schedule and the run's nominal start time.
+_SCHEDULED_START_RE = re.compile(r"-(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)$")
+
+
+def _scheduled_start() -> dt.datetime | None:
+    """The nominal start of the scheduled run, or None outside a scheduled workflow."""
+    if not activity.in_activity():
+        return None
+    match = _SCHEDULED_START_RE.search(activity.info().workflow_id or "")
+    return dt.datetime.fromisoformat(match.group(1)) if match else None
 
 
 @dataclasses.dataclass
@@ -200,6 +251,12 @@ class CDCExtractActivity:
         self.split_key_columns: dict[str, list[str]] = {}
         # Missing entry = sync all columns; otherwise the set is the projection (always includes PKs).
         self.enabled_columns_by_table: dict[str, set[str]] = {}
+        # Folded names of the columns to mask. Missing entry = mask nothing.
+        self.masked_columns_by_table: dict[str, set[str]] = {}
+        # Whether each raw column name is masked, per table. Folding a name costs too much per event.
+        self._masked_names_by_table: dict[str, dict[str, bool]] = {}
+        self._masker: Callable[[object], str | None] | None = None
+        self.history_naming_by_table: dict[str, HistoryNaming] = {}
         self.adapter: typing.Any = None
         self.reader: typing.Any = None
         self.batcher: ChangeEventBatcher | None = None
@@ -225,12 +282,14 @@ class CDCExtractActivity:
         self._buffer_writer: CDCBufferWriter | None = None
         self._buffer_file_index: dict[str, int] = {}
         self._buffer_cleaned_schemas: set[str] = set()
+        self._data_driven_load: bool | None = None
         # Table names whose changes this run writes to the buffer. Resolved once in _setup.
         self._buffered_table_names: set[str] = set()
         self._truncated_tables: list[str] = []
         # Tables whose reset waits for a sync that can still hand over. The reset re-snapshots them, so
         # this run drops their changes.
         self._tables_awaiting_reset: set[str] = set()
+        self._reader_connected = False
 
     # ------------------------------------------------------------------
     # Logger helpers
@@ -245,9 +304,67 @@ class CDCExtractActivity:
     def _emit_run_duration(self, status: str) -> None:
         if self._run_started_at is None:
             return
-        metrics.get_extraction_duration_metric(self.inputs.team_id, str(self.inputs.source_id), status).record(
-            time.monotonic() - self._run_started_at
-        )
+        metrics.get_extraction_duration_metric(status).record(time.monotonic() - self._run_started_at)
+        metrics.get_extraction_runs_metric(self.inputs.team_id, str(self.inputs.source_id), status).add(1)
+
+    def _observe_source(self) -> None:
+        """Record the source's WAL lag and its streaming tables' buffer backlog.
+
+        Runs at the end of every run that got past setup, failed ones included, because this run
+        keeps reporting while the loader or a table's consumer is stuck. Best-effort: a failed
+        measurement must not change the run's outcome.
+        """
+        assert self.source is not None
+        # A worker that is shutting down hands the source over now, so it skips the extra round trips.
+        if self._should_stop is not None and self._should_stop():
+            return
+        team_id, source_id = self.inputs.team_id, str(self.inputs.source_id)
+        observed: dict[str, typing.Any] = {}
+        # A source this run could not reach would only refuse the lag check's login a second time.
+        if self._reader_connected:
+            try:
+                with self.adapter.management_connection(self.source, connect_timeout=10) as conn:
+                    lag = self.adapter.get_lag(conn, self.source)
+                if lag is not None:
+                    metrics.record_wal_lag(team_id, source_id, lag.behind_bytes)
+                    observed["wal_lag_bytes"] = lag.behind_bytes
+            except Exception as exc:
+                observed["wal_lag_error"] = str(exc)[:200]
+
+        try:
+            consumed_ids = [str(schema.id) for schema in self.cdc_schemas if serves_buffered_lane(schema)]
+            if self._measures_backlog_this_run():
+                backlog = measure_buffer_backlog(team_id, consumed_ids) if consumed_ids else BufferBacklog.empty()
+                oldest_age_seconds = 0
+                if backlog.oldest_written_at is not None:
+                    age = dt.datetime.now(tz=dt.UTC) - backlog.oldest_written_at
+                    oldest_age_seconds = max(0, int(age.total_seconds()))
+                metrics.record_buffer_backlog(
+                    team_id,
+                    source_id,
+                    files=backlog.files,
+                    size_bytes=backlog.bytes,
+                    oldest_age_seconds=oldest_age_seconds,
+                )
+                observed.update(
+                    backlog_files=backlog.files,
+                    backlog_bytes=backlog.bytes,
+                    backlog_oldest_age_s=oldest_age_seconds,
+                    backlog_oldest_schema_id=backlog.oldest_schema_id,
+                )
+        except Exception as exc:
+            observed["backlog_error"] = str(exc)[:200]
+
+        if self._run_started_at is not None:
+            observed["duration_s"] = round(time.monotonic() - self._run_started_at, 1)
+        self.log.info("cdc_extract_observed", **observed)
+
+    def _measures_backlog_this_run(self) -> bool:
+        scheduled_start = _scheduled_start()
+        if scheduled_start is None:
+            return True
+        interval = data_warehouse_api.cdc_min_interval(schema.sync_frequency_interval for schema in self.cdc_schemas)
+        return measures_backlog_this_run(str(self.inputs.source_id), scheduled_start, interval)
 
     def _confirm_position(self, lsn: str) -> None:
         """Advance the replication slot, recording success/failure metrics."""
@@ -270,6 +387,18 @@ class CDCExtractActivity:
                 sync_type=ExternalDataSchema.SyncType.CDC,
                 should_sync=True,
             ).exclude(deleted=True)
+        )
+
+    def _has_recently_active_cdc_schemas(self) -> bool:
+        # A syncing table's capture runs touch `updated_at`, so a paused table's value is its pause time.
+        return (
+            ExternalDataSchema.objects.filter(
+                source=self.source,
+                sync_type=ExternalDataSchema.SyncType.CDC,
+                updated_at__gte=dt.datetime.now(tz=dt.UTC) - CDC_PAUSED_SCHEDULE_GRACE,
+            )
+            .exclude(deleted=True)
+            .exists()
         )
 
     # ------------------------------------------------------------------
@@ -316,6 +445,8 @@ class CDCExtractActivity:
 
         schema_id = str(schema.id)
         if schema_id not in self._buffer_cleaned_schemas:
+            # Before the write, so a run that dies after the file lands still leaves the table owing a load.
+            self._update_schema_sync_type_config(schema, mutate=open_buffer_write)
             # First write this run: remove files a superseded attempt left at or
             # past where this run restarted (batch boundaries are not stable
             # across attempts — see buffer.py). The batch's min seq IS the
@@ -335,9 +466,7 @@ class CDCExtractActivity:
         self._buffer_file_index[table_name] = file_index + 1
 
         metrics.get_buffer_files_written_metric(self.inputs.team_id, str(self.inputs.source_id)).add(1)
-        metrics.get_buffer_write_duration_metric(self.inputs.team_id, str(self.inputs.source_id)).record(
-            result.write_duration_seconds
-        )
+        metrics.get_buffer_write_duration_metric().record(result.write_duration_seconds)
         self._schema_log(schema).debug(
             "cdc_buffer_written",
             table=table_name,
@@ -350,23 +479,39 @@ class CDCExtractActivity:
     # ------------------------------------------------------------------
     # Per-flush processing
     # ------------------------------------------------------------------
+    def _writes_buffer_for(self, table_name: str) -> bool:
+        return (
+            table_name in self.schema_by_name
+            and table_name in self._buffered_table_names
+            and table_name not in self._tables_awaiting_reset
+        )
+
     def _process_flush(self, tables: dict[str, pa.Table]) -> None:
         """Enrich one micro-batch and write each captured table's changes to the S3 change buffer."""
         events_extracted = 0
 
+        assert self.batcher is not None
+        for table_name, error in self.batcher.reserved_collisions.items():
+            if self._writes_buffer_for(table_name):
+                raise error
+
         for table_name, raw_table in tables.items():
             schema = self.schema_by_name.get(table_name)
-            if (
-                schema is None
-                or table_name not in self._buffered_table_names
-                or table_name in self._tables_awaiting_reset
-            ):
+            if schema is None or not self._writes_buffer_for(table_name):
                 continue
 
             self._safe_heartbeat()
 
             # raw_table has one row per source change event.
             events_extracted += raw_table.num_rows
+
+            # The batcher already refused the capture columns. The history table's own columns are
+            # checked here, because only the schema says whether this table keeps history.
+            history = self.history_naming_by_table.get(table_name)
+            if history is not None:
+                taken = reserved_column_collisions(raw_table.column_names, history_columns(history))
+                if taken:
+                    raise CDCReservedColumnError(f"Table {table_name} has history table column(s) {taken}")
 
             key_columns = self.pk_columns_by_table.get(table_name, [])
 
@@ -377,11 +522,10 @@ class CDCExtractActivity:
             if not enriched_table.num_rows:
                 continue
 
-            # A source column named _ph_cdc_seq means the batcher could not append the
-            # engine position; writing anyway would name, order, and clean up files by
-            # customer data — cleanup can then delete unconsumed files (see errors.py).
+            # The batcher refuses a source column of this name, so only a capture bug gets here. Writing
+            # without the engine position could make cleanup delete unconsumed files (see errors.py).
             if not has_engine_seq(enriched_table):
-                raise CDCReservedColumnError(f"Table {table_name} has a source column named {CDC_SEQ_COLUMN}")
+                raise RuntimeError(f"Table {table_name} reached the buffer without the engine position")
             self._write_buffer_file(schema, table_name, enriched_table)
 
         if events_extracted:
@@ -416,11 +560,13 @@ class CDCExtractActivity:
             self.log.warning("cdc_setup_transient_app_db_error", exc_info=True)
             raise NonReportableError(str(exc)) from exc
 
+        completed = False
         try:
             self._prepare_buffer()
             self._require_configured_slot()
             self._finish_pending_resets()
             self.reader.connect()
+            self._reader_connected = True
             # Taken before the peek, so anything committed after it stays above this position and
             # is decoded by a later run.
             self._pre_read_position = self.reader.current_position()
@@ -428,9 +574,11 @@ class CDCExtractActivity:
             self._load_pk_columns()
             self._read_changes_loop()
             # A read that got this far proves the slot is back, so a reset held for it can finish on
-            # the next run even if recovery never runs again.
+            # the next run even if recovery never runs again, and a marker that reports the slot lost is stale.
             for schema in self.cdc_schemas:
                 self._release_reset_awaiting_slot(schema)
+            if self.source is not None and any(marks_slot_loss(schema) for schema in self.cdc_schemas):
+                clear_slot_loss_markers(self.source)
 
             self.log.info("wal_changes_read", event_count=self.event_count, tables=list(self.all_table_names))
 
@@ -444,6 +592,7 @@ class CDCExtractActivity:
             self._final_flush()
             self._advance_slot_after_run()
             self._update_log_positions()
+            completed = True
 
         except Exception as exc:
             if self.adapter is not None and self.adapter.is_slot_invalidation_error(exc):
@@ -458,8 +607,12 @@ class CDCExtractActivity:
         finally:
             if self.reader is not None:
                 self.reader.close()
+            # Every other outcome has recorded its duration by now. A completed run records it below.
+            if not completed:
+                self._observe_source()
 
         self._finalize_success()
+        self._observe_source()
         self.log.info("cdc_extract_completed", event_count=self.event_count)
 
     # ------------------------------------------------------------------
@@ -468,8 +621,8 @@ class CDCExtractActivity:
     def _setup(self) -> bool:
         """Load source + schemas + adapter. Returns False if there's nothing to do.
 
-        Self-cleans the Temporal schedule if the source is deleted or has no
-        active CDC schemas — otherwise the workflow keeps firing forever.
+        Self-cleans the Temporal schedule if the source is deleted, or once no CDC table has been
+        active for `CDC_PAUSED_SCHEDULE_GRACE`. Otherwise the workflow keeps firing forever.
         """
         try:
             self.source = ExternalDataSource.objects.get(pk=self.inputs.source_id)
@@ -493,8 +646,12 @@ class CDCExtractActivity:
 
         self.cdc_schemas = self._get_cdc_schemas()
         if not self.cdc_schemas:
-            self.log.info("no_active_cdc_schemas_deleting_schedule")
-            self._delete_own_schedule()
+            # Not every path that resumes a CDC table recreates the schedule, so a recent pause keeps it.
+            if self._has_recently_active_cdc_schemas():
+                self.log.info("no_syncing_cdc_schemas_keeping_schedule")
+            else:
+                self.log.info("no_cdc_schemas_syncing_schedule")
+                self._sync_own_schedule()
             return False
 
         self.schema_by_name = {s.name: s for s in self.cdc_schemas}
@@ -550,6 +707,15 @@ class CDCExtractActivity:
         except Exception:
             self.log.exception("failed_to_delete_own_schedule")
 
+    def _sync_own_schedule(self) -> None:
+        # Sync, not delete: it reads the tables again, so a table enabled since this run loaded them
+        # keeps the schedule that its own update just recreated.
+        assert self.source is not None
+        try:
+            data_warehouse_api.sync_cdc_extraction_schedule(self.source)
+        except Exception:
+            self.log.exception("failed_to_sync_own_schedule")
+
     # ------------------------------------------------------------------
     # PK column loading
     # ------------------------------------------------------------------
@@ -598,7 +764,17 @@ class CDCExtractActivity:
             }
         )
 
+        history_namings: SourceHistoryNamings | None = None
         for schema in self.cdc_schemas:
+            if is_history_table_mode(schema.cdc_table_mode):
+                if history_namings is None:
+                    assert self.source is not None
+                    history_namings = SourceHistoryNamings(self.source)
+                # A taken name fails this table's own import. Capture then refuses only the names every
+                # history table reserves, so the source's other tables keep syncing.
+                self.history_naming_by_table[schema.name] = (
+                    history_namings.naming_unless_taken(schema) or HISTORY_NAMING
+                )
             enabled = schema.enabled_columns
             # `None` = sync all; `[]` = retain PKs + incremental only. Match the
             # invariant used by build_select_clause / pipeline_sync / filter_dwh_columns.
@@ -611,6 +787,32 @@ class CDCExtractActivity:
                 if isinstance(inc, str) and inc:
                     retained.add(inc)
                 self.enabled_columns_by_table[schema.name] = retained
+
+            self._load_masked_columns(schema)
+
+    def _read_masked_columns(self, schema: ExternalDataSchema) -> list[str] | None:
+        return (
+            ExternalDataSchema.objects.filter(id=schema.id, team_id=schema.team_id)
+            .values_list("masked_columns", flat=True)
+            .first()
+        )
+
+    def _load_masked_columns(self, schema: ExternalDataSchema) -> None:
+        self._masked_names_by_table.pop(schema.name, None)
+        if not (isinstance(schema.masked_columns, list) and schema.masked_columns):
+            self.masked_columns_by_table.pop(schema.name, None)
+            return
+        # The API checks a mask against the stored key, but a table saved without one gets
+        # its key from the catalog above. Fail before any change of the table is read.
+        masked_keys = protected_masked_columns(schema.masked_columns, self.pk_columns_by_table.get(schema.name, []))
+        if masked_keys:
+            raise CDCMaskedKeyError(schema.name, masked_keys)
+        if self._masker is None:
+            try:
+                self._masker = value_masker(self.inputs.team_id)
+            except NonRetryableException as e:
+                raise CDCMaskingKeyError(str(e)) from e
+        self.masked_columns_by_table[schema.name] = {fold_column_name(column) for column in schema.masked_columns}
 
     def _query_pk_columns(self, table_names: list[str]) -> dict[str, list[str]]:
         """Look up primary keys in the source catalog, keyed back on `ExternalDataSchema.name`.
@@ -669,6 +871,30 @@ class CDCExtractActivity:
             column_types=event.column_types,
             omitted_columns=filtered_omitted,
         )
+
+    def _mask_event_columns(self, event: ChangeEvent) -> ChangeEvent:
+        masked = self.masked_columns_by_table.get(event.table_name)
+        if not masked:
+            return event
+        assert self._masker is not None
+        mask = self._masker
+        decisions = self._masked_names_by_table.setdefault(event.table_name, {})
+
+        def is_masked(name: str) -> bool:
+            decision = decisions.get(name)
+            if decision is None:
+                decision = decisions[name] = fold_column_name(name) in masked
+            return decision
+
+        columns = {name: mask(value) if is_masked(name) else value for name, value in event.columns.items()}
+        # A digest is text. Left on the source type, a flush where the column is all null would
+        # write that type and no longer merge with the flushes that hold digests.
+        column_types = event.column_types
+        if column_types is not None:
+            column_types = {
+                name: pa.string() if is_masked(name) else column_type for name, column_type in column_types.items()
+            }
+        return dataclasses.replace(event, columns=columns, column_types=column_types)
 
     def _split_key_change(self, event: ChangeEvent) -> tuple[ChangeEvent, ...]:
         """Turn an update that changes the merge key into a delete of the old key and an insert of the new one.
@@ -776,7 +1002,7 @@ class CDCExtractActivity:
                     event = dataclasses.replace(event, table_name=canonical_name)
 
                 for change in self._split_key_change(event):
-                    self.batcher.add(self._project_event_columns(change))
+                    self.batcher.add(self._mask_event_columns(self._project_event_columns(change)))
 
                 # A change in position_serialized proves the previous transaction fully
                 # yielded — all of its events are now buffered or flushed. Record its end LSN
@@ -995,6 +1221,10 @@ class CDCExtractActivity:
             mutate=_merge_pending,
             extra_model_fields={"initial_sync_complete": False},
         )
+        # Read after the locked write above. A mask change saves its reset together with the masks,
+        # so every reset that write merged and this run finishes comes with masks at least this new.
+        schema.masked_columns = self._read_masked_columns(schema)
+        self._load_masked_columns(schema)
         self._tables_awaiting_reset.discard(schema.name)
         return True
 
@@ -1456,11 +1686,29 @@ class CDCExtractActivity:
         quiet zero-event run still proves extraction is alive. Nothing reads these keys yet — an
         upcoming CDC health check and the status endpoint will — so this is a forward-looking
         breadcrumb, not an ExternalDataJob row per idle run.
+
+        The same write counts this run's buffer writes, because every one of them has landed by now.
         """
+        wrote = str(schema.id) in self._buffer_cleaned_schemas
         self._update_schema_sync_type_config(
             schema,
             updates={"cdc_last_run_at": run_at.isoformat(), "cdc_last_run_event_count": self.event_count},
+            mutate=lambda config: close_buffer_write(config, wrote=wrote),
+            extra_model_fields={"last_checked_at": run_at} if not wrote and self._stands_down(schema, run_at) else None,
         )
+
+    def _stands_down(self, schema: ExternalDataSchema, now: dt.datetime) -> bool:
+        """Whether this table's scheduled ticks stand down, so this run is the check that found nothing.
+
+        Stamping `last_checked_at` then keeps the table off the stalled-schedule sweep between the
+        consumer's periodic full runs.
+        """
+        if not proven_quiet(schema, now):
+            return False
+        if self._data_driven_load is None:
+            assert self.source is not None
+            self._data_driven_load = data_driven_load_enabled(self.source)
+        return self._data_driven_load
 
     def _record_healthy_run(self, schema: ExternalDataSchema, now: dt.datetime) -> None:
         """Record that extraction ran for this schema, without touching its status.
@@ -1525,6 +1773,7 @@ def cleanup_orphan_slots_activity() -> None:
     """Safety-net sweeper: clean up orphaned CDC slots and monitor WAL lag.
 
     1. For deleted/inactive PostHog-managed sources → drop slot + publication
+    1b. For a deactivated organization → drop a PostHog-managed slot + publication, pause capture
     2. For active sources → check WAL lag:
        - Warning threshold: log warning, update source status
        - Critical threshold (PostHog-managed, safety net on): drop slot, mark error
@@ -1551,6 +1800,8 @@ def cleanup_orphan_slots_activity() -> None:
     # loop, so heartbeat from a background thread rather than once per iteration — otherwise a
     # stalled source would starve heartbeats and Temporal would kill the whole sweep.
     with HeartbeaterSync(logger=log):
+        # Decoded before any source is checked, so a sweep its timeout cuts short shows how far it got.
+        to_check: list[tuple[ExternalDataSource, CDCSourceAdapter[CDCConfig], CDCConfig]] = []
         for source in sources:
             try:
                 adapter = get_cdc_adapter(source)
@@ -1569,7 +1820,14 @@ def cleanup_orphan_slots_activity() -> None:
             # don't have CDC enabled with both a slot and publication name to clean up.
             if not (cdc_config.enabled and cdc_config.stream_resources_configured):
                 continue
+            to_check.append((source, adapter, cdc_config))
 
+        timeout = activity.info().start_to_close_timeout if activity.in_activity() else None
+        metrics.record_sweep_started(
+            sources_total=len(to_check), timeout_seconds=int(timeout.total_seconds()) if timeout else 0
+        )
+        for source, adapter, cdc_config in to_check:
+            metrics.record_sweep_progress(processed=sources_checked, errored=sources_errored)
             sources_checked += 1
 
             source_log = log.bind(
@@ -1610,7 +1868,30 @@ def cleanup_orphan_slots_activity() -> None:
                     purge_buffer_prefix(source.team_id, str(schema_id), source_log)
                 continue
 
-            # 2. Active sources over the billing limit for longer than the buffer keeps changes
+            # 2. Sources of a deactivated organization. A self-managed slot falls through, so the lag
+            #    check below still covers it while capture keeps advancing it.
+            try:
+                deactivated = organization_deactivated(source.team_id)
+            except Exception:
+                source_log.exception("failed_to_check_organization_active")
+                metrics.get_sweeper_source_errors_metric().add(1)
+                sources_errored += 1
+                deactivated = False
+            if deactivated and cdc_config.management_mode == "posthog":
+                try:
+                    if stopped_for_deactivation(source):
+                        continue
+                    source_log.warning("cdc_stopping_organization_deactivated")
+                    if stop_cdc_for_deactivated_organization(source, cdc_config, adapter):
+                        slots_dropped += 1
+                        continue
+                except Exception:
+                    # The source keeps running, so the lag check below still covers it until a later sweep stops it.
+                    source_log.exception("failed_to_stop_cdc_organization_deactivated")
+                    metrics.get_sweeper_source_errors_metric().add(1)
+                    sources_errored += 1
+
+            # 3. Active sources over the billing limit for longer than the buffer keeps changes
             try:
                 cleared = clear_kept_slot_billing_expiry(source)
                 if cleared:
@@ -1634,11 +1915,17 @@ def cleanup_orphan_slots_activity() -> None:
                     metrics.get_sweeper_source_errors_metric().add(1)
                     sources_errored += 1
 
-            # 3. Active sources — check WAL lag
+            # 4. Active sources — check WAL lag
             source_started = dt.datetime.now(tz=dt.UTC)
             try:
                 with adapter.management_connection(source, connect_timeout=10) as conn:
                     lag = adapter.get_lag(conn, source)
+                    # No lag also means a slot that has not confirmed a position yet, so check the slot itself.
+                    slot_lost = (
+                        lag is None
+                        and cdc_config.management_mode == "posthog"
+                        and not adapter.stream_exists(conn, source)
+                    )
             except Exception:
                 source_log.exception("failed_to_check_slot_lag")
                 metrics.get_sweeper_source_errors_metric().add(1)
@@ -1646,16 +1933,44 @@ def cleanup_orphan_slots_activity() -> None:
                 continue
 
             if lag is None:
-                source_log.warning("slot_not_found_or_no_flush_lsn")
+                source_log.warning("slot_not_found_or_no_flush_lsn", slot_lost=slot_lost)
+                if slot_lost:
+                    try:
+                        if mark_lost_slot_broken(source, adapter):
+                            source_log.warning("cdc_lost_slot_marked_broken")
+                    except Exception:
+                        source_log.exception("failed_to_mark_lost_slot_broken")
+                        metrics.get_sweeper_source_errors_metric().add(1)
+                        sources_errored += 1
                 continue
 
-            metrics.get_wal_lag_metric(source.team_id, str(source.id)).set(lag.behind_bytes)
+            metrics.record_wal_lag(source.team_id, str(source.id), lag.behind_bytes)
             lag_mb = lag.behind_bytes / (1024 * 1024)
             retention_cap_mb = lag.retention_cap_mb
 
             critical_threshold_mb = cdc_config.lag_critical_threshold_mb
             if retention_cap_mb is not None:
                 critical_threshold_mb = min(critical_threshold_mb, int(retention_cap_mb * RETENTION_CAP_SAFETY_FACTOR))
+
+            will_auto_drop = (
+                lag_mb >= critical_threshold_mb
+                and cdc_config.management_mode == "posthog"
+                and cdc_config.auto_drop_slot
+                and retention_cap_mb is None
+            )
+            # A slot this sweep drops gets no schedule, because its first run would race the drop.
+            schedule_restored = False
+            if not will_auto_drop:
+                try:
+                    schedule_restored = restore_missing_extraction_schedule(
+                        source, lagging=lag_mb >= min(cdc_config.lag_warning_threshold_mb, critical_threshold_mb)
+                    )
+                    if schedule_restored:
+                        source_log.warning("cdc_extraction_schedule_restored", lag_mb=round(lag_mb, 1))
+                except Exception:
+                    source_log.exception("failed_to_restore_cdc_extraction_schedule")
+                    metrics.get_sweeper_source_errors_metric().add(1)
+                    sources_errored += 1
 
             if lag_mb >= critical_threshold_mb:
                 source_log.error(
@@ -1665,7 +1980,10 @@ def cleanup_orphan_slots_activity() -> None:
                     retention_cap_mb=retention_cap_mb,
                 )
 
-                if cdc_config.management_mode == "posthog" and cdc_config.auto_drop_slot:
+                # The lag built up while nothing read the slot, so the restored capture run gets one sweep to read it.
+                if schedule_restored:
+                    source_log.info("slot_lag_critical_while_schedule_missing")
+                elif cdc_config.management_mode == "posthog" and cdc_config.auto_drop_slot:
                     source_log.warning("auto_dropping_slot_critical_lag")
                     try:
                         with adapter.management_connection(source, connect_timeout=10) as conn:
@@ -1740,6 +2058,8 @@ def cleanup_orphan_slots_activity() -> None:
 
     metrics.get_sweeper_sources_checked_metric().add(sources_checked)
     metrics.get_sweeper_duration_metric().record(time.monotonic() - sweep_started_mono)
+    metrics.record_sweep_progress(processed=sources_checked, errored=sources_errored)
+    metrics.record_sweep_completed()
     log.info(
         "cleanup_orphan_slots_completed",
         sources_checked=sources_checked,

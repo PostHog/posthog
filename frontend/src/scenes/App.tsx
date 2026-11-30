@@ -1,19 +1,17 @@
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip'
 import { BindLogic, useMountedLogic, useValues } from 'kea'
 import posthog from 'posthog-js'
-import React, { Suspense, useEffect, useLayoutEffect, useState } from 'react'
-import { Slide, ToastContainer } from 'react-toastify'
+import React, { Suspense, useContext, useEffect, useLayoutEffect, useState } from 'react'
 
 import { PostHogProvider } from '@posthog/react'
 
 import { MOCK_NODE_PROCESS } from 'lib/constants'
 import { useCancelAnimationsOnUnmount } from 'lib/hooks/useCancelAnimationsOnUnmount'
-import { useThemedHtml } from 'lib/hooks/useThemedHtml'
-import { ToastCloseButton } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { SpinnerOverlay } from 'lib/lemon-ui/Spinner/Spinner'
 import { autofillReleaseLogic } from 'lib/memory/autofillReleaseLogic'
 import { OAuthCallback } from 'lib/oauth/OAuthCallback'
 import { oauthLogic } from 'lib/oauth/oauthLogic'
+import { uiSoundsLogic } from 'lib/uiSounds/uiSoundsLogic'
 import { createSceneRenderedMark, markBootPhase } from 'lib/utils/bootTiming'
 import { lazyWithRetry, retryImport } from 'lib/utils/retryImport'
 import { appLogic } from 'scenes/appLogic'
@@ -23,12 +21,14 @@ import { userLogic } from 'scenes/userLogic'
 
 import { AppLoadError } from '~/layout/AppLoadError'
 import { ErrorBoundary } from '~/layout/ErrorBoundary'
-import { themeLogic } from '~/layout/navigation-3000/themeLogic'
+import { useThemedHtml } from '~/layout/useThemedHtml'
 
+import { AppToaster } from './AppToaster'
 import { AuthenticatedShellFallback } from './AuthenticatedShellFallback'
 import { ChunkLoadErrorBoundary } from './ChunkLoadErrorBoundary'
 import { mountSupportRouter } from './mountSupportRouter'
-import { SceneRenderedMarkContext } from './SceneContentFallback'
+import { SceneContentFallback, SceneRenderedMarkContext } from './SceneContentFallback'
+import { useSceneContentReady } from './useSceneContentReady'
 
 const AuthenticatedShell = React.lazy(() => retryImport(() => import('./AuthenticatedShell')))
 
@@ -55,14 +55,19 @@ window.process = MOCK_NODE_PROCESS
  */
 function SceneAnimationRoot({ children }: { children: React.ReactNode }): JSX.Element {
     const ref = useCancelAnimationsOnUnmount<HTMLDivElement>()
-    const [sceneRendered] = useState(createSceneRenderedMark)
+    const inheritedSceneRendered = useContext(SceneRenderedMarkContext)
+    const [ownSceneRendered] = useState(createSceneRenderedMark)
+    const sceneRendered = inheritedSceneRendered ?? ownSceneRendered
     // For a logged-in user this sits inside the AuthenticatedShell Suspense boundary, so it runs when the scene
     // commits, not when the shell fallback does. A scene behind ProductEmptyStateGate can still commit the
     // gate's fallback first. A scene whose own Suspense shows a SceneContentFallback marks when its content commits.
     useLayoutEffect(() => {
-        sceneRendered.sceneCommitted()
-        return () => sceneRendered.sceneUncommitted()
-    }, [sceneRendered])
+        // Storybook owns the enclosing commit; sharing its tracker keeps nested holds visible to the runner.
+        if (!inheritedSceneRendered) {
+            sceneRendered.sceneCommitted()
+            return () => sceneRendered.sceneUncommitted()
+        }
+    }, [sceneRendered, inheritedSceneRendered])
     return (
         // `className="contents"` is load-bearing: the wrapper must take a DOM
         // node so the ref has something to attach to (we need an element to
@@ -86,9 +91,11 @@ function KeaDevtoolsLoader(): JSX.Element | null {
 
 export function App(): JSX.Element | null {
     const { showApp, showingDelayedSpinner, showingDevTools } = useValues(appLogic)
+    useSceneContentReady(!!showApp)
 
     useMountedLogic(sceneLogic({ scenes: appScenes }))
     useMountedLogic(autofillReleaseLogic)
+    useMountedLogic(uiSoundsLogic)
 
     // Unconditional so /oauth/callback's urlToAction is registered before routing. Inert in prod
     // (OAuth UI gated on preflight.is_debug); no timers/listeners, so cheap to always mount.
@@ -140,7 +147,7 @@ function AppScene(): JSX.Element | null {
     const { activeSceneId, activeExportedScene, activeSceneComponentParams, activeSceneLogicProps, sceneConfig } =
         useValues(sceneLogic)
     const { showingDelayedSpinner } = useValues(appLogic)
-    const { isDarkModeOn } = useValues(themeLogic)
+    useSceneContentReady(!!activeExportedScene?.component)
 
     // App mounts this component on the first commit where appLogic's `showApp` is true.
     useLayoutEffect(() => markBootPhase('app_ready', { logged_in: !!user }), [user])
@@ -166,16 +173,6 @@ function AppScene(): JSX.Element | null {
         })
     }, [user])
 
-    const unauthToastContainer = (
-        <ToastContainer
-            autoClose={6000}
-            transition={Slide}
-            closeButton={<ToastCloseButton />}
-            position="bottom-right"
-            theme={isDarkModeOn ? 'dark' : 'light'}
-        />
-    )
-
     let sceneElement: JSX.Element
     if (activeExportedScene?.component) {
         const { component: SceneComponent, emptyState } = activeExportedScene
@@ -184,7 +181,13 @@ function AppScene(): JSX.Element | null {
         // Scenes that declare an empty state are gated behind the product's
         // setup screen until the product has data (or the user skips).
         const resolvedNode = emptyState ? (
-            <Suspense fallback={<SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />}>
+            <Suspense
+                fallback={
+                    <SceneContentFallback>
+                        <SpinnerOverlay sceneLevel visible={showingDelayedSpinner} />
+                    </SceneContentFallback>
+                }
+            >
                 <ProductEmptyStateGate emptyState={emptyState} params={activeSceneComponentParams}>
                     {sceneNode}
                 </ProductEmptyStateGate>
@@ -217,14 +220,20 @@ function AppScene(): JSX.Element | null {
         return sceneConfig?.onlyUnauthenticated || sceneConfig?.allowUnauthenticated ? (
             <>
                 {wrappedSceneElement}
-                {unauthToastContainer}
+                <AppToaster />
             </>
         ) : null
     }
 
     return (
         <ChunkLoadErrorBoundary fallback={(error) => <AppLoadError error={error} />}>
-            <Suspense fallback={<AuthenticatedShellFallback showSpinner={showingDelayedSpinner} />}>
+            <Suspense
+                fallback={
+                    <SceneContentFallback>
+                        <AuthenticatedShellFallback showSpinner={showingDelayedSpinner} />
+                    </SceneContentFallback>
+                }
+            >
                 <AuthenticatedShell>{wrappedSceneElement}</AuthenticatedShell>
             </Suspense>
         </ChunkLoadErrorBoundary>

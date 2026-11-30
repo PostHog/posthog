@@ -1,1 +1,1 @@
-0010_supabase_auth_email_config
+0024_message_template_click_tracking_enabled

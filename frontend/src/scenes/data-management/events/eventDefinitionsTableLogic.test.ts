@@ -4,7 +4,8 @@ import { combineUrl, router } from 'kea-router'
 import { expectLogic, partial } from 'kea-test-utils'
 import posthog from 'posthog-js'
 
-import { EVENT_DEFINITIONS_PER_PAGE, PROPERTY_DEFINITIONS_PER_EVENT } from 'lib/constants'
+import { EVENT_DEFINITIONS_PER_PAGE, FEATURE_FLAGS, PROPERTY_DEFINITIONS_PER_EVENT } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { eventDefinitionsTableLogic } from 'scenes/data-management/events/eventDefinitionsTableLogic'
 import { organizationLogic } from 'scenes/organizationLogic'
 import { urls } from 'scenes/urls'
@@ -12,7 +13,7 @@ import { urls } from 'scenes/urls'
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
 import { mockEvent, mockEventDefinitions, mockEventPropertyDefinitions } from '~/test/mocks'
-import { EventDefinitionType } from '~/types'
+import { EventDefinition, EventDefinitionType } from '~/types'
 
 describe('eventDefinitionsTableLogic', () => {
     let logic: ReturnType<typeof eventDefinitionsTableLogic.build>
@@ -117,7 +118,15 @@ describe('eventDefinitionsTableLogic', () => {
                             200,
                             {
                                 results: [
-                                    { ...mockEvent, properties: { ...mockEvent.properties, $browser: 'Chrome' } },
+                                    {
+                                        ...mockEvent,
+                                        properties: {
+                                            ...mockEvent.properties,
+                                            $browser: 'Chrome',
+                                            prop1: { plan: 'scale', seats: [1, 2] },
+                                            purchase_value: 'x'.repeat(300),
+                                        },
+                                    },
                                 ],
                                 next: null,
                             },
@@ -140,6 +149,57 @@ describe('eventDefinitionsTableLogic', () => {
             syncWithUrl: true,
         })
         logic.mount()
+    })
+
+    describe('request timing', () => {
+        const listRequests = (): unknown[][] =>
+            api.get.mock.calls.filter(([url]) => String(url).includes('/event_definitions'))
+
+        beforeEach(() => {
+            logic.unmount()
+            jest.useFakeTimers()
+            api.get.mockClear()
+        })
+
+        afterEach(() => {
+            jest.useRealTimers()
+        })
+
+        it.each<[string, Record<string, string>]>([
+            ['a bare URL', {}],
+            ['a search in the URL', { event: 'checkout' }],
+        ])('sends one request at once when the page opens on %s', async (_, searchParams) => {
+            router.actions.push(urls.eventDefinitions(), searchParams)
+            logic = eventDefinitionsTableLogic({ key: '1', syncWithUrl: true })
+            logic.mount()
+
+            expect(listRequests()).toHaveLength(1)
+
+            await jest.advanceTimersByTimeAsync(1000)
+            expect(listRequests()).toHaveLength(1)
+        })
+
+        it.each([
+            ['the list has results', false],
+            ['the list is empty', true],
+        ])('waits for typing in the search box to pause, then sends one request when %s', async (_, emptyList) => {
+            router.actions.push(urls.eventDefinitions())
+            logic = eventDefinitionsTableLogic({ key: '1', syncWithUrl: true })
+            logic.mount()
+            await jest.advanceTimersByTimeAsync(1000)
+            if (emptyList) {
+                logic.actions.loadEventDefinitionsSuccess({ count: 0, results: [] })
+            }
+            api.get.mockClear()
+
+            logic.actions.setFilters({ event: 'chec' })
+            logic.actions.setFilters({ event: 'checkout' })
+            await jest.advanceTimersByTimeAsync(200 - 1)
+            expect(listRequests()).toHaveLength(0)
+
+            await jest.advanceTimersByTimeAsync(1)
+            expect(listRequests()).toEqual([[expect.stringContaining('search=checkout')]])
+        })
     })
 
     describe('event definitions', () => {
@@ -231,6 +291,136 @@ describe('eventDefinitionsTableLogic', () => {
                 })
             expect(api.get).toHaveBeenCalledTimes(2)
         })
+
+        it('bulk verify clears hidden and a scheduled delete, like the server', async () => {
+            router.actions.push(urls.eventDefinitions())
+            await expectLogic(logic).toDispatchActions(['loadEventDefinitionsSuccess'])
+
+            const key = logic.values.eventDefinitions.current as string
+            const [verifiedRow, unverifiedRow] = logic.values.eventDefinitions.results
+            const scheduled = { hidden: true, scheduled_deletion_at: '2026-03-31T14:00:00Z' }
+            logic.cache.apiCache[key] = {
+                ...logic.cache.apiCache[key],
+                results: logic.cache.apiCache[key].results.map((d: EventDefinition) =>
+                    d.id === verifiedRow.id || d.id === unverifiedRow.id ? { ...d, ...scheduled } : d
+                ),
+            }
+            logic.cache.bulkVerifiedCacheKey = key
+
+            logic.actions.applyBulkVerifiedUpdates([
+                { id: verifiedRow.id, verified: true },
+                { id: unverifiedRow.id, verified: false },
+            ])
+
+            const results = logic.values.eventDefinitions.results
+            expect(results.find((d) => d.id === verifiedRow.id)).toMatchObject({
+                verified: true,
+                hidden: false,
+                scheduled_deletion_at: null,
+            })
+            // Unverifying leaves the event hidden, so its delete stays scheduled
+            expect(results.find((d) => d.id === unverifiedRow.id)).toMatchObject({ verified: false, ...scheduled })
+        })
+
+        it.each([
+            [false, {}],
+            [true, { [FEATURE_FLAGS.EVENT_DEFINITIONS_BULK_HIDE]: true }],
+        ])('offers bulk hide only behind its flag (%s)', async (expected, flags) => {
+            featureFlagLogic.actions.setFeatureFlags(Object.keys(flags), flags)
+            router.actions.push(urls.eventDefinitions())
+            await expectLogic(logic).toDispatchActions(['loadEventDefinitionsSuccess'])
+            await expectLogic(logic, () => {
+                logic.actions.setFilters({ verified: true }, false)
+            }).toDispatchActions(['loadEventDefinitionsSuccess'])
+
+            expect(logic.values.showVerifiedFilter).toBe(true)
+            expect(logic.values.showBulkHide).toBe(expected)
+        })
+
+        it('bulk hide on a search shows the new state after clearing the search', async () => {
+            router.actions.push(urls.eventDefinitions())
+            await expectLogic(logic).toDispatchActions(['loadEventDefinitionsSuccess'])
+
+            const target = logic.values.eventDefinitions.results[0]
+            const hiddenIds = new Set<string>()
+            useMocks({
+                get: {
+                    '/api/projects/:team/event_definitions': () => [
+                        200,
+                        {
+                            results: mockEventDefinitions
+                                .slice(0, 50)
+                                .map((d) => (hiddenIds.has(d.id) ? { ...d, hidden: true } : d)),
+                            count: 50,
+                            previous: null,
+                            next: null,
+                        },
+                    ],
+                },
+                post: {
+                    '/api/projects/:team/event_definitions/bulk_update_hidden/': () => {
+                        hiddenIds.add(target.id)
+                        return [200, { updated: [{ id: target.id, hidden: true }], skipped: [] }]
+                    },
+                },
+            })
+
+            await expectLogic(logic, () => {
+                logic.actions.setFilters({ event: target.name }, false)
+            }).toDispatchActions(['loadEventDefinitionsSuccess'])
+            await expectLogic(logic, () => {
+                logic.actions.bulkUpdateHidden({ ids: [target.id], hidden: true })
+            }).toDispatchActions(['bulkUpdateHiddenSuccess'])
+            await expectLogic(logic, () => {
+                logic.actions.setFilters({ event: '' }, false)
+            }).toDispatchActions(['loadEventDefinitionsSuccess'])
+
+            expect(logic.values.eventDefinitions.results.find((d) => d.id === target.id)).toMatchObject({
+                hidden: true,
+            })
+        })
+
+        it('bulk hide unverifies and bulk unhide clears a scheduled delete, like the server', async () => {
+            router.actions.push(urls.eventDefinitions())
+            await expectLogic(logic).toDispatchActions(['loadEventDefinitionsSuccess'])
+
+            const key = logic.values.eventDefinitions.current as string
+            const [hideRow, unhideRow] = logic.values.eventDefinitions.results
+            logic.cache.apiCache[key] = {
+                ...logic.cache.apiCache[key],
+                results: logic.cache.apiCache[key].results.map((d: EventDefinition) =>
+                    d.id === hideRow.id
+                        ? {
+                              ...d,
+                              verified: true,
+                              verified_by: 'user-uuid',
+                              verified_at: '2026-03-01T14:00:00Z',
+                              hidden: false,
+                          }
+                        : d.id === unhideRow.id
+                          ? { ...d, hidden: true, scheduled_deletion_at: '2026-03-31T14:00:00Z' }
+                          : d
+                ),
+            }
+            logic.cache.bulkHiddenCacheKey = key
+
+            logic.actions.applyBulkHiddenUpdates([
+                { id: hideRow.id, hidden: true },
+                { id: unhideRow.id, hidden: false },
+            ])
+
+            const results = logic.values.eventDefinitions.results
+            expect(results.find((d) => d.id === hideRow.id)).toMatchObject({
+                hidden: true,
+                verified: false,
+                verified_by: undefined,
+                verified_at: undefined,
+            })
+            expect(results.find((d) => d.id === unhideRow.id)).toMatchObject({
+                hidden: false,
+                scheduled_deletion_at: null,
+            })
+        })
     })
 
     describe('property definitions', () => {
@@ -287,9 +477,9 @@ describe('eventDefinitionsTableLogic', () => {
             })
 
             expect(api.get).toHaveBeenCalledTimes(3)
-            expect(api.get).toHaveBeenNthCalledWith(1, propertiesStartingUrl)
-            expect(api.get).toHaveBeenNthCalledWith(2, `api/projects/${MOCK_TEAM_ID}/events?event=event1&limit=1`)
-            expect(api.get).toHaveBeenNthCalledWith(3, startingUrl)
+            expect(api.get).toHaveBeenNthCalledWith(1, startingUrl)
+            expect(api.get).toHaveBeenNthCalledWith(2, propertiesStartingUrl)
+            expect(api.get).toHaveBeenNthCalledWith(3, `api/projects/${MOCK_TEAM_ID}/events?event=event1&limit=1`)
 
             await expectLogic(logic, () => {
                 logic.actions.loadPropertiesForEvent(eventDefinition, startingUrl)
@@ -313,14 +503,14 @@ describe('eventDefinitionsTableLogic', () => {
                         [eventDefinition.id]: partial({
                             count: 5,
                             previous: null,
-                            results: mockEventPropertyDefinitions.slice(0, 5).map((prop) =>
-                                prop.name === '$browser'
-                                    ? {
-                                          ...prop,
-                                          example: 'Chrome',
-                                      }
-                                    : prop
-                            ),
+                            results: mockEventPropertyDefinitions.slice(0, 5).map((prop) => {
+                                const examples: Record<string, string> = {
+                                    $browser: '"Chrome"',
+                                    prop1: '{"plan":"scale","seats":[1,2]}',
+                                    purchase_value: `"${'x'.repeat(198)}...`,
+                                }
+                                return prop.name in examples ? { ...prop, example: examples[prop.name] } : prop
+                            }),
                             next: `api/projects/${MOCK_TEAM_ID}/property_definitions?limit=5&offset=5`,
                         }),
                     }),

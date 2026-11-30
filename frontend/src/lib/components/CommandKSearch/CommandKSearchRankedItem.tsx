@@ -1,31 +1,43 @@
 import { getIconForItem, getItemTypeDisplayName } from 'lib/components/Search/searchItemDisplay'
 import { SearchItem } from 'lib/components/Search/searchItems'
-import { formatRelativeTimeShort } from 'lib/components/Search/utils'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 
 import { splitPath } from '~/layout/panel-layout/ProjectTree/utils'
 
 import { highlightSegments } from './commandKRanking'
+import { CommandKSearchTime } from './CommandKSearchTime'
 import { CommandKRow } from './commandKSections'
+
+const TYPE_LABELS: Record<string, string> = {
+    persons: 'Person',
+    settings: 'Setting',
+    accounts: 'Account',
+    sidebar: 'Sidebar',
+}
 
 const userFolder = (item: SearchItem): string | null => {
     const segments = splitPath(String(item.record?.path ?? '')).slice(0, -1)
     return segments.length === 0 || segments[0] === 'Unfiled' ? null : segments.join(' › ')
 }
 
-function rankedContext(item: SearchItem, showCreator: boolean): { detail: string | null; tail: string | null } {
+function rankedContext(
+    item: SearchItem,
+    showCreator: boolean
+): { detail: string | null; tail: JSX.Element | string | null } {
     if (item.category !== 'results') {
         return {
             detail: item.parentName ? `in ${item.parentName}` : null,
-            tail: item.matchedSearchKeyword ? `Matches "${item.matchedSearchKeyword}"` : null,
+            tail: null,
         }
     }
-    const age = item.lastViewedAt
-        ? `viewed ${formatRelativeTimeShort(item.lastViewedAt)}`
-        : item.record?.created_at
-          ? `created ${formatRelativeTimeShort(String(item.record.created_at))}`
-          : null
-    const detail = [userFolder(item), showCreator ? item.createdByName : null].filter(Boolean).join(' · ')
+    const age = item.lastViewedAt ? (
+        <CommandKSearchTime time={item.lastViewedAt} prefix="viewed" tooltipLabel="Last used" />
+    ) : item.record?.created_at ? (
+        <CommandKSearchTime time={String(item.record.created_at)} prefix="created" tooltipLabel="Created" />
+    ) : null
+    const detail = [item.productCategory, userFolder(item), showCreator ? item.createdByName : null]
+        .filter(Boolean)
+        .join(' · ')
     return { detail: detail || null, tail: age }
 }
 
@@ -35,13 +47,7 @@ export function CommandKSearchRankedItem({ row }: { row: Extract<CommandKRow, { 
         ? null
         : item.category === 'results'
           ? getItemTypeDisplayName(item.itemType)
-          : item.category === 'persons'
-            ? 'Person'
-            : item.category === 'settings'
-              ? 'Setting'
-              : item.category === 'accounts'
-                ? 'Account'
-                : 'Product'
+          : (TYPE_LABELS[item.category] ?? 'Product')
     const context = rankedContext(item, !!row.showCreator)
     return (
         <>

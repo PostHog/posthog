@@ -5,9 +5,9 @@
 //!
 //! The caller performs one action's effects in this order: order-sentinel
 //! ACKs before evictions, then the sends in the order given, which is each
-//! key's send order. `next_wakeup` replaces the previous wakeup; `None` needs
-//! no timer. `fatal` means the state machine failed and the process must
-//! exit and replay.
+//! key's send order, and `drained` after `completions`. `next_wakeup`
+//! replaces the previous wakeup; `None` needs no timer. `fatal` means the
+//! state machine failed and the process must exit and replay.
 //!
 //! When work is pending, nothing is in flight, and no message was accepted
 //! for `stall_timeout`, the state machine fails, so a wedged batcher restarts
@@ -21,14 +21,17 @@ use std::time::{Duration, Instant};
 use common_kafka_consumer::{GroupCompletion, Offset, Partition};
 use metrics::{counter, gauge, histogram};
 
+use super::drains::PartitionDrains;
 use super::governor::{Adaptation, Governor, GovernorSettings, GovernorSnapshot};
 use super::in_flight::{InFlightRequest, InFlightRequests, RequestId, SentMessage};
-use super::key_queues::{KeyQueues, KeyRun, Settlement};
+use super::key_queues::{EscalationRule, KeyQueues, KeyRun, Settlement};
 use super::packer::Packer;
 use super::request::{Request, RequestClass};
 use super::retry_policy::{RetryPolicy, RetryReason};
 use super::worker_assigner::{WorkerAssigner, WorkerInFlight};
+use super::RevokeId;
 use crate::order_sentinel::ack_mark;
+use crate::routing::Candidate;
 use crate::types::SerializedKafkaMessage;
 use crate::worker_registry::WorkerId;
 
@@ -39,9 +42,8 @@ pub enum FailureCause {
 }
 
 /// The worker's soft time budget for every request. A key resends without it
-/// once `attempts` settles left its messages unfinished since it last finished
-/// a run, or at once when its request finished nothing, so a message that
-/// never fits the budget still finishes.
+/// once `attempts` of its settles count under the [`EscalationRule`], so a
+/// message that never fits the budget still finishes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RequestBudget {
     pub soft_budget: Duration,
@@ -73,6 +75,7 @@ pub struct WorkerOutcome {
 pub struct Effects {
     pub sends: Vec<SendRequest>,
     pub completions: Vec<GroupCompletion>,
+    pub drained: Vec<RevokeId>,
     pub key_acks: Vec<KeyAck>,
     pub evicted_keys: Vec<Arc<str>>,
     pub worker_outcomes: Vec<WorkerOutcome>,
@@ -142,7 +145,9 @@ impl BatcherStateMachine {
             last_progress: now,
             soft_budget: None,
             governor,
+            sample_unbudgeted_rtt: true,
             reconnecting: HashMap::new(),
+            drains: PartitionDrains::default(),
         }))
     }
 
@@ -154,6 +159,26 @@ impl BatcherStateMachine {
                 keys: active
                     .keys
                     .with_budget_attempts(budget.map(|budget| budget.attempts)),
+                ..active
+            }),
+            other => other,
+        }
+    }
+
+    pub fn with_escalation_rule(self, rule: EscalationRule) -> Self {
+        match self {
+            BatcherStateMachine::Running(active) => BatcherStateMachine::Running(ActiveState {
+                keys: active.keys.with_escalation_rule(rule),
+                ..active
+            }),
+            other => other,
+        }
+    }
+
+    pub fn with_unbudgeted_rtt_samples(self, sample: bool) -> Self {
+        match self {
+            BatcherStateMachine::Running(active) => BatcherStateMachine::Running(ActiveState {
+                sample_unbudgeted_rtt: sample,
                 ..active
             }),
             other => other,
@@ -176,7 +201,7 @@ impl BatcherStateMachine {
     pub fn on_groups(
         self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         assignment_epoch: u64,
         runs: Vec<KeyRun>,
     ) -> (Self, Effects) {
@@ -195,7 +220,7 @@ impl BatcherStateMachine {
     pub fn on_request_succeeded(
         self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         request: RequestId,
         accepted: u32,
     ) -> (Self, Effects) {
@@ -205,12 +230,12 @@ impl BatcherStateMachine {
     }
 
     /// The worker finished every message except `unfinished`. Those go back to
-    /// the front of their keys' queues and are sent again at once as replay,
-    /// without a budget when the worker finished nothing.
+    /// the front of their keys' queues and are sent again as replay, and a
+    /// bounce follows the [`EscalationRule`].
     pub fn on_request_partial(
         self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         request: RequestId,
         accepted: u32,
         unfinished: Vec<SerializedKafkaMessage>,
@@ -225,7 +250,7 @@ impl BatcherStateMachine {
     pub fn on_request_failed(
         self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         request: RequestId,
         cause: FailureCause,
         messages: Vec<SerializedKafkaMessage>,
@@ -235,7 +260,7 @@ impl BatcherStateMachine {
         })
     }
 
-    pub fn on_wakeup(self, now: Instant, workers: &[WorkerId]) -> (Self, Effects) {
+    pub fn on_wakeup(self, now: Instant, workers: &[Candidate]) -> (Self, Effects) {
         self.act(|active, draining| {
             let mut effects = Effects::default();
             active.advance(now, workers, draining, &mut effects)?;
@@ -245,18 +270,21 @@ impl BatcherStateMachine {
 
     /// The new owner replays the revoked partitions, so their pending
     /// messages drop. Runs already in flight finish; their messages of revoked
-    /// partitions that come back unfinished or failed drop too.
+    /// partitions that come back unfinished or failed drop too. `revoke`
+    /// comes back in [`Effects::drained`] once no request in flight carries
+    /// the partitions.
     pub fn on_partitions_revoked(
         self,
         now: Instant,
+        revoke: RevokeId,
         partitions: &[(String, i32)],
     ) -> (Self, Effects) {
-        self.act(|active, _| active.on_partitions_revoked(now, partitions))
+        self.act(|active, _| active.on_partitions_revoked(now, revoke, partitions))
     }
 
     /// Takes no new groups from now on, and stops once nothing is pending or
     /// in flight.
-    pub fn on_shutdown(self, now: Instant, workers: &[WorkerId]) -> (Self, Effects) {
+    pub fn on_shutdown(self, now: Instant, workers: &[Candidate]) -> (Self, Effects) {
         match self {
             BatcherStateMachine::Running(active) | BatcherStateMachine::Draining(active) => {
                 BatcherStateMachine::Draining(active).on_wakeup(now, workers)
@@ -345,11 +373,13 @@ pub struct ActiveState {
     last_progress: Instant,
     soft_budget: Option<Duration>,
     governor: Governor,
+    sample_unbudgeted_rtt: bool,
     /// Workers whose stream a failure fenced, with the time of that failure.
     /// The stream reconnects after a backoff, so a request sent since then
     /// may wait it out and is no RTT sample. The first such request to settle
     /// clears the mark.
     reconnecting: HashMap<WorkerId, Instant>,
+    drains: PartitionDrains,
 }
 
 impl ActiveState {
@@ -386,7 +416,7 @@ impl ActiveState {
     fn on_groups(
         &mut self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         assignment_epoch: u64,
         runs: Vec<KeyRun>,
     ) -> Result<Effects, String> {
@@ -403,7 +433,7 @@ impl ActiveState {
     fn on_request_succeeded(
         &mut self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         draining: bool,
         request: RequestId,
         accepted: u32,
@@ -411,6 +441,7 @@ impl ActiveState {
         let mut effects = Effects::default();
         let sent = self.take_request(request, &mut effects)?;
         self.observe_rtt(&sent, now);
+        self.record_duration(&sent, now, "accepted");
         if accepted as usize != sent.message_count {
             return Err(format!(
                 "worker accepted {accepted} of {} messages",
@@ -446,7 +477,7 @@ impl ActiveState {
     fn on_request_partial(
         &mut self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         draining: bool,
         request: RequestId,
         accepted: u32,
@@ -455,6 +486,7 @@ impl ActiveState {
         let mut effects = Effects::default();
         let sent = self.take_request(request, &mut effects)?;
         self.observe_rtt(&sent, now);
+        self.record_duration(&sent, now, "partial");
         effects.worker_outcomes.push(WorkerOutcome {
             worker: sent.worker.clone(),
             fault: false,
@@ -468,6 +500,14 @@ impl ActiveState {
         counter!("ingestion_consumer_request_budget_partials_total").increment(1);
         counter!("ingestion_consumer_request_budget_unfinished_messages_total")
             .increment(unfinished_count as u64);
+        if accepted == 0 {
+            counter!("ingestion_consumer_request_budget_bounces_total").increment(1);
+        }
+        let bounce_retry_at = self.retry.retry_at(now, RetryReason::Busy);
+        // A bounce does not move the stall clock, and while bounced keys wait
+        // the freed slots go to other keys. Past half the stall window, or in a
+        // drain, a bounce escalates at once so its resend starts in time.
+        let escalate_now = draining || now >= self.last_progress + self.stall_timeout / 2;
         effects.completions = completions(
             assignment_epoch,
             partial_runs.iter().flat_map(|run| &run.accepted),
@@ -484,9 +524,16 @@ impl ActiveState {
             let settlement = if run.unfinished.is_empty() {
                 Settlement::Done
             } else if accepted == 0 {
-                Settlement::Bounced(run.unfinished)
+                Settlement::Bounced {
+                    messages: run.unfinished,
+                    retry_at: bounce_retry_at,
+                    escalate_now,
+                }
             } else {
-                Settlement::Unfinished(run.unfinished)
+                Settlement::Unfinished {
+                    progressed: !run.accepted.is_empty(),
+                    messages: run.unfinished,
+                }
             };
             self.settle_key(&run.routing_key, settlement, now, &mut effects)?;
         }
@@ -497,7 +544,7 @@ impl ActiveState {
     fn on_request_failed(
         &mut self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         draining: bool,
         request: RequestId,
         cause: FailureCause,
@@ -505,6 +552,7 @@ impl ActiveState {
     ) -> Result<Effects, String> {
         let mut effects = Effects::default();
         let sent = self.take_request(request, &mut effects)?;
+        self.record_duration(&sent, now, "failed");
         self.reconnecting.entry(sent.worker.clone()).or_insert(now);
         effects.worker_outcomes.push(WorkerOutcome {
             worker: sent.worker.clone(),
@@ -532,12 +580,19 @@ impl ActiveState {
     fn on_partitions_revoked(
         &mut self,
         now: Instant,
+        revoke: RevokeId,
         partitions: &[(String, i32)],
     ) -> Result<Effects, String> {
+        let queued = self.keys.queued_messages();
         let mut effects = Effects {
             evicted_keys: self.keys.purge(partitions),
             ..Effects::default()
         };
+        counter!("ingestion_consumer_batcher_messages_dropped_on_revoke_total")
+            .increment(queued.saturating_sub(self.keys.queued_messages()) as u64);
+        // After the purge no new request carries the partitions.
+        self.drains
+            .on_revoked(revoke, self.in_flight.carrying(partitions));
         self.finish(now, &mut effects)?;
         if self.keys.has_ready() {
             effects.next_wakeup = Some(now);
@@ -554,6 +609,7 @@ impl ActiveState {
             .in_flight
             .take(request)
             .ok_or_else(|| format!("response for unknown request {request:?}"))?;
+        self.drains.on_request_settled(request);
         if self.assigner.release(&sent.worker, sent.message_count) {
             effects.idle_workers.push(sent.worker.clone());
         }
@@ -576,6 +632,9 @@ impl ActiveState {
             self.reconnecting.remove(&sent.worker);
             return;
         }
+        if sent.class.unbudgeted && !self.sample_unbudgeted_rtt {
+            return;
+        }
         let rtt = now.saturating_duration_since(sent.sent_at);
         if let Some(decision) = self.governor.observe(rtt, now) {
             counter!(
@@ -587,16 +646,30 @@ impl ActiveState {
         }
     }
 
+    fn budget_for(&self, class: RequestClass) -> Option<Duration> {
+        self.soft_budget.filter(|_| !class.unbudgeted)
+    }
+
+    fn record_duration(&self, sent: &InFlightRequest, now: Instant, outcome: &'static str) {
+        let budgeted = self.budget_for(sent.class).is_some();
+        histogram!(
+            "ingestion_consumer_request_duration_seconds",
+            "budgeted" => if budgeted { "true" } else { "false" },
+            "outcome" => outcome
+        )
+        .record(now.saturating_duration_since(sent.sent_at).as_secs_f64());
+    }
+
     /// A request on a worker that left the pool holds none of the pool's
     /// permits, so the governor counts only the requests on `workers`.
-    fn sync_governor(&mut self, workers: &[WorkerId]) {
+    fn sync_governor(&mut self, workers: &[Candidate]) {
         let in_flight = workers
             .iter()
-            .map(|worker| self.assigner.requests_on(worker))
+            .map(|candidate| self.assigner.requests_on(&candidate.worker))
             .sum();
-        self.governor.set_pool(workers.len(), in_flight);
+        self.governor.set_pool(workers, in_flight);
         self.reconnecting
-            .retain(|worker, _| workers.contains(worker));
+            .retain(|worker, _| workers.iter().any(|candidate| candidate.worker == *worker));
     }
 
     fn settle_key(
@@ -610,8 +683,13 @@ impl ActiveState {
             .keys
             .settle(routing_key, settlement, now)
             .map_err(|err| err.to_string())?;
-        if settled.escalated {
-            counter!("ingestion_consumer_request_budget_escalations_total").increment(1);
+        if let Some(escalation) = settled.escalation {
+            counter!(
+                "ingestion_consumer_request_budget_escalations_total",
+                "reason" => escalation.reason.as_str(),
+                "progressed" => if escalation.progressed { "true" } else { "false" }
+            )
+            .increment(1);
         }
         if settled.evicted {
             effects.evicted_keys.push(Arc::clone(routing_key));
@@ -622,7 +700,7 @@ impl ActiveState {
     fn advance(
         &mut self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         draining: bool,
         effects: &mut Effects,
     ) -> Result<(), String> {
@@ -640,7 +718,7 @@ impl ActiveState {
     fn place(
         &mut self,
         now: Instant,
-        workers: &[WorkerId],
+        workers: &[Candidate],
         draining: bool,
         effects: &mut Effects,
     ) -> Result<(), String> {
@@ -688,6 +766,7 @@ impl ActiveState {
             "fresh"
         };
         histogram!("ingestion_consumer_request_events").record(request.message_count as f64);
+        histogram!("ingestion_consumer_request_keys").record(request.runs.len() as f64);
         histogram!("ingestion_consumer_request_bytes").record(request.bytes as f64);
         histogram!("ingestion_consumer_request_queue_wait_seconds", "kind" => kind).record(
             now.saturating_duration_since(request.oldest_arrival)
@@ -700,12 +779,13 @@ impl ActiveState {
             request: id,
             worker,
             class: request.class,
-            soft_budget: self.soft_budget.filter(|_| !request.class.unbudgeted),
+            soft_budget: self.budget_for(request.class),
             runs: request.runs,
         });
     }
 
     fn finish(&mut self, now: Instant, effects: &mut Effects) -> Result<(), String> {
+        effects.drained.extend(self.drains.take_drained());
         // A stalled action and a revoke skip `pack`, so without this a due
         // retry would set the next wakeup at or before `now`.
         self.keys.promote_due(now);
@@ -815,6 +895,7 @@ mod tests {
     use std::collections::VecDeque;
     use std::num::NonZeroUsize;
 
+    use metrics_util::debugging::{DebugValue, DebuggingRecorder};
     use rstest::rstest;
 
     use super::*;
@@ -887,8 +968,11 @@ mod tests {
             .expect("valid governor settings")
     }
 
-    fn pool(workers: &[&str]) -> Vec<WorkerId> {
-        workers.iter().map(|w| WorkerId::from(*w)).collect()
+    fn pool(workers: &[&str]) -> Vec<Candidate> {
+        workers
+            .iter()
+            .map(|w| Candidate::uniform(WorkerId::from(*w)))
+            .collect()
     }
 
     fn run(key: &str, offsets: &[i64]) -> KeyRun {
@@ -1060,6 +1144,29 @@ mod tests {
     }
 
     #[test]
+    fn with_unbudgeted_sampling_off_an_unbudgeted_round_trip_gives_no_rtt_sample() {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = budgeted_batcher(4, 1, now)
+            .with_unbudgeted_rtt_samples(false)
+            .on_groups(now, &workers, 0, vec![run("a", &[1, 2])]);
+        let budgeted = effects.sends[0].request;
+        let rtt = Duration::from_millis(100);
+        let (batcher, effects) =
+            batcher.on_request_partial(now + rtt, &workers, budgeted, 1, vec![message("a", 0, 2)]);
+        assert!(effects.sends[0].class.unbudgeted);
+        let unbudgeted = effects.sends[0].request;
+
+        let (batcher, _) =
+            batcher.on_request_succeeded(now + rtt + SLOW_RTT, &workers, unbudgeted, 1);
+        assert_eq!(
+            batcher.snapshot().governor.rtt,
+            Some(rtt),
+            "only the budgeted round trip is a sample"
+        );
+    }
+
+    #[test]
     fn a_draining_workers_requests_hold_none_of_the_routable_workers_permits() {
         let now = Instant::now();
         let both = pool(&["a", "b"]);
@@ -1090,6 +1197,29 @@ mod tests {
 
         let (_, effects) = batcher.on_groups(now, &only_a, 0, vec![run("k9", &[9])]);
         assert_eq!(shape(&effects.sends[0]), vec![("k9", vec![9])]);
+    }
+
+    #[test]
+    fn a_backlog_fills_each_worker_to_its_weighted_slots() {
+        let now = Instant::now();
+        let quarters = |w: &str, n: u64| {
+            Candidate::new(
+                WorkerId::from(w),
+                std::num::NonZeroU64::new(n).unwrap(),
+                std::num::NonZeroU64::new(4).unwrap(),
+            )
+        };
+        let workers = vec![quarters("whole", 4), quarters("half", 2)];
+        let runs = (1..=10).map(|n| run(&format!("k{n}"), &[n])).collect();
+        let (_, effects) = batcher(4, now).on_groups(now, &workers, 0, runs);
+        let mut sent: HashMap<WorkerId, usize> = HashMap::new();
+        for send in &effects.sends {
+            *sent.entry(send.worker.clone()).or_insert(0) += 1;
+        }
+        assert_eq!(
+            sent,
+            HashMap::from([(WorkerId::from("whole"), 4), (WorkerId::from("half"), 2)])
+        );
     }
 
     #[test]
@@ -1185,7 +1315,8 @@ mod tests {
         );
 
         let late = now + BUSY_DELAY * 3;
-        let (_, effects) = batcher.on_partitions_revoked(late, &[("events".to_string(), 9)]);
+        let (_, effects) =
+            batcher.on_partitions_revoked(late, REVOKE, &[("events".to_string(), 9)]);
         assert_eq!(effects.next_wakeup, Some(late));
     }
 
@@ -1246,7 +1377,8 @@ mod tests {
         let (batcher, effects) = batcher.on_groups(now, &pool(&[]), 0, vec![run("a", &[1])]);
         assert!(effects.sends.is_empty());
 
-        let (batcher, effects) = batcher.on_partitions_revoked(now, &[("events".to_string(), 0)]);
+        let (batcher, effects) =
+            batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
         assert!(effects.sends.is_empty());
         assert_eq!(effects.evicted_keys, vec![Arc::<str>::from("a")]);
         assert_eq!(batcher.pending_messages(), 0);
@@ -1710,7 +1842,8 @@ mod tests {
         let (batcher, effects) = batcher.on_groups(now, &workers, 0, vec![run("a", &[1])]);
         assert!(effects.sends.is_empty());
 
-        let (batcher, effects) = batcher.on_partitions_revoked(now, &[("events".to_string(), 0)]);
+        let (batcher, effects) =
+            batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
         assert_eq!(effects.evicted_keys, vec![Arc::<str>::from("a")]);
         assert_eq!(batcher.pending_messages(), 0);
 
@@ -1882,7 +2015,8 @@ mod tests {
         let (batcher, effects) = batcher.on_groups(now, &workers, 0, vec![later]);
         assert!(effects.sends.is_empty());
 
-        let (batcher, effects) = batcher.on_partitions_revoked(now, &[("events".to_string(), 0)]);
+        let (batcher, effects) =
+            batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
         assert!(effects.evicted_keys.is_empty(), "a's run is in flight");
         let (batcher, _) =
             batcher.on_request_failed(now, &workers, request, FailureCause::Fault, messages);
@@ -1910,7 +2044,7 @@ mod tests {
             vec![run("a", &[1, 2])],
         );
         let (request, messages) = (effects.sends[0].request, sent_messages(&effects.sends[0]));
-        let (batcher, _) = batcher.on_partitions_revoked(now, &[("events".to_string(), 0)]);
+        let (batcher, _) = batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
         // The new owner of the partition replays the uncommitted offsets.
         let mut replay = run("a", &[1, 2, 3]);
         for message in &mut replay.messages {
@@ -2178,6 +2312,183 @@ mod tests {
     }
 
     #[test]
+    fn under_the_stalled_key_rule_bounces_wait_the_busy_delay_and_keep_the_budget_until_the_attempts_run_out(
+    ) {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let both = || vec![message("a", 0, 1), message("b", 0, 2)];
+        let (batcher, effects) = budgeted_batcher(4, 2, now)
+            .with_escalation_rule(EscalationRule::StalledKey)
+            .on_groups(now, &workers, 0, vec![run("a", &[1]), run("b", &[2])]);
+        let first = effects.sends[0].request;
+
+        let bounced_at = now + BUDGET;
+        let (batcher, effects) = batcher.on_request_partial(bounced_at, &workers, first, 0, both());
+        assert!(
+            effects.sends.is_empty(),
+            "a bounce waits out the busy delay"
+        );
+        assert_eq!(effects.next_wakeup, Some(bounced_at + BUSY_DELAY));
+        let (batcher, effects) = batcher.on_wakeup(bounced_at + BUSY_DELAY, &workers);
+        assert_eq!(
+            (shape(&effects.sends[0]), effects.sends[0].soft_budget),
+            (vec![("a", vec![1]), ("b", vec![2])], Some(BUDGET)),
+            "one bounce keeps the budget"
+        );
+        let second = effects.sends[0].request;
+
+        let bounced_again_at = bounced_at + BUSY_DELAY + BUDGET;
+        let (_, effects) =
+            batcher.on_request_partial(bounced_again_at, &workers, second, 0, both());
+        assert_eq!(
+            (shape(&effects.sends[0]), effects.sends[0].soft_budget),
+            (vec![("a", vec![1]), ("b", vec![2])], None),
+            "the bounce that uses up the attempts resends at once without the budget"
+        );
+        assert!(effects.sends[0].class.unbudgeted);
+
+        let bounces: Vec<u64> = snapshotter
+            .snapshot()
+            .into_vec()
+            .into_iter()
+            .filter_map(|(key, _, _, value)| match (key.key().name(), value) {
+                ("ingestion_consumer_request_budget_bounces_total", DebugValue::Counter(count)) => {
+                    Some(count)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(bounces, vec![2], "one per request, not one per key");
+    }
+
+    #[rstest]
+    #[case::late_in_the_stall_window(STALL / 2, false)]
+    #[case::while_draining(BUDGET, true)]
+    fn under_the_stalled_key_rule_a_bounce_escalates_at_once_when_time_runs_short(
+        #[case] bounced_after: Duration,
+        #[case] draining: bool,
+    ) {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = packing_batcher(1, Duration::ZERO, 1, now)
+            .with_request_budget(Some(RequestBudget {
+                soft_budget: BUDGET,
+                attempts: NonZeroU32::new(3).expect("nonzero attempts"),
+            }))
+            .with_escalation_rule(EscalationRule::StalledKey)
+            .on_groups(now, &workers, 0, vec![run("a", &[1]), run("b", &[2])]);
+        assert_eq!(shape(&effects.sends[0]), vec![("a", vec![1])]);
+        let first = effects.sends[0].request;
+        let batcher = if draining {
+            batcher.on_shutdown(now, &workers).0
+        } else {
+            batcher
+        };
+
+        let (_, effects) = batcher.on_request_partial(
+            now + bounced_after,
+            &workers,
+            first,
+            0,
+            vec![message("a", 0, 1)],
+        );
+        assert_eq!(
+            (shape(&effects.sends[0]), effects.sends[0].soft_budget),
+            (vec![("a", vec![1])], None),
+            "a takes the slot it freed without its budget, ahead of b's budgeted send"
+        );
+    }
+
+    fn labels(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn the_metrics_report_why_each_key_escalated_and_how_long_each_request_took() {
+        let recorder = DebuggingRecorder::new();
+        let snapshotter = recorder.snapshotter();
+        let _guard = metrics::set_default_local_recorder(&recorder);
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = budgeted_batcher(4, 1, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![run("a", &[1, 2]), run("b", &[3])],
+        );
+        let budgeted = effects.sends[0].request;
+        let (batcher, effects) = batcher.on_request_partial(
+            now + Duration::from_secs(1),
+            &workers,
+            budgeted,
+            1,
+            vec![message("a", 0, 2), message("b", 0, 3)],
+        );
+        assert_eq!(
+            shape(&effects.sends[0]),
+            vec![("a", vec![2]), ("b", vec![3])]
+        );
+        let unbudgeted = effects.sends[0].request;
+        let (_, effects) =
+            batcher.on_request_succeeded(now + Duration::from_secs(5), &workers, unbudgeted, 2);
+        assert!(effects.fatal.is_none());
+
+        let mut escalations = Vec::new();
+        let mut durations = Vec::new();
+        for (key, _, _, value) in snapshotter.snapshot().into_vec() {
+            let labels: Vec<_> = key
+                .key()
+                .labels()
+                .map(|label| (label.key().to_string(), label.value().to_string()))
+                .collect();
+            match (key.key().name(), value) {
+                (
+                    "ingestion_consumer_request_budget_escalations_total",
+                    DebugValue::Counter(count),
+                ) => escalations.push((labels, count)),
+                ("ingestion_consumer_request_duration_seconds", DebugValue::Histogram(samples)) => {
+                    let seconds: Vec<f64> =
+                        samples.iter().map(|sample| sample.into_inner()).collect();
+                    durations.push((labels, seconds));
+                }
+                _ => {}
+            }
+        }
+        escalations.sort();
+        durations.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            escalations,
+            vec![
+                (
+                    labels(&[("reason", "attempts"), ("progressed", "false")]),
+                    1
+                ),
+                (labels(&[("reason", "attempts"), ("progressed", "true")]), 1),
+            ],
+            "progress counts for each key, not for the request"
+        );
+        assert_eq!(
+            durations,
+            vec![
+                (
+                    labels(&[("budgeted", "false"), ("outcome", "accepted")]),
+                    vec![4.0]
+                ),
+                (
+                    labels(&[("budgeted", "true"), ("outcome", "partial")]),
+                    vec![1.0]
+                ),
+            ]
+        );
+    }
+
+    #[test]
     fn a_failure_handing_back_extra_messages_fails_the_state_machine() {
         let now = Instant::now();
         let workers = pool(&["w"]);
@@ -2209,7 +2520,8 @@ mod tests {
         let (batcher, _) =
             batcher.on_request_failed(now, &workers, request, FailureCause::Fault, messages);
 
-        let (batcher, effects) = batcher.on_partitions_revoked(now, &[("events".to_string(), 0)]);
+        let (batcher, effects) =
+            batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
         assert_eq!(effects.next_wakeup, Some(now), "a is ready again at once");
         let (_, effects) = batcher.on_wakeup(now, &workers);
         assert!(!effects.sends[0].class.replay);
@@ -2258,7 +2570,7 @@ mod tests {
         let (batcher, effects) = batcher(4, now).on_groups(now, &workers, 0, vec![run("a", &[1])]);
         let (request, messages) = (effects.sends[0].request, sent_messages(&effects.sends[0]));
         let (batcher, _) = batcher.on_shutdown(now, &workers);
-        let (batcher, _) = batcher.on_partitions_revoked(now, &[("events".to_string(), 0)]);
+        let (batcher, _) = batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
         assert!(
             matches!(batcher, BatcherStateMachine::Draining(_)),
             "a is in flight"
@@ -2270,5 +2582,212 @@ mod tests {
         assert!(effects.sends.is_empty());
         assert!(effects.completions.is_empty());
         assert_eq!(effects.next_wakeup, None);
+    }
+
+    #[test]
+    fn a_partial_response_of_a_draining_partition_completes_only_what_was_accepted() {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = packing_batcher(3, Duration::ZERO, 4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![run("a", &[1, 2, 3])],
+        );
+        let request = effects.sends[0].request;
+        let (batcher, effects) =
+            batcher.on_partitions_revoked(now, REVOKE, &[("events".to_string(), 0)]);
+        assert!(effects.drained.is_empty(), "a is in flight");
+
+        let (_, effects) =
+            batcher.on_request_partial(now, &workers, request, 2, vec![message("a", 0, 2)]);
+        assert_eq!(effects.completions[0].offsets, vec![Offset(1), Offset(3)]);
+        assert!(
+            effects.sends.is_empty(),
+            "the unfinished offset is not resent"
+        );
+        assert_eq!(effects.drained, vec![REVOKE]);
+    }
+
+    const REVOKE: RevokeId = RevokeId(1);
+    const OTHER_REVOKE: RevokeId = RevokeId(2);
+
+    fn partition(number: i32) -> Vec<(String, i32)> {
+        vec![("events".to_string(), number)]
+    }
+
+    fn key_run(key: &str, messages: &[(i32, i64)]) -> KeyRun {
+        KeyRun {
+            routing_key: key.into(),
+            messages: messages
+                .iter()
+                .map(|&(partition, offset)| message(key, partition, offset))
+                .collect(),
+        }
+    }
+
+    fn request_of(effects: &Effects, key: &str) -> RequestId {
+        effects
+            .sends
+            .iter()
+            .find(|send| &*send.runs[0].routing_key == key)
+            .expect("a request for the key")
+            .request
+    }
+
+    fn completed_offsets(effects: &Effects) -> Vec<i64> {
+        effects
+            .completions
+            .iter()
+            .flat_map(|completion| completion.offsets.iter().map(|offset| offset.0))
+            .collect()
+    }
+
+    #[test]
+    fn a_drain_waits_only_for_the_requests_carrying_its_partitions() {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = batcher(4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![
+                key_run("a", &[(0, 1)]),
+                key_run("b", &[(1, 7)]),
+                key_run("c", &[(1, 8)]),
+            ],
+        );
+        let (on_p0, on_p1) = (request_of(&effects, "a"), request_of(&effects, "b"));
+        let (batcher, effects) = batcher.on_partitions_revoked(now, REVOKE, &partition(0));
+        assert!(effects.drained.is_empty());
+
+        let (batcher, effects) = batcher.on_request_succeeded(now, &workers, on_p1, 1);
+        assert!(
+            effects.drained.is_empty(),
+            "partition 0's request is in flight"
+        );
+
+        let (_, effects) = batcher.on_request_succeeded(now, &workers, on_p0, 1);
+        assert_eq!(
+            effects.drained,
+            vec![REVOKE],
+            "c's request for partition 1 is still in flight"
+        );
+    }
+
+    #[test]
+    fn a_failed_run_spanning_a_draining_partition_ends_the_drain_and_replays_only_the_kept_partition(
+    ) {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = packing_batcher(4, Duration::ZERO, 4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![key_run("a", &[(0, 1), (1, 7)])],
+        );
+        let (request, messages) = (effects.sends[0].request, sent_messages(&effects.sends[0]));
+        let (batcher, _) = batcher.on_partitions_revoked(now, REVOKE, &partition(0));
+
+        let (batcher, effects) =
+            batcher.on_request_failed(now, &workers, request, FailureCause::Fault, messages);
+        assert_eq!(
+            effects.drained,
+            vec![REVOKE],
+            "partition 1's replay is not awaited"
+        );
+
+        let (_, effects) = batcher.on_wakeup(now + FAULT_DELAY, &workers);
+        assert_eq!(shape(&effects.sends[0]), vec![("a", vec![7])]);
+    }
+
+    #[test]
+    fn a_partial_response_spanning_a_draining_partition_resends_only_the_kept_partition() {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = packing_batcher(4, Duration::ZERO, 4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![key_run("a", &[(0, 1), (1, 7), (0, 2), (1, 8)])],
+        );
+        let request = effects.sends[0].request;
+        let (batcher, _) = batcher.on_partitions_revoked(now, REVOKE, &partition(0));
+
+        let (_, effects) = batcher.on_request_partial(
+            now,
+            &workers,
+            request,
+            2,
+            vec![message("a", 0, 2), message("a", 1, 8)],
+        );
+        assert_eq!(completed_offsets(&effects), vec![1, 7]);
+        assert_eq!(shape(&effects.sends[0]), vec![("a", vec![8])]);
+        assert_eq!(effects.drained, vec![REVOKE]);
+    }
+
+    #[test]
+    fn two_drains_each_end_when_their_own_requests_settle() {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = batcher(4, now).on_groups(
+            now,
+            &workers,
+            0,
+            vec![key_run("a", &[(0, 1)]), key_run("b", &[(1, 7)])],
+        );
+        let (on_p0, on_p1) = (request_of(&effects, "a"), request_of(&effects, "b"));
+        let (batcher, _) = batcher.on_partitions_revoked(now, REVOKE, &partition(0));
+        let (batcher, _) = batcher.on_partitions_revoked(now, OTHER_REVOKE, &partition(1));
+
+        let (batcher, effects) = batcher.on_request_succeeded(now, &workers, on_p1, 1);
+        assert_eq!(effects.drained, vec![OTHER_REVOKE]);
+
+        let (_, effects) = batcher.on_request_succeeded(now, &workers, on_p0, 1);
+        assert_eq!(effects.drained, vec![REVOKE]);
+    }
+
+    fn queued_without_a_worker(now: Instant) -> BatcherStateMachine {
+        let (batcher, _) = batcher(4, now).on_groups(now, &pool(&[]), 0, vec![run("a", &[1])]);
+        batcher
+    }
+
+    fn waiting_for_a_retry(now: Instant) -> BatcherStateMachine {
+        let workers = pool(&["w"]);
+        let (batcher, effects) = batcher(4, now).on_groups(now, &workers, 0, vec![run("a", &[1])]);
+        let (request, messages) = (effects.sends[0].request, sent_messages(&effects.sends[0]));
+        let (batcher, _) =
+            batcher.on_request_failed(now, &workers, request, FailureCause::Busy, messages);
+        batcher
+    }
+
+    #[rstest]
+    #[case::queued_without_a_worker(queued_without_a_worker)]
+    #[case::waiting_for_a_retry(waiting_for_a_retry)]
+    fn a_drain_with_nothing_in_flight_ends_at_once_and_its_messages_are_never_sent(
+        #[case] setup: fn(Instant) -> BatcherStateMachine,
+    ) {
+        let now = Instant::now();
+        let (batcher, effects) = setup(now).on_partitions_revoked(now, REVOKE, &partition(0));
+        assert_eq!(effects.drained, vec![REVOKE]);
+
+        let (_, effects) = batcher.on_wakeup(now + FAULT_DELAY, &pool(&["w"]));
+        assert!(effects.sends.is_empty());
+    }
+
+    #[test]
+    fn a_drain_during_shutdown_ends_with_the_last_request() {
+        let now = Instant::now();
+        let workers = pool(&["w"]);
+        let (batcher, effects) = batcher(4, now).on_groups(now, &workers, 0, vec![run("a", &[1])]);
+        let request = effects.sends[0].request;
+        let (batcher, _) = batcher.on_shutdown(now, &workers);
+        let (batcher, effects) = batcher.on_partitions_revoked(now, REVOKE, &partition(0));
+        assert!(effects.drained.is_empty());
+
+        let (batcher, effects) = batcher.on_request_succeeded(now, &workers, request, 1);
+        assert!(matches!(batcher, BatcherStateMachine::Stopped));
+        assert_eq!(completed_offsets(&effects), vec![1]);
+        assert_eq!(effects.drained, vec![REVOKE]);
     }
 }

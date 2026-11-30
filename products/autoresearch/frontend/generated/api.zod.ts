@@ -405,7 +405,7 @@ export const AutoresearchTrainingRunsCompleteCreateBody = /* @__PURE__ */ zod
     .describe('Input for finalizing a training run. The backend selects\/promotes the champion.')
 
 /**
- * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle.
+ * Record one iteration of an open training run. Idempotent on iteration_number: re-sending the same number updates that iteration. A new iteration_number is refused once the run's iteration_budget is used. The recipe is validated server-side: feature_sql must be a read-only SELECT from {anchors} keyed on person_id, and model_class must be set. The class allowlist applies only at completion, to a run that uploaded no bundle. baseline_of_model marks the one iteration that refits the current champion's recipe on this run's data.
  * @summary Record a training iteration
  */
 export const autoresearchTrainingRunsIterationsCreateBodyIterationNumberMin = 0
@@ -507,6 +507,12 @@ export const AutoresearchTrainingRunsIterationsCreateBody = /* @__PURE__ */ zod
             .nullish()
             .describe(
                 "UUID of the steering suggestion this iteration was spawned from, if any. Set it whenever the iteration acts on a pending suggestion — it links the iteration back to the suggestion for attribution and advances the suggestion to 'acted_on'."
+            ),
+        baseline_of_model: zod
+            .uuid()
+            .nullish()
+            .describe(
+                "UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration."
             ),
     })
     .describe('Input for recording one training iteration. Validated against the recipe allowlist.')
@@ -843,7 +849,7 @@ export const AutoresearchPartialUpdateBody = /* @__PURE__ */ zod.object({
  * Start an asynchronous training run for this pipeline. Creates a Task/TaskRun sandbox where the autoresearch agent iterates on features and models, and returns the run immediately with status 'running'. Poll the training run until it reaches a terminal status (completed or failed). A pipeline's first run has no champion until it completes and promotion runs; on a retrain the existing champion stays live and keeps scoring until a new one is promoted.
  * @summary Start a training run
  */
-export const autoresearchTrainCreateBodyIterationBudgetMax = 500
+export const autoresearchTrainCreateBodyIterationBudgetMax = 50
 
 export const AutoresearchTrainCreateBody = /* @__PURE__ */ zod.object({
     iteration_budget: zod
@@ -851,7 +857,9 @@ export const AutoresearchTrainCreateBody = /* @__PURE__ */ zod.object({
         .min(1)
         .max(autoresearchTrainCreateBodyIterationBudgetMax)
         .optional()
-        .describe("Iterations for this training run. Defaults to the pipeline's iterations_per_run."),
+        .describe(
+            "Iterations for this training run. Defaults to the pipeline's iterations_per_run. The project's iteration limit per run can lower it."
+        ),
 })
 
 /**

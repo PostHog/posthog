@@ -1,8 +1,8 @@
-import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
+import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_PROJECT, MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import { expectLogic } from 'kea-test-utils'
 
-import { FEATURE_FLAGS } from 'lib/constants'
+import { FEATURE_FLAGS, OrganizationMembershipLevel } from 'lib/constants'
 import { lemonToast } from 'lib/lemon-ui/LemonToast/LemonToast'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
@@ -208,6 +208,71 @@ describe('supportSettingsLogic', () => {
             expect(errorToastSpy).toHaveBeenCalledWith('Enter a valid email address.')
             expect(logic.values.trustedRelaySavingConfigId).toBeNull()
             errorToastSpy.mockRestore()
+        })
+    })
+
+    describe('email display name', () => {
+        it('saves the trimmed display name and updates the channel', async () => {
+            useMocks({
+                get: {
+                    '/api/conversations/v1/email/status': {
+                        configs: [{ id: 'email-config', from_email: 'support@example.com', from_name: 'Old name' }],
+                    },
+                    '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
+                },
+                post: {
+                    '/api/conversations/v1/email/set_display_name': async ({ request }) => {
+                        expect(await request.json()).toEqual({ config_id: 'email-config', from_name: 'Acme Support' })
+                        return [200, { ok: true }]
+                    },
+                },
+            })
+            logic = supportSettingsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.emailDisplayNameDrafts['email-config']).toBe('Old name')
+
+            logic.actions.setEmailDisplayNameDraft('email-config', '  Acme Support  ')
+            logic.actions.saveEmailDisplayName('email-config')
+
+            expect(logic.values.emailDisplayNameSavingConfigId).toBe('email-config')
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.emailConfigs[0].from_name).toBe('Acme Support')
+            expect(logic.values.emailDisplayNameDrafts['email-config']).toBe('Acme Support')
+            expect(logic.values.emailDisplayNameSavingConfigId).toBeNull()
+        })
+    })
+
+    describe('email sender name template', () => {
+        it('saves the trimmed template and updates the channel', async () => {
+            useMocks({
+                get: {
+                    '/api/conversations/v1/email/status': {
+                        configs: [{ id: 'email-config', from_name: 'Acme Support', sender_name_template: '' }],
+                    },
+                    '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
+                },
+                post: {
+                    '/api/conversations/v1/email/set_sender_name_template': async ({ request }) => {
+                        expect(await request.json()).toEqual({
+                            config_id: 'email-config',
+                            sender_name_template: '{author_first_name} at Acme',
+                        })
+                        return [200, { ok: true }]
+                    },
+                },
+            })
+            logic = supportSettingsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            logic.actions.setEmailSenderNameTemplateDraft('email-config', '  {author_first_name} at Acme  ')
+            logic.actions.saveEmailSenderNameTemplate('email-config')
+
+            expect(logic.values.emailSenderNameTemplateSavingConfigId).toBe('email-config')
+            await expectLogic(logic).toFinishAllListeners()
+            expect(logic.values.emailConfigs[0].sender_name_template).toBe('{author_first_name} at Acme')
+            expect(logic.values.emailSenderNameTemplateSavingConfigId).toBeNull()
         })
     })
 
@@ -777,6 +842,47 @@ describe('supportSettingsLogic', () => {
                 featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.CUSTOMER_ANALYTICS]: true })
             }).toDispatchActions(['loadAccountPropertyOptions', 'loadAccountPropertyOptionsSuccess'])
             expect(logic.values.accountPropertyOptions).toEqual(OPTIONS)
+        })
+    })
+
+    describe('admin-only picker lists on mount', () => {
+        it.each([
+            {
+                level: OrganizationMembershipLevel.Admin,
+                expectedRequests: ['github/repos', 'teams/channels', 'teams/teams'],
+            },
+            { level: OrganizationMembershipLevel.Member, expectedRequests: [] },
+        ])('membership level $level requests $expectedRequests', async ({ level, expectedRequests }) => {
+            const requests: string[] = []
+            const record = (name: string, body: Record<string, unknown>) => () => {
+                requests.push(name)
+                return [200, body]
+            }
+            useMocks({
+                get: {
+                    '/api/conversations/v1/email/status': { configs: [] },
+                    '/api/projects/:team_id/conversations/ai_reply_playbook/': PLAYBOOK_GET,
+                },
+                post: {
+                    '/api/conversations/v1/github/repos': record('github/repos', { repos: [] }),
+                    '/api/conversations/v1/teams/teams': record('teams/teams', { teams: [] }),
+                    '/api/conversations/v1/teams/channels': record('teams/channels', { channels: [] }),
+                },
+            })
+            initKeaTests(
+                true,
+                {
+                    ...MOCK_DEFAULT_TEAM,
+                    conversations_settings: { github_enabled: true, teams_enabled: true, teams_team_id: 't1' },
+                } as unknown as TeamType,
+                MOCK_DEFAULT_PROJECT,
+                { ...MOCK_DEFAULT_ORGANIZATION, membership_level: level }
+            )
+            logic = supportSettingsLogic()
+            logic.mount()
+            await expectLogic(logic).toFinishAllListeners()
+
+            expect(requests.sort()).toEqual(expectedRequests)
         })
     })
 })

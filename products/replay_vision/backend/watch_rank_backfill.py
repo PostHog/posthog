@@ -1,9 +1,9 @@
 """Rank a window of past observations from the embeddings search already stored.
 
-The watch rank consumer ranks each new observation as its embedding lands. This fills in the observations from before
-that shipped, so a team can move to the embedding ranker without waiting a week for ranks to build
-up. It reads stored vectors from ClickHouse rather than embedding again. Feed groups and search themes
-come from the semantics backfill, which runs after this one.
+The watch rank consumer ranks each new observation as its embedding lands. This ranks the rest: observations whose
+results the consumer missed, and every observation again after the anchors change. It reads stored vectors from
+ClickHouse rather than embedding again. Feed groups and search themes come from the semantics backfill, which runs
+after this one.
 """
 
 import time
@@ -12,10 +12,8 @@ from collections import defaultdict
 from datetime import datetime
 from itertools import batched
 from typing import Any
-from uuid import UUID
 
-from django.db import transaction
-from django.db.models import Count
+from django.db.models import Count, Exists, OuterRef
 
 import numpy as np
 import structlog
@@ -35,22 +33,24 @@ from products.replay_vision.backend.embeddings import (
     observation_scope_params,
     team_embeddings_params,
 )
+from products.replay_vision.backend.models.replay_highlight_feed import HighlightWindow
 from products.replay_vision.backend.models.replay_observation import ObservationStatus, ReplayObservation
+from products.replay_vision.backend.observation_ranks import NewRank, record_ranks
 from products.replay_vision.backend.watch_rank import (
     ANCHOR_VERSION,
-    AnchorReading,
     WatchCategory,
+    WatchRank,
     anchor_vectors,
     classify,
-    current_rank,
+    current_ranks,
     normalize,
-    save_anchor_similarities,
 )
 
 logger = structlog.get_logger(__name__)
 
 _VECTOR_CHUNK = 500
-WATCH_RANK_BACKFILL_DAYS = 7
+# The longest highlight feed window, so a run covers everything the feed can show.
+WATCH_RANK_BACKFILL_DAYS = max(HighlightWindow.values)
 _QUERY_TIMEOUT_S = 60
 _CAPACITY_RETRY_BASE_S = 15
 _CAPACITY_RETRY_ATTEMPTS = 6
@@ -134,13 +134,13 @@ def _read_stored_vectors(team_id: int, prewhere: str, params: dict[str, Any]) ->
 
 def _rank_scanner(
     rows: list[dict[str, Any]], vectors: dict[str, np.ndarray], anchors: dict[WatchCategory, np.ndarray]
-) -> dict[str, AnchorReading]:
+) -> dict[str, WatchRank]:
     """New ranks for the rows that lack a current one."""
-    written: dict[str, AnchorReading] = {}
+    written: dict[str, WatchRank] = {}
     for row in rows:
         observation_id = str(row["id"])
         vector = vectors.get(observation_id)
-        if vector is None or current_rank(row) is not None:
+        if vector is None or row["ranked"]:
             continue
         written[observation_id] = classify(vector, anchors)
     return written
@@ -157,8 +157,9 @@ def backfill_team_watch_ranks(team_id: int, since: datetime, *, dry_run: bool = 
         for row in ReplayObservation.objects.filter(
             team_id=team_id, status=ObservationStatus.SUCCEEDED, created_at__gte=since
         )
+        .annotate(ranked=Exists(current_ranks(team_id).filter(observation_id=OuterRef("id"))))
         .order_by("created_at", "id")
-        .values("id", "scanner_id", "watch_rank")
+        .values("id", "scanner_id", "ranked")
     ]
     by_scanner: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -173,26 +174,15 @@ def backfill_team_watch_ranks(team_id: int, since: datetime, *, dry_run: bool = 
             written = _rank_scanner(list(batch), vectors, anchors)
             ranked += len(written)
             if not dry_run and written:
-                save_anchor_similarities(
-                    team_id, {observation_id: reading.similarities for observation_id, reading in written.items()}
+                # A rank the consumer wrote meanwhile, with its group, stays: an existing rank row is never replaced.
+                record_ranks(
+                    team_id,
+                    ANCHOR_VERSION,
+                    {
+                        observation_id: NewRank(contrast=rank.contrast, category=rank.category)
+                        for observation_id, rank in written.items()
+                    },
                 )
-                # Only rows still without a current rank, locked until the write, so a rank the consumer writes meanwhile
-                # waits for this one and a rank it already wrote, with its group, stays.
-                with transaction.atomic():
-                    still_unranked = set(
-                        ReplayObservation.objects.select_for_update()
-                        .filter(team_id=team_id, id__in=list(written))
-                        .exclude(watch_rank__anchor_version=ANCHOR_VERSION)
-                        .values_list("id", flat=True)
-                    )
-                    ReplayObservation.objects.bulk_update(
-                        [
-                            ReplayObservation(id=observation_id, watch_rank=reading.rank.to_json())
-                            for observation_id, reading in written.items()
-                            if UUID(observation_id) in still_unranked
-                        ],
-                        ["watch_rank"],
-                    )
     without_embedding = len(rows) - embedded
     logger.info(
         "replay_vision.watch_rank_backfill.team_done",

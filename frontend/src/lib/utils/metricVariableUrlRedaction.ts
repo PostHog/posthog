@@ -1,6 +1,7 @@
 import type { BeforeSendFn } from 'posthog-js'
 
-const MARKERS = ['metricVariables', 'bi_filter']
+// A metric prefill link carries SQL that the team wrote, with its literal values.
+const MARKERS = ['metricVariables', 'bi_filter', 'metric_prefill', 'appView']
 const URL_START = String.raw`(?:^|[\s"'(])` // Bounds repeated-link scans to linear time.
 const URL_HOST = String.raw`(?:(?:https?:)?\/\/[^/?#\s"'<>(]+)?`
 const LOGIN_URL_WITH_PARAMS = new RegExp(String.raw`${URL_START}${URL_HOST}\/login(?:\/[^?#\s"'<>(]*)?[?#]`, 'i')
@@ -10,6 +11,8 @@ const TOKEN_URL = new RegExp(
 )
 // The options requests of dashboard variables carry queries and selected values, and return query results.
 const VARIABLE_OPTIONS_PATH = '/metrics/variable_options'
+// The catalog usage responses return the sample SQL and the drafted definitions of the team's queries.
+const CATALOG_USAGE_PATH = /\/data_catalog\/(?:usage|metrics\/[^/?#]+\/usage)\b/
 const NETWORK_PLUGIN = 'rrweb/network@1'
 
 function holdsFilterData(text: string): boolean {
@@ -27,46 +30,56 @@ export function redactMetricVariableUrl(text: string): string {
     return ''
 }
 
-function isObject(value: unknown): value is object {
-    return value !== null && typeof value === 'object'
+function redactArray(value: unknown[], redact: (text: string) => string, seen: WeakMap<object, object>): unknown[] {
+    let copy: unknown[] | null = null
+    value.forEach((item, index) => {
+        const redacted = redactStrings(item, redact, seen)
+        if (redacted !== item) {
+            copy ??= [...value]
+            copy[index] = redacted
+        }
+    })
+    return copy ?? value
 }
 
-/** Every string at any depth, such as `$current_url`, an autocaptured `href`, or a request in a replay snapshot.
- * A value with nothing to redact is returned as it is, so a large snapshot is not copied. */
-function redactValue(value: unknown, seen: WeakMap<object, object>): unknown {
-    if (typeof value === 'string') {
-        return redactMetricVariableUrl(value)
+function redactEntries(value: object, redact: (text: string) => string, seen: WeakMap<object, object>): object {
+    let copy: Record<string, unknown> | null = null
+    for (const [key, item] of Object.entries(value)) {
+        const redactedKey = redact(key)
+        const redacted = redactStrings(item, redact, seen)
+        if (redacted !== item || redactedKey !== key) {
+            copy ??= { ...value }
+            delete copy[key]
+            // Two keys can redact to one, such as two pages that differ only in a redacted param, so lists merge.
+            const merged = copy[redactedKey]
+            copy[redactedKey] = Array.isArray(merged) && Array.isArray(redacted) ? [...merged, ...redacted] : redacted
+        }
     }
-    if (!isObject(value)) {
+    return copy ?? value
+}
+
+/** Every string at any depth, keys included, such as `$current_url`, an autocaptured `href`, a request in a replay
+ * snapshot, or a page URL keying `$heatmap_data`. A value with nothing to redact is returned as it is, so a large
+ * snapshot is not copied. */
+export function redactStrings<T>(value: T, redact: (text: string) => string, seen?: WeakMap<object, object>): T
+export function redactStrings(
+    value: unknown,
+    redact: (text: string) => string,
+    seen = new WeakMap<object, object>()
+): unknown {
+    if (typeof value === 'string') {
+        return redact(value)
+    }
+    if (!value || typeof value !== 'object') {
         return value
     }
+    // A shared object returns its redacted copy, and a cycle returns the original instead of recursing forever.
     const existing = seen.get(value)
     if (existing) {
         return existing
     }
     seen.set(value, value)
-    if (Array.isArray(value)) {
-        let copy: unknown[] | null = null
-        value.forEach((item, index) => {
-            const redacted = redactValue(item, seen)
-            if (redacted !== item) {
-                copy ??= [...value]
-                copy[index] = redacted
-            }
-        })
-        const result = copy ?? value
-        seen.set(value, result)
-        return result
-    }
-    let copy: Record<string, unknown> | null = null
-    for (const [key, item] of Object.entries(value)) {
-        const redacted = redactValue(item, seen)
-        if (redacted !== item) {
-            copy ??= { ...value }
-            copy[key] = redacted
-        }
-    }
-    const result = copy ?? value
+    const result = Array.isArray(value) ? redactArray(value, redact, seen) : redactEntries(value, redact, seen)
     seen.set(value, result)
     return result
 }
@@ -77,7 +90,8 @@ function holdsVariableData(request: unknown): boolean {
     }
     const { name, requestBody, responseBody } = request as Record<string, unknown>
     return (
-        (typeof name === 'string' && (name.includes(VARIABLE_OPTIONS_PATH) || holdsFilterData(name))) ||
+        (typeof name === 'string' &&
+            (name.includes(VARIABLE_OPTIONS_PATH) || CATALOG_USAGE_PATH.test(name) || holdsFilterData(name))) ||
         [requestBody, responseBody].some((body) => typeof body === 'string' && holdsFilterData(body))
     )
 }
@@ -109,7 +123,7 @@ function redactProperties(properties: Record<string, any> | undefined): Record<s
     const snapshots = properties.$snapshot_data
     const filtered = withoutVariableRequests(snapshots)
     const base = filtered === snapshots ? properties : { ...properties, $snapshot_data: filtered }
-    return redactValue(base, new WeakMap()) as Record<string, any>
+    return redactStrings(base, redactMetricVariableUrl)
 }
 
 export const redactMetricVariableUrls: BeforeSendFn = (event) =>

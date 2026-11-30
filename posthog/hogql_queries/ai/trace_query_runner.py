@@ -13,7 +13,7 @@ from posthog.schema import (
 )
 
 from posthog.hogql import ast
-from posthog.hogql.parser import parse_select
+from posthog.hogql.parser import parse_expr, parse_select
 from posthog.hogql.property import property_to_expr
 
 from posthog.hogql_queries.ai.ai_table_resolver import query_ai_events
@@ -90,8 +90,13 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
     cached_response: CachedTraceQueryResponse
 
     def __init__(
-        self, *args: Any, bound_events_to_date_range: bool = False, posthog_tables_only: bool = False, **kwargs: Any
-    ):
+        self,
+        *args: Any,
+        bound_events_to_date_range: bool = False,
+        posthog_tables_only: bool = False,
+        bypass_property_access_control: bool = False,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(*args, **kwargs)
         # The trace view wants the whole trace whatever the date picker says, so the default reads
         # `ai_events` unbounded. A caller that grades a trace "as of" an instant opts in here, which
@@ -100,6 +105,7 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
         # See query_ai_events. The trace view keeps the full catalog because its property filters
         # and modifiers can reference warehouse tables and group types.
         self._posthog_tables_only = posthog_tables_only
+        self._bypass_property_access_control = bypass_property_access_control
 
     def _calculate(self):
         query_result = query_ai_events(
@@ -114,6 +120,7 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
             modifiers=self.modifiers,
             limit_context=self.limit_context,
             posthog_tables_only=self._posthog_tables_only,
+            bypass_property_access_control=self._bypass_property_access_control,
         )
 
         columns: list[str] = query_result.columns or []
@@ -131,9 +138,18 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
 
         results = self._map_results(columns, query_result.results, sentiment_lookup)
 
+        has_more = None
+        events_limit = self.query.eventsLimit
+        if events_limit is not None:
+            # The query keeps one event past the limit, so a trace that still has it has more events.
+            has_more = any(len(trace.events) > events_limit for trace in results)
+            for trace in results:
+                trace.events = trace.events[:events_limit]
+
         return TraceQueryResponse(
             columns=columns,
             results=results,
+            hasMore=has_more,
             timings=query_result.timings,
             hogql=query_result.hogql,
             modifiers=self.modifiers,
@@ -262,10 +278,34 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
             LIMIT 1
             """,
         )
-        return cast(ast.SelectQuery, query)
+        query = cast(ast.SelectQuery, query)
+        if self.query.eventsLimit is not None:
+            self._keep_earliest_events(query, self.query.eventsLimit + 1)
+        return query
 
-    def get_cache_payload(self):
-        return {
+    @staticmethod
+    def _keep_earliest_events(query: ast.SelectQuery, take: int) -> None:
+        # The sort key leads with timestamp so the content columns are not compared.
+        # The inner tuple has the same shape as the unlimited one, so _map_event reads both.
+        events = next(item for item in query.select if isinstance(item, ast.Alias) and item.alias == "events")
+        events.expr = parse_expr(
+            """
+            arrayMap(
+                x -> x.3,
+                groupArraySortedIf({take})(
+                    tuple(deduped.timestamp, deduped.uuid,
+                          tuple(deduped.uuid, deduped.event, deduped.timestamp, deduped.properties,
+                                deduped.input, deduped.output, deduped.output_choices,
+                                deduped.input_state, deduped.output_state, deduped.tools)),
+                    deduped.event != '$ai_trace'
+                )
+            )
+            """,
+            placeholders={"take": ast.Constant(value=take)},
+        )
+
+    def get_cache_payload(self) -> dict[str, Any]:
+        payload = {
             **super().get_cache_payload(),
             # When the response schema changes, increment this version to invalidate the cache.
             "schema_version": 11,
@@ -273,6 +313,9 @@ class TraceQueryRunner(AnalyticsQueryRunner[TraceQueryResponse]):
             # a bounded and an unbounded read of the same trace must not share a cache entry.
             "bound_events_to_date_range": self._bound_events_to_date_range,
         }
+        if self._bypass_property_access_control:
+            payload["bypass_property_access_control"] = True
+        return payload
 
     @cached_property
     def _date_range(self):

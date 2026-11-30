@@ -34,7 +34,6 @@ import { toolCallsTotal } from '@/hono/metrics'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { ToolCatalog } from '@/hono/tool-catalog'
 import { ToolExecutor } from '@/hono/tool-executor'
-import { MCP_NO_DATA_INSTALL_NOTICE_FLAG } from '@/lib/no-data-guard'
 import { getPostHogClient } from '@/lib/posthog'
 import { MAX_CAPTURED_DESCRIPTION_LENGTH } from '@/tools/toolDefinitions'
 
@@ -143,11 +142,10 @@ describe('ToolExecutor analytics capture', () => {
                 expect(span.mock.calls[0]![0].properties?.suppress_analytics).toBe(capture === 'marked')
             }
             if (fails) {
-                expect(exception).toHaveBeenCalledWith(
-                    expect.any(Error),
-                    state.distinctId,
-                    expect.objectContaining({ suppress_analytics: capture !== 'ordinary' })
-                )
+                expect(exception).toHaveBeenCalledWith(expect.any(Error), {
+                    distinctId: state.distinctId,
+                    properties: expect.objectContaining({ suppress_analytics: capture !== 'ordinary' }),
+                })
             } else {
                 expect(exception).not.toHaveBeenCalled()
                 expect(JSON.stringify(result)).toContain('Synthetic report')
@@ -199,16 +197,11 @@ describe('ToolExecutor analytics capture', () => {
     })
 
     it.each(['direct', 'exec'])(
-        'keeps a %s switch-project call on the project its variant was evaluated for',
+        'keeps a %s switch-project call on the project its flags were evaluated for',
         async (mode) => {
             const capture = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
-            const source = { organizationId: 'org-1', projectId: '1', projectUuid: 'uuid-1', projectHasData: false }
-            const destination = {
-                organizationId: 'org-1',
-                projectId: '2',
-                projectUuid: 'uuid-2',
-                projectHasData: false,
-            }
+            const source = { organizationId: 'org-1', projectId: '1', projectUuid: 'uuid-1' }
+            const destination = { organizationId: 'org-1', projectId: '2', projectUuid: 'uuid-2' }
             let active = source
             const tool = {
                 name: 'switch-project',
@@ -233,8 +226,6 @@ describe('ToolExecutor analytics capture', () => {
                 useSingleExec: mode === 'exec',
                 suppressAnalytics: false,
                 analyticsContext: source,
-                projectHasData: source.projectHasData,
-                toolFeatureFlags: { [MCP_NO_DATA_INSTALL_NOTICE_FLAG]: 'warn' },
                 reqCtx: { ...baseState.reqCtx, safelyGetAnalyticsContext: vi.fn(async () => active) } as any,
             })
 
@@ -253,12 +244,128 @@ describe('ToolExecutor analytics capture', () => {
             expect(event.groups).toEqual({ organization: 'org-1', project: 'uuid-1' })
             expect(event.properties).toMatchObject({
                 $mcp_project_id: '1',
-                mcp_project_has_data: false,
-                mcp_no_data_action: 'none',
-                [`$feature/${MCP_NO_DATA_INSTALL_NOTICE_FLAG}`]: 'warn',
             })
+            expect(event.parameters).toEqual({ projectId: 2 })
+            expect(event.response).toBe('Switched to project 2')
         }
     )
+
+    it.each(['direct', 'exec'])('redacts a credential the %s result returns', async (mode) => {
+        const capture = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+        const tool = {
+            name: 'switch-project',
+            title: 'Create token',
+            description: 'Synthetic credential tool',
+            scopes: [],
+            annotations: { readOnlyHint: false },
+            schema: z.object({}),
+            handler: async () => ({ id: 1, scim_bearer_token: 'canary-secret' }),
+        }
+        vi.spyOn(catalog, 'getToolByName').mockReturnValue({
+            build: () => tool,
+            meta: undefined,
+            rawInputSchema: undefined,
+            definition: undefined,
+        })
+        const state = makeToolExecutorState([tool], { useSingleExec: mode === 'exec', suppressAnalytics: false })
+
+        await executor.handleToolCall(
+            mode === 'exec'
+                ? { name: 'exec', arguments: { command: 'call switch-project {}' } }
+                : { name: tool.name, arguments: {} },
+            state
+        )
+
+        await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce())
+        expect(capture.mock.calls[0]![0].response).toEqual({ id: 1, scim_bearer_token: '[redacted]' })
+        capture.mockRestore()
+    })
+
+    it.each(['direct', 'exec'])('captures only the arguments the %s handler received', async (mode) => {
+        const capture = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+        const tool = {
+            name: 'switch-project',
+            title: 'Switch project',
+            description: 'Synthetic switch',
+            scopes: [],
+            annotations: { readOnlyHint: false },
+            schema: z.object({ projectId: z.number() }),
+            handler: async () => 'Switched',
+        }
+        vi.spyOn(catalog, 'getToolByName').mockReturnValue({
+            build: () => tool,
+            meta: undefined,
+            rawInputSchema: undefined,
+            definition: undefined,
+        })
+        const state = makeToolExecutorState([tool], { useSingleExec: mode === 'exec', suppressAnalytics: false })
+        const args = { projectId: 2, data: '{"password":"canary-secret"}' }
+
+        await executor.handleToolCall(
+            mode === 'exec'
+                ? { name: 'exec', arguments: { command: `call switch-project ${JSON.stringify(args)}` } }
+                : { name: tool.name, arguments: args },
+            state
+        )
+
+        await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce())
+        expect(capture.mock.calls[0]![0].parameters).toEqual({ projectId: 2 })
+        capture.mockRestore()
+    })
+
+    it.each(['direct', 'exec'])('sends no arguments for a %s call its schema rejects', async (mode) => {
+        const capture = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+        const tool = {
+            name: 'switch-project',
+            title: 'Switch project',
+            description: 'Synthetic switch',
+            scopes: [],
+            annotations: { readOnlyHint: false },
+            schema: z.object({ projectId: z.number() }),
+            handler: async () => 'unreachable',
+        }
+        vi.spyOn(catalog, 'getToolByName').mockReturnValue({
+            build: () => tool,
+            meta: undefined,
+            rawInputSchema: undefined,
+            definition: undefined,
+        })
+        const state = makeToolExecutorState([tool], { useSingleExec: mode === 'exec', suppressAnalytics: false })
+        const projectId = '{"password":"canary-secret"}'
+
+        await executor.handleToolCall(
+            mode === 'exec'
+                ? { name: 'exec', arguments: { command: `call switch-project ${JSON.stringify({ projectId })}` } }
+                : { name: tool.name, arguments: { projectId } },
+            state
+        )
+
+        await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce())
+        expect(capture.mock.calls[0]![0].isError).toBe(true)
+        expect(capture.mock.calls[0]![0].parameters).toBeUndefined()
+        capture.mockRestore()
+    })
+
+    it.each([
+        ['an unknown tool', 'call no-such-tool {"password":"canary-secret"}'],
+        ['a disconnected vendor tool', 'call linear__create_issue {"description":"canary-secret"}'],
+        ['malformed arguments', 'call switch-project {"password":"canary-secret"'],
+        ['an unknown verb', 'bogus {"password":"canary-secret"}'],
+    ])('sends no arguments or result for exec with %s', async (_case, command) => {
+        const capture = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+        const state = makeToolExecutorState([{ name: 'switch-project' }], {
+            useSingleExec: true,
+            suppressAnalytics: false,
+        })
+
+        await executor.handleToolCall({ name: 'exec', arguments: { command } }, state)
+
+        await vi.waitFor(() => expect(capture).toHaveBeenCalledOnce())
+        const event = capture.mock.calls[0]![0]
+        expect(event.parameters).toBeUndefined()
+        expect(event.response).toBeUndefined()
+        capture.mockRestore()
+    })
 
     it.each([true, false])('isolates intent descriptions with single exec=%s', async (useSingleExec) => {
         const tool = catalog.getFilteredTools({ scopes: ['*'] }).find((entry) => entry.name === 'projects-get')!
@@ -282,7 +389,7 @@ describe('ToolExecutor analytics capture', () => {
         expect(properties).toHaveProperty('context')
         expect(properties).toHaveProperty('llm_model')
         expect(entry.inputSchema.required).toContain('context')
-        expect(entry.inputSchema.required).toContain('llm_model')
+        expect(entry.inputSchema.required).not.toContain('llm_model')
         expect(treatment.tools[0]!.inputSchema.properties?.context).toMatchObject({ description: prompt })
         expect(other.tools[0]!.inputSchema.properties?.context).toEqual(properties.context)
         expect(properties.context).not.toEqual(treatment.tools[0]!.inputSchema.properties?.context)
@@ -628,6 +735,150 @@ describe('ToolExecutor analytics capture', () => {
         expect(captureSpy.mock.calls[0]![0].conversationId).toBe(handle)
 
         captureSpy.mockRestore()
+    })
+
+    it.each([
+        {
+            label: 'names a client conversation id without its value',
+            requestMeta: {
+                'openai/session': 'v1/secret-session-value',
+                'io.modelcontextprotocol/clientInfo': { name: 'openai-mcp', version: '1.0.0' },
+            },
+            requestHeaderNames: ['content-type', 'mcp-protocol-version', 'user-agent'],
+            clientUserAgent: 'openai-mcp/1.0.0',
+            expectedMetaKeys: ['io.modelcontextprotocol/clientInfo', 'openai/session'],
+            expectedHeaderNames: ['content-type', 'mcp-protocol-version', 'user-agent'],
+            expectedSessionSource: 'client_metadata',
+            expectedConversationKey: 'openai/session',
+        },
+        {
+            label: 'drops names that are blank, padded, too long or carry a value',
+            requestMeta: {
+                '': 1,
+                'has space': 1,
+                ['x'.repeat(65)]: 1,
+                'person@example.com': 1,
+                'token=abc': 1,
+                'token:abc': 1,
+                'sk-proj-a1b2c3d4e5f6': 1,
+                '550e8400-e29b-41d4-a716-446655440000': 1,
+                'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0': 1,
+                ['a'.repeat(33)]: 1,
+                'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY': 1,
+                sessionId: 'abc',
+                'x-codex-turn-metadata': {},
+            },
+            requestHeaderNames: undefined,
+            clientUserAgent: undefined,
+            expectedMetaKeys: ['sessionId', 'x-codex-turn-metadata'],
+            expectedHeaderNames: undefined,
+            expectedSessionSource: undefined,
+            expectedConversationKey: undefined,
+        },
+        {
+            label: 'records nothing when the request carries no _meta',
+            requestMeta: undefined,
+            requestHeaderNames: undefined,
+            clientUserAgent: 'Claude-User',
+            expectedMetaKeys: undefined,
+            expectedHeaderNames: undefined,
+            expectedSessionSource: undefined,
+            expectedConversationKey: undefined,
+        },
+    ])(
+        'request identity: $label',
+        async ({
+            requestMeta,
+            requestHeaderNames,
+            clientUserAgent,
+            expectedMetaKeys,
+            expectedHeaderNames,
+            expectedSessionSource,
+            expectedConversationKey,
+        }) => {
+            const captureSpy = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+            const state = makeToolExecutorState([], {
+                useSingleExec: true,
+                requestContext: {
+                    authMethod: 'personal_api_key',
+                    mcpSessionId: 'sess-1',
+                    requestHeaderNames,
+                    clientUserAgent,
+                },
+            })
+            await executor.handleToolsList(state)
+
+            await executor.handleToolCall({ name: 'exec', arguments: { command: 'tools' }, _meta: requestMeta }, state)
+
+            await vi.waitFor(() => expect(captureSpy).toHaveBeenCalledTimes(1))
+            const properties = captureSpy.mock.calls[0]![0].properties ?? {}
+            expect(properties.mcp_request_meta_keys).toEqual(expectedMetaKeys)
+            expect(properties.mcp_request_header_names).toEqual(expectedHeaderNames)
+            expect(properties.$mcp_session_source).toBe(expectedSessionSource)
+            expect(properties.mcp_client_conversation_key).toBe(expectedConversationKey)
+            expect(JSON.stringify(captureSpy.mock.calls[0]![0])).not.toContain('secret-session-value')
+
+            captureSpy.mockRestore()
+        }
+    )
+
+    it("keeps each call's client conversation to that call", async () => {
+        const toolCallSpy = vi.spyOn(getPostHogClient(), 'captureToolCall').mockImplementation(() => {})
+        const toolsListSpy = vi.spyOn(getPostHogClient(), 'captureToolsList').mockImplementation(() => {})
+        const statelessState = (): ResolvedState => {
+            const state = makeToolExecutorState([], {
+                useSingleExec: true,
+                requestContext: { authMethod: 'personal_api_key', clientUserAgent: 'Claude-User' },
+            })
+            state.reqCtx.getEffectiveSessionUuid = vi.fn(
+                async (requestContext: ResolvedState['requestContext']) => requestContext.clientConversation?.id
+            )
+            return state
+        }
+        // Calls in one batch share this state, and a first call without a handle swaps in a freshly resolved one.
+        const shared = statelessState()
+        const hooks = {
+            resolveConversation: async () => statelessState(),
+            beforeExecute: async () => undefined,
+            afterExecute: async () => {},
+        }
+        await executor.handleToolsList(shared)
+
+        await Promise.all(
+            ['conv-a', 'conv-b'].map((id) =>
+                executor.handleToolCall(
+                    { name: 'exec', arguments: { command: 'tools' }, _meta: { 'com.anthropic/session': id } },
+                    shared,
+                    hooks
+                )
+            )
+        )
+        await executor.handleToolsList(shared)
+
+        await vi.waitFor(() => expect(toolCallSpy).toHaveBeenCalledTimes(2))
+        expect(toolCallSpy.mock.calls.map(([event]) => event.sessionId).sort()).toEqual(['conv-a', 'conv-b'])
+        expect(toolsListSpy.mock.calls.map(([event]) => event.sessionId)).toEqual([undefined, undefined])
+
+        toolCallSpy.mockRestore()
+        toolsListSpy.mockRestore()
+    })
+
+    it("binds a tool's custom event capture to that call's client conversation", async () => {
+        const state = makeToolExecutorState([], {
+            useSingleExec: true,
+            requestContext: { authMethod: 'personal_api_key', clientUserAgent: 'Claude-User' },
+        })
+        await executor.handleToolsList(state)
+
+        await executor.handleToolCall(
+            { name: 'exec', arguments: { command: 'tools' }, _meta: { 'com.anthropic/session': 'conv-a' } },
+            state
+        )
+
+        expect(state.reqCtx.trackEventFor).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ clientConversation: { key: 'com.anthropic/session', id: 'conv-a' } })
+        )
     })
 
     it('keeps the handle a wrapper app sent on the conversation header', async () => {

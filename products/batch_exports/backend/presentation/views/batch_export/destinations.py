@@ -1,23 +1,40 @@
 """Batch export destination serializers: the typed config and request shape of each destination type."""
 
 import typing
-import collections.abc
 
 from django.db import models
 
 from drf_spectacular.utils import PolymorphicProxySerializer, extend_schema_field
 from rest_framework import serializers
 
-from posthog.api.scoped_related_fields import TeamScopedPrimaryKeyRelatedField
-from posthog.models.integration import Integration
+from posthog.integrations.fields import IntegrationReferenceField
 
 from products.batch_exports.backend.facade import api as batch_exports_api
-from products.batch_exports.backend.facade.contracts import InvalidDestinationConfigError
-from products.batch_exports.backend.facade.enums import AZURE_BLOB_SUPPORTED_COMPRESSIONS, S3_SUPPORTED_COMPRESSIONS
-from products.batch_exports.backend.models.batch_export import BatchExportDestination
+from products.batch_exports.backend.facade.contracts import InvalidDestinationConfigError, InvalidKeyError
+from products.batch_exports.backend.facade.enums import (
+    AZURE_BLOB_SUPPORTED_COMPRESSIONS,
+    BATCH_EXPORT_INTEGRATION_KINDS,
+    S3_SUPPORTED_COMPRESSIONS,
+    BatchExportDestinationType,
+)
 
 
-class DatabricksDestinationConfigSerializer(serializers.Serializer):
+class BatchExportDestinationConfigBaseSerializer(serializers.Serializer):
+    """Configuration fields that every typed batch-export destination accepts."""
+
+    # TODO: Remove once every export reads events_json. No default, so a generated client that leaves the field
+    # out of a PATCH keeps the stored value instead of sending false.
+    use_new_events_schema = serializers.BooleanField(
+        required=False,
+        help_text=(
+            "Whether this export reads the new events table. Use it to try the new table on one export, such as "
+            "a copy of a production export, before your other exports move. Setting it to false does not keep "
+            "the export on the old table after all exports move."
+        ),
+    )
+
+
+class DatabricksDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Typed configuration for a Databricks batch-export destination.
 
     Credentials live in the linked Integration, not in this config. Mirrors
@@ -40,7 +57,7 @@ class DatabricksDestinationConfigSerializer(serializers.Serializer):
     )
 
 
-class BigQueryDestinationConfigSerializer(serializers.Serializer):
+class BigQueryDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Typed configuration for a BigQuery batch-export destination.
 
     Credentials live in the linked Integration, not in this config. Mirrors the
@@ -64,12 +81,11 @@ class BigQueryDestinationConfigSerializer(serializers.Serializer):
     )
 
 
-class PostgresDestinationConfigSerializer(serializers.Serializer):
+class PostgresDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Typed configuration for a PostgreSQL batch-export destination.
 
-    Connection credentials may live in a linked Integration (when one is provided) or
-    inline in this config (legacy). Mirrors the non-credential fields of
-    `PostgresBatchExportInputs` in `products/batch_exports/backend/service.py`.
+    Connection credentials live in the linked Integration, never here. Mirrors the
+    non-credential fields of `PostgresBatchExportInputs` in `products/batch_exports/backend/service.py`.
     """
 
     database = serializers.CharField(help_text="PostgreSQL database name to connect to.")
@@ -99,7 +115,7 @@ LEGACY_PARQUET_EXTENSION_HELP_TEXT = (
 )
 
 
-class AzureBlobDestinationConfigSerializer(serializers.Serializer):
+class AzureBlobDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Typed configuration for an Azure Blob Storage batch-export destination.
 
     Credentials live in the linked Integration, not in this config. Mirrors
@@ -139,7 +155,7 @@ class AzureBlobDestinationConfigSerializer(serializers.Serializer):
     )
 
 
-class S3FamilyDestinationConfigSerializer(serializers.Serializer):
+class S3FamilyDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Shared non-credential configuration for S3-family batch-export destinations.
 
     Credentials (and, for S3-compatible providers, the `endpoint_url`) live in the linked
@@ -213,7 +229,7 @@ class S3CompatibleDestinationConfigSerializer(S3FamilyDestinationConfigSerialize
     )
 
 
-class SnowflakeDestinationConfigSerializer(serializers.Serializer):
+class SnowflakeDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Typed configuration for a Snowflake batch-export destination.
 
     Account, user, authentication type and credentials live in the linked Integration, never here.
@@ -237,26 +253,9 @@ class SnowflakeDestinationConfigSerializer(serializers.Serializer):
     )
 
 
-_AWS_CREDENTIALS_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "aws_access_key_id": {"type": "string"},
-        "aws_secret_access_key": {"type": "string"},
-    },
-    "required": ["aws_access_key_id", "aws_secret_access_key"],
-}
-
-
-@extend_schema_field(
-    {
-        "oneOf": [
-            {"type": "integer", "description": "ID of an aws-s3-kind Integration."},
-            _AWS_CREDENTIALS_SCHEMA,
-        ],
-    }
-)
+@extend_schema_field({"type": "integer", "description": "ID of an aws-s3-kind Integration."})
 class RedshiftCopyBucketCredentialsField(serializers.JSONField):
-    """Inline AWS credentials or the id of an aws-s3-kind Integration."""
+    """AWS S3 integration ID."""
 
     pass
 
@@ -266,12 +265,11 @@ class RedshiftCopyBucketCredentialsField(serializers.JSONField):
         "oneOf": [
             {"type": "integer", "description": "ID of an aws-s3-kind Integration."},
             {"type": "string", "description": "ARN of an IAM role attached to the Redshift cluster."},
-            _AWS_CREDENTIALS_SCHEMA,
         ],
     }
 )
 class RedshiftCopyAuthorizationField(serializers.JSONField):
-    """IAM role ARN, inline AWS credentials, or the id of an aws-s3-kind Integration."""
+    """IAM role ARN or AWS S3 integration ID."""
 
     pass
 
@@ -284,15 +282,11 @@ class RedshiftCopyInputsSerializer(serializers.Serializer):
     s3_key_prefix = serializers.CharField(help_text="Key prefix for staged files in the S3 bucket.")
     authorization = RedshiftCopyAuthorizationField(
         help_text=(
-            "Authorization for Redshift to read staged files during COPY: the ARN of an IAM role attached "
-            "to the cluster, inline AWS credentials, or the id of an aws-s3-kind Integration."
+            "Authorization for Redshift to read staged files during COPY: an IAM role ARN or an AWS S3 integration ID."
         ),
     )
     bucket_credentials = RedshiftCopyBucketCredentialsField(
-        help_text=(
-            "Credentials used to stage files in the S3 bucket: inline AWS credentials or the id of an "
-            "aws-s3-kind Integration."
-        ),
+        help_text=("AWS S3 integration ID used to stage files in the S3 bucket."),
     )
 
 
@@ -301,11 +295,10 @@ class RedshiftExportMode(models.TextChoices):
     COPY = "COPY", "COPY"
 
 
-class RedshiftDestinationConfigSerializer(serializers.Serializer):
+class RedshiftDestinationConfigSerializer(BatchExportDestinationConfigBaseSerializer):
     """Typed configuration for a Redshift batch-export destination.
 
-    Connection credentials may live in a linked Integration (when one is provided) or inline in
-    this config (legacy). Mirrors the non-credential fields of `RedshiftBatchExportInputs` in
+    Connection credentials live in the linked Integration, never here. Mirrors the non-credential fields of `RedshiftBatchExportInputs` in
     `products/batch_exports/backend/service.py`.
     """
 
@@ -501,15 +494,14 @@ class BatchExportDestinationRequestField(serializers.JSONField):
 
     Only integration-backed destinations (Databricks, AzureBlob, BigQuery, Postgres, AwsS3,
     S3Compatible, Snowflake, Redshift) are exposed in the schema. integration_id is required for
-    every one of them. Existing Postgres and Redshift exports created before integrations keep
-    their inline credentials and stay valid when edited. Runtime validation remains
+    every one of them. Runtime validation remains
     `BatchExportDestinationSerializer.validate_destination`.
     """
 
     pass
 
 
-class BatchExportDestinationSerializer(serializers.ModelSerializer):
+class BatchExportDestinationSerializer(serializers.Serializer):
     """Serializer for an BatchExportDestination model.
 
     The `config` field is polymorphic and typed only for destinations that keep
@@ -518,6 +510,9 @@ class BatchExportDestinationSerializer(serializers.ModelSerializer):
     but without a typed OpenAPI schema. Secret fields are stripped from `config` on read.
     """
 
+    type = serializers.ChoiceField(
+        choices=BatchExportDestinationType.choices, help_text="A choice of supported BatchExportDestination types."
+    )
     config = TypedBatchExportDestinationConfigField(
         help_text=(
             "Destination-specific configuration. Fields depend on `type`. Credentials for "
@@ -526,15 +521,15 @@ class BatchExportDestinationSerializer(serializers.ModelSerializer):
             "stripped from responses."
         ),
     )
-    integration = TeamScopedPrimaryKeyRelatedField(
-        queryset=Integration.objects.all(),
+    integration = IntegrationReferenceField(
+        kinds=BATCH_EXPORT_INTEGRATION_KINDS,
         required=False,
         allow_null=True,
         help_text="The integration for this destination.",
     )
-    integration_id = TeamScopedPrimaryKeyRelatedField(
+    integration_id = IntegrationReferenceField(
+        kinds=BATCH_EXPORT_INTEGRATION_KINDS,
         write_only=True,
-        queryset=Integration.objects.all(),
         source="integration",
         required=False,
         allow_null=True,
@@ -544,46 +539,19 @@ class BatchExportDestinationSerializer(serializers.ModelSerializer):
         ),
     )
 
-    class Meta:
-        model = BatchExportDestination
-        fields = ["type", "config", "integration", "integration_id"]
-
-    def create(self, validated_data: collections.abc.Mapping[str, typing.Any]) -> BatchExportDestination:
-        """Create a BatchExportDestination."""
-        export_destination = BatchExportDestination.objects.create(**validated_data)
-        return export_destination
-
     def validate(self, attrs: dict[str, typing.Any]) -> dict[str, typing.Any]:
         """Check the config against the destination's workflow inputs, through the facade."""
         request = self.context.get("request")
         is_patch = request is not None and request.method == "PATCH"
+        # A connection test of a saved export may leave out fields, because its stored config fills them.
+        # TODO: remove this and the context key that `run_test_step` sets once inline credentials are gone.
+        partial = is_patch or self.context.get("partial_destination_config", False)
 
         try:
             attrs["config"] = batch_exports_api.validate_destination_config(
-                attrs["type"], attrs["config"], partial=is_patch
+                attrs["type"], attrs["config"], partial=partial
             )
-        except InvalidDestinationConfigError as e:
+        except (InvalidDestinationConfigError, InvalidKeyError) as e:
             raise serializers.ValidationError(str(e))
 
         return attrs
-
-    def to_representation(self, instance: BatchExportDestination) -> dict:
-        data = super().to_representation(instance)
-
-        def remove_secret_fields_recursive(d: dict[str, typing.Any]):
-            target = {}
-
-            for k, v in d.items():
-                if k in BatchExportDestination.secret_fields[instance.type]:
-                    continue
-                elif isinstance(v, dict):
-                    target[k] = remove_secret_fields_recursive(v)
-                else:
-                    target[k] = v
-
-            return target
-
-        config = remove_secret_fields_recursive(data["config"])
-        data["config"] = batch_exports_api.coerce_destination_config(instance.type, config)
-
-        return data

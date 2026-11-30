@@ -2,18 +2,20 @@ import { useActions, useValues } from 'kea'
 import { useState } from 'react'
 
 import { IconPlus, IconSparkles } from '@posthog/icons'
-import { LemonButton, LemonInput, LemonSegmentedButton, LemonTextArea } from '@posthog/lemon-ui'
+import { LemonButton, LemonInput, LemonSegmentedButton, LemonTextArea, Link } from '@posthog/lemon-ui'
 
 import { PopoverReferenceContext } from 'lib/lemon-ui/Popover/Popover'
-import { aiConsentLogic } from 'scenes/settings/organization/aiConsentLogic'
 import { AIConsentPopoverWrapper } from 'scenes/settings/organization/AIConsentPopoverWrapper'
+
+import { aiConsentLogic } from '~/layout/ai/aiConsentLogic'
 
 import type { ExperimentBasicApi } from 'products/experiments/frontend/generated/api.schemas'
 
 import { visionQuotaLogic } from '../../logics/visionQuotaLogic'
 import { getReplayVisionEditDisabledReason } from '../../utils/accessControl'
 import { creditsToUsd, formatCreditCount } from '../../utils/credits'
-import { GoalDraftRequest, GoalSpendMode, goalSpendChoice, replayScannerLogic } from '../replayScannerLogic'
+import { replayScannerLogic } from '../replayScannerLogic'
+import { GoalDraftRequest, GoalSpendMode, goalSpendChoice, scannerWizardLogic } from '../scannerWizardLogic'
 import { ScannerGoalExperimentStarter } from './ScannerGoalExperimentStarter'
 import { SCANNER_GOAL_STARTERS } from './scannerGoalStarters'
 import { ScannerResumeDraftBanner } from './ScannerResumeDraftBanner'
@@ -30,30 +32,41 @@ const experimentGoal = (experiment: ExperimentBasicApi): string =>
 /** The goal-based creation flow: one goal box, starters that fill it, a monthly budget, and a single
  * button that drafts the scanner through the agent and lands the user on the overview step to review it. */
 export function ScannerGoalFlow(): JSX.Element {
-    const logic = replayScannerLogic({ id: 'new' })
+    const logic = scannerWizardLogic({ id: 'new' })
     const {
         goalDraftInput,
         goalBudgetInput,
         goalSpendMode,
         goalDraftLoading,
         goalExperiment: experiment,
-        linkedExperimentContext,
+        goalDraftQuery,
     } = useValues(logic)
-    const { draftScannerFromGoal, setGoalDraftInput, setGoalBudgetInput, setGoalSpendMode, setGoalExperiment } =
-        useActions(logic)
+    const { linkedExperimentContext } = useValues(replayScannerLogic({ id: 'new' }))
+    const {
+        draftScannerFromGoal,
+        setGoalDraftInput,
+        setGoalBudgetInput,
+        setGoalSpendMode,
+        setGoalExperiment,
+        setGoalDraftQuery,
+    } = useActions(logic)
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
-    const { freeCreditsLeft } = useValues(visionQuotaLogic)
+    const { freeCreditsLeft, quota } = useValues(visionQuotaLogic)
     // The spend choice is captured with the goal, so a quota that loads while consent is open cannot change it.
     const [pendingDraft, setPendingDraft] = useState<GoalDraftRequest | null>(null)
 
     // Drafting creates a scanner, so it needs the same editor access as the rest of the wizard.
     const editDisabledReason = getReplayVisionEditDisabledReason()
-    const spendChoice = goalSpendChoice(goalSpendMode, goalBudgetInput, freeCreditsLeft)
+    const spendChoice = goalSpendChoice(goalSpendMode, goalBudgetInput, quota)
     const spendMode = spendChoice.mode
     const budgetValid =
         spendMode === 'free' ||
         (goalBudgetInput != null && goalBudgetInput >= MIN_SCAN_BUDGET && goalBudgetInput <= MAX_SCAN_BUDGET)
     const starterDisabledReason = editDisabledReason ?? (goalDraftLoading ? 'Drafting your scanner' : null)
+    // The server refuses an experiment other than the one the replay filters already scope to.
+    const experimentStarterDisabledReason =
+        starterDisabledReason ??
+        (goalDraftQuery?.experiment_exposure ? 'Your replay filters already pick an experiment' : null)
     const submitDisabledReason =
         starterDisabledReason ??
         (!goalDraftInput.trim()
@@ -137,6 +150,18 @@ export function ScannerGoalFlow(): JSX.Element {
                                     {linkedExperimentContext.experiment.name}. You don't have to mention the experiment.
                                 </div>
                             ) : null}
+                            {goalDraftQuery ? (
+                                <div className="text-xs text-muted">
+                                    This scanner starts from the replay filters you picked. The agent can narrow them,
+                                    but not widen them.{' '}
+                                    <Link
+                                        onClick={() => setGoalDraftQuery(null)}
+                                        data-attr="vision-goal-flow-clear-query"
+                                    >
+                                        Let the agent pick the recordings instead
+                                    </Link>
+                                </div>
+                            ) : null}
                         </div>
 
                         <div className="flex flex-col gap-2">
@@ -161,7 +186,7 @@ export function ScannerGoalFlow(): JSX.Element {
                                 ))}
                                 <ScannerGoalExperimentStarter
                                     experiment={experiment}
-                                    disabledReason={starterDisabledReason}
+                                    disabledReason={experimentStarterDisabledReason}
                                     onChange={changeExperiment}
                                 />
                             </div>
@@ -213,7 +238,7 @@ export function ScannerGoalFlow(): JSX.Element {
                                         />
                                         {budgetValid && goalBudgetInput != null ? (
                                             <span className="text-xs text-muted">
-                                                ≈ {creditsToUsd(goalBudgetInput)} a month
+                                                ≈ <span translate="no">{creditsToUsd(goalBudgetInput)}</span> a month
                                             </span>
                                         ) : null}
                                     </div>

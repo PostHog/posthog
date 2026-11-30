@@ -5,6 +5,7 @@ from temporalio import workflow
 
 from posthog.temporal.common.base import PostHogWorkflow
 
+from products.error_tracking.backend.temporal.lifecycle.change_log import LifecycleChangeInputs, record_lifecycle_change
 from products.error_tracking.backend.temporal.lifecycle.issue_reopened.types import (
     IssueReopenedSnapshot,
     IssueReopenedWorkflowInputs,
@@ -17,8 +18,10 @@ from products.error_tracking.backend.temporal.lifecycle.policies import (
     ALERT_DISPATCH_RETRY_POLICY,
     ALERT_DISPATCH_SCHEDULE_TO_CLOSE_TIMEOUT,
 )
+from products.error_tracking.backend.temporal.lifecycle.summary_activity import execute_summary_activity
 
 WORKFLOW_NAME = "error-tracking-issue-reopened"
+SUMMARY_ON_REOPEN_PATCH = "error-tracking-summary-on-reopen-activity"
 
 
 async def run_issue_reopened_side_effects(inputs: IssueReopenedWorkflowInputs) -> None:
@@ -44,6 +47,38 @@ async def run_issue_reopened_side_effects(inputs: IssueReopenedWorkflowInputs) -
         if workflow.patched(ALERT_DISPATCH_PATCH)
         else None
     )
+    # Patched for the same reason. The alert and the emit activities do not wait for the summary.
+    # The workflow awaits it before it completes, because a task left unawaited is dropped when the workflow returns.
+    summary = (
+        asyncio.create_task(
+            execute_summary_activity(
+                "generate_issue_reopened_summary_activity",
+                inputs,
+                fail_open_counter="error_tracking_issue_reopened_summary_fail_open",
+                description="Issue-reopened side effects whose summary activity failed",
+            )
+        )
+        if workflow.patched(SUMMARY_ON_REOPEN_PATCH)
+        else None
+    )
+    change_log = (
+        asyncio.create_task(
+            record_lifecycle_change(
+                LifecycleChangeInputs(
+                    notification_id=inputs.notification_id,
+                    team_id=inputs.team_id,
+                    issue_id=inputs.issue_id,
+                    kind="status_changed",
+                    event_uuid=inputs.event_uuid,
+                    event_timestamp=inputs.event_timestamp,
+                    previous_status=inputs.previous_status,
+                )
+            )
+        )
+        # A row needs the status the issue came back from.
+        if inputs.previous_status is not None
+        else None
+    )
     try:
         await workflow.execute_activity(
             "emit_issue_reopened_internal_event_activity",
@@ -60,6 +95,10 @@ async def run_issue_reopened_side_effects(inputs: IssueReopenedWorkflowInputs) -
     finally:
         if dispatch is not None:
             await dispatch
+        if summary is not None:
+            await summary
+        if change_log is not None:
+            await change_log
 
 
 @workflow.defn(name=WORKFLOW_NAME)

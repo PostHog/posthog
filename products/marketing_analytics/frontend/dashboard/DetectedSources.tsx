@@ -1,9 +1,9 @@
 import { useActions, useValues } from 'kea'
 
 import { LemonButton } from '@posthog/lemon-ui'
+import { Button } from '@posthog/quill'
 
-import { FEATURE_FLAGS } from 'lib/constants'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { marketingOnboardingLogic } from 'scenes/marketing-analytics/Onboarding/marketingOnboardingLogic'
 import { teamLogic } from 'scenes/teamLogic'
 import { MarketingAnalyticsSourceStatusBanner } from 'scenes/web-analytics/tabs/marketing-analytics/frontend/components/MarketingAnalyticsSourceStatusBanner'
@@ -38,12 +38,12 @@ export function DetectedSources({
     } = useValues(setupPlanLogic)
     const { rescanSources, restoreAllDismissed } = useActions(setupPlanLogic)
     const { currentTeamId } = useValues(teamLogic)
-    const { featureFlags } = useValues(featureFlagLogic)
     const { showIntegrations } = useValues(detectedSourcesLogic({ teamId: currentTeamId ?? 0 }))
     const { dismissSource, setShowIntegrations } = useActions(detectedSourcesLogic({ teamId: currentTeamId ?? 0 }))
     const { allAvailableSourcesWithStatus, nativeSources, hasSyncedMarketingSources } =
         useValues(marketingAnalyticsLogic)
     const { setManualSourceSearch } = useActions(marketingOnboardingLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const sources = visibleSuggestions.filter(
         (suggestion) =>
             suggestion.kind === 'connect_source' &&
@@ -67,9 +67,6 @@ export function DetectedSources({
     const openIntegrations = (): void => {
         setManualSourceSearch('')
         setShowIntegrations(true)
-    }
-    if (!featureFlags[FEATURE_FLAGS.MARKETING_ANALYTICS_SOURCE_ONBOARDING]) {
-        return null
     }
     if (showIntegrations) {
         return (
@@ -122,13 +119,23 @@ export function DetectedSources({
                         onDismiss={dismissSource}
                         onRestore={restoreAllDismissed}
                         footer={
-                            <LemonButton
-                                type={sources.length || connections.length ? 'secondary' : 'primary'}
-                                onClick={openIntegrations}
-                                data-attr="marketing-dashboard-connect-source"
-                            >
-                                Browse integrations
-                            </LemonButton>
+                            todayRailNav ? (
+                                <Button
+                                    variant={sources.length || connections.length ? 'outline' : 'primary'}
+                                    onClick={openIntegrations}
+                                    data-attr="marketing-dashboard-connect-source"
+                                >
+                                    Browse integrations
+                                </Button>
+                            ) : (
+                                <LemonButton
+                                    type={sources.length || connections.length ? 'secondary' : 'primary'}
+                                    onClick={openIntegrations}
+                                    data-attr="marketing-dashboard-connect-source"
+                                >
+                                    Browse integrations
+                                </LemonButton>
+                            )
                         }
                     />
                 )}

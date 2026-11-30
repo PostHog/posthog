@@ -9,11 +9,14 @@ import re
 from typing import ClassVar, Literal
 
 from posthog.dataclasses import frozen
+from posthog.github.project_members import ProjectMember
 
 # The name goes into GitHub API paths, so it must be exactly `owner/name`.
 REPOSITORY_NAME_RE = re.compile(r"[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}")
 
 SubjectKind = Literal["pull_request", "error_tracking_issue"]
+ChannelName = Literal["github", "slack"]
+CHANNEL_NAMES: dict[ChannelName, str] = {"github": "a pull request comment", "slack": "Slack"}
 SUBJECT_NAMES: dict[SubjectKind, str] = {
     "pull_request": "pull requests",
     "error_tracking_issue": "error tracking issues",
@@ -27,11 +30,15 @@ DispatchOutcome = Literal[
     "no_write_access",
     "permission_lookup_failed",
     "rate_limited",
+    "posthog_app",
+    "app_not_accepted",
+    "app_argument_refused",
     "ambiguous",
     "help",
     "unknown_command",
     "invalid_arguments",
     "wrong_subject",
+    "wrong_channel",
     "unlinked",
     "account_refused",
     "no_project",
@@ -114,6 +121,14 @@ class CommandRequest:
     requester: str
     # Where they asked, to finish "asked for this run from ...", such as "a pull request comment".
     requested_via: str
+    # Replies on GitHub are public, so a handler checks this before it accepts text meant for fewer people.
+    channel: ChannelName
+    # Blank unless the command came from Slack. Identifies the requester there, unlike `requester`.
+    slack_user_id: str = ""
+    # Blank unless the command came from a pull request comment. The login GitHub reported for the commenter.
+    github_login: str = ""
+    # A GitHub App posted the comment with the requester's token. The requester did not type it.
+    posted_by_app: bool = False
 
 
 @frozen
@@ -133,6 +148,7 @@ class PullRequestFacts:
     head_sha: str
     head_branch: str
     is_fork: bool
+    is_private: bool
 
 
 @frozen
@@ -155,18 +171,6 @@ SubjectFacts = PullRequestFacts | ErrorTrackingIssueFacts
 # Where a channel wants the result of work that finishes after the command answered. Only the
 # channel reads it, so the core keeps it as plain data.
 FollowUpAddress = dict[str, str | int]
-
-
-@frozen
-class ProjectMember:
-    """A project the commenter may act in, and the commenter's PostHog account that acts there.
-
-    One GitHub account can be linked to several PostHog accounts, for example a work and a personal
-    one, so the account goes with the project the command picks.
-    """
-
-    team_id: int
-    user_id: int
 
 
 @frozen

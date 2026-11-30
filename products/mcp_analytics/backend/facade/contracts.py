@@ -1,10 +1,12 @@
 from dataclasses import dataclass, field
 from datetime import datetime
+from typing import Any
 from uuid import UUID
 
 from .enums import SubmissionKind
 
 MCP_ANALYTICS_INTENT_ROUTING_FEATURE_FLAG = "mcp-analytics-intent-routing"
+MCP_ANALYTICS_WRAPPED_FEATURE_FLAG = "mcp-analytics-wrapped"
 
 
 class IntentGenerationUnavailable(RuntimeError):
@@ -13,6 +15,14 @@ class IntentGenerationUnavailable(RuntimeError):
     Part of the facade contract: callers (e.g. the presentation layer) catch this to surface a
     clean error instead of a 500.
     """
+
+
+@dataclass(frozen=True)
+class CustomHarnessRule:
+    """A team's own harness: calls whose client token contains `pattern` are labelled `name`."""
+
+    name: str
+    pattern: str
 
 
 @dataclass(frozen=True)
@@ -92,6 +102,16 @@ class MCPToolCall:
     is_error: bool
     error_message: str
     duration_ms: int | None
+    parameters: str
+    response: str
+    error_type: str
+    error_status: str
+    exec_verb: str
+    exec_target_tool: str
+    input_keys: list[str]
+    error_code: str
+    error_field: str
+    llm_model: str
 
 
 @dataclass(frozen=True)
@@ -199,6 +219,27 @@ class ToolOverlap:
 
 
 @dataclass(frozen=True)
+class IntentClusterLongTail:
+    intent_count: int
+    session_count: int
+    call_count: int
+    error_count: int
+    error_rate_pct: float
+    sample_intents: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class RecurringIntentEntry:
+    intent_text: str
+    session_count: int
+    call_count: int
+    error_count: int
+    error_rate_pct: float
+    variant_count: int = 1
+    sample_variants: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
 class IntentClusterSnapshotMeta:
     distance_threshold: float
     embedding_model: str
@@ -230,6 +271,9 @@ class IntentClusterSnapshot:
     computed_with: IntentClusterSnapshotMeta | None = None
     tools: list[ToolPivot] = field(default_factory=list)
     tool_overlaps: list[ToolOverlap] = field(default_factory=list)
+    long_tail: IntentClusterLongTail | None = None
+    recurring: list[RecurringIntentEntry] = field(default_factory=list)
+    intent_text_redacted: bool = False
 
 
 @dataclass(frozen=True)
@@ -326,3 +370,14 @@ class ActivityOverview:
     top_tools: list[ActivityToolRow] = field(default_factory=list)
     clients: list[ActivityClientRow] = field(default_factory=list)
     recent_calls: list[ActivityRecentCall] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class WrappedSnapshot:
+    """A project's MCP Wrapped, served only while it is fresh."""
+
+    year: int
+    generated_at: datetime
+    expires_at: datetime
+    # The stored card values, shaped by WrappedCards in products/mcp_analytics/backend/wrapped/cards.py.
+    cards: dict[str, Any]

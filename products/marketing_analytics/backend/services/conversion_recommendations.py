@@ -3,14 +3,20 @@ from datetime import timedelta
 from typing import Literal, TypeVar
 
 from django.db import transaction
+from django.db.models import Q
 from django.db.models.functions import Substr
 from django.utils import timezone
 
 import structlog
+from celery.exceptions import SoftTimeLimitExceeded
 from prometheus_client import Counter
 from pydantic import BaseModel, ConfigDict, Field
 
 from posthog.api.statement_timeout import statement_timeout
+from posthog.clickhouse.query_tagging import Feature, Product, tags_context
+from posthog.clickhouse.workload import Workload
+from posthog.exceptions_capture import capture_exception
+from posthog.hogql_queries.utils.event_usage import fetch_event_property_usage, fetch_most_used_event_names
 from posthog.models import Team, User
 from posthog.models.team.extensions import get_or_create_team_extension
 from posthog.models.team.team_marketing_analytics_config import TeamMarketingAnalyticsConfig
@@ -21,7 +27,7 @@ from posthog.taxonomy.property_access import restricted_property_names
 from posthog.user_permissions import UserPermissions
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade import api as actions_facade
 from products.event_definitions.backend.models.event_definition import EventDefinition
 from products.event_definitions.backend.models.event_property import EventProperty
 from products.event_definitions.backend.models.property_definition import PropertyDefinition, effective_project_id_expr
@@ -35,6 +41,9 @@ logger = structlog.get_logger(__name__)
 RUN_DEADLINE = timedelta(minutes=5)
 SCAN_COOLDOWN = timedelta(hours=1)
 MAX_CATALOG_EVENTS = 1000
+MAX_USAGE_RANKED_EVENTS = 2 * MAX_CATALOG_EVENTS
+MAX_EVENT_PROPERTIES_READ = 500
+MAX_CANDIDATE_PROPERTIES = 50
 MAX_CATALOG_ACTIONS = 50
 MAX_CATALOG_CHARACTERS = 60_000
 MAX_SHORTLIST_SOURCES = 10
@@ -246,16 +255,28 @@ class ConversionRecommendationService:
             )
 
     def event_catalog(self, run: ConversionRecommendationRun) -> list[ConversionCandidate]:
+        used_names = self.most_used_event_names()
+        usage_rank = {name: rank for rank, name in enumerate(used_names)}
         alias = definition_read_db_alias(EventDefinition)
         with statement_timeout(alias, CATALOG_QUERY_TIMEOUT_MS, DefinitionListTimedOut, CATALOG_QUERY_TIMEOUTS):
-            definitions = list(
+            active = (
                 EventDefinition.objects.using(alias)
                 .alias(effective_project_id=effective_project_id_expr())
                 .filter(effective_project_id=self.team.project_id)
+                .filter(Q(last_seen_at__isnull=True) | Q(last_seen_at__gte=run.date_from))
                 .exclude(name__in=DEFAULT_EXCLUDED_EVENTS)
-                .order_by("name")
-                .values_list("pk", "name", "last_seen_at")[:MAX_CATALOG_EVENTS]
             )
+            used: list[tuple[int, str]] = []
+            if used_names:
+                used = sorted(
+                    active.filter(name__in=used_names).values_list("pk", "name"),
+                    key=lambda definition: usage_rank[definition[1]],
+                )[:MAX_CATALOG_EVENTS]
+            unused = active.exclude(name__in=[name for _, name in used]) if used else active
+            definitions = [
+                *used,
+                *unused.order_by("name").values_list("pk", "name")[: MAX_CATALOG_EVENTS - len(used)],
+            ]
             descriptions: dict[str, str] = {}
             hidden: set[str] = set()
             if EE_AVAILABLE:
@@ -266,7 +287,7 @@ class ConversionRecommendationService:
                 for name, description, is_hidden in (
                     EnterpriseEventDefinition.objects.using(alias)
                     .alias(effective_project_id=effective_project_id_expr())
-                    .filter(effective_project_id=self.team.project_id, pk__in=[pk for pk, _, _ in definitions])
+                    .filter(effective_project_id=self.team.project_id, pk__in=[pk for pk, _ in definitions])
                     .annotate(short_description=Substr("description", 1, 200))
                     .values_list("name", "short_description", "hidden")
                 ):
@@ -281,26 +302,62 @@ class ConversionRecommendationService:
                 name=name,
                 description=descriptions.get(name, ""),
             )
-            for _, name, last_seen_at in definitions
-            if name not in hidden and (last_seen_at is None or last_seen_at >= run.date_from)
+            for _, name in definitions
+            if name not in hidden
         ]
+
+    def most_used_event_names(self) -> list[str]:
+        try:
+            with tags_context(product=Product.MARKETING_ANALYTICS, feature=Feature.HEALTH_CHECK, team_id=self.team.pk):
+                return fetch_most_used_event_names(self.team, limit=MAX_USAGE_RANKED_EVENTS, workload=Workload.OFFLINE)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as error:
+            logger.warning(
+                "marketing_conversion_event_usage_failed", team_id=self.team.pk, error_type=type(error).__name__
+            )
+            capture_exception(error)
+            return []
+
+    def event_property_usage(self, property_names: list[str]) -> dict[str, int]:
+        try:
+            with tags_context(product=Product.MARKETING_ANALYTICS, feature=Feature.HEALTH_CHECK, team_id=self.team.pk):
+                return fetch_event_property_usage(self.team, property_names, workload=Workload.OFFLINE)
+        except SoftTimeLimitExceeded:
+            raise
+        except Exception as error:
+            logger.warning(
+                "marketing_conversion_property_usage_failed", team_id=self.team.pk, error_type=type(error).__name__
+            )
+            capture_exception(error)
+            return {}
 
     def hydrate_candidates(self, candidates: list[ConversionCandidate]) -> list[ConversionCandidate]:
         self.require_access()
         restricted = restricted_property_names(self.team, self.user, PropertyDefinition.Type.EVENT)
         alias = definition_read_db_alias(EventProperty)
+        event_candidates = [candidate for candidate in candidates if candidate.kind == "EventsNode" and candidate.event]
+        names_by_event: dict[str, list[str]] = {}
         with statement_timeout(alias, CATALOG_QUERY_TIMEOUT_MS, DefinitionListTimedOut, CATALOG_QUERY_TIMEOUTS):
-            for candidate in candidates:
-                if candidate.kind != "EventsNode":
-                    continue
-                properties = list(
+            for candidate in event_candidates:
+                event_properties = (
                     EventProperty.objects.using(alias)
                     .alias(effective_project_id=effective_project_id_expr())
                     .filter(effective_project_id=self.team.project_id, event=candidate.event)
                     .exclude(property__in=restricted)
                     .order_by("property")
-                    .values_list("property", flat=True)[:50]
+                    .values_list("property", flat=True)
                 )
+                names = list(event_properties.exclude(property__startswith="$")[:MAX_EVENT_PROPERTIES_READ])
+                names += event_properties.filter(property__startswith="$")[: MAX_EVENT_PROPERTIES_READ - len(names)]
+                names_by_event[candidate.event or ""] = names
+        usage = self.event_property_usage(sorted({name for names in names_by_event.values() for name in names}))
+        with statement_timeout(alias, CATALOG_QUERY_TIMEOUT_MS, DefinitionListTimedOut, CATALOG_QUERY_TIMEOUTS):
+            for candidate in event_candidates:
+                properties = sorted(
+                    names_by_event[candidate.event or ""],
+                    key=lambda name: (name.startswith("$"), -usage.get(name, 0), name),
+                )[:MAX_CANDIDATE_PROPERTIES]
                 candidate.property_names = properties
                 candidate.numeric_properties = list(
                     PropertyDefinition.objects.using(alias)
@@ -320,26 +377,23 @@ class ConversionRecommendationService:
         self.require_generation_access()
         goals = self.configured_goals()
         configured = {goal.source_ref for goal in goals}
-        alias = definition_read_db_alias(Action)
+        alias = actions_facade.action_read_db_alias()
         with statement_timeout(alias, CATALOG_QUERY_TIMEOUT_MS, DefinitionListTimedOut, CATALOG_QUERY_TIMEOUTS):
-            actions = list(
-                UserAccessControl(self.user, team=self.team)
-                .filter_queryset_by_access_level(
-                    Action.objects.using(alias).filter(team_id=self.team.pk, deleted=False), resource="action"
-                )
-                .annotate(short_description=Substr("description", 1, 200))
-                .order_by("-updated_at", "-pk")
-                .values_list("pk", "name", "short_description")[:MAX_CATALOG_ACTIONS]
+            actions = actions_facade.list_action_catalog(
+                team_id=self.team.pk,
+                access_control=UserAccessControl(self.user, team=self.team),
+                limit=MAX_CATALOG_ACTIONS,
+                using=alias,
             )
         sources = [
             ConversionCandidate(
-                source_ref=f"action:{pk}",
+                source_ref=f"action:{action.id}",
                 kind="ActionsNode",
-                action_id=pk,
-                name=name or f"Action {pk}",
-                description=description or "",
+                action_id=action.id,
+                name=action.name or f"Action {action.id}",
+                description=action.short_description or "",
             )
-            for pk, name, description in actions
+            for action in actions
         ] + self.event_catalog(run)
         candidates: dict[str, ConversionCandidate] = {}
         catalog: list[dict[str, str]] = []
@@ -382,12 +436,8 @@ class ConversionRecommendationService:
         action_ids = [
             int(goal["id"]) for goal in goals if goal.get("kind") == "ActionsNode" and str(goal.get("id", "")).isdigit()
         ]
-        accessible_action_ids = set(
-            UserAccessControl(self.user, team=self.team)
-            .filter_queryset_by_access_level(
-                Action.objects.filter(team_id=self.team.pk, pk__in=action_ids, deleted=False), resource="action"
-            )
-            .values_list("pk", flat=True)
+        accessible_action_ids = actions_facade.accessible_action_ids(
+            team_id=self.team.pk, action_ids=action_ids, access_control=UserAccessControl(self.user, team=self.team)
         )
         summaries: list[ConfiguredConversionGoal] = []
         for goal in goals:
@@ -430,10 +480,10 @@ class ConversionRecommendationService:
         from anthropic.types import ToolUseBlock  # noqa: PLC0415 — keeps the provider SDK off worker startup
 
         from posthog.llm.gateway_client import (
-            build_ai_gateway_anthropic_client,  # noqa: PLC0415 — loads the provider client only for generation
+            build_anthropic_client,  # noqa: PLC0415 — loads the provider client only for generation
         )
 
-        with build_ai_gateway_anthropic_client(
+        with build_anthropic_client(
             ai_product="marketing_analytics",
             team_id=self.team.pk,
             distinct_id=str(self.user.distinct_id),
@@ -522,8 +572,8 @@ class ConversionRecommendationService:
         return ConversionRecommendationResults(
             recommendations=recommendations,
             limitations=[
-                "Discovery reads up to 1,000 event definitions in name order and 50 recently updated actions. The catalog sent to AI is size-limited.",
-                "Up to 10 sources are selected for review, with up to 50 property names per event. Other sources may be omitted.",
+                "Discovery reads up to 1,000 event definitions and 50 recently updated actions. When query usage is available, events used in queries in the last 30 days come first, then the rest in name order. The catalog sent to AI is size-limited.",
+                "Up to 10 sources are selected for review, with up to 50 property names per event. Custom properties come first, ordered by query usage when it is available. Other sources may be omitted.",
                 "Event definitions last seen before the analysis period are excluded. Definitions without activity dates may be included.",
                 "The event catalog is shared across project environments. Counts and activity in this environment are not verified, and test accounts are not filtered.",
                 "Recommendations use catalog metadata, not individual events or property values. Confirm business meaning and source quality before saving a goal.",
@@ -570,12 +620,8 @@ class ConversionRecommendationService:
             for item in result.recommendations
             if item.candidate.kind == "ActionsNode" and item.candidate.action_id is not None
         ]
-        allowed = set(
-            UserAccessControl(self.user, team=self.team)
-            .filter_queryset_by_access_level(
-                Action.objects.filter(team_id=self.team.pk, deleted=False, pk__in=action_ids), resource="action"
-            )
-            .values_list("id", flat=True)
+        allowed = actions_facade.accessible_action_ids(
+            team_id=self.team.pk, action_ids=action_ids, access_control=UserAccessControl(self.user, team=self.team)
         )
         return result.model_copy(
             update={

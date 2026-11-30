@@ -1,6 +1,6 @@
 import { useActions, useValues } from 'kea'
 import { Form } from 'kea-forms'
-import { useCallback, useMemo } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 
 import { ProjectTimezoneNotice } from 'lib/components/ScheduledRunStatus'
 import { UserActivityIndicator } from 'lib/components/UserActivityIndicator/UserActivityIndicator'
@@ -14,9 +14,9 @@ import { getDisplayNameFromEntityNode } from 'scenes/insights/utils'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
+import { isFunnelsQuery, isInsightVizNode, isTrendsQuery } from '~/queries/schema/node-guards'
 import { AlertCalculationInterval, AlertConditionType, InsightThresholdType } from '~/queries/schema/schema-general'
-import { isFunnelsQuery, isInsightVizNode, isTrendsQuery } from '~/queries/utils'
-import { FunnelVizType, InsightLogicProps, InsightShortId, InsightModel } from '~/types'
+import { ChartDisplayType, FunnelVizType, InsightLogicProps, InsightShortId, InsightModel } from '~/types'
 
 import { AlertAdvancedOptionsSection } from 'products/alerts/frontend/components/AlertAdvancedOptionsSection'
 import { AlertErrorBanner, AlertStateIndicator } from 'products/alerts/frontend/components/AlertDefinition'
@@ -135,6 +135,7 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
         isNonTimeSeriesDisplay,
         isBreakdownValid,
         formulaNodes,
+        display,
         interval: trendInterval,
         indexedResults,
         insightDataLoading,
@@ -155,6 +156,8 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
     // loaded alert wins over the one passed in. The editor's own flag decides for a new alert.
     const llmDetectorEnabled =
         loadedAlert?.llm_detector_available ?? initialAlert?.llm_detector_available ?? editorCanUseLlmDetector
+    // Saving checks the forecast rollout for the alert's creator, so the editor's flag only decides what the picker shows.
+    const forecastDetectorEnabled = useFeatureFlag('ALERTS_FORECAST_DETECTOR')
 
     const formLogicProps = {
         alert,
@@ -182,6 +185,9 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
         thresholdBoundsFormError,
         hogqlAlertPreview,
         funnelAlertPreview,
+        metricsAlertPreview,
+        metricsPreviewResponseLoading,
+        metricsPreviewFailed,
         hogqlResultColumns,
         hogqlValueColumnOptions,
         hogqlLabelColumnOptions,
@@ -194,6 +200,7 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
         clearSimulation,
         setSimulationDateFrom,
         setAlertFormSubmitAttempted,
+        loadMetricsPreviewResponse,
     } = useActions(formLogic)
     const { setAlertFormValue } = useActions(formLogic)
 
@@ -202,12 +209,28 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
     const inlineNotificationsEnabled = useFeatureFlag('ALERTS_INLINE_NOTIFICATIONS')
 
     const notificationLogic = alertNotificationLogic({ alertId })
-    const { existingHogFunctions, pendingNotifications, testDeliveryResultLoading } = useValues(notificationLogic)
-    const { sendTestDelivery } = useActions(notificationLogic)
+    const { destinations, pendingNotifications, testDeliveryResultLoading, newAlertPagerDutyAvailable } =
+        useValues(notificationLogic)
+    const { sendTestDelivery, loadNewAlertPagerDutyAvailable } = useActions(notificationLogic)
+    const pagerDutyAvailable = alertId ? Boolean(alert?.pagerduty_available) : newAlertPagerDutyAvailable
+    useEffect(() => {
+        if (!alertId && inlineNotificationsEnabled && alertForm.calculation_interval) {
+            loadNewAlertPagerDutyAvailable({
+                calculationInterval: alertForm.calculation_interval,
+                investigationAgentEnabled: Boolean(alertForm.investigation_agent_enabled),
+            })
+        }
+    }, [
+        alertId,
+        inlineNotificationsEnabled,
+        alertForm.calculation_interval,
+        alertForm.investigation_agent_enabled,
+        loadNewAlertPagerDutyAvailable,
+    ])
     const hasPendingNotifications = inlineNotificationsEnabled && pendingNotifications.length > 0
     const hasTestDeliveryTargets =
         (alert?.subscribed_users?.some((user) => Boolean(user.email)) ?? false) ||
-        existingHogFunctions.some((hogFunction) => hogFunction.enabled)
+        destinations.some((destination) => destination.enabled && destination.hears_firing)
 
     const handleClose = useCallback(() => {
         clearSimulation()
@@ -294,7 +317,7 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
     ])
 
     const subscribedCount = alertForm.subscribed_users?.length ?? 0
-    const destinationCount = existingHogFunctions.length + pendingNotifications.length
+    const destinationCount = destinations.length + pendingNotifications.length
     const summary = useMemo(
         () => buildAlertSummary(alertForm, subscribedCount, destinationCount),
         [alertForm, destinationCount, subscribedCount]
@@ -346,6 +369,15 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
         }
     }, [alert, alertForm.condition?.type, alertForm.threshold?.configuration?.type, useAlertCheckPreview])
 
+    const metricsPreviewSeries = useMemo(
+        () =>
+            metricsAlertPreview && {
+                ...metricsAlertPreview,
+                labels: metricsAlertPreview.labels.map((label) => formatDate(dayjs(label), 'MMM D, HH:mm')),
+            },
+        [metricsAlertPreview]
+    )
+
     const leadingActions = (
         <AlertLeadingActions
             alertForm={alertForm}
@@ -372,7 +404,12 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
             alertMode={alertMode}
             thresholdBoundsFormError={thresholdBoundsFormError}
             isNonTimeSeriesDisplay={isNonTimeSeriesDisplay}
-            trends={{ alertSeries, formulaNodes, isBreakdownValid }}
+            trends={
+                // A calendar heatmap returns one result, for the first series, and ignores formulas.
+                display === ChartDisplayType.CalendarHeatmap
+                    ? { alertSeries: alertSeries.slice(0, 1), formulaNodes: [], isBreakdownValid }
+                    : { alertSeries, formulaNodes, isBreakdownValid }
+            }
             funnel={{
                 stepLabels: funnelStepLabels,
                 preview: funnelAlertPreview,
@@ -387,6 +424,7 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
             supportsAnomalyDetection={!isNonTimeSeriesDisplay && supportsAnomalyDetection(alertForm.config)}
             showAnomalyGuidance={creatingNewAlert && anomalyAlertGuidanceEnabled}
             llmDetectorEnabled={llmDetectorEnabled}
+            forecastDetectorEnabled={forecastDetectorEnabled}
             twoColumnLayout
             simulationResult={simulationResult}
             simulationResultLoading={simulationResultLoading}
@@ -424,6 +462,7 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
             alertId={alertId}
             insightShortId={insightShortId}
             inlineNotificationsEnabled={inlineNotificationsEnabled}
+            pagerDutyAvailable={pagerDutyAvailable}
             showSectionTitle={false}
             onSetAlertFormValue={setAlertFormValue}
         />
@@ -469,9 +508,12 @@ export function EditAlertModal(props: AlertModalProps): JSX.Element {
             }
             funnelPreview={funnelAlertPreview}
             hogqlPreview={hogqlAlertPreview}
+            metricsPreview={metricsPreviewSeries}
+            metricsPreviewFailed={metricsPreviewFailed}
+            onRetryMetricsPreview={loadMetricsPreviewResponse}
             checkPreview={checkPreview}
             previewHistoryTooShort={previewHistoryTooShort}
-            loading={!useAlertCheckPreview && (insightLoading || insightDataLoading)}
+            loading={!useAlertCheckPreview && (insightLoading || insightDataLoading || metricsPreviewResponseLoading)}
         />
     )
     const nameError = alertFormSubmitAttempted && !alertForm.name ? 'Enter an alert name.' : undefined

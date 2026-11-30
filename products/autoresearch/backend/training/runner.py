@@ -35,19 +35,25 @@ from posthog.hogql.property import action_to_expr
 from posthog.dataclasses import frozen
 from posthog.models.user import User
 
-from products.actions.backend.models.action import Action
+from products.actions.backend.facade.api import get_action
+from products.actions.backend.facade.contracts import ActionNotFound
 from products.autoresearch.backend.access import has_report_notebook_access
 from products.autoresearch.backend.dataset.labeling import TrainingSample, build_target_condition
 from products.autoresearch.backend.inference.failures import UnscorableChampion, find_unscorable_champion
 from products.autoresearch.backend.inference.sandbox import _resolve_acting_user, measure_training_sample
+from products.autoresearch.backend.limits import TeamLimits, limits_for_team
 from products.autoresearch.backend.models import (
     AutoresearchModel,
     AutoresearchPipeline,
     AutoresearchSuggestion,
     AutoresearchTrainingRun,
 )
+from products.autoresearch.backend.query import INTERACTIVE_QUERY_TIME_LIMIT_S
+from products.autoresearch.backend.task_profiles import REPORT_NOTEBOOK_MCP_SCOPES, TRAINING, TRAINING_MCP_SCOPES
 from products.autoresearch.backend.training.agent_model import agent_run_config_for
+from products.autoresearch.backend.training.artifacts import MAX_ARTIFACT_BYTES
 from products.autoresearch.backend.training.explanation import MAX_TOP_FEATURES
+from products.autoresearch.backend.training.promotion import CHAMPION_PROMOTION_MARGIN, needs_baseline
 from products.autoresearch.backend.training.realized_context import (
     RealizedContext,
     RealizedDate,
@@ -58,6 +64,7 @@ from products.tasks.backend.facade import (
     api as tasks_facade,
     cancellation as tasks_cancellation,
 )
+from products.tasks.backend.facade.profiles import TaskRunOptions
 from products.tasks.backend.facade.sandbox import SandboxTemplate
 
 logger = structlog.get_logger(__name__)
@@ -82,17 +89,6 @@ MAX_SUGGESTION_PROMPT_CHARS = 1500
 # Bounds the whole suggestion section, so a pipeline with a long queue cannot fill the
 # agent's context before research begins. The oldest TRY_NEXT suggestions go first.
 MAX_PENDING_SUGGESTIONS = 10
-
-# The agent explores with execute-sql (query:read, insight:read) and writes only through
-# the autoresearch tools. The PostHog MCP server reads /api/users/@me/ to start a session,
-# so without user:read it refuses the connection and the agent gets none of those tools.
-# The brief carries user-authored text, so the token grants nothing beyond that.
-TRAINING_MCP_SCOPES = ["query:read", "insight:read", "user:read", "autoresearch:read", "autoresearch:write"]
-
-# Added only when the report notebook flag is on for the user who starts the run.
-# notebook:write also exposes notebooks-partial-update and notebooks-destroy, so the brief
-# limits the agent to the notebook it creates in this run.
-REPORT_NOTEBOOK_MCP_SCOPES = ["notebook:read", "notebook:write"]
 
 # Task.title is a 255-character column, and a pipeline name and target event can each
 # take all of it.
@@ -131,7 +127,7 @@ def _describe_target(pipeline: AutoresearchPipeline) -> _TargetDescription:
     if definition.get("type") == "action":
         action_id = definition.get("action_id")
         try:
-            action = Action.objects.get(id=int(action_id or 0), team__project_id=pipeline.team.project_id)
+            action = get_action(action_id=int(action_id or 0), project_id=pipeline.team.project_id)
             matcher = action_to_expr(action).to_hogql()
             spec_line = (
                 f"action `{_wrap_untrusted(action.name)}` (action_id {action_id}). "
@@ -139,7 +135,7 @@ def _describe_target(pipeline: AutoresearchPipeline) -> _TargetDescription:
             )
             inline_ref = f"the action `{_wrap_untrusted(action.name)}`"
             return _TargetDescription(spec_line=spec_line, inline_ref=inline_ref)
-        except (Action.DoesNotExist, TypeError, ValueError):
+        except (ActionNotFound, TypeError, ValueError):
             logger.warning("autoresearch_target_action_missing", pipeline_id=str(pipeline.pk), action_id=action_id)
     wrapped_event = _wrap_untrusted(pipeline.target_event)
     return _TargetDescription(spec_line=f"event `{wrapped_event}`", inline_ref=f"`{wrapped_event}`")
@@ -232,6 +228,7 @@ def build_agent_description(
     unscorable_champion: UnscorableChampion | None = None,
     realized_context: RealizedContext | None = None,
     rescue: bool = False,
+    baseline_champion_id: str | None = None,
 ) -> str:
     """Build the agent brief for the autoresearch training loop. It must read the same under every runtime adapter."""
     pop_clause = ""
@@ -257,6 +254,18 @@ def build_agent_description(
     sample_clause = _describe_training_sample(training_sample)
     unscorable_clause = _describe_unscorable_champion(unscorable_champion, rescue=rescue)
     realized_clause = _describe_realized_context(realized_context)
+    baseline_clause = _describe_baseline(baseline_champion_id)
+    if baseline_champion_id:
+        champion_goal = (
+            "Its stored `holdout_score` comes from older data, so it is not the bar for this run:\n"
+            "           Step 0b sets the bar."
+        )
+        selection_rule = "The backend selects the iteration by the rule in Step 0b"
+        winner_rule = "Pick your winner by the rule in Step 0b."
+    else:
+        champion_goal = "Your goal is to beat `holdout_score`."
+        selection_rule = "The backend promotes the kept iteration with the highest holdout AUC"
+        winner_rule = "Pick the highest holdout AUC as your winner."
 
     today_iso = date.today().isoformat()
     min_iters = min(3, iteration_budget)
@@ -319,8 +328,8 @@ def build_agent_description(
         2. **Load the champion's bundle** (if one exists): call `autoresearch-models-retrieve`
            on the champion `id`. If it has a `source_training_run`, pull its prior code as a
            starting point — call `autoresearch-training-runs-artifacts-get-create` with
-           `id = "<source_training_run>"`, `path = "features.sql"` (and `train.py`). Your goal is
-           to beat `holdout_score`. Start from a meaningfully different hypothesis, not a trivial variant.
+           `id = "<source_training_run>"`, `path = "features.sql"` (and `train.py`). {champion_goal}
+           Start from a meaningfully different hypothesis, not a trivial variant.
 
         3. **Read prior runs' learning memory**: call `autoresearch-training-runs-history` with
            `pipeline_id = "{pipeline.pk}"`. This returns recent completed runs — this pipeline first,
@@ -334,7 +343,7 @@ def build_agent_description(
            in `dead_ends`. In each iteration's `agent_description`, cite which prior learning you are
            building on or deliberately avoiding.{realized_clause}
 
-        If no champion exists you are establishing the baseline — aim for AUC > 0.6.{unscorable_clause}
+        If no champion exists you are establishing the baseline — aim for AUC > 0.6.{unscorable_clause}{baseline_clause}
 
         ## How labeling works (read this carefully — it shapes everything below)
 
@@ -474,6 +483,16 @@ def build_agent_description(
           is not promoted and the previous champion keeps serving.
         - Cost does not change which iteration wins, so keep each hypothesis cheap from the start.
 
+        **Fit limits at completion.** When you complete the run, the backend fits the winning bundle
+        once more. Two limits apply to that fit, and a model that fails either one is not promoted:
+        - `features.sql` runs against the full training population, and must finish inside the
+          {INTERACTIVE_QUERY_TIME_LIMIT_S} s interactive query limit. Check `elapsed_s` in the materialize
+          response, and keep the query well under that limit. Use the pre-filtered, rolled-up shapes above.
+        - The fitted `model.pkl` must stay under {MAX_ARTIFACT_BYTES // (1024 * 1024)} MiB
+          ({MAX_ARTIFACT_BYTES} bytes). Tree ensembles grow fast: bound `n_estimators` (for example 200 or
+          fewer) and `max_depth` (for example 8 or less), or set `min_samples_leaf`, and check the pickle size
+          in your sandbox before you upload.
+
         ### Step 3 — Materialize features, then fit and evaluate (in your sandbox)
 
         **Your sandbox is already equipped — do NOT `pip install` anything.** numpy, pandas,
@@ -490,8 +509,8 @@ def build_agent_description(
         label or fold columns.
 
         Call materialize ONCE per `features_sql` and run many model iterations in Python on the same
-        parquet; re-call it only after you edit `features_sql`. The backend promotes the kept iteration with the
-        highest holdout AUC, whatever it costs, and your uploaded `features.sql` must be that iteration's
+        parquet; re-call it only after you edit `features_sql`. {selection_rule},
+        whatever it costs, and your uploaded `features.sql` must be that iteration's
         query, so never upload a cheaper query that scored lower. Each call rebuilds the population, T0s
         and labels from current data, so compare model changes on one materialization, and treat a small
         AUC shift across two materializations as possible data drift, not proof the new SQL is better. `execute-sql` is for lightweight schema exploration only — never for
@@ -550,7 +569,7 @@ def build_agent_description(
         Try at least {min_iters} distinct hypotheses — vary which events you count, recency vs
         frequency, cross-event ratios/diversity, property-conditioned counts. After each one, record
         it immediately (above) before moving on — never run several hypotheses and only then record
-        them together. Pick the highest holdout AUC as your winner.
+        them together. {winner_rule}
 
         ## Author and upload the winning bundle
 
@@ -910,9 +929,34 @@ def _describe_unscorable_champion(unscorable: UnscorableChampion | None, *, resc
     )
 
 
-def _unscorable_champion_for_brief(pipeline: AutoresearchPipeline) -> UnscorableChampion | None:
-    champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
-    return find_unscorable_champion(champion)
+def _describe_baseline(champion_id: str | None) -> str:
+    if not champion_id:
+        return ""
+    # Indented to the brief's level, because the brief is dedented after this text goes in.
+    return textwrap.indent(
+        textwrap.dedent(f"""
+
+            ## Step 0b — Refit the champion as this run's baseline
+
+            A holdout score compares only inside one materialization, because the population, the T0s
+            and the labels change between runs. Before you try a new hypothesis, measure the champion's
+            own recipe on this run's data:
+
+            1. Materialize the champion's `features.sql` unchanged (the `feature_sql` of its `model_recipe`
+               when it has no bundle) with `autoresearch-materialize-features`.
+            2. Fit the champion's model unchanged (the model in its `train.py`, or the `model_class` and
+               `model_params` of its `model_recipe`) and compute the holdout AUC.
+            3. Record this as iteration 0, with `status = "kept"`, the champion's query and model spec, and
+               `baseline_of_model = "{champion_id}"`. Set `baseline_of_model` on this iteration only.
+
+            **The promotion rule.** The backend compares every other kept iteration with the baseline's
+            holdout AUC, not with the champion's stored `holdout_score`. The best other iteration becomes
+            the champion only when it beats the baseline by at least {CHAMPION_PROMOTION_MARGIN:g} AUC.
+            Otherwise the baseline becomes the champion: the same recipe, fitted on fresh data. Upload the
+            bundle of the iteration this rule selects. When the baseline wins, upload the champion's
+            `features.sql`, `train.py` and `predict.py` unchanged."""),
+        " " * 8,
+    )
 
 
 def _training_sample_for_brief(pipeline: AutoresearchPipeline) -> TrainingSample | None:
@@ -937,12 +981,29 @@ def _report_notebook_enabled(pipeline: AutoresearchPipeline, *, user_id: int) ->
         return False
 
 
+def check_launchable(pipeline: AutoresearchPipeline) -> None:
+    """Raise what ``run_training()`` raises for this pipeline before it writes anything, or return.
+
+    Raises ``SandboxInferenceError`` for a creator who has left, and ``ActionNotFound`` or
+    ``ValueError`` for a target that does not resolve.
+    """
+    # Completion fits the champion as the pipeline's creator, so a creator who has left
+    # would consume the paid run and leave a champion that no scoring run can load.
+    _resolve_acting_user(team=pipeline.team, pipeline=pipeline, user=None)
+    # Every materialization labels through this condition, so a target it refuses (a deleted
+    # action, or one with no steps) would fail the whole paid run.
+    build_target_condition(
+        target_event=pipeline.target_event, target_definition=pipeline.target_definition, team=pipeline.team
+    )
+
+
 def run_training(
     pipeline: AutoresearchPipeline,
     iteration_budget: int,
     user_id: int | None,
     rescue: bool = False,
     kickoff_reason: str = AutoresearchTrainingRun.KickoffReason.MANUAL,
+    limits: TeamLimits | None = None,
 ) -> AutoresearchTrainingRun:
     """
     Launch a real agent sandbox training run.
@@ -951,24 +1012,23 @@ def run_training(
     to start the autoresearch agent. Returns the training run immediately; recipe
     ingestion happens asynchronously when the TaskRun completes.
 
+    The run takes at most the project's ``max_iterations_per_run`` (``../limits.py``), whatever
+    the caller asked for. A caller that holds a lock passes the ``limits`` it read before taking
+    it, because the flag read can call out.
+
     Raises if Temporal is unreachable or the task cannot be created.
     """
     if user_id is None:
         # The sandbox task is attributed to a user, and a pipeline whose creator was
         # deleted has none. Fail here rather than at the facade's type boundary.
         raise ValueError(f"Pipeline {pipeline.pk} has no user to attribute a training run to")
-    # Completion fits the champion as the pipeline's creator, so a creator who has left
-    # would consume the paid run and leave a champion that no scoring run can load.
-    _resolve_acting_user(team=pipeline.team, pipeline=pipeline, user=None)
+    check_launchable(pipeline)
     # The MCP token belongs to user_id, so the flag is evaluated for the same user.
     report_notebook = _report_notebook_enabled(pipeline, user_id=user_id)
     mcp_scopes = TRAINING_MCP_SCOPES + REPORT_NOTEBOOK_MCP_SCOPES if report_notebook else TRAINING_MCP_SCOPES
-    # Every materialization labels through this condition, so a target it refuses (a deleted
-    # action, or one with no steps) would fail the whole paid run.
-    build_target_condition(
-        target_event=pipeline.target_event, target_definition=pipeline.target_definition, team=pipeline.team
-    )
     agent_config = agent_run_config_for(pipeline)
+    limits = limits or limits_for_team(pipeline.team_id)
+    iteration_budget = min(iteration_budget, limits.max_iterations_per_run)
 
     now = django_timezone.now()
     with transaction.atomic():
@@ -999,6 +1059,7 @@ def run_training(
                 status=AutoresearchSuggestion.Status.QUEUED,
             ).order_by("-priority", "created_at")[:MAX_PENDING_SUGGESTIONS]
         )
+        champion = AutoresearchModel.objects.filter(pipeline=pipeline, role=AutoresearchModel.Role.CHAMPION).first()
         description = build_agent_description(
             pipeline=pipeline,
             iteration_budget=iteration_budget,
@@ -1006,9 +1067,10 @@ def run_training(
             pending_suggestions=pending_suggestions or None,
             training_sample=_training_sample_for_brief(pipeline),
             report_notebook=report_notebook,
-            unscorable_champion=_unscorable_champion_for_brief(pipeline),
+            unscorable_champion=find_unscorable_champion(champion),
             realized_context=_realized_context_for_brief(pipeline),
             rescue=rescue,
+            baseline_champion_id=str(champion.pk) if champion is not None and needs_baseline(champion) else None,
         )
 
         title = f"[autoresearch] {pipeline.name}: learn to predict '{pipeline.target_event}'"
@@ -1016,18 +1078,18 @@ def run_training(
             team=pipeline.team,
             title=title[:_TASK_TITLE_MAX_CHARS],
             description=description,
-            origin_product=tasks_facade.TaskOriginProduct.AUTORESEARCH,
+            profile=TRAINING,
             user_id=user_id,
-            repository=None,
-            create_pr=False,
-            mode="background",
-            internal=True,
             # Internal tasks skip team and user run preferences, so without these the run would
             # take whatever the Tasks default is.
-            runtime_adapter=agent_config.runtime_adapter,
-            model=agent_config.model,
-            reasoning_effort=agent_config.reasoning_effort,
-            posthog_mcp_scopes=mcp_scopes,
+            options=TaskRunOptions(
+                adapter=agent_config.runtime_adapter,
+                model=agent_config.model,
+                reasoning_effort=agent_config.reasoning_effort,
+                mcp_scopes=mcp_scopes,
+            ),
+            create_pr=False,
+            mode="background",
             # The autoresearch image is the agent-capable base plus pandas/numpy/
             # scikit-learn/pyarrow at system site. The base image lacks the ML libs; the
             # notebook image has the libs but cannot host the agent server — only this

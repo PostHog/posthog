@@ -5,12 +5,14 @@ CUSTOMER_RESOURCE_NAME = "Customer"
 DISPUTE_RESOURCE_NAME = "Dispute"
 INVOICE_ITEM_RESOURCE_NAME = "InvoiceItem"
 INVOICE_RESOURCE_NAME = "Invoice"
+INVOICE_LINE_ITEM_RESOURCE_NAME = "InvoiceLineItem"
 PAYOUT_RESOURCE_NAME = "Payout"
 PRICE_RESOURCE_NAME = "Price"
 PRODUCT_RESOURCE_NAME = "Product"
 REFUND_RESOURCE_NAME = "Refund"
 SUBSCRIPTION_RESOURCE_NAME = "Subscription"
 CREDIT_NOTE_RESOURCE_NAME = "CreditNote"
+CREDIT_NOTE_LINE_ITEM_RESOURCE_NAME = "CreditNoteLineItem"
 CUSTOMER_BALANCE_TRANSACTION_RESOURCE_NAME = "CustomerBalanceTransaction"
 CUSTOMER_PAYMENT_METHOD_RESOURCE_NAME = "CustomerPaymentMethod"
 CUSTOMER_PAYMENT_METHOD_HISTORY_RESOURCE_NAME = "CustomerPaymentMethodHistory"
@@ -42,10 +44,26 @@ TOPUP_RESOURCE_NAME = "Topup"
 REVIEW_RESOURCE_NAME = "Review"
 EARLY_FRAUD_WARNING_RESOURCE_NAME = "EarlyFraudWarning"
 SHIPPING_RATE_RESOURCE_NAME = "ShippingRate"
+OUTBOUND_PAYMENT_RESOURCE_NAME = "OutboundPayment"
+PAYOUT_INTENT_RESOURCE_NAME = "PayoutIntent"
+RECEIVED_CREDIT_RESOURCE_NAME = "ReceivedCredit"
+INBOUND_TRANSFER_RESOURCE_NAME = "InboundTransfer"
 
 # Vendor API version the sync pipeline pins by default. One constant so the source's version
 # declaration (`StripeSource.supported_versions`) and the request layer share a single label.
 STRIPE_API_VERSION_ACACIA = "2024-09-30.acacia"
+STRIPE_API_VERSION_ENDIVE = "2026-10-28.endive"
+
+# Versions that serve the API v2 money-management lists, which Stripe first published in 2026-10-28.endive.
+STRIPE_V2_MONEY_MANAGEMENT_VERSIONS = (STRIPE_API_VERSION_ENDIVE,)
+
+# `Customer.has_payment_method` is an undocumented, version-agnostic field that Stripe grants per
+# account to PostHog merchants only. When it is `false`, `/v1/customers/:id/payment_methods` is
+# empty, so the payment-method sweeps skip that call. Stripe's terms for the field: send the expand
+# only on the customer list that feeds those sweeps, stop sending it for the rest of a sync after
+# Stripe refuses it, and never store its value. The flag is the kill switch for the expand.
+CUSTOMER_HAS_PAYMENT_METHOD_FIELD = "has_payment_method"
+STRIPE_HAS_PAYMENT_METHOD_FLAG = "warehouse-stripe-has-payment-method"
 
 # CustomerPaymentMethodHistory metadata columns. Every row is one observation of a payment
 # method: either a `payment_method.*` webhook event, or a row from the initial attached-payment-
@@ -76,7 +94,6 @@ PAYMENT_METHOD_HISTORY_MAPPING_KEY = "payment_method:history"
 # the same events through the PAYMENT_METHOD_HISTORY_MAPPING_KEY fan-out in the webhook template
 # (see `StripeSource.webhook_mapping_key`).
 RESOURCE_TO_STRIPE_OBJECT_TYPE: dict[str, str] = {
-    ACCOUNT_RESOURCE_NAME: "account",
     CHARGE_RESOURCE_NAME: "charge",
     CUSTOMER_RESOURCE_NAME: "customer",
     DISPUTE_RESOURCE_NAME: "dispute",
@@ -116,7 +133,6 @@ RESOURCE_TO_STRIPE_OBJECT_TYPE: dict[str, str] = {
 }
 
 RESOURCE_TO_STRIPE_WEBHOOK_EVENT: dict[str, str] = {
-    ACCOUNT_RESOURCE_NAME: "account",
     CHARGE_RESOURCE_NAME: "charge",
     CUSTOMER_RESOURCE_NAME: "customer",
     DISPUTE_RESOURCE_NAME: "dispute",
@@ -168,6 +184,10 @@ RESOURCE_TO_STRIPE_WEBHOOK_EVENT: dict[str, str] = {
     # Deliberately absent, because Stripe emits no event carrying these objects. Verified against
     # the `enabled_events` literal in the pinned SDK, which is the same list `_all_known_webhook_events`
     # filters. They stay API-sweep-only:
+    #   Account              - `account.*` events for connected accounts go only to Connect endpoints,
+    #       and the endpoint we create is not one, so it would only receive the platform's own account
+    #   InvoiceLineItem, CreditNoteLineItem - no events carry a line item on its own; line changes
+    #       arrive inside the parent's `invoice.*` / `credit_note.*` events
     #   BalanceTransaction   - no `balance_transaction.*` events exist; `transfer.*` events carry a
     #       `transfer` object, so a webhook-mode BalanceTransaction table would never receive a row
     #   SubscriptionItem     - changes ride along on `customer.subscription.*` as nested `items`
@@ -179,4 +199,6 @@ RESOURCE_TO_STRIPE_WEBHOOK_EVENT: dict[str, str] = {
     #   EntitlementsActiveEntitlement - the one entitlements event carries an
     #       `entitlements.active_entitlement_summary` object (a per-customer summary), not an
     #       individual active entitlement, so routing it here would write the wrong shape.
+    #   OutboundPayment, PayoutIntent, ReceivedCredit, InboundTransfer - API v2 objects emit thin
+    #       events to event destinations, never snapshot events to a webhook endpoint.
 }

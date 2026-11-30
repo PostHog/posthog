@@ -1,20 +1,58 @@
+import { createSign, generateKeyPairSync } from 'node:crypto'
 import { register } from 'prom-client'
 
 import { defaultConfig } from '~/common/config/config'
+import { parseJSON } from '~/common/utils/json-parse'
 import { logger } from '~/common/utils/logger'
+import { FetchResponse, fetch } from '~/common/utils/request'
 
-import { SesWebhookHandler, normalizeClickUrl, resolveClickDestination } from './ses'
+import { JWT, PosthogJwtAudience } from '../../../utils/jwt-utils'
+import { RecipientTokensService } from '../recipient-tokens.service'
+import { SesWebhookHandler, nonexistentRecipients, normalizeClickUrl, resolveClickDestination } from './ses'
+import { SNS_SIGNING_CERT_CACHE_SIZE } from './sns-envelope'
 import { EmailTrackingCodeSigner } from './tracking-code'
+
+jest.mock('~/common/utils/request', () => ({
+    ...jest.requireActual('~/common/utils/request'),
+    fetch: jest.fn(),
+}))
 
 // Hardcoded (not imported) so a change to the header constant fails this test.
 const TRACKING_CODE_HEADER = 'X-PostHog-Tracking-Code'
 
 const signer = new EmailTrackingCodeSigner(defaultConfig.ENCRYPTION_SALT_KEYS, 'http://localhost:8010')
 
+const snsSigningKeys = generateKeyPairSync('rsa', { modulusLength: 2048 })
+const snsSigningCertPem = snsSigningKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString()
+
 describe('SesWebhookHandler', () => {
     let handler: SesWebhookHandler
+    let snsConfirmedSubscriptions: { topicArn: string | null; token: string | null }[]
+    let snsAvailable: boolean
+    let snsHeldResponses: Map<string, Promise<void>>
     beforeEach(() => {
         handler = new SesWebhookHandler(signer)
+        snsConfirmedSubscriptions = []
+        snsAvailable = true
+        snsHeldResponses = new Map()
+        jest.mocked(fetch).mockImplementation(async (url: string): Promise<FetchResponse> => {
+            await snsHeldResponses.get(url)
+            const { pathname, searchParams } = new URL(url)
+            if (snsAvailable && searchParams.get('Action') === 'ConfirmSubscription') {
+                snsConfirmedSubscriptions.push({
+                    topicArn: searchParams.get('TopicArn'),
+                    token: searchParams.get('Token'),
+                })
+            }
+            const body = pathname.endsWith('.pem') ? snsSigningCertPem : ''
+            return {
+                status: snsAvailable ? 200 : 503,
+                headers: {},
+                text: () => Promise.resolve(body),
+                json: () => Promise.resolve(parseJSON(body)),
+                dump: () => Promise.resolve(),
+            }
+        })
     })
 
     // Mirrors what the sender writes: the custom header carries the full signed code (including
@@ -62,7 +100,7 @@ describe('SesWebhookHandler', () => {
                 distinctId: 'user-123',
                 teamId: '1',
                 metricName: 'email_opened',
-                properties: { $email_to: 'to@example.com' },
+                properties: { $email_to: 'to@example.com', $email_message_id: 'msg-123' },
                 timestamp: '2025-10-03T12:01:00Z',
             },
         ])
@@ -108,6 +146,7 @@ describe('SesWebhookHandler', () => {
         expect(result.metrics?.[0].distinctId).toBe('user-123')
         expect(result.metrics?.[0].properties).toEqual({
             $email_to: 'to@example.com',
+            $email_message_id: 'msg-123',
             $link_url: 'https://example.com',
         })
         expect(result.metrics?.[0].timestamp).toBe('2025-10-03T12:02:00Z')
@@ -132,6 +171,7 @@ describe('SesWebhookHandler', () => {
         expect(result.status).toBe(200)
         expect(result.metrics?.[0].properties).toEqual({
             $email_to: 'to@example.com',
+            $email_message_id: 'msg-123',
             $link_url: 'https://example.com/pricing?a=1',
             $link_index: '2',
         })
@@ -156,10 +196,120 @@ describe('SesWebhookHandler', () => {
         const result = await handler.handleWebhook({ body, headers: {} })
         expect(result.metrics?.[0].properties).toEqual({
             $email_to: 'to@example.com',
+            $email_message_id: 'msg-123',
             $link_url: 'https://app.posthog.com',
             $link_index: '1',
         })
         expect(result.metrics?.[1].instanceIdOverride).toEqual('act789|1|https://app.posthog.com')
+    })
+
+    describe('a click on a link that carries a preferences token', () => {
+        const recipientTokens = new RecipientTokensService(
+            defaultConfig.ENCRYPTION_SALT_KEYS,
+            'https://app.posthog.com'
+        )
+        const token = recipientTokens.generatePreferencesToken({ team_id: 1, identifier: 'to@example.com' })
+        const preferencesUrl = recipientTokens.generatePreferencesUrl({ team_id: 1, identifier: 'to@example.com' })
+        const [header, payload, signature] = token.split('.')
+        const unsignedToken = `${header}.${payload}.`
+        const escapeEvery = (text: string) =>
+            [...text].map((char) => `%${char.charCodeAt(0).toString(16).padStart(2, '0')}`).join('')
+        const otherAudienceToken = new JWT(defaultConfig.ENCRYPTION_SALT_KEYS).sign(
+            { team_id: 1 },
+            PosthogJwtAudience.WORKFLOW_MESSAGE_OPT_OUT
+        )
+        const clickedLink = async (link: string) => {
+            const result = await handler.handleWebhook({
+                body: [{ eventType: 'Click', mail: baseMail, click: { link, timestamp: '2025-10-03T12:02:00Z' } }],
+                headers: {},
+            })
+            const metric = (name: string) => result.metrics?.find(({ metricName }) => metricName === name)
+            return {
+                recorded: metric('email_link_clicked')?.properties?.$link_url,
+                perLinkKey: metric('email_link_clicked_by_link')?.instanceIdOverride,
+            }
+        }
+
+        it.each([
+            { case: 'the preferences page', link: preferencesUrl, origin: 'https://app.posthog.com' },
+            {
+                case: 'the one-click unsubscribe link',
+                link: recipientTokens.generateOneClickUnsubscribeUrl({ team_id: 1, identifier: 'to@example.com' }),
+                origin: 'https://app.posthog.com',
+            },
+            {
+                case: 'a site url with a path',
+                link: `https://example.com/posthog/messaging-preferences/${token}/`,
+                origin: 'https://example.com',
+            },
+            {
+                case: 'a customer redirect with the link encoded in its query',
+                link: `https://go.example.com/out?to=${encodeURIComponent(preferencesUrl)}`,
+                origin: 'https://go.example.com',
+            },
+            {
+                case: 'a link with every character escaped',
+                link: `https://go.example.com/out?to=${escapeEvery(preferencesUrl)}`,
+                origin: 'https://go.example.com',
+            },
+            {
+                case: 'a link with every character escaped twice',
+                link: `https://go.example.com/out?to=${escapeEvery(escapeEvery(preferencesUrl))}`,
+                origin: 'https://go.example.com',
+            },
+            {
+                case: 'a legacy tracking redirect',
+                link: `http://localhost:8010/public/m/redirect?ph_id=x&target=${encodeURIComponent(preferencesUrl)}`,
+                origin: 'https://app.posthog.com',
+            },
+            {
+                case: 'a token without its header',
+                link: `https://example.com/p/${payload}.${signature}/`,
+                origin: 'https://example.com',
+            },
+            {
+                case: 'a token with a damaged header',
+                link: `https://example.com/p/%C3%A9.${payload}.${signature}/`,
+                origin: 'https://example.com',
+            },
+            {
+                case: 'the token in a fragment',
+                link: `https://example.com/manage#${token}`,
+                origin: 'https://example.com',
+            },
+            {
+                case: 'a tab and a newline inside the token',
+                link: `https://example.com/p/${header}.${payload.slice(0, 8)}\t${payload.slice(8, 20)}\n${payload.slice(20)}.${signature}/`,
+                origin: 'https://example.com',
+            },
+            {
+                case: 'encoded control characters inside the token',
+                link: `https://example.com/p/${header}.${payload.slice(0, 10)}%0D%0A${payload.slice(10)}.${signature}/`,
+                origin: 'https://example.com',
+            },
+        ])('records only the origin for $case', async ({ link, origin }) => {
+            const { recorded, perLinkKey } = await clickedLink(link)
+            expect(recorded).toEqual(origin)
+            expect(perLinkKey).toEqual(expect.any(String))
+            expect(perLinkKey).not.toContain(payload.slice(0, 16))
+            expect(perLinkKey).not.toContain(signature.slice(0, 16))
+        })
+
+        it('keeps a click on the preferences page in the per-link bucket it had before', async () => {
+            expect((await clickedLink(preferencesUrl)).perLinkKey).toEqual(
+                'act789||https://app.posthog.com/messaging-preferences/*'
+            )
+        })
+
+        it.each([
+            { case: 'a customer page under the same path', link: 'https://example.com/messaging-preferences/settings' },
+            { case: 'a token for another purpose', link: `https://example.com/opt-out/${otherAudienceToken}` },
+            { case: 'a preferences token without its signature', link: `https://example.com/p/${unsignedToken}` },
+            { case: 'a long run of escapes', link: `https://example.com/?q=${'%25'.repeat(50_000)}` },
+            { case: 'a long run of dots', link: `https://example.com/?q=${'eyJ.'.repeat(50_000)}` },
+        ])('records the whole link for $case', async ({ link }) => {
+            expect((await clickedLink(link)).recorded).toEqual(link)
+        })
     })
 
     it('emits a per-link companion metric keyed by action, link index and normalized url', async () => {
@@ -286,6 +436,31 @@ describe('SesWebhookHandler', () => {
                 'https://webhooks.us.posthog.com/public/m/redirect?ph_id=abc.def',
             ],
             ['an unparseable link is passed through', 'not a url', 'not a url'],
+            [
+                'the workflow run tag is dropped',
+                'https://example.com/x?a=1&ph_workflow_run=run-1#top',
+                'https://example.com/x?a=1#top',
+            ],
+            [
+                'a leading workflow run tag is dropped',
+                'https://example.com/x?ph_workflow_run=run-1&a=1',
+                'https://example.com/x?a=1',
+            ],
+            [
+                'a lone workflow run tag is dropped',
+                'https://example.com/x?ph_workflow_run=run-1',
+                'https://example.com/x',
+            ],
+            [
+                'adjacent workflow run tags are all dropped',
+                'https://example.com/x?ph_workflow_run=old-1&ph_workflow_run=old-2&a=1',
+                'https://example.com/x?a=1',
+            ],
+            [
+                'a run tag inside the fragment is kept',
+                'https://example.com/#/page?ph_workflow_run=x&view=full',
+                'https://example.com/#/page?ph_workflow_run=x&view=full',
+            ],
         ])('%s', (_name, link, expected) => {
             expect(resolveClickDestination(link)).toBe(expected)
         })
@@ -500,10 +675,69 @@ describe('SesWebhookHandler', () => {
                 distinctId: 'user-123',
                 teamId: '1',
                 metricName: 'email_delivered',
-                properties: { $email_to: 'to@example.com' },
+                properties: { $email_to: 'to@example.com', $email_message_id: 'msg-123' },
                 timestamp: '2025-10-03T12:03:00Z',
             },
         ])
+    })
+
+    it.each([
+        ['mail has no To header', { subject: 'Hi' }, ['to@example.com']],
+        ['mail names no address in its To header', { to: ['"Jane Doe"'] }, ['to@example.com']],
+        ['delivery names no recipients', { to: ['to@example.com'] }, undefined],
+    ])('records email_delivered for a Delivery whose %s', async (_desc, commonHeaders, recipients) => {
+        const body = [
+            {
+                eventType: 'Delivery',
+                mail: { ...baseMail, commonHeaders },
+                delivery: { timestamp: '2025-10-03T12:03:00Z', recipients },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.metrics?.filter((m) => m.metricName === 'email_delivered')).toHaveLength(1)
+    })
+
+    describe('a send with cc and bcc set', () => {
+        const ccMail = {
+            ...baseMail,
+            destination: ['to@example.com', 'cc@example.com', 'bcc@example.com'],
+            commonHeaders: { to: ['"Jane Doe" <To@Example.com>'], cc: ['cc@example.com'] },
+        }
+        const deliveries = (recipientsPerRecord: string[][]) =>
+            recipientsPerRecord.map((recipients) => ({
+                eventType: 'Delivery',
+                mail: ccMail,
+                delivery: { timestamp: '2025-10-03T12:03:00Z', recipients },
+            }))
+
+        it.each([
+            [
+                'a cc and a bcc copy, each in its own record',
+                [['to@example.com'], ['cc@example.com'], ['bcc@example.com']],
+                1,
+            ],
+            ['the To and a cc address in one record', [['to@example.com', 'cc@example.com']], 1],
+            ['only the cc copy', [['cc@example.com']], 0],
+        ])('records email_delivered only for the To copy, given %s', async (_desc, recipientsPerRecord, delivered) => {
+            const result = await handler.handleWebhook({ body: deliveries(recipientsPerRecord), headers: {} })
+
+            expect(result.metrics?.filter((m) => m.metricName === 'email_delivered')).toHaveLength(delivered)
+        })
+
+        it('resets suppression for every address it reached', async () => {
+            const result = await handler.handleWebhook({
+                body: deliveries([['to@example.com'], ['cc@example.com'], ['bcc@example.com']]),
+                headers: {},
+            })
+
+            expect(result.deliveredRecipients?.flatMap((d) => d.emailAddresses)).toEqual([
+                'to@example.com',
+                'cc@example.com',
+                'bcc@example.com',
+            ])
+        })
     })
 
     it('parses a raw Bounce event and surfaces permanent bounces for suppression', async () => {
@@ -559,7 +793,12 @@ describe('SesWebhookHandler', () => {
         expect(result.metrics?.[0].properties).toMatchObject({ $bounce_type: 'soft' })
         expect(result.hardBounceRecipients).toEqual([])
         expect(result.transientBounceRecipients).toEqual([
-            { teamId: '1', emailAddresses: ['to@example.com'], diagnostic: 'temp' },
+            {
+                teamId: '1',
+                emailAddresses: ['to@example.com'],
+                diagnostic: 'temp',
+                bounceTimestamp: '2025-10-03T12:04:00Z',
+            },
         ])
     })
 
@@ -567,17 +806,21 @@ describe('SesWebhookHandler', () => {
         const body = [
             {
                 eventType: 'Delivery',
-                mail: baseMail,
+                mail: { ...baseMail, destination: ['"Recipient Name" <to@example.com>', '"\\"jo\\""@example.com'] },
                 delivery: {
                     timestamp: '2025-10-03T12:04:00Z',
-                    recipients: ['to@example.com'],
+                    recipients: ['"Recipient Name" <to@example.com>', '"\\"jo\\""@example.com'],
                 },
             },
         ]
         const result = await handler.handleWebhook({ body, headers: {} })
         expect(result.status).toBe(200)
         expect(result.deliveredRecipients).toEqual([
-            { teamId: '1', emailAddresses: ['to@example.com'], timestamp: '2025-10-03T12:04:00Z' },
+            {
+                teamId: '1',
+                emailAddresses: ['to@example.com', '"jo"@example.com'],
+                timestamp: '2025-10-03T12:04:00Z',
+            },
         ])
         expect(result.transientBounceRecipients).toEqual([])
     })
@@ -638,6 +881,146 @@ describe('SesWebhookHandler', () => {
             expect(result.complainedRecipients).toEqual(expectedRecipients)
         }
     )
+
+    it.each([
+        [
+            'Permanent bounce',
+            'hardBounceRecipients' as const,
+            (emailAddresses: string[]) => ({
+                eventType: 'Bounce',
+                bounce: {
+                    bounceType: 'Permanent',
+                    bouncedRecipients: emailAddresses.map((emailAddress) => ({ emailAddress, status: '5.1.1' })),
+                    timestamp: '2025-10-03T12:04:00Z',
+                },
+            }),
+        ],
+        [
+            'Transient bounce',
+            'transientBounceRecipients' as const,
+            (emailAddresses: string[]) => ({
+                eventType: 'Bounce',
+                bounce: {
+                    bounceType: 'Transient',
+                    bouncedRecipients: emailAddresses.map((emailAddress) => ({ emailAddress, status: '4.2.2' })),
+                    timestamp: '2025-10-03T12:04:00Z',
+                },
+            }),
+        ],
+        [
+            'Complaint',
+            'complainedRecipients' as const,
+            (emailAddresses: string[]) => ({
+                eventType: 'Complaint',
+                complaint: {
+                    complainedRecipients: emailAddresses.map((emailAddress) => ({ emailAddress })),
+                    timestamp: '2025-10-03T12:05:00Z',
+                },
+            }),
+        ],
+    ])('keeps only sent-to recipients of a %s for suppression', async (_label, arrayKey, buildEvent) => {
+        // The send passes a display name with the address, so the destination entry can carry it too.
+        const mail = {
+            ...baseMail,
+            destination: [
+                '"Recipient Name" <to@example.com>',
+                'jo@example.com',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                '"Recipient" <"a>b"@example.com>',
+                '"Padded" <" pad"@example.com>',
+                '"Cut" <"x<cut"@example.com>',
+            ],
+        }
+        const body = [
+            { mail, ...buildEvent(['"Recipient Name" <TO@example.com>', 'not-sent-to@example.org']) },
+            {
+                mail,
+                ...buildEvent([
+                    'not-sent-to@example.org',
+                    'to@example.com, not-sent-to@example.org',
+                    '"\\"jo\\""@example.com',
+                    `"${'x'.repeat(1100)}" <to@example.com>`,
+                    'victim@example.net',
+                    '"Hidden" <"x<victim@example.net>"@example.org>',
+                    '"Recipient" <"a>b"@example.com>',
+                    '"Padded" <" pad"@example.com>',
+                    '" pad"@example.com',
+                    '"Cut" <"x<cut"@example.com>',
+                ]),
+            },
+        ]
+        // Other tests in the process add to the counter, so read it as a delta.
+        const notSentToCount = async (): Promise<number> => {
+            const metric = await register.getSingleMetric('email_tracking_recipients_not_sent_to_total')!.get()
+            return metric.values.find((v) => v.labels.event_type === body[0].eventType)?.value ?? 0
+        }
+        const countBefore = await notSentToCount()
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result[arrayKey]).toEqual([expect.objectContaining({ teamId: '1', emailAddresses: ['TO@example.com'] })])
+        expect((await notSentToCount()) - countBefore).toBe(11)
+    })
+
+    it('keeps a bare bounce report for a sent-to entry with a long display name', async () => {
+        const body = [
+            {
+                eventType: 'Bounce',
+                mail: { ...baseMail, destination: [`"${'\u4e2d'.repeat(600)}" <to@example.com>`] },
+                bounce: {
+                    bounceType: 'Permanent',
+                    bouncedRecipients: [{ emailAddress: 'to@example.com', status: '5.1.1' }],
+                    timestamp: '2025-10-03T12:04:00Z',
+                },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.hardBounceRecipients).toEqual([
+            expect.objectContaining({ teamId: '1', emailAddresses: ['to@example.com'] }),
+        ])
+    })
+
+    it.each([
+        ['bare', '"t "@example.com'],
+        ['named', '"Trail" <"t "@example.com>'],
+    ])(
+        'keeps a %s bounce report for a sent-to mailbox whose quoted local part ends in a space',
+        async (_desc, entry) => {
+            const body = [
+                {
+                    eventType: 'Bounce',
+                    mail: { ...baseMail, destination: ['"Trail" <"t "@example.com>'] },
+                    bounce: {
+                        bounceType: 'Permanent',
+                        bouncedRecipients: [{ emailAddress: entry, status: '5.1.1' }],
+                        timestamp: '2025-10-03T12:04:00Z',
+                    },
+                },
+            ]
+
+            const result = await handler.handleWebhook({ body, headers: {} })
+
+            expect(result.hardBounceRecipients).toEqual([
+                expect.objectContaining({ teamId: '1', emailAddresses: ['t @example.com'] }),
+            ])
+        }
+    )
+
+    it('resets no suppression for a Delivery that names no recipients', async () => {
+        const body = [
+            {
+                eventType: 'Delivery',
+                mail: { ...baseMail, destination: ['to@example.com', '"Other" <other@example.com>'] },
+                delivery: { timestamp: '2025-10-03T12:04:00Z' },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.deliveredRecipients).toEqual([])
+    })
 
     it('returns 200, no metrics and no logged payload if tracking code is missing from both carriers', async () => {
         const logSpies = (['info', 'warn', 'error'] as const).map((level) => jest.spyOn(logger, level))
@@ -711,46 +1094,181 @@ describe('SesWebhookHandler', () => {
         Timestamp: '2025-10-03T12:10:00Z',
         SignatureVersion: '1',
         Signature: 'fake',
-        SigningCertURL: 'https://sns.us-east-1.amazonaws.com/cert.pem',
+        SigningCertURL: 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123456789abcdef.pem',
     })
 
     it('confirms SubscriptionConfirmation with valid SNS SubscribeURL', async () => {
-        const fetchSpy = jest.spyOn(handler as any, 'fetchText').mockResolvedValue('')
         const snsEnvelope = buildConfirmationEnvelope(
             'https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-1:123456789012:ses-topic&Token=token-123'
         )
         const result = await handler.handleWebhook({ body: snsEnvelope, headers: {}, verifySignature: false })
         expect(result.status).toBe(200)
-        expect(fetchSpy).toHaveBeenCalledWith(expect.stringContaining('https://sns.us-east-1.amazonaws.com/'))
-        fetchSpy.mockRestore()
+        expect(snsConfirmedSubscriptions).toEqual([
+            { topicArn: 'arn:aws:sns:us-east-1:123456789012:ses-topic', token: 'token-123' },
+        ])
     })
 
-    it('confirms a signed SubscriptionConfirmation end to end (SubscribeURL is part of the signed string)', async () => {
-        const { generateKeyPairSync, createSign } = jest.requireActual<typeof import('node:crypto')>('node:crypto')
-        const { publicKey, privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
-        const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' }).toString()
+    // Signs like AWS SNS SignatureVersion=1: alphabetical key/value lines of the fields each
+    // envelope type signs, with the key whose certificate the fake SNS serves.
+    const SIGNED_FIELDS: Record<string, string[]> = {
+        Notification: ['Message', 'MessageId', 'Timestamp', 'TopicArn', 'Type'],
+        SubscriptionConfirmation: ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'],
+    }
+    const signEnvelope = (envelope: Record<string, any>): void => {
+        const stringToSign = SIGNED_FIELDS[envelope.Type].map((k) => `${k}\n${envelope[k]}`).join('\n') + '\n'
+        const sign = createSign('RSA-SHA1')
+        sign.update(stringToSign, 'utf8')
+        envelope.Signature = sign.sign(snsSigningKeys.privateKey, 'base64')
+    }
 
+    it('confirms a signed SubscriptionConfirmation end to end (SubscribeURL is part of the signed string)', async () => {
         const envelope = buildConfirmationEnvelope(
             'https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=arn:aws:sns:us-east-1:123456789012:ses-topic&Token=token-123'
         )
-        // String to sign per AWS SNS SignatureVersion=1 for SubscriptionConfirmation:
-        // alphabetical key/value lines incl. the top-level SubscribeURL.
-        const stringToSign =
-            ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type']
-                .map((k) => `${k}\n${envelope[k]}`)
-                .join('\n') + '\n'
-        const sign = createSign('RSA-SHA1')
-        sign.update(stringToSign, 'utf8')
-        envelope.Signature = sign.sign(privateKey, 'base64')
-
-        const fetchSpy = jest
-            .spyOn(handler as any, 'fetchText')
-            .mockImplementation((url) => Promise.resolve((url as string).endsWith('.pem') ? publicKeyPem : ''))
+        signEnvelope(envelope)
 
         const result = await handler.handleWebhook({ body: envelope, headers: {}, verifySignature: true })
         expect(result.status).toBe(200)
-        expect(fetchSpy).toHaveBeenCalledWith(envelope.SubscribeURL)
-        fetchSpy.mockRestore()
+        expect(snsConfirmedSubscriptions).toEqual([
+            { topicArn: 'arn:aws:sns:us-east-1:123456789012:ses-topic', token: 'token-123' },
+        ])
+    })
+
+    describe('the SNS signing certificate', () => {
+        const certUrl = 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123456789abcdef.pem'
+        const deliverSigned = (signingCertUrl = certUrl): ReturnType<SesWebhookHandler['handleWebhook']> => {
+            const envelope = {
+                Type: 'Notification',
+                MessageId: 'sns-msg-1',
+                TopicArn: 'arn:aws:sns:us-east-1:123456789012:ses-topic',
+                Message: 'Successfully validated SNS topic for Amazon SES event publishing.',
+                Timestamp: '2025-10-03T12:10:00Z',
+                SignatureVersion: '1',
+                SigningCertURL: signingCertUrl,
+            }
+            signEnvelope(envelope)
+            return handler.handleWebhook({ body: envelope, headers: {}, verifySignature: true })
+        }
+
+        const otherCertUrls = (count: number): string[] =>
+            Array.from(
+                { length: count },
+                (_, i) =>
+                    `https://sns.us-east-1.amazonaws.com/SimpleNotificationService-${i.toString(16).padStart(16, 'f')}.pem`
+            )
+
+        const statuses = async (urls: string[]): Promise<number[]> => {
+            const results: number[] = []
+            for (const url of urls) {
+                results.push((await deliverSigned(url)).status)
+            }
+            return results
+        }
+
+        it('is reused for every query or fragment its URL carries while SNS is down', async () => {
+            expect(await statuses([certUrl])).toEqual([200])
+            snsAvailable = false
+            expect(await statuses([`${certUrl}?Version=2`, `${certUrl}#copy`])).toEqual([200, 200])
+        })
+
+        it('is no longer reused once more distinct certificates than the cache holds came after it', async () => {
+            const urls = otherCertUrls(SNS_SIGNING_CERT_CACHE_SIZE + 1)
+            expect(await statuses(urls)).toEqual(urls.map(() => 200))
+            snsAvailable = false
+            expect(await statuses([urls[0], urls[urls.length - 1]])).toEqual([403, 200])
+        })
+
+        it('verifies an envelope whose download was still pending when the cache evicted it', async () => {
+            let releaseDownload = (): void => {}
+            snsHeldResponses.set(certUrl, new Promise((resolve) => (releaseDownload = resolve)))
+            const pending = deliverSigned()
+
+            const others = otherCertUrls(SNS_SIGNING_CERT_CACHE_SIZE)
+            expect(await statuses(others)).toEqual(others.map(() => 200))
+            releaseDownload()
+
+            expect((await pending).status).toBe(200)
+        })
+
+        it.each([
+            [
+                'an extra leading slash',
+                'https://sns.us-east-1.amazonaws.com//SimpleNotificationService-0123456789abcdef.pem',
+            ],
+            ['a file SNS does not serve', 'https://sns.us-east-1.amazonaws.com/evil.pem'],
+            ['a nested path', 'https://sns.us-east-1.amazonaws.com/a/SimpleNotificationService-0123456789abcdef.pem'],
+        ])('rejects a correctly signed envelope whose certificate URL has %s', async (_label, url) => {
+            expect(await statuses([url])).toEqual([403])
+        })
+
+        it('is downloaded again after a failed download', async () => {
+            snsAvailable = false
+            expect((await deliverSigned()).status).toBe(403)
+            snsAvailable = true
+            expect((await deliverSigned()).status).toBe(200)
+        })
+    })
+
+    describe('a Notification whose Message is not JSON', () => {
+        const plainText = 'Successfully validated SNS topic for Amazon SES event publishing.'
+        const plainTextNotification = (message = plainText): Record<string, any> => ({
+            Type: 'Notification',
+            MessageId: 'sns-msg-1',
+            TopicArn: 'arn:aws:sns:us-east-1:123456789012:ses-topic',
+            Message: message,
+            Timestamp: '2025-10-03T12:10:00Z',
+            SignatureVersion: '1',
+            Signature: 'forged',
+            SigningCertURL: 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123456789abcdef.pem',
+        })
+        const ignoredCount = async (): Promise<number> => {
+            const metric = await register.getSingleMetric('ses_webhook_ignored_notifications_total')?.get()
+            return metric?.values.find((v) => v.labels.reason === 'non_json_message')?.value ?? 0
+        }
+
+        it.each([
+            { label: 'plain text', message: plainText, logged: plainText },
+            { label: 'control character', message: '\u001b[31mforged\nline', logged: ' (31mforged line' },
+            {
+                label: 'truncated SES JSON',
+                message: '{"eventType":"Bounce","mail":{"destination":["victim@example.com"',
+                logged: undefined,
+            },
+        ])(
+            'is acknowledged without metrics when signed, logging its $label prefix only if not JSON-shaped',
+            async ({ message, logged }) => {
+                const warnSpy = jest.spyOn(logger, 'warn')
+                const envelope = plainTextNotification(message)
+                signEnvelope(envelope)
+                const before = await ignoredCount()
+
+                const result = await handler.handleWebhook({ body: envelope, headers: {}, verifySignature: true })
+
+                expect(result.status).toBe(200)
+                expect(result.metrics).toEqual([])
+                expect(await ignoredCount()).toBe(before + 1)
+                expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('not JSON'), {
+                    topicArn: envelope.TopicArn,
+                    messageId: envelope.MessageId,
+                    messageLength: message.length,
+                    messagePrefix: logged,
+                })
+                warnSpy.mockRestore()
+            }
+        )
+
+        it('is rejected when its signature does not verify', async () => {
+            const before = await ignoredCount()
+
+            const result = await handler.handleWebhook({
+                body: plainTextNotification(),
+                headers: {},
+                verifySignature: true,
+            })
+
+            expect(result.status).toBe(403)
+            expect(await ignoredCount()).toBe(before)
+        })
     })
 
     it.each([
@@ -795,7 +1313,7 @@ describe('SesWebhookHandler', () => {
                 parentRunId: 'batch-run-id',
                 teamId: '1',
                 metricName: 'email_opened',
-                properties: { $email_to: 'to@example.com' },
+                properties: { $email_to: 'to@example.com', $email_message_id: 'msg-123' },
                 timestamp: '2025-10-03T12:01:00Z',
             },
         ])
@@ -818,7 +1336,7 @@ describe('SesWebhookHandler', () => {
             Timestamp: '2025-10-03T12:10:00Z',
             SignatureVersion: '1',
             Signature: 'fake',
-            SigningCertURL: 'https://sns.us-east-1.amazonaws.com/cert.pem',
+            SigningCertURL: 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123456789abcdef.pem',
         }
         const result = await handler.handleWebhook({ body: snsEnvelope, headers: {}, verifySignature: false })
         expect(result.status).toBe(200)
@@ -1043,6 +1561,12 @@ describe('SesWebhookHandler', () => {
                 update('delivered', '2025-10-03T12:01:00Z'),
             ],
             ['a hard bounce', {}, bounce('Permanent'), update('bounced', '2025-10-03T12:02:00Z', 'hard')],
+            [
+                'a hard bounce reported with the display name',
+                {},
+                bounce('Permanent', '"Jane Doe" <To@Example.com>'),
+                update('bounced', '2025-10-03T12:02:00Z', 'hard'),
+            ],
             ['a soft bounce', {}, bounce('Transient'), update('bounced', '2025-10-03T12:02:00Z', 'soft')],
             [
                 'an undetermined bounce',
@@ -1051,6 +1575,12 @@ describe('SesWebhookHandler', () => {
                 update('bounced', '2025-10-03T12:02:00Z', 'unknown'),
             ],
             ['a complaint', {}, complaint(), update('complained', '2025-10-03T12:03:00Z')],
+            [
+                'a complaint reported with the display name',
+                {},
+                complaint('"Jane Doe" <To@Example.com>'),
+                update('complained', '2025-10-03T12:03:00Z'),
+            ],
             ['a not-spam correction', {}, complaint('to@example.com', 'Not-Spam'), []],
             [
                 'a rejection after SES accepted the send',
@@ -1058,9 +1588,55 @@ describe('SesWebhookHandler', () => {
                 { eventType: 'Reject', reject: { reason: 'Bad content' } },
                 update('failed', transactionalMail.timestamp, 'provider_rejected'),
             ],
+            [
+                'an open',
+                {},
+                { eventType: 'Open', open: { timestamp: '2025-10-03T12:04:00Z' } },
+                update('opened', '2025-10-03T12:04:00Z'),
+            ],
+            [
+                'a click',
+                {},
+                { eventType: 'Click', click: { link: 'https://example.com/reset', timestamp: '2025-10-03T12:05:00Z' } },
+                update('clicked', '2025-10-03T12:05:00Z'),
+            ],
+            [
+                'an open of an untagged email',
+                { tags: baseMail.tags },
+                { eventType: 'Open', open: { timestamp: '2025-10-03T12:04:00Z' } },
+                [],
+            ],
             ['a delivery of an untagged email', { tags: baseMail.tags }, delivery(['to@example.com']), []],
             ['a delivery to the cc recipient only', {}, delivery(['cc@example.com']), []],
+            [
+                'a delivery to a To recipient whose local part is quoted',
+                {
+                    destination: ['"Jo" <"\\"jo\\""@example.com>'],
+                    commonHeaders: { subject: 'Hi', to: ['"Jo" <"\\"jo\\""@example.com>'] },
+                },
+                delivery(['"\\"jo\\""@example.com']),
+                update('delivered', '2025-10-03T12:01:00Z'),
+            ],
+            [
+                'a delivery to a cc mailbox that differs from To only by quotes',
+                {
+                    destination: ['jo@example.com', '"\\"jo\\""@example.com'],
+                    commonHeaders: { subject: 'Hi', to: ['jo@example.com'] },
+                },
+                delivery(['"\\"jo\\""@example.com']),
+                [],
+            ],
             ['a bounce of the cc recipient', {}, bounce('Permanent', 'cc@example.com'), []],
+            ['a bounce entry that names two addresses', {}, bounce('Permanent', 'to@example.com, cc@example.com'), []],
+            [
+                'a named bounce of a cc mailbox that differs from To only by quotes',
+                {
+                    destination: ['"\\"jo\\""@example.com', '"Jo" <jo@example.com>'],
+                    commonHeaders: { subject: 'Hi', to: ['"\\"jo\\""@example.com'] },
+                },
+                bounce('Permanent', '"Jo" <jo@example.com>'),
+                [],
+            ],
             ['a complaint from a bcc recipient', {}, complaint('bcc@example.com'), []],
             [
                 'a bounce of a test send',
@@ -1075,6 +1651,18 @@ describe('SesWebhookHandler', () => {
             const result = await handler.handleWebhook({ body, headers: {} })
 
             expect(result.emailStatusUpdates).toEqual(expected)
+        })
+
+        it.each([
+            ['a transactional email', {}, true],
+            ['an email from a workflow step', { tags: baseMail.tags }, undefined],
+        ])('marks the event of %s as transactional', async (_desc, mailOverrides, expected) => {
+            const body = [{ mail: { ...transactionalMail, ...mailOverrides }, ...delivery(['to@example.com']) }]
+
+            const result = await handler.handleWebhook({ body, headers: {} })
+
+            expect(result.metrics?.[0].properties?.$email_transactional).toEqual(expected)
+            expect(result.metrics?.[0].properties?.$email_message_id).toEqual(baseMail.messageId)
         })
     })
 
@@ -1103,10 +1691,97 @@ describe('SesWebhookHandler', () => {
             Timestamp: '2025-10-03T12:10:00Z',
             SignatureVersion: '1',
             Signature: 'stubbed',
-            SigningCertURL: 'https://sns.us-east-1.amazonaws.com/cert.pem',
+            SigningCertURL: 'https://sns.us-east-1.amazonaws.com/SimpleNotificationService-0123456789abcdef.pem',
         })
 
-        it('rejects a Notification whose TopicArn is not on the allowlist', async () => {
+        const globalBounce = {
+            eventType: 'Bounce',
+            mail: baseMail,
+            bounce: {
+                bounceType: 'Permanent',
+                bounceSubType: 'General',
+                bouncedRecipients: [
+                    { emailAddress: 'TO@example.com', status: '5.1.1' },
+                    { emailAddress: 'someone-else@example.org', status: '5.1.1' },
+                ],
+                timestamp: '2025-10-03T12:04:00Z',
+            },
+        }
+        const globalDelivery = {
+            eventType: 'Delivery',
+            mail: baseMail,
+            delivery: { timestamp: '2025-10-03T12:05:00Z', recipients: ['to@example.com'] },
+        }
+
+        it.each([
+            ['an allowlisted topic', ['arn:aws:sns:us-east-1:123456789012:allowed-topic'], true, ['TO@example.com']],
+            ['an empty allowlist', [], true, undefined],
+            ['a raw delivery', ['arn:aws:sns:us-east-1:123456789012:allowed-topic'], false, undefined],
+        ] as const)(
+            'writes the global hard-bounce list only for sent-to addresses from %s',
+            async (_label, topics, enveloped, expected) => {
+                const restricted = new SesWebhookHandler(signer, [...topics])
+                const wrap = (record: object): object =>
+                    enveloped ? buildEnvelope('arn:aws:sns:us-east-1:123456789012:allowed-topic', record) : [record]
+                const bounce = await restricted.handleWebhook({
+                    body: wrap(globalBounce),
+                    headers: {},
+                    verifySignature: false,
+                })
+                const delivery = await restricted.handleWebhook({
+                    body: wrap(globalDelivery),
+                    headers: {},
+                    verifySignature: false,
+                })
+                expect(bounce.hardBounceRecipients?.[0].nonexistentAddresses).toEqual(expected)
+                expect(delivery.deliveredRecipients?.[0].clearsGlobalHardBounces).toEqual(expected ? true : undefined)
+            }
+        )
+
+        it.each([
+            [
+                'a named recipient',
+                '"Recipient Name" <to@example.com>',
+                '"Recipient Name" <TO@example.com>',
+                ['TO@example.com'],
+            ],
+            [
+                'a mailbox hidden in a quoted local part',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                undefined,
+            ],
+            [
+                'a bare report of a mailbox hidden in the sent-to entry',
+                '"Hidden" <"x<victim@example.net>"@example.org>',
+                'victim@example.net',
+                undefined,
+            ],
+        ])(
+            'writes the global hard-bounce list for %s only when the report names the sent-to mailbox',
+            async (_label, destination, reported, expected) => {
+                const restricted = new SesWebhookHandler(signer, ['arn:aws:sns:us-east-1:123456789012:allowed-topic'])
+                const record = {
+                    ...globalBounce,
+                    mail: { ...baseMail, destination: [destination] },
+                    bounce: {
+                        ...globalBounce.bounce,
+                        bouncedRecipients: [{ emailAddress: reported, status: '5.1.1' }],
+                    },
+                }
+
+                const result = await restricted.handleWebhook({
+                    body: buildEnvelope('arn:aws:sns:us-east-1:123456789012:allowed-topic', record),
+                    headers: {},
+                    verifySignature: false,
+                })
+
+                expect(result.hardBounceRecipients?.[0]?.nonexistentAddresses).toEqual(expected)
+                expect(result.hardBounceRecipients?.[0]?.emailAddresses).toEqual(expected)
+            }
+        )
+
+        it('rejects a Notification whose TopicArn is not on the allowlist before checking its signature', async () => {
             const restricted = new SesWebhookHandler(signer, ['arn:aws:sns:us-east-1:123456789012:allowed-topic'])
             const envelope = buildEnvelope('arn:aws:sns:us-east-1:999999999999:other-topic', {
                 eventType: 'Bounce',
@@ -1117,9 +1792,8 @@ describe('SesWebhookHandler', () => {
                     timestamp: '2025-10-03T12:04:00Z',
                 },
             })
-            const result = await restricted.handleWebhook({ body: envelope, headers: {}, verifySignature: false })
-            expect(result.status).toBe(403)
-            expect(result.hardBounceRecipients).toBeUndefined()
+            const result = await restricted.handleWebhook({ body: envelope, headers: {}, verifySignature: true })
+            expect(result).toEqual({ status: 403, body: { error: 'SNS TopicArn not allowed' } })
         })
 
         it('accepts a Notification whose TopicArn matches the allowlist', async () => {
@@ -1129,14 +1803,14 @@ describe('SesWebhookHandler', () => {
                 mail: baseMail,
                 bounce: {
                     bounceType: 'Permanent',
-                    bouncedRecipients: [{ emailAddress: 'recipient@example.com', diagnosticCode: 'bad' }],
+                    bouncedRecipients: [{ emailAddress: 'to@example.com', diagnosticCode: 'bad' }],
                     timestamp: '2025-10-03T12:04:00Z',
                 },
             })
             const result = await restricted.handleWebhook({ body: envelope, headers: {}, verifySignature: false })
             expect(result.status).toBe(200)
             expect(result.hardBounceRecipients).toEqual([
-                { teamId: '1', emailAddresses: ['recipient@example.com'], diagnostic: 'bad' },
+                { teamId: '1', emailAddresses: ['to@example.com'], diagnostic: 'bad' },
             ])
         })
 
@@ -1216,5 +1890,32 @@ describe('SesWebhookHandler', () => {
             // Metrics are unaffected — engagement signal is still emitted for the parsed events.
             expect(result.metrics?.length).toBeGreaterThan(0)
         })
+    })
+    describe('nonexistentRecipients', () => {
+        // A sender-side rejection going global would let one team's broken DNS block valid addresses for all.
+        it.each([
+            ['Permanent', 'NoEmail', undefined, undefined, true],
+            ['Permanent', 'General', '5.1.1', 'smtp; 550 5.1.1 user unknown', true],
+            ['Permanent', 'General', '5.1.10', 'smtp; 556 5.1.10 null MX', true],
+            ['Permanent', 'General', undefined, 'smtp; 550 5.1.1 user unknown', true],
+            ['Permanent', 'General', '5.7.1', 'smtp; 550 5.7.1 rejected by DMARC policy', false],
+            ['Permanent', 'General', '5.7.26', 'smtp; 550 5.7.26 rejected for 5.1.1.example.com', false],
+            ['Permanent', 'General', undefined, 'smtp; 550 5.7.26 rejected for 5.1.1.example.com', false],
+            ['Permanent', 'General', undefined, 'smtp; 554 sender domain blocked', false],
+            ['Permanent', 'Suppressed', '5.1.1', undefined, false],
+            ['Permanent', 'OnAccountSuppressionList', undefined, undefined, false],
+            ['Transient', 'General', '5.1.1', 'smtp; 550 5.1.1 user unknown', false],
+        ] as const)(
+            '%s/%s bounce with status %s counts: %s',
+            (bounceType, bounceSubType, status, diagnosticCode, expected) => {
+                const recipients = nonexistentRecipients({
+                    bounceType,
+                    bounceSubType,
+                    bouncedRecipients: [{ emailAddress: 'to@example.com', status, diagnosticCode }],
+                    timestamp: '2026-01-01T00:00:00.000Z',
+                })
+                expect(recipients).toEqual(expected ? ['to@example.com'] : [])
+            }
+        )
     })
 })
