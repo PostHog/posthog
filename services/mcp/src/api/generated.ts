@@ -57085,6 +57085,11 @@ export namespace Schemas {
       name: string;
       /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
       is_running: boolean;
+      /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         * @nullable
+         */
+      feature_flag_rule_id: string | null;
     }
 
     /**
@@ -57183,7 +57188,7 @@ export namespace Schemas {
       _create_in_folder?: string;
       /** Check if any team gates session recording on this flag, by linked flag or trigger group. */
       readonly is_used_in_replay_settings: boolean;
-      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants. */
+      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
     }
 
@@ -71935,6 +71940,30 @@ export namespace Schemas {
     export interface LLMSkillMarketplaceIssue {
       /** Roll the existing marketplace credential to issue a fresh token, replacing the old one (this invalidates any setup using the previous token). Ignored when no credential exists yet — the first call always mints one. Only affects this user's own credential. */
       rotate?: boolean;
+    }
+
+    export interface LLMSkillNamedLookupRequest {
+      /**
+         * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
+         * @minItems 1
+         * @maxItems 1000
+         * @items.maxLength 64
+         */
+      names: string[];
+    }
+
+    export interface LLMSkillNamedLookupResult {
+      /** Unique skill name. */
+      name: string;
+      /** What this skill does and when to use it. */
+      description: string;
+    }
+
+    export interface LLMSkillNamedLookupResponse {
+      /** Number of skills found. */
+      count: number;
+      /** The latest version of each readable ordinary skill whose name was passed, by name. */
+      results: LLMSkillNamedLookupResult[];
     }
 
     export interface LLMSkillPublishConflict {
@@ -149863,7 +149892,7 @@ export namespace Schemas {
      */
     deleted?: FeatureFlagsListDeleted;
     /**
-     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.
+     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.
      */
     eligible_for_experiment?: FeatureFlagsListEligibleForExperiment;
     /**

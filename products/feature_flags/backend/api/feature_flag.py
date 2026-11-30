@@ -1545,6 +1545,11 @@ class FeatureFlagExperimentSetMetadataSerializer(serializers.Serializer):
         help_text="Whether the experiment is currently running (started and not yet stopped). "
         "A running experiment blocks deletion of the linked flag."
     )
+    feature_flag_rule_id = serializers.UUIDField(
+        allow_null=True,
+        help_text="The experiment rule of the flag that this experiment runs on, for a flag with rules. "
+        "A rule runs one experiment.",
+    )
 
 
 CONDITION_COHORTS_CONTEXT_KEY = "feature_flag_condition_cohorts"
@@ -1692,7 +1697,10 @@ class FeatureFlagSerializer(
     is_used_in_replay_settings = serializers.SerializerMethodField()
     is_eligible_for_experiment = serializers.BooleanField(
         read_only=True,
-        help_text="Whether this flag can back an experiment: multivariate with 2 to 20 variants.",
+        help_text=(
+            "Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag "
+            "with rules, an experiment rule with 2 to 20 variants."
+        ),
     )
 
     name = serializers.CharField(
@@ -3438,7 +3446,15 @@ class FeatureFlagSerializer(
     @extend_schema_field(FeatureFlagExperimentSetMetadataSerializer(many=True))
     def get_experiment_set_metadata(self, obj: FeatureFlag) -> list[dict]:
         # `is_running` mirrors the deletion guard: only a running experiment blocks flag deletion
-        return [{"id": exp.id, "name": exp.name, "is_running": exp.is_running} for exp in _live_experiments(obj)]
+        return [
+            {
+                "id": exp.id,
+                "name": exp.name,
+                "is_running": exp.is_running,
+                "feature_flag_rule_id": exp.feature_flag_rule_id,
+            }
+            for exp in _live_experiments(obj)
+        ]
 
 
 # Migration 0546 backfilled `creation_mode="template"` onto dashboards matching these, so together
@@ -4672,7 +4688,7 @@ class FeatureFlagViewSet(
                 location=OpenApiParameter.QUERY,
                 required=False,
                 enum=["true"],
-                description="When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.",
+                description="When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.",
             ),
         ]
     )
