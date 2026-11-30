@@ -19,7 +19,9 @@ The scorers set a baseline now and should pass as the Roast #2 PRs land.
 ``eval_inline_ui_guided_creation`` runs the same cases as PostHog Code (``interaction_origin="desktop"``).
 The MCP then treats the client as an inline UI app host and shapes tool results the way it does for
 Claude Code (``isInlineUiAppHost`` in ``services/mcp/src/tools/exec.ts``): ``experiment-create`` returns
-its payload in ``structuredContent`` with a note not to repeat it. The harness can't send Claude Code's
+its payload in ``structuredContent`` with a note not to repeat it. In the roast, that note made the agent
+leave out the experiment URL, and the CLI profile never gets it, so this profile is the one that shows
+whether the note still costs the link. The harness can't send Claude Code's
 own client header, so this is the closest profile. It needs ``--skill-delivery bundled``, because the
 MCP doesn't serve skills through ``learn`` to PostHog Code.
 
