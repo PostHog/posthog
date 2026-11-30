@@ -955,8 +955,10 @@ export interface TrainingRunSummaryApi {
      * @nullable
      */
     best_holdout_score: number | null
-    /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+    /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
     champion_promoted: boolean
+    /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+    champion_refreshed?: boolean
     /** Model class of the run's best model. */
     champion_model_class: string
     /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -1391,6 +1393,11 @@ export interface RecordIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+     * @nullable
+     */
+    baseline_of_model?: string | null
 }
 
 export type AutoresearchIterationApiRecipeSnapshotFeatureTransformsItem = { [key: string]: unknown }
@@ -1468,6 +1475,11 @@ export interface AutoresearchIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+     * @nullable
+     */
+    baseline_of_model?: string | null
     readonly created_at: string
 }
 
@@ -1950,6 +1962,21 @@ export interface TrainingRunCapReachedApi {
     next_slot_at: string | null
 }
 
+export interface TrainingBudgetReachedApi {
+    /** Why the run did not start. */
+    detail: string
+    /** Always 'training_budget_reached'. Tells this refusal apart from the daily limit, which has no code. */
+    code: string
+    /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, across all its pipelines. A run whose cost is not recorded yet counts as 0. */
+    spent_usd: number
+    /** The project's monthly training budget, in whole US dollars. 0 means training is turned off. */
+    limit_usd: number
+    /** When the budget resets: the start of the next UTC calendar month. */
+    resets_at: string
+}
+
+export type StartTrainingRefusedApi = TrainingRunCapReachedApi | TrainingBudgetReachedApi
+
 export interface AgentReasoningEffortOptionApi {
     /** Effort id to pass as agent_reasoning_effort, e.g. 'medium'. */
     value: string
@@ -2016,6 +2043,12 @@ export interface ProjectLimitsApi {
     max_live_pipelines: number
     /** Pipelines that count against max_live_pipelines now. Can exceed it if the limit was lowered. */
     live_pipelines: number
+    /** The project's monthly training budget, in whole US dollars. A training run is refused once training_spend_usd reaches it. A run in progress is never stopped. 0 means training is turned off. */
+    max_training_spend_usd_per_month: number
+    /** Token and compute cost, in US dollars, of the project's sandbox training runs created this UTC calendar month, a run in progress included. A run whose cost is not recorded yet counts as 0. */
+    training_spend_usd: number
+    /** When training_spend_usd resets to 0: the start of the next UTC calendar month. */
+    training_spend_resets_at: string
     /** Where max_training_runs_per_day comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
      *
      * * `project` - Project
@@ -2034,6 +2067,12 @@ export interface ProjectLimitsApi {
      * * `default` - Default
      * * `code` - Code */
     max_live_pipelines_source: LimitSourceEnumApi
+    /** Where max_training_spend_usd_per_month comes from. project: an override for this project. default: the fleet-wide default. code: the built-in default, because no override is set or no override was readable.
+     *
+     * * `project` - Project
+     * * `default` - Default
+     * * `code` - Code */
+    max_training_spend_usd_per_month_source: LimitSourceEnumApi
 }
 
 /**

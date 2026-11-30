@@ -3396,17 +3396,17 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "hoglint"
-version = "0.2.4"
+version = "0.2.6"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "orjson" },
     { name = "pyyaml" },
 ]
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/26/d2/60e988c8b647e514be17d35f5cd5f14f47c01e2beb4fd9b138b060ce726e/hoglint-0.2.4-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:2aa31eb4cdf08d49cd797ed1ec70815f490d5310968a60f73a280ea289ccbf6f", size = 6150541, upload-time = "2026-11-20T10:34:18.319Z" },
-    { url = "https://files.pythonhosted.org/packages/9f/7e/3fe47f433432fd35ce4463ccce7a6485160779821a1c95f1bb8f2101c9e4/hoglint-0.2.4-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:0d6dc0852cef3eff2dbea889ad9f7ebce770865a9a01f22945d7ec0389a3f486", size = 5878056, upload-time = "2026-11-20T10:34:20.369Z" },
-    { url = "https://files.pythonhosted.org/packages/f0/19/e46a1ec1edf94ae7a35a79f2a4a12a7b9ef05eb67b90a536b0e89c9a5cf5/hoglint-0.2.4-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:2366a45225a9521d4d76e39dcb4a842182ba95d43db0107974cbfc615d275d50", size = 5958787, upload-time = "2026-11-20T10:34:22.327Z" },
-    { url = "https://files.pythonhosted.org/packages/b8/2a/d29fa25d41b534772540206c29a239d582953b6d4d35d10d9eb6a284bd1b/hoglint-0.2.4-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:3cff86d79f644603a79ed6e59324631173fe7d4be9949b3a771f038f3449a88b", size = 6337927, upload-time = "2026-11-20T10:34:24.779Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/7b/68df71b6ab1768c761413dcd233c78ee368ac4c853800b1b93cc47888cbc/hoglint-0.2.6-cp312-abi3-macosx_10_12_x86_64.whl", hash = "sha256:23b05d04be023d9026561a0089259f7dee316debd7d9bfb9aee8a5cd7838d078", size = 6250631, upload-time = "2026-11-30T08:51:20.319Z" },
+    { url = "https://files.pythonhosted.org/packages/d0/89/ea028463e31a8aa574995d5cb4fd14a8fbd49912b16c2168781a37cf37a1/hoglint-0.2.6-cp312-abi3-macosx_11_0_arm64.whl", hash = "sha256:4db0caae6f1483602fd575b2b6b47280631b7fa73a0174a711a9aaa4cef75c7d", size = 5979634, upload-time = "2026-11-30T08:51:22.06Z" },
+    { url = "https://files.pythonhosted.org/packages/1d/81/0f70b2c10724433fe4cd97fa2d2d44ebe853365668aab0efcd9d5ab31fce/hoglint-0.2.6-cp312-abi3-manylinux2014_aarch64.manylinux_2_17_aarch64.whl", hash = "sha256:89e16b1dfdd0c39628256bbad46e6528507238d6f740db0be547db069fd36511", size = 6063400, upload-time = "2026-11-30T08:51:24.351Z" },
+    { url = "https://files.pythonhosted.org/packages/26/ff/c7a1ea48aa85cf50aae167fca24563986949542969c77d226db77503d7bb/hoglint-0.2.6-cp312-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:1d7f170ef49881631b5b4113e9d2411b7f768db25f5c86c464d99620da4f7343", size = 6448725, upload-time = "2026-11-30T08:51:26.271Z" },
 ]
 
 [[package]]
@@ -6470,7 +6470,7 @@ requires-dist = [
     { name = "playwright", specifier = "~=1.60.0" },
     { name = "polars", specifier = "==1.44.2" },
     { name = "posthog-hogland", specifier = "==0.4.1" },
-    { name = "posthoganalytics", specifier = "==8.1.0" },
+    { name = "posthoganalytics", specifier = "==8.4.0" },
     { name = "protobuf", specifier = "~=6.33.6" },
     { name = "psycopg", extras = ["binary"], specifier = "==3.2.13" },
     { name = "psycopg2-binary", specifier = "==2.9.13" },
@@ -6555,7 +6555,7 @@ dev = [
     { name = "flameprof", specifier = "~=0.4" },
     { name = "grpcio-tools", specifier = "~=1.75.1" },
     { name = "hogli", editable = "tools/hogli" },
-    { name = "hoglint", specifier = "==0.2.4" },
+    { name = "hoglint", specifier = "==0.2.6" },
     { name = "hypothesis", specifier = "~=6.151.14" },
     { name = "libcst", specifier = ">=1.9.0,<2.0.0" },
     { name = "mypy", specifier = "~=2.4.1" },
@@ -6639,16 +6639,16 @@ wheels = [
 
 [[package]]
 name = "posthoganalytics"
-version = "8.1.0"
+version = "8.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "distro" },
     { name = "requests" },
     { name = "typing-extensions" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/d3/0e/7555386a5d1406945cb8841c28ed3e99b18140e3a2ec658f8e169cbd0b5b/posthoganalytics-8.1.0.tar.gz", hash = "sha256:dfe6a8c185f103fff7e95445e8ab6cf36750dede7009ee64d8cad57aa4914229", size = 1044255, upload-time = "2026-11-20T20:31:43.519Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/41/a2/26104e84a0f2b4e659ebc6810dd4de3b6537f8571513e1c5239938377cad/posthoganalytics-8.4.0.tar.gz", hash = "sha256:0ada7547aab8cea2a782530b9b3c223bb0274317d7f081cdf151887d6f856e0b", size = 1060408, upload-time = "2026-11-27T07:36:29.312Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ca/66/39157a972fd3473ea420b5d90f27bdc098842961756dbb15d4fe84b0847c/posthoganalytics-8.1.0-py3-none-any.whl", hash = "sha256:5014e78ef0bedb29a266a4216c93a40e2d2871571e3620916f75e97b9f479896", size = 1203556, upload-time = "2026-11-20T20:31:41.245Z" },
+    { url = "https://files.pythonhosted.org/packages/e1/d1/b3e15492f68ab7233895ae151e73fe7a376f059ade3d7bd0484fb0b17722/posthoganalytics-8.4.0-py3-none-any.whl", hash = "sha256:e0f81830ffc0e39d28e3a6ef4364e5275e9bfa04d3f39b1cb660dd6082164609", size = 1220303, upload-time = "2026-11-27T07:36:27.346Z" },
 ]
 
 [[package]]

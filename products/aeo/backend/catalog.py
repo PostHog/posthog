@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import time
 import uuid
+import hashlib
 import datetime as dt
+from typing import Any
 from urllib.parse import urlparse
 
+from django.core.cache import caches
 from django.db import connection
 from django.db.models import QuerySet
 from django.utils import timezone
@@ -15,6 +19,7 @@ import tldextract
 from posthog.dataclasses import frozen
 from posthog.models.scoping.manager import resolve_effective_team_id
 
+from products.aeo.backend import jev, shadow
 from products.aeo.backend.brand import SEGMENT_SQL, brand_names, branded_filter, names_brand, segment_sql_params
 from products.aeo.backend.engines import is_target_url, own_domains_key, target_position
 from products.aeo.backend.facade.contracts import (
@@ -27,9 +32,11 @@ from products.aeo.backend.facade.contracts import (
     BrandStatus,
     BrandSyncResult,
     CompetitorCandidate,
+    SuggestedCompetitor,
 )
 from products.aeo.backend.models import AEOBrand, AEOCheckCitation, AEOCitationCheck
 from products.aeo.backend.stored_results import bump_data_version_on_commit
+from products.ml_inference.backend.facade.contracts import DEFAULT_DECISION_MODEL
 
 # Community, review and media sites that engines cite for every topic. They are sources, not companies we compete with.
 PUBLISHER_DOMAINS = frozenset(
@@ -289,6 +296,39 @@ def _add_brands(team_id: int, domains: set[str]) -> BrandSyncResult:
     return BrandSyncResult(domains=len(domains), created=len(new_brands))
 
 
+def add_suggested_competitors(team_id: int, competitors: tuple[SuggestedCompetitor, ...]) -> int:
+    team_id = resolve_effective_team_id(team_id)
+    own = set(own_domains(team_id))
+    wanted = {c.domain: c for c in competitors if c.domain and c.domain not in own}
+    known = set(
+        AEOBrand.objects.for_team(team_id, canonical=True).filter(domain__in=wanted).values_list("domain", flat=True)
+    )
+    new_brands = [
+        AEOBrand(
+            team_id=team_id,
+            name=competitor.name[:BRAND_NAME_MAX_LENGTH] or placeholder_name(domain),
+            domain=domain,
+            kind=BrandKind.COMPETITOR,
+            status=BrandStatus.SUGGESTED,
+            source=BrandSource.MANUAL,
+        )
+        for domain, competitor in sorted(wanted.items())
+        if domain not in known
+    ]
+    # A brand already cataloged as unknown, such as one a reset relabelled, becomes a suggested competitor too.
+    # A person's decision, a confirmed or ignored brand, stays.
+    promoted = (
+        AEOBrand.objects.for_team(team_id, canonical=True)
+        .filter(domain__in=known, kind=BrandKind.UNKNOWN, status=BrandStatus.SUGGESTED)
+        .update(kind=BrandKind.COMPETITOR, updated_at=timezone.now())
+    )
+    if new_brands:
+        AEOBrand.objects.for_team(team_id, canonical=True).bulk_create(new_brands, ignore_conflicts=True)
+    if new_brands or promoted:
+        bump_data_version_on_commit(team_id)
+    return len(new_brands) + promoted
+
+
 # Answers to non-branded prompts in the window that name each suggested brand and that cite it, counted from
 # the stored brand rows. Both tables are narrowed by team and time, so each side is read from its own window
 # index and neither the answer text nor the wide check rows are loaded.
@@ -298,17 +338,17 @@ _COMPETITOR_CANDIDATES_SQL = f"""
         count(*) FILTER (WHERE check_brand.cited) AS citing
     FROM posthog_aeo_check_brand AS check_brand
     JOIN posthog_aeo_citation_check AS check_row ON check_row.id = check_brand.citation_check_id
+    JOIN posthog_aeo_prompt AS prompt ON prompt.id = check_row.prompt_id
     WHERE check_brand.team_id = %s AND check_brand.created_at >= %s AND check_brand.brand_id = ANY(%s)
         AND check_row.team_id = %s AND check_row.created_at >= %s AND check_row.check_failed = false
+        AND prompt.team_id = %s AND prompt.active AND prompt.archived_at IS NULL
         AND {SEGMENT_SQL}
     GROUP BY check_brand.brand_id
-    HAVING count(*) FILTER (WHERE check_brand.mentioned) > 0 AND count(*) FILTER (WHERE check_brand.cited) > 0
+    HAVING count(*) FILTER (WHERE check_brand.mentioned) > 0
 """
 
 
 def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandidate]:
-    """Suggested brands that answers to non-branded prompts in the last `COMPETITOR_CANDIDATE_DAYS` days both
-    name and cite, ranked by the weaker of the two counts. Reads the stored brand rows only."""
     team_id = resolve_effective_team_id(team_id)
     own = own_domains(team_id)
     # The project's own brand on another domain (example.de for example.com) is not a competitor.
@@ -318,7 +358,7 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
         .filter(status=BrandStatus.SUGGESTED)
         .exclude(kind=BrandKind.OWN)
         .exclude(domain__in=own)
-        .only("id", "name", "domain")
+        .only("id", "name", "domain", "kind")
     )
     brands = {brand.id: brand for brand in suggested if brand.name.strip().lower() not in own_names}
     if not brands:
@@ -327,10 +367,27 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
     with connection.cursor() as cursor:
         cursor.execute(
             _COMPETITOR_CANDIDATES_SQL,
-            [team_id, since, list(brands), team_id, since, *segment_sql_params(BrandedSegment.NON_BRANDED)],
+            [team_id, since, list(brands), team_id, since, team_id, *segment_sql_params(BrandedSegment.NON_BRANDED)],
         )
-        rows = cursor.fetchall()
-    ranked = sorted(rows, key=lambda row: (-min(row[1], row[2]), -max(row[1], row[2]), brands[row[0]].domain))[:limit]
+        # A competitor setup suggested only has to be named. Any other brand must be cited too, which keeps out the
+        # sites the engines merely read, such as review and listing sites.
+        rows = [row for row in cursor.fetchall() if brands[row[0]].kind == BrandKind.COMPETITOR or row[2] > 0]
+    # Brands already labeled competitors, such as the ones setup found, lead: the most cited domains are often
+    # partners or platforms the product runs on, not companies it competes with.
+    ranked = sorted(
+        rows,
+        key=lambda row: (
+            brands[row[0]].kind != BrandKind.COMPETITOR,
+            -min(row[1], row[2]),
+            -max(row[1], row[2]),
+            brands[row[0]].domain,
+        ),
+    )
+    decision_mode = jev.mode(team_id) if own else None
+    if decision_mode is not None:
+        ranked = _confirm_with_jev(
+            team_id, own, [(row, brands[row[0]]) for row in ranked], live=decision_mode == "live"
+        )
     return [
         CompetitorCandidate(
             brand_id=str(brand_id),
@@ -339,5 +396,69 @@ def competitor_candidates(team_id: int, *, limit: int) -> list[CompetitorCandida
             answers_naming=naming,
             answers_citing=citing,
         )
-        for brand_id, naming, citing in ranked
+        for brand_id, naming, citing in ranked[:limit]
     ]
+
+
+# Asking about more brands than this per read costs more model time than the page saves a person.
+MAX_BRANDS_TO_CONFIRM = 48
+LIVE_DEADLINE_SECONDS = 8
+LIVE_VERDICT_TTL_SECONDS = 24 * 60 * 60
+LIVE_FAILURE_COOLDOWN_SECONDS = 5 * 60
+
+
+def _confirm_with_jev(team_id: int, own: list[str], rows: list[tuple[Any, AEOBrand]], *, live: bool) -> list[Any]:
+    """The rows Jev calls competitors when `live`, else every row, and a shadow run queued over the brands asked."""
+    asked = rows[:MAX_BRANDS_TO_CONFIRM]
+    brands = [jev.BrandInput(name=brand.name, domain=brand.domain) for _, brand in asked]
+    own_name = AEOBrand.objects.for_team(team_id).filter(domain=own[0]).values_list("name", flat=True).first()
+    site = {"site": own[0][:200], "brand": (own_name or "unknown")[:200]}
+    verdicts = {brand.domain: True for brand in brands}
+    live_model = shadow.HEURISTIC
+    if live and brands:
+        probabilities = jev.with_fallback(
+            lambda: _live_probabilities(team_id, site, brands),
+            lambda: None,
+            team_id=team_id,
+            feature=jev.COMPETITOR_FEATURE,
+        )
+        if probabilities is not None:
+            live_model = DEFAULT_DECISION_MODEL
+            verdicts = {domain: p >= jev.COMPETITOR_PROBABILITY for domain, p in probabilities.items()}
+            rows = [(row, brand) for row, brand in asked if verdicts[brand.domain]]
+    shadow.queue(team_id, site, brands, live_model, verdicts)
+    return [row for row, _ in rows]
+
+
+def _live_probabilities(team_id: int, site: dict[str, str], brands: list[jev.BrandInput]) -> dict[str, float]:
+    """Jev's probability per domain. A verdict is reused for a day and the read gives the model a few seconds, so
+    the page never waits long on it. One read per team asks at a time, and a failed ask holds the others off for a
+    while; a read that does not ask shows the heuristic list."""
+    cache = caches[shadow.SUGGESTION_CACHE_ALIAS]
+    # A verdict is about this site: a project that changes its own brand is asked again.
+    site_key = hashlib.sha256(f"{site['site']}\n{site['brand']}".encode()).hexdigest()[:16]
+    keys = {brand.domain: f"aeo_jev_competitor:{team_id}:{site_key}:{brand.domain}" for brand in brands}
+    cached = cache.get_many(list(keys.values()))
+    known = {domain: cached[key] for domain, key in keys.items() if key in cached}
+    asked = [brand for brand in brands if brand.domain not in known]
+    if not asked:
+        return known
+    in_flight_key, cooldown_key = f"aeo_jev_live_asking:{team_id}", f"aeo_jev_live_cooldown:{team_id}"
+    if cache.get(cooldown_key) or not cache.add(in_flight_key, 1, timeout=LIVE_DEADLINE_SECONDS + 5):
+        raise LiveDecisionBusy
+    try:
+        deadline = time.monotonic() + LIVE_DEADLINE_SECONDS
+        found = jev.competitor_probabilities(team_id, site, asked, role="live", deadline=deadline)
+    except Exception:
+        cache.set(cooldown_key, 1, timeout=LIVE_FAILURE_COOLDOWN_SECONDS)
+        raise
+    finally:
+        cache.delete(in_flight_key)
+    fresh = {brand.domain: probability for brand, probability in zip(asked, found)}
+    cache.set_many({keys[domain]: p for domain, p in fresh.items()}, timeout=LIVE_VERDICT_TTL_SECONDS)
+    known.update(fresh)
+    return known
+
+
+class LiveDecisionBusy(Exception):
+    """Another read of the team is asking the model, or a recent ask failed."""
