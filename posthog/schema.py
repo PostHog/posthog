@@ -3884,6 +3884,14 @@ class WebAnalyticsQueryModifiers(BaseModel):
             " the normal path otherwise."
         ),
     )
+    useDimensionalTopKPaths: bool | None = Field(
+        default=None,
+        description=(
+            "Serve the Page, Entry page and Exit page breakdowns from the dimensional"
+            " tables by first picking the paths with the most views, then computing the"
+            " metrics for those paths only. Unset, a per-project flag decides."
+        ),
+    )
 
 
 class WebAnalyticsSampling(BaseModel):
