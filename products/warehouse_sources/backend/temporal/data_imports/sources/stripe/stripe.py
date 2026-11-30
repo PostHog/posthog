@@ -1226,6 +1226,7 @@ def get_rows(
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
     use_parent_gated_expand: bool = False,
+    settle_listings: bool = False,
 ) -> Iterator[pa.Table]:
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
@@ -1272,10 +1273,10 @@ def get_rows(
 
     incremental_field_config = APPEND_ONLY_INCREMENTAL_FIELDS.get(endpoint, [])
     incremental_field_name = incremental_field_config[0]["field"] if incremental_field_config else "created"
-    # Only a run that tracks the watermark needs the bound, and only these endpoints take a `created` filter.
+    # Only an append poll needs the bound (see `stripe_source`), and only these endpoints take a `created` filter.
     settled_params: dict[str, Any] = (
         {"created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS}
-        if should_use_incremental_field and incremental_field_config
+        if settle_listings and incremental_field_config
         else {}
     )
 
@@ -1959,8 +1960,12 @@ def stripe_source(
         return api_key if isinstance(api_key, str) else api_key()
 
     polling_api_key = ""
+    settle_listings = False
     if not webhook_enabled:
         polling_api_key = resolve_api_key()
+        # A webhook table reads only webhook events after its initial sync, so an object that the
+        # settle bound held back from that sync, created before the webhook existed, never arrives.
+        settle_listings = should_use_incremental_field and not async_to_sync(webhook_source_manager.schema_is_webhook)()
         warehouse_parent, warehouse_table_id = _reconcile_warehouse_resume(
             endpoint, warehouse_parent, resumable_source_manager, logger
         )
@@ -2033,6 +2038,7 @@ def stripe_source(
             include_zero_balance_customers=include_zero_balance_customers,
             warehouse_table_id=warehouse_table_id,
             use_parent_gated_expand=use_parent_gated_expand,
+            settle_listings=settle_listings,
         )
 
     # A few Stripe objects carry no timestamp at all, so there is nothing to partition on — the

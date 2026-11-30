@@ -505,6 +505,19 @@ class TestStripeLatestObjectsOldestFirst:
 
         assert sorted(loaded) == ["ch_0", "ch_1", "ch_2"]
 
+    def test_an_initial_webhook_sync_loads_an_object_created_seconds_ago(self) -> None:
+        async def schema_is_webhook(_manager: WebhookSourceManager) -> bool:
+            return True
+
+        charge = {"id": "ch_1", "object": "charge", "created": NOW}
+        with (
+            patch.object(WebhookSourceManager, "schema_is_webhook", schema_is_webhook),
+            time_machine.travel(NOW + 5, tick=False),
+        ):
+            result = self._sync(CHARGE_RESOURCE_NAME, [charge], "created", None)
+
+        assert [row["id"] for table in result.items for row in table.to_pylist()] == ["ch_1"]
+
     def test_a_backlog_with_nothing_at_or_before_the_watermark_loads_in_one_run(self) -> None:
         charges: list[dict[str, Any]] = [
             {"id": f"ch_{i:03}", "object": "charge", "created": NOW - 60 * i} for i in range(150)
