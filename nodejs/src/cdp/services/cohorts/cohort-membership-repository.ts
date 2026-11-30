@@ -6,11 +6,11 @@ export const COHORT_MEMBERSHIP_VERSION_PROPERTY = '$membership_version'
 
 export interface CohortMembershipRepository {
     /**
-     * The full set of cohort ids the person is currently a member of. Deliberately no
-     * degraded implementation: a failed lookup must surface as an error, never silently
-     * answer non-member.
+     * The cohort ids the person is currently a member of, out of `cohortIds`, or out of every
+     * cohort when it is undefined. Deliberately no degraded implementation: a failed lookup must
+     * surface as an error, never silently answer non-member.
      */
-    getMemberCohortIds(teamId: number, personUuid: string): Promise<number[]>
+    getMemberCohortIds(teamId: number, personUuid: string, cohortIds?: number[]): Promise<number[]>
 
     /**
      * The person's stored row for one cohort, or null when the pipeline never wrote one.

@@ -188,15 +188,15 @@ describe('action.conditional_branch', () => {
         const COHORT_ID = 42
 
         class FakeCohortMembershipRepository implements CohortMembershipRepository {
-            public calls: { teamId: number; personUuid: string }[] = []
+            public calls: { teamId: number; personUuid: string; cohortIds?: number[] }[] = []
 
             constructor(
                 private memberCohortIds: number[],
                 private error?: Error
             ) {}
 
-            getMemberCohortIds(teamId: number, personUuid: string): Promise<number[]> {
-                this.calls.push({ teamId, personUuid })
+            getMemberCohortIds(teamId: number, personUuid: string, cohortIds?: number[]): Promise<number[]> {
+                this.calls.push({ teamId, personUuid, cohortIds })
                 if (this.error) {
                     return Promise.reject(this.error)
                 }
@@ -211,9 +211,12 @@ describe('action.conditional_branch', () => {
         // Same shape the Python serializer emits: the authored properties plus compiled bytecode.
         // Keeping the properties key matters: filters holding ONLY bytecode short-circuit to an
         // unconditional match in filterFunctionInstrumented and never execute the VM.
-        const cohortConditionFilters = (fn: 'inCohort' | 'notInCohort'): Record<string, any> => ({
-            bytecode: ['_H', 1, 33, COHORT_ID, 32, 'cohort_ids', 1, 1, 2, fn, 2],
-            properties: [{ key: 'id', type: 'cohort', value: COHORT_ID }],
+        const cohortConditionFilters = (
+            fn: 'inCohort' | 'notInCohort',
+            cohortId: number | string = COHORT_ID
+        ): Record<string, any> => ({
+            bytecode: ['_H', 1, typeof cohortId === 'number' ? 33 : 32, cohortId, 32, 'cohort_ids', 1, 1, 2, fn, 2],
+            properties: [{ key: 'id', type: 'cohort', value: cohortId }],
         })
 
         const executeWithRepository = async (
@@ -245,7 +248,28 @@ describe('action.conditional_branch', () => {
 
             expect(nextAction).toEqual(findActionById(invocation.hogFlow, expectedActionId))
             expect(repository.calls).toEqual([
-                { teamId: invocation.hogFlow.team_id, personUuid: invocation.person!.id },
+                { teamId: invocation.hogFlow.team_id, personUuid: invocation.person!.id, cohortIds: [COHORT_ID] },
+            ])
+        })
+
+        it.each([
+            ['every cohort the step references', [7, COHORT_ID], [7, COHORT_ID]],
+            // A scoped read can't answer for an id it never asked about, so the person would read as a non-member
+            ['nothing, reading every cohort, when an id is not a constant', [7, 'not-an-id'], undefined],
+        ])('scopes the one lookup per step to %s', async (_name, cohortIds, expectedScope) => {
+            const repository = new FakeCohortMembershipRepository([7, COHORT_ID])
+            action.config.conditions = cohortIds.map((cohortId) => ({
+                filters: cohortConditionFilters('inCohort', cohortId),
+            }))
+
+            await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(repository.calls).toEqual([
+                { teamId: invocation.hogFlow.team_id, personUuid: invocation.person!.id, cohortIds: expectedScope },
             ])
         })
 
