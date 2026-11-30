@@ -219,6 +219,7 @@ def _fanout_source(
         name=endpoint,
         items=lambda: resource,
         primary_keys=PRIMARY_KEYS.get(endpoint),
+        supports_resume=False,
         partition_count=1 if partition_key else None,
         partition_size=1 if partition_key else None,
         partition_mode="datetime" if partition_key else None,
