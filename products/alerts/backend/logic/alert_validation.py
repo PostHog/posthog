@@ -17,13 +17,9 @@ from products.alerts.backend.facade.evaluation import validate_evaluation_delay
 from products.alerts.backend.models.alert import AlertConfiguration
 
 
-def validate_insight_feature_access(kind: NodeKind | None, *, actor: User, organization: Organization) -> None:
+def validate_insight_feature_access(kind: NodeKind | None) -> None:
     if kind is None:
         raise AlertWriteRefused("Alerts are not supported for this insight.")
-    if kind == NodeKind.METRICS_QUERY and not posthoganalytics.feature_enabled(
-        "metrics", str(actor.distinct_id), groups={"organization": str(organization.id)}
-    ):
-        raise AlertWriteRefused("Metrics insight alerts are not enabled for your account.")
 
 
 def validate_interval_entitlement(
@@ -48,7 +44,7 @@ def validate_alert_write(
 ) -> dict[str, Any]:
     condition = attrs.get("condition", instance.condition if instance else None)
     config = attrs.get("config", instance.config if instance else None)
-    validate_insight_feature_access(insight_kind, actor=actor, organization=organization)
+    validate_insight_feature_access(insight_kind)
     if query is None:
         raise AlertWriteRefused({"insight": ["Insight has no valid query."]})
 
