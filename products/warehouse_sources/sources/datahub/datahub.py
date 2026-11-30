@@ -328,9 +328,10 @@ def get_rows(
     if resuming:
         logger.debug(f"DataHub: resuming {endpoint} from saved scroll cursor")
 
+    page_size = config.page_size or PAGE_SIZE
     pages_fetched = 0
     while True:
-        page = _page_request(config, base_url, scroll_id, start_time_millis, count=PAGE_SIZE)
+        page = _page_request(config, base_url, scroll_id, start_time_millis, count=page_size)
         url = page.url
         try:
             data = _fetch(session, url, page.params, logger)
@@ -353,7 +354,7 @@ def get_rows(
 
         # Raise before yielding, so a sync against an instance too old to paginate fails instead of
         # writing a table silently truncated to one page.
-        if config.timeseries_aspect and not next_scroll_id and len(rows) >= PAGE_SIZE:
+        if config.timeseries_aspect and not next_scroll_id and len(rows) >= page_size:
             raise DatahubTimeseriesScrollUnsupportedError(
                 f"DataHub {TIMESERIES_SCROLL_UNSUPPORTED_ERROR} for {endpoint}. The timeseries API "
                 f"paginates from DataHub {MIN_TIMESERIES_SCROLL_VERSION} onwards."

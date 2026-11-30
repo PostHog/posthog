@@ -25,6 +25,9 @@ class DatahubEndpointConfig:
     # set, the endpoint reads /openapi/v2/timeseries/{entity_type}/{timeseries_aspect} and yields
     # one row per recorded event rather than one row per entity.
     timeseries_aspect: Optional[str] = None
+    # Rows per scroll page. None uses the transport default. Lower it for entities whose rows can be
+    # large, so one page stays under the response byte cap.
+    page_size: Optional[int] = None
 
 
 def _timeseries_endpoint(name: str, entity_type: str, aspect: str) -> DatahubEndpointConfig:
@@ -66,7 +69,8 @@ DATAHUB_ENDPOINTS: dict[str, DatahubEndpointConfig] = {
     # of a dataset stays in its schemaMetadata aspect on the `datasets` table.
     "schema_fields": DatahubEndpointConfig(name="schema_fields", entity_type="schemaField"),
     "incidents": DatahubEndpointConfig(name="incidents", entity_type="incident"),
-    "queries": DatahubEndpointConfig(name="queries", entity_type="query"),
+    # A query row carries the full SQL statement, and generated SQL can run to hundreds of KB.
+    "queries": DatahubEndpointConfig(name="queries", entity_type="query", page_size=20),
     "ml_models": DatahubEndpointConfig(name="ml_models", entity_type="mlModel"),
     "ml_model_groups": DatahubEndpointConfig(name="ml_model_groups", entity_type="mlModelGroup"),
     "ml_features": DatahubEndpointConfig(name="ml_features", entity_type="mlFeature"),

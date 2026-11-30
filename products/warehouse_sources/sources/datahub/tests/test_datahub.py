@@ -259,6 +259,22 @@ class TestDatahub:
         assert result.params("sortCriteria") == [None, None]
         assert result.saved_states == [DatahubResumeConfig(scroll_id="cursor-1")]
 
+    @parameterized.expand([("queries", "20"), ("datasets", str(PAGE_SIZE))])
+    def test_entity_sweep_sends_the_endpoint_page_size_on_every_page(self, endpoint: str, expected_count: str) -> None:
+        # Query rows carry whole SQL statements, so a default-size page of them can pass the
+        # response byte cap and fail the same cursor on every retry.
+        result = self._driver().run(
+            endpoint,
+            [
+                ScriptedResponse(json={"scrollId": "cursor-1", "entities": [{"urn": "urn:li:x:1"}]}),
+                ScriptedResponse(json={"entities": [{"urn": "urn:li:x:2"}]}),
+            ],
+        )
+
+        assert result.raised is None
+        assert [r["urn"] for r in result.rows] == ["urn:li:x:1", "urn:li:x:2"]
+        assert result.params("count") == [expected_count] * 2
+
     def test_timeseries_full_page_without_a_cursor_fails_instead_of_truncating(self, monkeypatch: Any) -> None:
         # DataHub before v1.4.0 never returns a scroll cursor from the timeseries endpoint, so the
         # sweep would end after one page and write a silently truncated table. A fixed instance
