@@ -233,6 +233,20 @@ class TestDatedVersion:
         assert result.urls[0].startswith(f"https://api.quo.com/{endpoint}?")
         assert {name: values[0] for name, values in result.queries[0].items()} == expected_params
 
+    @pytest.mark.parametrize(
+        "api_version, expected_path, expected_query",
+        [
+            (QUO_API_VERSION_V1, "/v1/tasks", {"maxResults": ("100",)}),
+            (QUO_API_VERSION_2026_03_30, "/tasks", {"limit": ("50",)}),
+        ],
+    )
+    def test_tasks_read_the_list_of_the_pinned_version(self, api_version, expected_path, expected_query):
+        result = _source("tasks", [_dated_page([{"taskId": "TK1"}])], api_version=api_version)
+
+        assert [row["taskId"] for row in result.rows] == ["TK1"]
+        assert result.paths == [expected_path]
+        assert result.queries[0] == expected_query
+
     def test_phone_numbers_request_restrictions(self):
         result = _source("phone_numbers", [_dated_page([{"id": "PN1"}])], api_version=QUO_API_VERSION_2026_03_30)
 
@@ -256,7 +270,7 @@ class TestDatedVersion:
 
 def _notes_state(contacts_cursor: str, contact_id: str, notes_cursor: str | None) -> QuoResumeConfig:
     return QuoResumeConfig(
-        page_token=contacts_cursor, api_version="2026-03-30", contact_id=contact_id, notes_cursor=notes_cursor
+        page_token=contacts_cursor, api_version="2026-03-30", parent_id=contact_id, child_cursor=notes_cursor
     )
 
 
@@ -326,3 +340,87 @@ class TestContactNotes:
         assert result.raised is None
         assert result.paths == expected_paths
         assert result.params("after") == expected_after
+
+
+def _call(call_id: str, **fields: Any) -> dict[str, Any]:
+    return {"id": call_id, "createdAt": f"2026-02-0{call_id[-1]}T00:00:00Z", **fields}
+
+
+class TestCallArtifacts:
+    @pytest.mark.parametrize(
+        "endpoint, child_key, child_path",
+        [
+            ("call_recordings", "id", "recordings"),
+            ("call_transcripts", "recordingId", "transcripts"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "last_value, expected_parent_query",
+        [
+            (None, {"limit": ("50",)}),
+            (WATERMARK, {"limit": ("50",), "createdAt[gte]": (WATERMARK_ISO,)}),
+        ],
+    )
+    def test_fans_out_over_dated_calls_with_call_columns(
+        self, endpoint, child_key, child_path, last_value, expected_parent_query
+    ):
+        result = _source(
+            endpoint,
+            [
+                _dated_page([_call("AC1"), _call("AC2")]),
+                _dated_page([{child_key: "CR1"}], next_cursor="r2"),
+                _dated_page([{child_key: "CR2"}]),
+                # AC2 was deleted after the calls page was read.
+                ScriptedResponse(status=404, json={"message": "Not Found"}),
+            ],
+            api_version=QUO_API_VERSION_V1,
+            db_incremental_field_last_value=last_value,
+            incremental_field="callCreatedAt",
+        )
+
+        assert result.raised is None
+        assert [(row["callId"], row["callCreatedAt"], row[child_key]) for row in result.rows] == [
+            ("AC1", "2026-02-01T00:00:00Z", "CR1"),
+            ("AC1", "2026-02-01T00:00:00Z", "CR2"),
+        ]
+        assert result.paths == [
+            "/calls",
+            f"/calls/AC1/{child_path}",
+            f"/calls/AC1/{child_path}",
+            f"/calls/AC2/{child_path}",
+        ]
+        # The watermark bounds the parent calls list only.
+        assert result.queries[0] == expected_parent_query
+        assert result.queries[1:] == [{"limit": ("50",)}, {"limit": ("50",), "after": ("r2",)}, {"limit": ("50",)}]
+        assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}
+
+    @pytest.mark.parametrize("api_version", [QUO_API_VERSION_V1, QUO_API_VERSION_2026_03_30])
+    @pytest.mark.parametrize(
+        "last_value, expected_query",
+        [
+            (None, {"limit": ("50",), "include": ("voicemail",)}),
+            (WATERMARK, {"limit": ("50",), "include": ("voicemail",), "createdAt[gte]": (WATERMARK_ISO,)}),
+        ],
+    )
+    def test_voicemails_come_from_the_calls_list(self, api_version, last_value, expected_query):
+        voicemail = {"id": "VM1", "status": "completed", "duration": 12, "recordingUrl": None, "transcript": "Hi"}
+        result = _source(
+            "call_voicemails",
+            [
+                _dated_page(
+                    [_call("AC1", voicemail=voicemail, duration=30), _call("AC2"), _call("AC3", voicemail=None)],
+                    next_cursor="c2",
+                ),
+                _dated_page([_call("AC4")]),
+            ],
+            api_version=api_version,
+            db_incremental_field_last_value=last_value,
+            incremental_field="callCreatedAt",
+        )
+
+        assert result.raised is None
+        assert result.rows == [{**voicemail, "callId": "AC1", "callCreatedAt": "2026-02-01T00:00:00Z"}]
+        assert result.paths == ["/calls", "/calls"]
+        assert result.queries[0] == expected_query
+        assert result.params("after") == [None, "c2"]
+        assert {request.headers["quo-api-version"] for request in result.requests} == {"2026-03-30"}

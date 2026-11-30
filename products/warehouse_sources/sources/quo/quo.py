@@ -6,6 +6,7 @@ from requests import Session
 
 from products.warehouse_sources.sources.quo.settings import (
     DATED_ENDPOINTS_BY_VERSION,
+    DATED_PAGE_SIZE,
     QUO_2026_03_30_ENDPOINTS,
     QUO_API_VERSION_2026_03_30,
     QUO_API_VERSION_HEADER,
@@ -35,10 +36,10 @@ class QuoResumeConfig:
     page_token: str
     # The dated version the cursor was issued under. None is the v1 wire, which pages with incompatible cursors.
     api_version: str | None = None
-    # Contact notes only: the contact whose notes were last yielded, and its next notes page.
-    # A None notes cursor means that contact is done.
-    contact_id: str | None = None
-    notes_cursor: str | None = None
+    # Dated fan-out only: the parent (contact or call) whose rows were last yielded, and its next
+    # child page. A None child cursor means that parent is done.
+    parent_id: str | None = None
+    child_cursor: str | None = None
 
 
 def _to_iso(value: Any) -> Optional[str]:
@@ -155,84 +156,109 @@ def _fan_out_rows(api_key: str, config: QuoEndpointConfig, params: dict[str, Any
             )
 
 
-def _contact_notes_rows(
+def _dated_parent_params(config: QuoEndpointConfig, watermark_iso: Optional[str]) -> dict[str, Any]:
+    """Params for the dated parent list. An incremental run bounds the parents, not the per-parent lists."""
+    params: dict[str, Any] = {"limit": DATED_PAGE_SIZE}
+    if config.embedded_section is not None:
+        params["include"] = config.embedded_section
+    if watermark_iso is not None:
+        for server_filter in config.incremental_params.values():
+            params[server_filter] = watermark_iso
+    return params
+
+
+def _parent_columns(config: QuoEndpointConfig, parent: dict[str, Any]) -> dict[str, Any]:
+    assert config.parent_id_column is not None
+    return {
+        config.parent_id_column: parent["id"],
+        **{column: parent.get(parent_field) for parent_field, column in config.parent_fields.items()},
+    }
+
+
+def _dated_fan_out_rows(
     api_key: str,
     config: QuoEndpointConfig,
+    parent_params: dict[str, Any],
     resumable_source_manager: ResumableSourceManager[QuoResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
-    """Fan contact notes out over the dated contacts list.
+    """Fan a per-parent list out over its dated parent list (contacts or calls).
 
-    Each staged cursor points just past the notes page it is staged with. Full refresh appends a
-    resumed run's rows without a merge, so a resumed run must not read a written note again.
+    Each staged cursor points just past the child page it is staged with. Full refresh appends a
+    resumed run's rows without a merge, so a resumed run must not read a written row again.
     """
+    assert config.dated_parent is not None and config.parent_id_column is not None
     session = make_tracked_session(
         headers={**_auth_headers(api_key), QUO_API_VERSION_HEADER: QUO_API_VERSION_2026_03_30},
         redact_values=(api_key,),
     )
-    contacts = QUO_2026_03_30_ENDPOINTS["contacts"]
+    parent = QUO_2026_03_30_ENDPOINTS[config.dated_parent]
+    placeholder = "{" + config.parent_id_column + "}"
 
-    contacts_cursor: Optional[str] = None
+    parent_cursor: Optional[str] = None
     resume: Optional[QuoResumeConfig] = None
     if resumable_source_manager.can_resume():
         saved = resumable_source_manager.load_state()
         if saved is not None and saved.api_version == QUO_API_VERSION_2026_03_30:
             resume = saved
-            contacts_cursor = saved.page_token or None
+            parent_cursor = saved.page_token or None
 
     while True:
-        params: dict[str, Any] = {"limit": contacts.page_size}
-        if contacts_cursor is not None:
-            params["after"] = contacts_cursor
-        response = session.get(f"{QUO_BASE_URL}{contacts.path}", params=params, timeout=default_request_timeout())
+        params = dict(parent_params)
+        if parent_cursor is not None:
+            params["after"] = parent_cursor
+        response = session.get(f"{QUO_BASE_URL}{parent.path}", params=params, timeout=default_request_timeout())
         response.raise_for_status()
         body = response.json()
         resumable_source_manager.safe_point()
 
-        contact_ids = [contact["id"] for contact in body.get("data") or [] if contact.get("id")]
+        parents = [row for row in body.get("data") or [] if row.get("id")]
+        parent_ids = [row["id"] for row in parents]
         start = 0
-        notes_cursor: Optional[str] = None
-        # A resume contact missing from the page was deleted, so the page is read from its start.
-        if resume is not None and resume.contact_id in contact_ids:
-            start = contact_ids.index(resume.contact_id)
-            notes_cursor = resume.notes_cursor
-            if notes_cursor is None:
+        child_cursor: Optional[str] = None
+        # A resume parent missing from the page was deleted, so the page is read from its start.
+        if resume is not None and resume.parent_id in parent_ids:
+            start = parent_ids.index(resume.parent_id)
+            child_cursor = resume.child_cursor
+            if child_cursor is None:
                 start += 1
         resume = None
 
-        for contact_id in contact_ids[start:]:
-            path = config.path.replace("{contactId}", quote(contact_id, safe=""))
+        for parent_row in parents[start:]:
+            parent_id = parent_row["id"]
+            columns = _parent_columns(config, parent_row)
+            path = config.path.replace(placeholder, quote(parent_id, safe=""))
             while True:
-                notes_params: dict[str, Any] = {"limit": config.page_size}
-                if notes_cursor is not None:
-                    notes_params["after"] = notes_cursor
-                notes_response = session.get(
-                    f"{QUO_BASE_URL}{path}", params=notes_params, timeout=default_request_timeout()
+                child_params: dict[str, Any] = {"limit": config.page_size}
+                if child_cursor is not None:
+                    child_params["after"] = child_cursor
+                child_response = session.get(
+                    f"{QUO_BASE_URL}{path}", params=child_params, timeout=default_request_timeout()
                 )
-                # A contact deleted after the contacts page was read answers 404; its notes are gone too.
-                if notes_response.status_code == 404:
+                # A parent deleted after its page was read answers 404; its rows are gone too.
+                if child_response.status_code == 404:
                     break
-                notes_response.raise_for_status()
-                notes_body = notes_response.json()
-                notes = notes_body.get("data") or []
-                notes_cursor = notes_body.get("nextCursor") or None
-                if notes:
+                child_response.raise_for_status()
+                child_body = child_response.json()
+                rows = child_body.get("data") or []
+                child_cursor = child_body.get("nextCursor") or None
+                if rows:
                     resumable_source_manager.save_state(
                         QuoResumeConfig(
-                            page_token=contacts_cursor or "",
+                            page_token=parent_cursor or "",
                             api_version=QUO_API_VERSION_2026_03_30,
-                            contact_id=contact_id,
-                            notes_cursor=notes_cursor,
+                            parent_id=parent_id,
+                            child_cursor=child_cursor,
                         )
                     )
-                    yield [{**note, "contactId": contact_id} for note in notes]
+                    yield [{**row, **columns} for row in rows]
                 else:
                     resumable_source_manager.safe_point()
-                if notes_cursor is None:
+                if child_cursor is None:
                     break
-            notes_cursor = None
+            child_cursor = None
 
-        contacts_cursor = body.get("nextCursor")
-        if not contacts_cursor:
+        parent_cursor = body.get("nextCursor")
+        if not parent_cursor:
             return
 
 
@@ -301,6 +327,34 @@ def _rest_source(
     )
 
 
+def _embedded_rows(
+    api_key: str,
+    config: QuoEndpointConfig,
+    parent_params: dict[str, Any],
+    team_id: int,
+    job_id: str,
+    resumable_source_manager: ResumableSourceManager[QuoResumeConfig],
+    db_incremental_field_last_value: Optional[Any],
+):
+    """Read rows embedded in the dated parent list, such as the voicemail left on a call."""
+    assert config.dated_parent is not None and config.embedded_section is not None
+    section = config.embedded_section
+    resource = _rest_source(
+        api_key,
+        config.name,
+        QUO_2026_03_30_ENDPOINTS[config.dated_parent].path,
+        QUO_API_VERSION_2026_03_30,
+        team_id,
+        job_id,
+        resumable_source_manager,
+        parent_params,
+        db_incremental_field_last_value,
+    )
+    # Quo leaves the section out of a parent that has none, for example a call with no voicemail.
+    resource.add_filter(lambda parent: bool(parent.get("id")) and isinstance(parent.get(section), dict))
+    return resource.add_map(lambda parent: {**parent[section], **_parent_columns(config, parent)})
+
+
 def _source_response(endpoint: str, config: QuoEndpointConfig, items: Callable[[], Iterable[Any]]) -> SourceResponse:
     return SourceResponse(
         name=endpoint,
@@ -333,13 +387,22 @@ def quo_source(
     dated_endpoints = _dated_endpoints(api_version)
     dated_config = dated_endpoints.get(endpoint) if dated_endpoints is not None else None
 
-    if config.fan_out_over_contacts:
-        return _source_response(
-            endpoint, config, lambda: _contact_notes_rows(api_key, config, resumable_source_manager)
-        )
-
     last_value = db_incremental_field_last_value if should_use_incremental_field else None
     cursor_field = incremental_field or (config.incremental_fields[0]["field"] if config.incremental_fields else None)
+
+    if config.dated_parent is not None:
+        parent_params = _dated_parent_params(config, _to_iso(last_value))
+        if config.embedded_section is not None:
+            return _source_response(
+                endpoint,
+                config,
+                lambda: _embedded_rows(
+                    api_key, config, parent_params, team_id, job_id, resumable_source_manager, last_value
+                ),
+            )
+        return _source_response(
+            endpoint, config, lambda: _dated_fan_out_rows(api_key, config, parent_params, resumable_source_manager)
+        )
 
     if dated_config is not None:
         resource = _rest_source(

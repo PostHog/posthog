@@ -37,9 +37,16 @@ class QuoEndpointConfig:
     # /v1/calls serves one-to-one conversations only (`participants` caps at one number);
     # /v1/messages accepts the full participants array of a group conversation.
     supports_group_conversations: bool = True
-    # Contact notes exist only under 2026-03-30 and list one contact at a time, so the endpoint
-    # fans out over the dated contacts list under every pinned version.
-    fan_out_over_contacts: bool = False
+    # Endpoints that exist only under 2026-03-30 fan out over this dated parent list ("contacts" or
+    # "calls") under every pinned version. `path` is then the dated path of the per-parent list.
+    dated_parent: str | None = None
+    # Column that carries the parent ID on each row, and the placeholder that `path` fills with it.
+    parent_id_column: str | None = None
+    # Parent field -> the column that copies it onto each row.
+    parent_fields: dict[str, str] = field(default_factory=dict)
+    # Optional section of the parent list that holds the row itself. The parent list is asked for it
+    # through `include`, so no request is made per parent.
+    embedded_section: str | None = None
 
 
 QUO_ENDPOINTS: dict[str, QuoEndpointConfig] = {
@@ -99,7 +106,54 @@ QUO_ENDPOINTS: dict[str, QuoEndpointConfig] = {
         # Notes carry no contact reference, and Quo documents no global uniqueness for note IDs.
         primary_keys=("contactId", "id"),
         partition_key="createdAt",
-        fan_out_over_contacts=True,
+        dated_parent="contacts",
+        parent_id_column="contactId",
+    ),
+    "tasks": QuoEndpointConfig(
+        name="tasks",
+        path="/v1/tasks",
+        page_size=MAX_PAGE_SIZE,
+        primary_keys=("taskId",),
+        partition_key="createdAt",
+    ),
+    # The call artifacts carry no call reference, so each row gets the call ID and creation time.
+    # Incremental runs filter the parent calls list on the call creation time.
+    "call_recordings": QuoEndpointConfig(
+        name="call_recordings",
+        path="/calls/{callId}/recordings",
+        page_size=DATED_PAGE_SIZE,
+        primary_keys=("callId", "id"),
+        incremental_fields=[incremental_field("callCreatedAt")],
+        incremental_params={"callCreatedAt": "createdAt[gte]"},
+        partition_key="callCreatedAt",
+        dated_parent="calls",
+        parent_id_column="callId",
+        parent_fields={"createdAt": "callCreatedAt"},
+    ),
+    "call_transcripts": QuoEndpointConfig(
+        name="call_transcripts",
+        path="/calls/{callId}/transcripts",
+        page_size=DATED_PAGE_SIZE,
+        primary_keys=("callId", "recordingId"),
+        incremental_fields=[incremental_field("callCreatedAt")],
+        incremental_params={"callCreatedAt": "createdAt[gte]"},
+        partition_key="callCreatedAt",
+        dated_parent="calls",
+        parent_id_column="callId",
+        parent_fields={"createdAt": "callCreatedAt"},
+    ),
+    "call_voicemails": QuoEndpointConfig(
+        name="call_voicemails",
+        path="/calls",
+        page_size=DATED_PAGE_SIZE,
+        primary_keys=("callId", "id"),
+        incremental_fields=[incremental_field("callCreatedAt")],
+        incremental_params={"callCreatedAt": "createdAt[gte]"},
+        partition_key="callCreatedAt",
+        dated_parent="calls",
+        parent_id_column="callId",
+        parent_fields={"createdAt": "callCreatedAt"},
+        embedded_section="voicemail",
     ),
 }
 
@@ -120,6 +174,7 @@ QUO_2026_03_30_ENDPOINTS: dict[str, QuoDatedEndpointConfig] = {
     "phone_numbers": QuoDatedEndpointConfig(path="/phone-numbers", include="restrictions"),
     "users": QuoDatedEndpointConfig(path="/users"),
     "contacts": QuoDatedEndpointConfig(path="/contacts"),
+    "tasks": QuoDatedEndpointConfig(path="/tasks"),
     "conversations": QuoDatedEndpointConfig(
         path="/conversations",
         incremental_params={"createdAt": "createdAt[gte]", "updatedAt": "updatedAt[gte]"},
