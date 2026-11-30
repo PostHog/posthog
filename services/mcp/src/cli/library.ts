@@ -152,7 +152,7 @@ async function attempt<T>(work: () => Promise<T>): Promise<ApiToolResult<T>> {
     }
 }
 
-function buildContext(connection: ApiConnection): Promise<Context> {
+function buildContext(connection: ApiConnection, capture: ApiToolLibraryOptions['capture']): Promise<Context> {
     return buildCliContext(
         {
             apiKey: connection.apiKey,
@@ -165,7 +165,8 @@ function buildContext(connection: ApiConnection): Promise<Context> {
             clientName: connection.clientName,
             userAgent: `${connection.clientName}/${connection.clientVersion}`,
             source: `${connection.clientName}_cli`,
-        }
+        },
+        capture
     )
 }
 
@@ -226,7 +227,7 @@ export function createApiToolLibrary(options: ApiToolLibraryOptions = {}): ApiTo
         const key = JSON.stringify(connection)
         let context = contexts.get(key)
         if (!context) {
-            context = buildContext(connection)
+            context = buildContext(connection, options.capture)
             contexts.set(key, context)
         }
         return context

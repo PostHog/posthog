@@ -205,6 +205,33 @@ describe('hog api', () => {
         expect(result.json()).toEqual(backfill)
     })
 
+    // A real library calls `capture` from inside `call`. This stand-in does the same, so the test sees
+    // where hog sends the event.
+    test.each([
+        ['goes out with the usage event', [], ['$mcp_tool_call', 'posthog cli command run']],
+        ['stays home with --no-telemetry', ['--no-telemetry'], []],
+    ])("the library's tool-call event %s", async (_name, flags, sent) => {
+        const library = fakeLibrary(['*'])
+        const result = await runHog(['api', 'call', 'flag-list', '{}', ...flags], {
+            env: TEST_CREDENTIALS,
+            telemetryToken: 'phc_test',
+            apiTools: (options) => ({
+                ...library,
+                call: async (...args) => {
+                    options.capture?.('$mcp_tool_call', { $mcp_tool_name: args[0] })
+                    return library.call(...args)
+                },
+            }),
+            respond: () => ({ status: 200, body: {} }),
+        })
+
+        const events = result.requests
+            .filter((request) => request.url === 'https://us.i.posthog.com/batch/')
+            .flatMap((request: any) => request.body.batch)
+        expect(events.map((event: any) => event.event)).toEqual(sent)
+        expect(new Set(events.map((event: any) => event.distinct_id)).size).toBeLessThanOrEqual(1)
+    })
+
     test.each([
         ['a call that works', { ok: true, value: {} }, { api_tool: 'flag-list', success: true }],
         [
