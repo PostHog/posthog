@@ -523,13 +523,18 @@ async def _ask_drafter(client: AsyncAnthropic, prompt: str) -> str:
 
 
 async def draft_proposal(
-    client: AsyncAnthropic, group: UncoveredGroup, *, heartbeat: Callable[[], None]
+    client: AsyncAnthropic,
+    group: UncoveredGroup,
+    *,
+    heartbeat: Callable[[], None],
+    may_continue: Callable[[], Awaitable[bool]] | None = None,
 ) -> ProposalDraft | None:
     """A draft metric for the group, or None when the drafter calls it noise.
 
     Raises DraftFailed when the call or the reply fails, so the caller keeps the group without a draft. After an
     unreadable reply, the drafter gets one more call, and ``heartbeat`` runs before it, because two slow calls in a
-    row can outlast the activity's heartbeat timeout.
+    row can outlast the activity's heartbeat timeout. ``may_continue`` runs before that call too. When it says no,
+    the unreadable reply raises and the second call does not start.
     """
     prompt = (
         f"Measure: {group.measure}\n"
@@ -542,6 +547,8 @@ async def draft_proposal(
         # A malformed reply is rare and random, so a second call usually gives a readable one. The SDK already
         # retries a failed request, so a failed call gets no second ask here.
         heartbeat()
+        if may_continue is not None and not await may_continue():
+            raise
         return parse_draft_reply(await _ask_drafter(client, prompt))
 
 
@@ -758,7 +765,7 @@ async def draft_and_merge(
 ) -> DraftRound:
     """Draft each candidate that has no stored draft, then check the merges across every candidate.
 
-    ``may_continue`` runs before each draft and each merge check. After its first False, the round starts no
+    ``may_continue`` runs before each draft call and each merge check. After its first False, the round starts no
     more model calls. A call that is already in flight finishes.
     """
     semaphore = asyncio.Semaphore(_DRAFT_CONCURRENCY)
@@ -782,7 +789,9 @@ async def draft_and_merge(
             if not await may_call():
                 return
             try:
-                drafts[group.fingerprint_digest] = await draft_proposal(client, group, heartbeat=heartbeat)
+                drafts[group.fingerprint_digest] = await draft_proposal(
+                    client, group, heartbeat=heartbeat, may_continue=may_call
+                )
             except DraftFailed as error:
                 failed.append(group.fingerprint_digest)
                 # A validation error repeats the rejected values, which can hold the drafted SQL.

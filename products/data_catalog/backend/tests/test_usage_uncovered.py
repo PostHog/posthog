@@ -66,14 +66,15 @@ def _index() -> CatalogIndex:
     )
 
 
-def _reply(body: dict[str, Any]) -> SimpleNamespace:
-    return SimpleNamespace(content=[SimpleNamespace(type="text", text=json.dumps(body))])
+def _reply(text: str) -> SimpleNamespace:
+    return SimpleNamespace(content=[SimpleNamespace(type="text", text=text)])
 
 
 class _Gateway:
-    def __init__(self, calls_with_consent: int) -> None:
+    def __init__(self, calls_with_consent: int, first_draft_reply: str = "") -> None:
         self.calls: list[str] = []
         self.calls_with_consent = calls_with_consent
+        self.first_draft_reply = first_draft_reply
         self.messages = SimpleNamespace(create=self._create, stream=self._stream)
 
     async def consent_holds(self) -> bool:
@@ -81,14 +82,18 @@ class _Gateway:
 
     async def _create(self, **_: Any) -> SimpleNamespace:
         self.calls.append("draft")
+        if self.first_draft_reply and len(self.calls) == 1:
+            return _reply(self.first_draft_reply)
         return _reply(
-            {"keep": True, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "revenue"}
+            json.dumps(
+                {"keep": True, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "revenue"}
+            )
         )
 
     @asynccontextmanager
     async def _stream(self, **_: Any) -> AsyncIterator[SimpleNamespace]:
         self.calls.append("merge check")
-        reply = _reply({"same": [["1", "2", "3"]]})
+        reply = _reply(json.dumps({"same": [["1", "2", "3"]]}))
 
         async def final_message() -> SimpleNamespace:
             return reply
@@ -407,15 +412,21 @@ class TestDraftConsent(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("consent_stays", 99, ["draft", "draft", "draft", "merge check"], False),
-            ("consent_goes_during_the_drafts", 1, ["draft"], True),
-            ("consent_goes_before_the_merge_check", 3, ["draft", "draft", "draft"], True),
+            ("consent_stays", 99, "", ["draft", "draft", "draft", "merge check"], False),
+            ("consent_goes_during_the_drafts", 1, "", ["draft"], True),
+            ("consent_goes_before_the_second_ask", 1, "Keep it.", ["draft"], True),
+            ("consent_goes_before_the_merge_check", 3, "", ["draft", "draft", "draft"], True),
         ]
     )
     def test_no_model_call_starts_after_consent_goes_away(
-        self, _name: str, calls_with_consent: int, expected_calls: list[str], expected_stopped: bool
+        self,
+        _name: str,
+        calls_with_consent: int,
+        first_draft_reply: str,
+        expected_calls: list[str],
+        expected_stopped: bool,
     ) -> None:
-        gateway = _Gateway(calls_with_consent)
+        gateway = _Gateway(calls_with_consent, first_draft_reply)
         candidates = [
             UncoveredGroup(
                 fingerprint_digest=digest,
