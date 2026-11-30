@@ -349,6 +349,64 @@ describe('adventCalendarLogic', () => {
         expect(logic.values.tickets).toBe(tickets)
     })
 
+    it.each<[string, () => ReturnType<typeof calendarApi>, boolean, number[]]>([
+        [
+            'only the earlier door the server holds no ticket for, not the on-time door or the door of today',
+            () => calendarApi({ ticketDays: [2], lateOpens: true }),
+            false,
+            [1],
+        ],
+        ['no door while the first read is pending', () => calendarApi({}, undefined, new Promise(() => {})), false, []],
+        ['no door when the reply has no ticket days', () => calendarApi({ ticketDays: null }), false, []],
+        ['no door when the read fails', () => calendarApi({ results: 'network error' }), false, []],
+        ['no door while a staff user previews another day', () => calendarApi({ ticketDays: [2] }), true, []],
+    ])('marks as opened without a ticket %s', async (_, api, isPreview, missedTicketDays) => {
+        window.localStorage.setItem(KEY, JSON.stringify({ [UUID]: { opened: [1, 2, 3], answers: { 2: 'tim' } } }))
+        useMocks(api().mocks)
+        if (isPreview) {
+            signIn({ is_staff: true })
+            router.actions.push('/workflows/advent', { day: '4' })
+        }
+        await remount()
+
+        expect(logic.values.missedTicketDays).toEqual(missedTicketDays)
+    })
+
+    it('marks no door as opened without a ticket while its on-time open is still in flight after midnight', async () => {
+        jest.setSystemTime(new Date(2026, 11, 3, 23, 59, 30))
+        window.localStorage.setItem(KEY, JSON.stringify({ [UUID]: { opened: [1, 2], answers: { 2: 'james' } } }))
+        useMocks(calendarApi({ ticketDays: [1, 2], openHeld: new Promise(() => {}) }).mocks)
+        await remount()
+
+        logic.actions.activateDoor('door-3-upper')
+        await jest.advanceTimersByTimeAsync(60_000)
+
+        expect({
+            door: doorOf(logic, 'door-3-upper')?.status,
+            localDay: new Date(logic.values.localDate).getDate(),
+            missed: logic.values.missedTicketDays,
+        }).toEqual({ door: 'open', localDay: 4, missed: [] })
+    })
+
+    it('marks the last door as opened without a ticket when it is opened after 24 December', async () => {
+        jest.setSystemTime(new Date(2026, 11, 26, 9, 0))
+        window.localStorage.setItem(
+            KEY,
+            JSON.stringify({
+                [UUID]: {
+                    opened: Array.from({ length: 24 }, (_, index) => index + 1),
+                    answers: Object.fromEntries(
+                        Object.entries(ADVENT_QUESTIONS).map(([day, question]) => [day, question.options[0].id])
+                    ),
+                },
+            })
+        )
+        useMocks(calendarApi({ ticketDays: Array.from({ length: 23 }, (_, index) => index + 1) }).mocks)
+        await remount()
+
+        expect(logic.values.missedTicketDays).toEqual([24])
+    })
+
     it.each<[string, Reply, number[], number[], boolean]>([
         ['the open never reached the server', 200, [], [3], false],
         ['the earlier open is refused after the reload', 403, [], [3], false],

@@ -34,7 +34,7 @@ import {
     reachableProgress,
     storedProgressByUser,
 } from './adventProgressStorage'
-import { adventOpenedOnItsDay } from './adventTickets'
+import { adventDayHasPassed, adventOpenedOnItsDay } from './adventTickets'
 import { adventPicksDay, adventToday } from './adventToday'
 
 // pinned: analytics event names and property keys. Usage insights query them, so a rename breaks them.
@@ -141,6 +141,7 @@ export interface adventCalendarLogicValues {
     graph: AdventGraph
     isLive: boolean
     localDate: number
+    missedTicketDays: number[]
     openCount: number
     pollReply: {
         read: number
@@ -293,6 +294,13 @@ export interface adventCalendarLogicMeta {
         ) => number[]
         tickets: (ticketDays: number[], serverTicketDays: number[] | null, isLive: boolean) => number | null
         ticketsShown: (tickets: number | null, ticketDays: number[], ticketFlight: number | null) => number | null
+        missedTicketDays: (
+            graph: AdventGraph,
+            serverTicketDays: number[] | null,
+            sendingTicketDay: number | null,
+            localDate: number,
+            isLive: boolean
+        ) => number[]
         selectedDoor: (graph: AdventGraph, selectedDoorId: string | null) => AdventDoor | null
         revealingDoor: (graph: AdventGraph, revealingDoorId: string | null) => AdventDoor | null
     }
@@ -534,6 +542,26 @@ export const adventCalendarLogic = kea<adventCalendarLogicType>([
                 tickets === null
                     ? null
                     : tickets - (ticketFlight !== null && ticketDays.includes(ticketFlight) ? 1 : 0),
+        ],
+        missedTicketDays: [
+            (s) => [s.graph, s.serverTicketDays, s.sendingTicketDay, s.localDate, s.isLive],
+            (
+                graph: adventCalendarLogicValues['graph'],
+                serverTicketDays: adventCalendarLogicValues['serverTicketDays'],
+                sendingTicketDay: adventCalendarLogicValues['sendingTicketDay'],
+                localDate: adventCalendarLogicValues['localDate'],
+                isLive: adventCalendarLogicValues['isLive']
+            ): number[] =>
+                !isLive || serverTicketDays === null
+                    ? []
+                    : openDoors(graph)
+                          .map((door) => door.day)
+                          .filter(
+                              (day) =>
+                                  adventDayHasPassed(day, localDate) &&
+                                  !serverTicketDays.includes(day) &&
+                                  day !== sendingTicketDay
+                          ),
         ],
         selectedDoor: [
             (s) => [s.graph, s.selectedDoorId],

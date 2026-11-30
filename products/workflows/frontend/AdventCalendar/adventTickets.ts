@@ -10,3 +10,7 @@ export function adventOpenedOnItsDay(day: number, openedAt: Date, utcOffsetMinut
 export function adventTicketsLabel(count: number): string {
     return count === 1 ? '1 ticket' : `${count} tickets`
 }
+
+export function adventDayHasPassed(day: number, localDate: number): boolean {
+    return localDate > new Date(ADVENT_YEAR, 11, day).getTime()
+}

@@ -99,6 +99,21 @@ describe('AdventRaffleFlowStage', () => {
         expect(goldDays).toHaveLength(tickets.length)
     })
 
+    it.each([
+        ['tells the visitor to open each door on its day in the card of a door that earned no ticket', 2, true],
+        ['says nothing about tickets in the card of a door opened on its day', 1, false],
+    ])('%s', async (_, day, hasNotice) => {
+        useMocks(calendarMocks([1, 3, 4]))
+        await renderOn(new Date(2026, 11, 6, 9, 0), [1, 2, 3, 4, 5], DESKTOP)
+
+        act(() => fireEvent.click(door(day)))
+        await advance(100)
+
+        expect(!!within(screen.getByRole('dialog')).queryByText(/Open each door on its day to collect one\./)).toBe(
+            hasNotice
+        )
+    })
+
     it('opens door 24 into the present with the heart hoggy, then its card once the opening has played', async () => {
         useMocks(calendarMocks([]))
         await renderOn(new Date(2026, 11, 24, 9, 0), DAYS.slice(0, 23), DESKTOP)
