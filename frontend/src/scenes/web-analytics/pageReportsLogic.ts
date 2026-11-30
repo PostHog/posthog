@@ -1034,6 +1034,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                     const query = tile?.tabs.find((tab) => tab.id === tabId)?.query
 
                     if (query && 'source' in query && query.source) {
+                        // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                         const modifiedQuery = JSON.parse(JSON.stringify(query))
 
                         // Find and update the $current_url property filter

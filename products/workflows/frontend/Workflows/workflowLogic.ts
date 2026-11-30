@@ -4110,6 +4110,7 @@ export const workflowLogic = kea<workflowLogicType>([
                         // save look like a content change.
                         const baseline = latest
                             ? sanitizeWorkflow(
+                                  // oxlint-disable-next-line react-doctor/no-json-parse-stringify-clone
                                   JSON.parse(JSON.stringify(withStagedDraft(latest))),
                                   values.hogFunctionTemplatesById
                               )

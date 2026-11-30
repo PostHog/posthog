@@ -26,6 +26,7 @@ export function SignalCardDisclosureProvider({
     children,
 }: SignalCardDisclosureState & { children: React.ReactNode }): JSX.Element {
     return (
+        // oxlint-disable-next-line react-doctor/jsx-no-constructed-context-values
         <SignalCardDisclosureContext.Provider value={{ expanded, onChange }}>
             {children}
         </SignalCardDisclosureContext.Provider>
