@@ -10,7 +10,6 @@ from posthog.admin.console.panels import Fact
 from posthog.admin.dagster_links import dagster_run_url
 from posthog.admin.organization_members import organization_memberships
 from posthog.dataclasses import frozen
-from posthog.helpers.impersonation import Impersonation
 from posthog.models.data_deletion_request import DataDeletionRequest
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import Organization, OrganizationMembership
@@ -21,6 +20,8 @@ from posthog.models.user import User
 # Support tools link to staff pages with `?ticket=<ticket url>`, and Log in as user prefills its reason from it.
 SUPPORT_TICKET_PARAM = "ticket"
 RELATED_SEGMENT = "related"
+# A tool about one record sits under that record, at <record>/<pk>/tools/<tool>/.
+TOOLS_SEGMENT = "tools"
 
 
 @frozen
@@ -76,6 +77,8 @@ class RecordType:
     label: ClassVar[str]
     # A Django path converter for the primary key, so a malformed key is a 404 before any query runs.
     pk_converter: ClassVar[str]
+    # The key of the tool that lists every record of this type. Its plural URL opens that tool, or the lookup.
+    list_tool: ClassVar[str | None] = None
 
     def queryset(self) -> QuerySet:
         raise NotImplementedError
@@ -112,6 +115,10 @@ class RecordType:
     @property
     def related_url_name(self) -> str:
         return f"admin_console_{self.key}_related"
+
+    @property
+    def tool_url_name(self) -> str:
+        return f"admin_console_{self.key}_tool"
 
     def url(self, obj: Model) -> str:
         return reverse(self.url_name, kwargs={"pk": obj.pk})
@@ -194,7 +201,7 @@ class TeamRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_team_change", args=[obj.pk]),
                 title="The raw Team row, with every field",
             ),
@@ -241,7 +248,7 @@ class OrganizationRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_organization_change", args=[obj.pk]),
                 title="The raw Organization row, with every field",
             ),
@@ -291,7 +298,7 @@ class ProjectRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_project_change", args=[obj.pk]),
                 title="The raw Project row, with every field",
             ),
@@ -340,26 +347,13 @@ class UserRecord(RecordType):
 
     def links(self, obj: Model) -> list[RecordLink]:
         assert isinstance(obj, User)
-        links = []
-        # The most used staff action on a user, so it sits in the header and not in a panel further down.
-        if Impersonation.refusal(obj) is None:
-            links.append(
-                RecordLink(
-                    label="Log in as user",
-                    href=reverse(
-                        self.operation_url_name,
-                        kwargs={"pk": obj.pk, "panel_key": "log-in-as", "operation_key": "log-in"},
-                    ),
-                )
-            )
-        links.append(
+        return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_user_change", args=[obj.pk]),
                 title="The raw User row, with every field",
             )
-        )
-        return links
+        ]
 
     def relations(self) -> tuple[Relation, ...]:
         return (
@@ -392,6 +386,7 @@ class DeletionRequestRecord(RecordType):
     plural = "deletion-requests"
     label = "Deletion request"
     pk_converter = "uuid"
+    list_tool = "deletion-requests"
 
     def queryset(self) -> QuerySet:
         return DataDeletionRequest.objects.select_related("approved_by", "criteria_updated_by")
@@ -416,7 +411,7 @@ class DeletionRequestRecord(RecordType):
         assert isinstance(obj, DataDeletionRequest)
         links = [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_datadeletionrequest_change", args=[obj.pk]),
                 title="The raw request, with every field",
             ),
@@ -434,6 +429,7 @@ class OAuthApplicationRecord(RecordType):
     plural = "oauth-applications"
     label = "OAuth application"
     pk_converter = "uuid"
+    list_tool = "oauth-applications"
 
     def queryset(self) -> QuerySet:
         return OAuthApplication.objects.select_related("organization", "provisioning_review")
@@ -455,7 +451,7 @@ class OAuthApplicationRecord(RecordType):
     def links(self, obj: Model) -> list[RecordLink]:
         return [
             RecordLink(
-                label="Raw record in Django admin",
+                label="Raw record",
                 href=reverse("admin:posthog_oauthapplication_change", args=[obj.pk]),
                 title="The raw OAuthApplication row: redirect URIs, scopes and the other OAuth settings",
             ),

@@ -48,11 +48,17 @@ from posthog.temporal.session_replay.rasterize_recording.activities.stuck_counte
     BumpStuckCounterInput,
     bump_stuck_counter_activity,
 )
+from posthog.usage_ingestion.client import UsageRecord
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend import quota
 from products.replay_vision.backend.api.observation_progress import _ObservationState, stream_observation_progress
 from products.replay_vision.backend.billing import observation_credits_for_model
+from products.replay_vision.backend.core.scanners.base import ChipSegment, Segment, SignalFinding, TextSegment
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput, ClassifierScanner
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput, MonitorScanner
+from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
+from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput, SummarizerScanner
 from products.replay_vision.backend.enqueue_claims import (
     _RELEASE_GRACE_SECONDS,
     pending_enqueue_claims_for_scanner,
@@ -67,7 +73,6 @@ from products.replay_vision.backend.models.replay_observation import (
 from products.replay_vision.backend.models.replay_observation_usage import ReplayObservationUsage
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerModel, ScannerType
 from products.replay_vision.backend.quota import QuotaSnapshot
-from products.replay_vision.backend.temporal import ACTIVITIES, ApplyScannerWorkflow
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
     _extract_segments,
     _inject_known_freeform_tags,
@@ -79,34 +84,28 @@ from products.replay_vision.backend.temporal.activities.call_scanner_provider im
 from products.replay_vision.backend.temporal.activities.cleanup_gemini_file import cleanup_gemini_file_activity
 from products.replay_vision.backend.temporal.activities.count_in_flight_applies import count_in_flight_applies
 from products.replay_vision.backend.temporal.activities.create_observation import create_observation_activity
-from products.replay_vision.backend.temporal.activities.embed_observation import embed_observation_activity
-from products.replay_vision.backend.temporal.activities.emit_classifier_tags import emit_classifier_tags_activity
-from products.replay_vision.backend.temporal.activities.emit_observation_event import (
-    _emit_event,
-    emit_observation_event_activity,
-)
+from products.replay_vision.backend.temporal.activities.embed_observation import embed_observation
+from products.replay_vision.backend.temporal.activities.emit_classifier_tags import emit_classifier_tags
+from products.replay_vision.backend.temporal.activities.emit_observation_event import _emit_event
 from products.replay_vision.backend.temporal.activities.emit_observation_signal import (
     SIGNAL_WEIGHT,
-    emit_observation_signal_summaries_activity,
+    emit_observation_signal_summaries,
 )
-from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset_activity
+from products.replay_vision.backend.temporal.activities.ensure_session_asset import ensure_session_asset
 from products.replay_vision.backend.temporal.activities.fetch_session_events import (
     _process_events,
-    fetch_session_events_activity,
+    fetch_session_events,
 )
-from products.replay_vision.backend.temporal.activities.fetch_session_network import fetch_session_network_activity
+from products.replay_vision.backend.temporal.activities.fetch_session_network import fetch_session_network
 from products.replay_vision.backend.temporal.activities.observation_state import (
     mark_observation_failed_activity,
     mark_observation_ineligible_activity,
-    mark_observation_running_activity,
-    mark_observation_succeeded_activity,
+    mark_observation_running,
+    mark_observation_succeeded,
 )
 from products.replay_vision.backend.temporal.activities.observation_steps import (
     finalize_observation_activity,
     prepare_observation_activity,
-)
-from products.replay_vision.backend.temporal.activities.resolve_experiment_variant import (
-    resolve_experiment_variant_activity,
 )
 from products.replay_vision.backend.temporal.activities.upload_video_to_gemini import (
     _write_and_upload,
@@ -129,11 +128,7 @@ from products.replay_vision.backend.temporal.gemini_cleanup_sweep.constants impo
     REDIS_KEY_PREFIX as _GEMINI_REDIS_KEY_PREFIX,
 )
 from products.replay_vision.backend.temporal.network_capture import SessionNetworkPayload
-from products.replay_vision.backend.temporal.scanners.base import ChipSegment, Segment, SignalFinding, TextSegment
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput, ClassifierScanner
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput, MonitorScanner
-from products.replay_vision.backend.temporal.scanners.scorer import ScorerOutput
-from products.replay_vision.backend.temporal.scanners.summarizer import SummarizerOutput, SummarizerScanner
+from products.replay_vision.backend.temporal.registry import ACTIVITIES
 from products.replay_vision.backend.temporal.state import (
     StateActivitiesEnum,
     generate_state_key,
@@ -175,6 +170,7 @@ from products.replay_vision.backend.temporal.types import (
 )
 from products.replay_vision.backend.temporal.video_clock import VideoClock
 from products.replay_vision.backend.temporal.workflow import (
+    ApplyScannerWorkflow,
     _activity_timeout_kind,
     _extract_kind_for_type,
     _failure_type,
@@ -1322,7 +1318,7 @@ class TestObservationStateActivities:
         observation = _make_observation(scanner, workflow_id="wf-1")
         assert observation.status == ObservationStatus.PENDING
 
-        mark_observation_running_activity(MarkObservationRunningInputs(observation_id=observation.id))
+        mark_observation_running(MarkObservationRunningInputs(observation_id=observation.id))
 
         observation.refresh_from_db()
         assert observation.status == ObservationStatus.RUNNING
@@ -1377,7 +1373,7 @@ class TestObservationStateActivities:
         observation.error_reason = "original"
         observation.save(update_fields=["status", "completed_at", "error_reason"])
 
-        mark_observation_running_activity(MarkObservationRunningInputs(observation_id=observation.id))
+        mark_observation_running(MarkObservationRunningInputs(observation_id=observation.id))
         mark_observation_failed_activity(
             MarkObservationFailedInputs(
                 observation_id=observation.id, error_reason="late failure", scanner_type=ScannerType.MONITOR
@@ -1392,12 +1388,12 @@ class TestObservationStateActivities:
         # `started_at` must survive at-least-once retries; duration metrics depend on it.
         scanner = _make_scanner()
         observation = _make_observation(scanner)
-        mark_observation_running_activity(MarkObservationRunningInputs(observation_id=observation.id))
+        mark_observation_running(MarkObservationRunningInputs(observation_id=observation.id))
         observation.refresh_from_db()
         first_started_at = observation.started_at
         assert first_started_at is not None
 
-        mark_observation_running_activity(MarkObservationRunningInputs(observation_id=observation.id))
+        mark_observation_running(MarkObservationRunningInputs(observation_id=observation.id))
         observation.refresh_from_db()
         assert observation.started_at == first_started_at
 
@@ -1406,7 +1402,7 @@ class TestObservationStateActivities:
         observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
         result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9))
 
-        mark_observation_succeeded_activity(
+        mark_observation_succeeded(
             MarkObservationSucceededInputs(
                 observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
             )
@@ -1425,7 +1421,7 @@ class TestObservationStateActivities:
         )
         result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="late", confidence=0.9))
 
-        mark_observation_succeeded_activity(
+        mark_observation_succeeded(
             MarkObservationSucceededInputs(
                 observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
             )
@@ -1441,7 +1437,7 @@ class TestObservationStateActivities:
         observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
         result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9))
 
-        mark_observation_succeeded_activity(
+        mark_observation_succeeded(
             MarkObservationSucceededInputs(
                 observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
             )
@@ -1465,10 +1461,37 @@ class TestObservationStateActivities:
             observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
         )
 
-        mark_observation_succeeded_activity(inputs)
-        mark_observation_succeeded_activity(inputs)  # retry: the transition is sticky, so no second receipt
+        mark_observation_succeeded(inputs)
+        mark_observation_succeeded(inputs)  # retry: the transition is sticky, so no second receipt
 
         assert ReplayObservationUsage.objects.filter(observation_id=observation.id).count() == 1
+
+    def test_a_retry_after_losing_the_usage_report_resends_the_same_record(self) -> None:
+        scanner = _make_scanner()
+        observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
+        result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9))
+        inputs = MarkObservationSucceededInputs(
+            observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
+        )
+
+        sent: list[list[UsageRecord]] = []
+
+        def lose_the_first_send(records: list[UsageRecord], *, site: str) -> None:
+            sent.append(records)
+            if len(sent) == 1:
+                raise RuntimeError("worker lost")
+
+        with patch(
+            "products.replay_vision.backend.temporal.activities.observation_state.report_usage",
+            side_effect=lose_the_first_send,
+        ):
+            with pytest.raises(RuntimeError):
+                mark_observation_succeeded(inputs)
+            mark_observation_succeeded(inputs)
+
+        lost, resent = sent
+        assert resent == lost
+        assert [r.record_id for r in resent] == [str(observation.id)]
 
     @pytest.mark.parametrize(
         "model_output,subject_email,expected_verdict,expected_has_email",
@@ -1512,8 +1535,8 @@ class TestObservationStateActivities:
                 "https://capture.example.com/i/v1/analytics/events",
                 json={"results": {str(observation.id): {"result": "ok"}}},
             )
-            mark_observation_succeeded_activity(inputs)
-            mark_observation_succeeded_activity(inputs)  # retry: the transition is sticky, so no second event
+            mark_observation_succeeded(inputs)
+            mark_observation_succeeded(inputs)  # retry: the transition is sticky, so no second event
             requests_sent = [call.request for call in capture.calls]
 
         assert len(requests_sent) == 1
@@ -1564,6 +1587,13 @@ class TestObservationStateActivities:
                 "replay_vision_scan_ineligible",
                 "too_short",
             ),
+            (
+                mark_observation_ineligible_activity,
+                MarkObservationIneligibleInputs,
+                "no_ai_consent:consent withdrawn",
+                "replay_vision_scan_ineligible",
+                "no_ai_consent",
+            ),
         ],
     )
     def test_terminal_scan_telemetry_carries_kind_and_fires_once(
@@ -1613,7 +1643,7 @@ class TestObservationStateActivities:
             "products.replay_vision.backend.temporal.activities.observation_state.posthoganalytics.capture"
         ) as capture:
             if status == ObservationStatus.SUCCEEDED:
-                mark_observation_succeeded_activity(
+                mark_observation_succeeded(
                     MarkObservationSucceededInputs(
                         observation_id=observation.id,
                         scanner_result=ScannerResult(
@@ -1660,7 +1690,7 @@ class TestEmitObservationEventActivity:
     def test_experiment_scanner_event_carries_experiment_and_variant(self) -> None:
         # HogQL readouts group `$recording_observed` by these two properties instead of joining
         # the exposure data; dropping either silently empties every per-variant chart.
-        from products.replay_vision.backend.temporal.scanners.experiment import ExperimentOutput
+        from products.replay_vision.backend.core.scanners.experiment import ExperimentOutput
 
         scanner = _make_scanner(
             scanner_type=ScannerType.EXPERIMENT, scanner_config={"prompt": "p", "experiment_id": 42}
@@ -1808,7 +1838,7 @@ class TestObservationStateMetricsAndLogs:
         before = _counter_value("replay_vision_observations_total", status="succeeded", scanner_type="monitor")
 
         with capture_logs() as logs:
-            mark_observation_succeeded_activity(
+            mark_observation_succeeded(
                 MarkObservationSucceededInputs(
                     observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
                 )
@@ -1892,13 +1922,12 @@ class TestObservationStateMetricsAndLogs:
     def test_activity_duration_histogram_records_success_observation(self) -> None:
         scanner = _make_scanner()
         observation = _make_observation(scanner, status=ObservationStatus.RUNNING, started_at=timezone.now())
-        result = ScannerResult(model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.8))
-        labels = {"activity": "mark_observation_succeeded_activity", "status": "succeeded"}
+        labels = {"activity": "mark_observation_failed_activity", "status": "succeeded"}
         before = _counter_value("replay_vision_activity_duration_seconds_count", **labels)
 
-        mark_observation_succeeded_activity(
-            MarkObservationSucceededInputs(
-                observation_id=observation.id, scanner_result=result, scanner_type=ScannerType.MONITOR
+        mark_observation_failed_activity(
+            MarkObservationFailedInputs(
+                observation_id=observation.id, scanner_type=ScannerType.MONITOR, error_reason="internal_error:boom"
             )
         )
 
@@ -1962,7 +1991,7 @@ class TestObservationStateMetricsAndLogs:
                 ObservationStatus.SUCCEEDED,
                 "succeeded",
                 "replay_vision.observation.succeeded",
-                lambda obs_id: mark_observation_succeeded_activity(
+                lambda obs_id: mark_observation_succeeded(
                     MarkObservationSucceededInputs(
                         observation_id=obs_id,
                         scanner_result=ScannerResult(
@@ -2001,7 +2030,7 @@ class TestObservationStateMetricsAndLogs:
     def test_activity_duration_histogram_records_failure_observation(self) -> None:
         scanner = _make_scanner()
         observation = _make_observation(scanner, status=ObservationStatus.PENDING)
-        labels = {"activity": "mark_observation_succeeded_activity", "status": "failed"}
+        labels = {"activity": "mark_observation_failed_activity", "status": "failed"}
         before = _counter_value("replay_vision_activity_duration_seconds_count", **labels)
 
         with patch(
@@ -2010,13 +2039,11 @@ class TestObservationStateMetricsAndLogs:
         ) as mock_objects:
             mock_objects.filter.return_value.update.side_effect = RuntimeError("db blew up")
             with pytest.raises(RuntimeError):
-                mark_observation_succeeded_activity(
-                    MarkObservationSucceededInputs(
+                mark_observation_failed_activity(
+                    MarkObservationFailedInputs(
                         observation_id=observation.id,
-                        scanner_result=ScannerResult(
-                            model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.8)
-                        ),
                         scanner_type=ScannerType.MONITOR,
+                        error_reason="internal_error:boom",
                     )
                 )
 
@@ -2057,7 +2084,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(
                     observation_id=observation_id,
                     team_id=scanner.team_id,
@@ -2109,7 +2136,7 @@ class TestFetchSessionEventsActivity:
                 },
             ),
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation.id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2141,7 +2168,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2179,7 +2206,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(
                     observation_id=observation_id,
                     team_id=scanner.team_id,
@@ -2239,7 +2266,7 @@ class TestFetchSessionEventsActivity:
             return_value=mock_obj,
         ):
             with pytest.raises(IneligibleSessionError) as exc_info:
-                await fetch_session_events_activity(
+                await fetch_session_events(
                     FetchSessionEventsInputs(
                         observation_id=observation_id, team_id=scanner.team_id, session_id="sess-x"
                     )
@@ -2270,7 +2297,7 @@ class TestFetchSessionEventsActivity:
             return_value=mock_obj,
         ):
             with pytest.raises(IneligibleSessionError) as exc_info:
-                await fetch_session_events_activity(
+                await fetch_session_events(
                     FetchSessionEventsInputs(
                         observation_id=observation_id, team_id=scanner.team_id, session_id="sess-empty"
                     )
@@ -2292,7 +2319,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2328,7 +2355,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2370,7 +2397,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2406,7 +2433,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2445,7 +2472,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2480,7 +2507,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2518,7 +2545,7 @@ class TestFetchSessionEventsActivity:
             ),
             patch("products.replay_vision.backend.temporal.activities.fetch_session_events._MAX_TOTAL_EVENT_ROWS", 6),
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2546,7 +2573,7 @@ class TestFetchSessionEventsActivity:
             "products.replay_vision.backend.temporal.activities.fetch_session_events.SessionReplayEvents",
             return_value=mock_obj,
         ):
-            await fetch_session_events_activity(
+            await fetch_session_events(
                 FetchSessionEventsInputs(observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1")
             )
 
@@ -2566,7 +2593,7 @@ class TestFetchSessionEventsActivity:
             return_value=mock_obj,
         ):
             with pytest.raises(ApplicationError) as exc_info:
-                await fetch_session_events_activity(
+                await fetch_session_events(
                     FetchSessionEventsInputs(
                         observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1"
                     )
@@ -2588,7 +2615,7 @@ class TestFetchSessionEventsActivity:
             return_value=mock_obj,
         ):
             with pytest.raises(ApplicationError) as exc_info:
-                await fetch_session_events_activity(
+                await fetch_session_events(
                     FetchSessionEventsInputs(
                         observation_id=observation_id, team_id=scanner.team_id, session_id="sess-1"
                     )
@@ -2602,7 +2629,7 @@ class TestFetchSessionNetworkActivity:
     async def test_unconfigured_recording_api_fails_without_retry(self) -> None:
         with override_settings(RECORDING_API_URL=""):
             with pytest.raises(ApplicationError) as exc_info:
-                await fetch_session_network_activity(
+                await fetch_session_network(
                     FetchSessionNetworkInputs(observation_id=uuid.uuid4(), team_id=1, session_id="sess-1")
                 )
 
@@ -2796,9 +2823,7 @@ class TestEnsureSessionAssetActivity:
     @time_machine.travel("2026-06-15T10:30:00Z", tick=False)
     async def test_creates_new_asset_with_vision_render_params(self) -> None:
         scanner = await sync_to_async(_make_scanner)()
-        result = await ensure_session_asset_activity(
-            EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-fresh")
-        )
+        result = await ensure_session_asset(EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-fresh"))
         assert isinstance(result, EnsureSessionAssetOutput)
 
         asset = await ExportedAsset.objects.aget(pk=result.asset_id)
@@ -2816,12 +2841,8 @@ class TestEnsureSessionAssetActivity:
     @pytest.mark.asyncio
     async def test_reuses_existing_system_asset_for_same_session(self) -> None:
         scanner = await sync_to_async(_make_scanner)()
-        first = await ensure_session_asset_activity(
-            EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-reuse")
-        )
-        second = await ensure_session_asset_activity(
-            EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-reuse")
-        )
+        first = await ensure_session_asset(EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-reuse"))
+        second = await ensure_session_asset(EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-reuse"))
         assert first.asset_id == second.asset_id
 
         @sync_to_async
@@ -2835,7 +2856,7 @@ class TestEnsureSessionAssetActivity:
     @pytest.mark.asyncio
     async def test_reuse_does_not_mutate_existing_asset(self) -> None:
         scanner = await sync_to_async(_make_scanner)()
-        first = await ensure_session_asset_activity(
+        first = await ensure_session_asset(
             EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-immutable")
         )
 
@@ -2851,9 +2872,7 @@ class TestEnsureSessionAssetActivity:
 
         await _stamp_output()
 
-        await ensure_session_asset_activity(
-            EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-immutable")
-        )
+        await ensure_session_asset(EnsureSessionAssetInputs(team_id=scanner.team_id, session_id="sess-immutable"))
 
         asset = await ExportedAsset.objects.aget(pk=first.asset_id)
         ctx = asset.export_context or {}
@@ -2973,7 +2992,6 @@ async def _run_workflow(
     inputs: ApplyScannerInputs,
     mocks: _WorkflowMocks,
     workflow_id: str = "wf-test",
-    folded: bool = False,
 ) -> None:
     workflow_info = MagicMock()
     workflow_info.workflow_id = workflow_id
@@ -2984,63 +3002,15 @@ async def _run_workflow(
         # `wf.logger` requires a real workflow event loop, which this direct-call harness skips.
         patch("temporalio.workflow.logger"),
         patch("temporalio.workflow.now", return_value=dt.datetime(2026, 1, 1, tzinfo=dt.UTC)),
-        # Histories from before the fold replay the per-step activities, so both paths stay covered.
-        patch("temporalio.workflow.patched", return_value=folded),
+        patch("temporalio.workflow.deprecate_patch"),
     ):
         await ApplyScannerWorkflow().run(inputs)
 
 
 @pytest.mark.asyncio
-async def test_apply_scanner_workflow_drives_full_success_pipeline() -> None:
-    new_observation_id = uuid.uuid4()
-    model_output = MonitorOutput(verdict="yes", reasoning="user exported", confidence=0.9)
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(model_output=model_output),
-        },
-    )
-
-    inputs = _build_inputs(session_id="sess-1", team_id=99)
-    await _run_workflow(inputs, mocks, workflow_id="wf-success")
-
-    activity_order = [fn for fn, _ in mocks.activity_calls]
-    assert activity_order[:2] == [create_observation_activity, mark_observation_running_activity]
-    # fetch + network + ensure_asset run in parallel — order between them is non-deterministic.
-    assert set(activity_order[2:5]) == {
-        fetch_session_events_activity,
-        fetch_session_network_activity,
-        ensure_session_asset_activity,
-    }
-    # Success is persisted before any downstream emission so a late transient failure can't discard the result.
-    assert activity_order[5:] == [
-        upload_video_to_gemini_activity,
-        call_scanner_provider_activity,
-        mark_observation_succeeded_activity,
-        emit_observation_event_activity,
-        embed_observation_activity,
-        cleanup_gemini_file_activity,
-    ]
-    assert len(mocks.child_calls) == 1
-    assert mocks.child_calls[0][1]["id"] == f"replay-vision-rasterize-99-sess-1-{inputs.scanner_id}"
-
-    emit_input = next(arg for fn, arg in mocks.activity_calls if fn is emit_observation_event_activity)
-    assert emit_input.model_output == model_output
-    cleanup_input = next(arg for fn, arg in mocks.activity_calls if fn is cleanup_gemini_file_activity)
-    assert cleanup_input.gemini_file_name == "files/x"
-    succeeded = next(arg for fn, arg in mocks.activity_calls if fn is mark_observation_succeeded_activity)
-    assert succeeded.scanner_result.signals_count == 0
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("finalize_fails", [False, True])
 async def test_folded_apply_scanner_workflow_runs_two_activities_around_the_model_call(finalize_fails: bool) -> None:
+    inputs = _build_inputs(session_id="sess-1", team_id=99)
     new_observation_id = uuid.uuid4()
     model_output = MonitorOutput(verdict="yes", reasoning="user exported", confidence=0.9)
     mocks = _WorkflowMocks(
@@ -3059,9 +3029,9 @@ async def test_folded_apply_scanner_workflow_runs_two_activities_around_the_mode
 
     if finalize_fails:
         with pytest.raises(ApplicationError, match="db down"):
-            await _run_workflow(_build_inputs(), mocks, folded=True)
+            await _run_workflow(inputs, mocks)
     else:
-        await _run_workflow(_build_inputs(), mocks, folded=True)
+        await _run_workflow(inputs, mocks)
 
     pipeline = [
         create_observation_activity,
@@ -3076,6 +3046,7 @@ async def test_folded_apply_scanner_workflow_runs_two_activities_around_the_mode
         [*pipeline, mark_observation_failed_activity, cleanup_gemini_file_activity] if finalize_fails else pipeline
     )
     assert [fn for fn, _ in mocks.activity_calls] == expected
+    assert mocks.child_calls[0][1]["id"] == f"replay-vision-rasterize-99-sess-1-{inputs.scanner_id}"
     finalize_input = next(arg for fn, arg in mocks.activity_calls if fn is finalize_observation_activity)
     assert finalize_input.gemini_file_name == "files/x"
     assert finalize_input.exported_asset_id == 42
@@ -3216,9 +3187,8 @@ async def test_apply_scanner_workflow_marks_failed_when_fetch_raises() -> None:
             create_observation_activity: CreateObservationOutput(
                 observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
             ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
         },
-        activity_errors={fetch_session_events_activity: fetch_error},
+        activity_errors={prepare_observation_activity: fetch_error},
     )
 
     with pytest.raises(ApplicationError, match="no events"):
@@ -3226,8 +3196,7 @@ async def test_apply_scanner_workflow_marks_failed_when_fetch_raises() -> None:
 
     called = {fn for fn, _ in mocks.activity_calls}
     assert create_observation_activity in called
-    assert mark_observation_running_activity in called
-    assert fetch_session_events_activity in called
+    assert prepare_observation_activity in called
     assert mark_observation_failed_activity in called
     assert mocks.child_calls == []
 
@@ -3246,9 +3215,8 @@ async def test_apply_scanner_workflow_marks_failed_when_fetch_raises() -> None:
     ],
 )
 async def test_apply_scanner_workflow_attributes_an_experiment_scan_end_to_end(exposed: bool) -> None:
-    # The gather unpacks results by position, so a swapped index would hand the provider and the
-    # stored result the wrong value without any activity-level test noticing.
-    from products.replay_vision.backend.temporal.scanners.experiment import ExperimentOutput
+    # The workflow hands the prepared resolution to both the provider call and finalize, which no activity-level test sees.
+    from products.replay_vision.backend.core.scanners.experiment import ExperimentOutput
 
     context = {"name": "Checkout test", "feature_flag_key": "checkout-flag"}
     mocks = _WorkflowMocks(
@@ -3256,9 +3224,11 @@ async def test_apply_scanner_workflow_attributes_an_experiment_scan_end_to_end(e
             create_observation_activity: CreateObservationOutput(
                 observation_id=uuid.uuid4(), was_created=True, scanner_type=ScannerType.EXPERIMENT
             ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            resolve_experiment_variant_activity: ResolveExperimentVariantOutput(
-                applicable=True, experiment_variant="test", session_duration_s=250.0, experiment_context=context
+            prepare_observation_activity: PrepareObservationOutput(
+                asset=EnsureSessionAssetOutput(asset_id=42),
+                experiment_resolution=ResolveExperimentVariantOutput(
+                    applicable=True, experiment_variant="test", session_duration_s=250.0, experiment_context=context
+                ),
             ),
             upload_video_to_gemini_activity: UploadedVideo(
                 file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
@@ -3271,7 +3241,7 @@ async def test_apply_scanner_workflow_attributes_an_experiment_scan_end_to_end(e
             {}
             if exposed
             else {
-                resolve_experiment_variant_activity: IneligibleSessionError(
+                prepare_observation_activity: IneligibleSessionError(
                     "not exposed", kind=IneligibleSessionKind.NOT_EXPOSED
                 )
             }
@@ -3285,19 +3255,20 @@ async def test_apply_scanner_workflow_attributes_an_experiment_scan_end_to_end(e
             await _run_workflow(_build_inputs(session_id="sess-exp"), mocks)
 
     called = [fn for fn, _ in mocks.activity_calls]
-    assert resolve_experiment_variant_activity in called
-    assert fetch_session_network_activity in called
+    prepare = next(arg for fn, arg in mocks.activity_calls if fn is prepare_observation_activity)
+    assert prepare.resolve_experiment is True
     if not exposed:
         ineligible = next(arg for fn, arg in mocks.activity_calls if fn is mark_observation_ineligible_activity)
         assert ineligible.error_reason.startswith(f"{IneligibleSessionKind.NOT_EXPOSED}:")
         assert call_scanner_provider_activity not in called
         return
     provider = next(arg for fn, arg in mocks.activity_calls if fn is call_scanner_provider_activity)
-    succeeded = next(arg for fn, arg in mocks.activity_calls if fn is mark_observation_succeeded_activity)
+    finalize = next(arg for fn, arg in mocks.activity_calls if fn is finalize_observation_activity)
     assert provider.experiment_variant == "test"
     assert provider.experiment_context == context
-    assert succeeded.scanner_result.experiment_variant == "test"
-    assert succeeded.scanner_result.session_duration_s == 250.0
+    assert finalize.experiment_resolution is not None
+    assert finalize.experiment_resolution.experiment_variant == "test"
+    assert finalize.experiment_resolution.session_duration_s == 250.0
 
 
 @pytest.mark.asyncio
@@ -3329,7 +3300,7 @@ async def test_apply_scanner_workflow_splits_rasterizer_failures_by_cause(
             create_observation_activity: CreateObservationOutput(
                 observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
             ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
+            prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
         },
         # Mirrors how the rasterizer's own error reaches the parent: wrapped twice by Temporal.
         child_error=_wrap_in_child_workflow_error(_wrap_in_activity_error(leaf))
@@ -3357,7 +3328,7 @@ async def test_apply_scanner_workflow_bumps_the_stuck_counter_when_a_render_time
             create_observation_activity: CreateObservationOutput(
                 observation_id=uuid.uuid4(), was_created=True, scanner_type=ScannerType.MONITOR
             ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
+            prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
         },
         child_error=_wrap_in_child_workflow_error(
             TemporalTimeoutError("timed out", type=TimeoutType.START_TO_CLOSE, last_heartbeat_details=[])
@@ -3407,7 +3378,7 @@ async def test_apply_scanner_workflow_classifies_rasterizer_dependency_failure_b
             create_observation_activity: CreateObservationOutput(
                 observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
             ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
+            prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
         },
         child_error=_wrap_in_child_workflow_error(_wrap_in_activity_error(leaf)),
     )
@@ -3442,7 +3413,7 @@ async def test_apply_scanner_workflow_cleans_up_gemini_file_when_call_provider_f
             create_observation_activity: CreateObservationOutput(
                 observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
             ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
+            prepare_observation_activity: PrepareObservationOutput(asset=EnsureSessionAssetOutput(asset_id=42)),
             upload_video_to_gemini_activity: UploadedVideo(
                 file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
             ),
@@ -3459,88 +3430,7 @@ async def test_apply_scanner_workflow_cleans_up_gemini_file_when_call_provider_f
     assert cleanup_gemini_file_activity in called  # cleanup ran despite call_provider raising
     assert mark_observation_failed_activity in called
     # mark_succeeded must NOT have been called
-    assert mark_observation_succeeded_activity not in called
-
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_succeeds_even_when_cleanup_fails() -> None:
-    # Cleanup is best-effort; a cleanup failure must not bring down an already-succeeded workflow.
-    new_observation_id = uuid.uuid4()
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(
-                model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9),
-            ),
-        },
-        activity_errors={cleanup_gemini_file_activity: RuntimeError("cleanup failed")},
-    )
-
-    # Workflow should complete without raising despite cleanup failure.
-    await _run_workflow(_build_inputs(session_id="sess-ok"), mocks)
-
-    called = {fn for fn, _ in mocks.activity_calls}
-    assert mark_observation_succeeded_activity in called
-    assert emit_observation_event_activity in called
-    assert cleanup_gemini_file_activity in called
-
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_stays_succeeded_when_post_success_emissions_fail() -> None:
-    # Once the result is persisted, event/embedding outages must not demote the observation to FAILED.
-    new_observation_id = uuid.uuid4()
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(
-                model_output=MonitorOutput(verdict="yes", reasoning="ok", confidence=0.9),
-            ),
-        },
-        activity_errors={
-            emit_observation_event_activity: RuntimeError("kafka down"),
-            embed_observation_activity: RuntimeError("embedding service down"),
-        },
-    )
-
-    await _run_workflow(_build_inputs(session_id="sess-flaky"), mocks)
-
-    called = {fn for fn, _ in mocks.activity_calls}
-    assert mark_observation_succeeded_activity in called
-    assert emit_observation_event_activity in called
-    assert embed_observation_activity in called
-    assert mark_observation_failed_activity not in called
-
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_marks_failed_when_mark_running_fails() -> None:
-    # An exhausted mark_running must land the row in FAILED, not strand it in PENDING.
-    new_observation_id = uuid.uuid4()
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-        },
-        activity_errors={mark_observation_running_activity: ApplicationError("db down", non_retryable=True)},
-    )
-
-    with pytest.raises(ApplicationError, match="db down"):
-        await _run_workflow(_build_inputs(session_id="sess-db-down"), mocks)
-
-    failed_input = next(arg for fn, arg in mocks.activity_calls if fn is mark_observation_failed_activity)
-    assert failed_input.observation_id == new_observation_id
+    assert finalize_observation_activity not in called
 
 
 @pytest.mark.asyncio
@@ -3683,7 +3573,7 @@ async def test_embed_observation_emits_title_and_summary_as_one_document() -> No
     with patch(
         "products.replay_vision.backend.temporal.activities.embed_observation.emit_embedding_request"
     ) as mock_emit:
-        await embed_observation_activity(inputs)
+        await embed_observation(inputs)
 
     assert [call.kwargs["rendering"] for call in mock_emit.call_args_list] == ["summary"]
     assert mock_emit.call_args.kwargs["content"] == (
@@ -3726,7 +3616,7 @@ async def test_embed_observation_emits_reasoning_for_non_summarizer(_name, model
     with patch(
         "products.replay_vision.backend.temporal.activities.embed_observation.emit_embedding_request"
     ) as mock_emit:
-        await embed_observation_activity(inputs)
+        await embed_observation(inputs)
 
     assert [call.kwargs["rendering"] for call in mock_emit.call_args_list] == ["reasoning"]
     call = mock_emit.call_args_list[0]
@@ -3753,7 +3643,7 @@ async def test_embed_observation_raises_propagates_failure() -> None:
         side_effect=RuntimeError("kafka down"),
     ):
         with pytest.raises(RuntimeError, match="kafka down"):
-            await embed_observation_activity(inputs)
+            await embed_observation(inputs)
 
 
 @pytest.mark.asyncio
@@ -3774,7 +3664,7 @@ async def test_emit_classifier_tags_produces_kafka_payload() -> None:
     ):
         producer = mock_producer_scope.return_value.__enter__.return_value
 
-        await emit_classifier_tags_activity(inputs)
+        await emit_classifier_tags(inputs)
 
     producer.produce.assert_called_once()
     payload = producer.produce.call_args.kwargs["data"]
@@ -3800,7 +3690,7 @@ async def test_emit_classifier_tags_raises_when_metadata_missing() -> None:
         return_value=None,
     ):
         with pytest.raises(ApplicationError, match="No persisted session metadata"):
-            await emit_classifier_tags_activity(inputs)
+            await emit_classifier_tags(inputs)
 
 
 @pytest.mark.asyncio
@@ -3819,7 +3709,7 @@ async def test_embed_observation_raises_when_kafka_delivery_fails() -> None:
         return_value=failed_result,
     ):
         with pytest.raises(RuntimeError, match="broker timeout"):
-            await embed_observation_activity(inputs)
+            await embed_observation(inputs)
 
 
 @pytest.mark.asyncio
@@ -3844,126 +3734,99 @@ async def test_emit_classifier_tags_raises_when_kafka_delivery_fails() -> None:
         producer.produce.return_value = failed_result
 
         with pytest.raises(RuntimeError, match="broker timeout"):
-            await emit_classifier_tags_activity(inputs)
+            await emit_classifier_tags(inputs)
+
+
+def _finalize_inputs(call_output: ScannerCallOutput) -> FinalizeObservationInputs:
+    return FinalizeObservationInputs(
+        team_id=1,
+        session_id="s",
+        scanner_id=uuid.uuid4(),
+        observation_id=uuid.uuid4(),
+        scanner_type=ScannerType.MONITOR,
+        exported_asset_id=42,
+        call_output=call_output,
+    )
 
 
 @pytest.mark.asyncio
-async def test_apply_scanner_workflow_dispatches_summarizer_embedding() -> None:
-    new_observation_id = uuid.uuid4()
-    model_output = _summarizer_output()
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id,
-                was_created=True,
-                scanner_type=ScannerType.SUMMARIZER,
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(model_output=model_output),
-        },
-    )
+@pytest.mark.parametrize(
+    "model_output, expected_deliveries",
+    [
+        (_summarizer_output(), ["embed", "event"]),
+        (_summarizer_output_without_text(), ["event"]),
+        (_classifier_output(), ["embed", "event", "tags"]),
+        # Monitors embed their reasoning, but only classifiers fan out tags.
+        (MonitorOutput(verdict="yes", reasoning="user exported", confidence=0.9), ["embed", "event"]),
+    ],
+)
+async def test_finalize_observation_activity_dispatches_deliveries_by_output_type(
+    model_output: Any, expected_deliveries: list[str]
+) -> None:
+    delivered: list[tuple[str, Any]] = []
 
-    await _run_workflow(_build_inputs(session_id="sess-sum", team_id=99), mocks, workflow_id="wf-sum")
+    def record(step: str) -> Any:
+        async def run(step_inputs: Any) -> None:
+            delivered.append((step, step_inputs))
 
-    activity_order = [fn for fn, _ in mocks.activity_calls]
-    call_idx = activity_order.index(call_scanner_provider_activity)
-    assert activity_order[call_idx + 1] == mark_observation_succeeded_activity
-    assert activity_order[call_idx + 2] == emit_observation_event_activity
-    assert activity_order[call_idx + 3] == embed_observation_activity
-    assert emit_classifier_tags_activity not in activity_order
+        return run
 
-    embed_input = next(arg for fn, arg in mocks.activity_calls if fn is embed_observation_activity)
-    assert embed_input.session_id == "sess-sum"
-    assert embed_input.team_id == 99
-    assert embed_input.model_output == model_output
+    with (
+        patch(f"{_APPLY_STEPS}.mark_observation_succeeded"),
+        patch(f"{_APPLY_STEPS}.emit_observation_event", record("event")),
+        patch(f"{_APPLY_STEPS}.embed_observation", record("embed")),
+        patch(f"{_APPLY_STEPS}.emit_classifier_tags", record("tags")),
+        patch(f"{_APPLY_STEPS}.database_sync_to_async", _inline_sync_to_async),
+        patch("products.replay_vision.backend.temporal.decorators.close_stale_db_connections"),
+    ):
+        await finalize_observation_activity(_finalize_inputs(ScannerCallOutput(model_output=model_output)))
 
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_skips_summarizer_embedding_when_summary_blank() -> None:
-    new_observation_id = uuid.uuid4()
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id,
-                was_created=True,
-                scanner_type=ScannerType.SUMMARIZER,
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(model_output=_summarizer_output_without_text()),
-        },
-    )
-
-    await _run_workflow(_build_inputs(session_id="sess-blank"), mocks)
-
-    called = {fn for fn, _ in mocks.activity_calls}
-    assert embed_observation_activity not in called
+    assert sorted(step for step, _ in delivered) == expected_deliveries
+    for step, step_inputs in delivered:
+        assert (step_inputs.classifier_output if step == "tags" else step_inputs.model_output) == model_output
 
 
 @pytest.mark.asyncio
-async def test_apply_scanner_workflow_dispatches_classifier_side_effect() -> None:
-    new_observation_id = uuid.uuid4()
-    model_output = _classifier_output()
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(model_output=model_output),
-        },
+@pytest.mark.parametrize("emission_times_out", [False, True])
+async def test_finalize_observation_activity_records_the_emitted_signals_on_the_result(
+    emission_times_out: bool,
+) -> None:
+    emitted = [EmittedSignal(problem_type="bug", headline="Checkout CTA does nothing", confidence=0.8)]
+    emit = MagicMock(side_effect=TimeoutError() if emission_times_out else None, return_value=emitted)
+    mark_succeeded = MagicMock()
+    call_output = ScannerCallOutput(
+        model_output=MonitorOutput(verdict="yes", reasoning="user hit the broken CTA", confidence=0.9),
+        signals=[
+            SignalFinding(
+                problem_type="bug",
+                headline="Checkout CTA does nothing",
+                start_time=30,
+                end_time=35,
+                url="https://app.example.com/cart",
+                description="Checkout CTA is broken on /cart",
+                confidence=0.8,
+            )
+        ],
     )
 
-    await _run_workflow(_build_inputs(session_id="sess-cls", team_id=99), mocks, workflow_id="wf-cls")
+    with (
+        patch(f"{_APPLY_STEPS}.emit_observation_signal_summaries", emit),
+        patch(f"{_APPLY_STEPS}.mark_observation_succeeded", mark_succeeded),
+        patch(f"{_APPLY_STEPS}.emit_observation_event", AsyncMock()),
+        patch(f"{_APPLY_STEPS}.embed_observation", AsyncMock()),
+        patch(f"{_APPLY_STEPS}.database_sync_to_async", _inline_sync_to_async),
+        patch("products.replay_vision.backend.temporal.decorators.close_stale_db_connections"),
+    ):
+        await finalize_observation_activity(_finalize_inputs(call_output))
 
-    # Classifiers embed their reasoning AND fan out tags; both run after success is persisted, embedding first.
-    activity_order = [fn for fn, _ in mocks.activity_calls]
-    call_idx = activity_order.index(call_scanner_provider_activity)
-    assert activity_order[call_idx + 1] == mark_observation_succeeded_activity
-    assert activity_order[call_idx + 2] == emit_observation_event_activity
-    assert activity_order[call_idx + 3] == embed_observation_activity
-    assert activity_order[call_idx + 4] == emit_classifier_tags_activity
-
-    embed_input = next(arg for fn, arg in mocks.activity_calls if fn is embed_observation_activity)
-    assert embed_input.model_output == model_output
-    tag_input = next(arg for fn, arg in mocks.activity_calls if fn is emit_classifier_tags_activity)
-    assert tag_input.classifier_output == model_output
-
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_embeds_monitor_reasoning_without_classifier_tags() -> None:
-    new_observation_id = uuid.uuid4()
-    model_output = MonitorOutput(verdict="yes", reasoning="user exported", confidence=0.9)
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(model_output=model_output),
-        },
-    )
-
-    await _run_workflow(_build_inputs(session_id="sess-mon", team_id=99), mocks, workflow_id="wf-mon")
-
-    called = {fn for fn, _ in mocks.activity_calls}
-    # Monitors carry a `reasoning` paragraph, so the embedding side-effect runs; only classifiers fan out tags.
-    assert embed_observation_activity in called
-    assert emit_classifier_tags_activity not in called
-
-    embed_input = next(arg for fn, arg in mocks.activity_calls if fn is embed_observation_activity)
-    assert embed_input.model_output == model_output
+    assert emit.call_args.args[0].exported_asset_id == 42
+    result = mark_succeeded.call_args.args[0].scanner_result
+    if emission_times_out:
+        assert (result.signals_count, result.signal_problem_types, result.signal_summaries) == (0, [], [])
+    else:
+        assert result.signals_count == 1
+        assert result.signal_problem_types == ["bug"]
+        assert [(s.problem_type, s.headline) for s in result.signal_summaries] == [("bug", "Checkout CTA does nothing")]
 
 
 def _wrap_in_activity_error(cause: ApplicationError) -> ActivityError:
@@ -4248,7 +4111,7 @@ class TestWorkflowErrorHelpers:
         [
             ("provider_call_timeout", "call_scanner_provider_activity", True, "provider_transient"),
             ("upload_timeout", "replay_vision_upload_video_to_gemini_activity", True, "provider_transient"),
-            ("other_activity_timeout", "replay_vision_fetch_session_events_activity", True, "infra_transient"),
+            ("other_activity_timeout", "prepare_observation_activity", True, "infra_transient"),
             ("provider_call_non_timeout", "call_scanner_provider_activity", False, None),
         ]
     )
@@ -4404,14 +4267,14 @@ class TestResolveCitations:
         assert resolved.reasoning_segments == [TextSegment(value="No citations here.")]
 
 
-# emit_observation_signal_summaries_activity
+# emit_observation_signal_summaries
 
 _EMIT_SIGNAL_PATCH = "products.replay_vision.backend.temporal.activities.emit_observation_signal.emit_signal"
 _LOAD_LLM_INPUTS_PATCH = "products.replay_vision.backend.temporal.activities.emit_observation_signal._load_llm_inputs"
 
 
 def _emitted_problem_types(inputs: EmitObservationSignalInputs) -> list[str]:
-    return [signal.problem_type for signal in emit_observation_signal_summaries_activity(inputs)]
+    return [signal.problem_type for signal in emit_observation_signal_summaries(inputs)]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -4609,102 +4472,6 @@ class TestEmitObservationSignalActivity:
 
         mock_emit.assert_awaited_once()
         assert not SignalSourceConfig.objects.filter(team=scanner.team).exists()
-
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_emits_the_signal_finding() -> None:
-    new_observation_id = uuid.uuid4()
-    model_output = MonitorOutput(verdict="yes", reasoning="user hit the broken CTA", confidence=0.9)
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(
-                model_output=model_output,
-                signals=[
-                    SignalFinding(
-                        problem_type="bug",
-                        headline="Checkout CTA does nothing",
-                        start_time=30,
-                        end_time=35,
-                        url="https://app.example.com/cart",
-                        description="Checkout CTA is broken on /cart",
-                        confidence=0.8,
-                    )
-                ],
-            ),
-            emit_observation_signal_summaries_activity: [
-                EmittedSignal(problem_type="bug", headline="Checkout CTA does nothing", confidence=0.8)
-            ],
-        },
-    )
-
-    await _run_workflow(_build_inputs(session_id="sess-sig", team_id=99), mocks)
-
-    order = [fn for fn, _ in mocks.activity_calls]
-    assert order.index(call_scanner_provider_activity) < order.index(emit_observation_signal_summaries_activity)
-    assert order.index(emit_observation_signal_summaries_activity) < order.index(emit_observation_event_activity)
-
-    signal_input = next(arg for fn, arg in mocks.activity_calls if fn is emit_observation_signal_summaries_activity)
-    assert signal_input.observation_id == new_observation_id
-    assert signal_input.exported_asset_id == 42  # threaded from ensure_session_asset_activity
-    assert signal_input.signals[0].description == "Checkout CTA is broken on /cart"
-    assert signal_input.signals[0].confidence == 0.8
-
-    succeeded = next(arg for fn, arg in mocks.activity_calls if fn is mark_observation_succeeded_activity)
-    assert succeeded.scanner_result.signals_count == 1
-    # The distinct problem types ride the row so the highlight feed can name the kind of issue.
-    assert succeeded.scanner_result.signal_problem_types == ["bug"]
-    # And the headline rides it too, so the card names the finding rather than counting it.
-    assert [(s.problem_type, s.headline) for s in succeeded.scanner_result.signal_summaries] == [
-        ("bug", "Checkout CTA does nothing")
-    ]
-
-
-@pytest.mark.asyncio
-async def test_apply_scanner_workflow_succeeds_when_the_signal_activity_fails() -> None:
-    new_observation_id = uuid.uuid4()
-    model_output = MonitorOutput(verdict="yes", reasoning="user hit the broken CTA", confidence=0.9)
-    mocks = _WorkflowMocks(
-        activity_results={
-            create_observation_activity: CreateObservationOutput(
-                observation_id=new_observation_id, was_created=True, scanner_type=ScannerType.MONITOR
-            ),
-            ensure_session_asset_activity: EnsureSessionAssetOutput(asset_id=42),
-            upload_video_to_gemini_activity: UploadedVideo(
-                file_uri="gemini://files/x", mime_type="video/mp4", gemini_file_name="files/x"
-            ),
-            call_scanner_provider_activity: ScannerCallOutput(
-                model_output=model_output,
-                signals=[
-                    SignalFinding(
-                        problem_type="bug",
-                        headline="Checkout CTA does nothing",
-                        start_time=30,
-                        end_time=35,
-                        url="https://app.example.com/cart",
-                        description="Checkout CTA is broken on /cart",
-                        confidence=0.8,
-                    )
-                ],
-            ),
-        },
-        activity_errors={emit_observation_signal_summaries_activity: TimeoutError("start-to-close exceeded")},
-    )
-
-    await _run_workflow(_build_inputs(session_id="sess-sig-fail", team_id=99), mocks)
-
-    called = [fn for fn, _ in mocks.activity_calls]
-    assert mark_observation_failed_activity not in called
-    succeeded = next(arg for fn, arg in mocks.activity_calls if fn is mark_observation_succeeded_activity)
-    assert succeeded.scanner_result.signals_count == 0
-    assert succeeded.scanner_result.signal_problem_types == []
-    assert succeeded.scanner_result.signal_summaries == []
 
 
 def test_process_events_reads_the_device_type_and_keeps_it_from_the_model() -> None:

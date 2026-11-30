@@ -10,6 +10,13 @@ from google.genai import types
 from google.genai.errors import APIError, ClientError
 from pydantic import BaseModel
 
+from products.replay_vision.backend.core.scanners.base import (
+    STEP_MAX_OUTPUT_TOKENS,
+    MissionStep,
+    SignalFinding,
+    SignalsResponse,
+)
+from products.replay_vision.backend.core.scanners.monitor import MonitorLlmResponse, MonitorOutput, MonitorScanner
 from products.replay_vision.backend.gemini_client import ReplayGemini
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.temporal.activities.call_scanner_provider import (
@@ -23,13 +30,6 @@ from products.replay_vision.backend.temporal.activities.call_scanner_provider im
 )
 from products.replay_vision.backend.temporal.errors import FailureKind, ScannerFailureError
 from products.replay_vision.backend.temporal.lookups import Lookup, LookupPlan
-from products.replay_vision.backend.temporal.scanners.base import (
-    STEP_MAX_OUTPUT_TOKENS,
-    MissionStep,
-    SignalFinding,
-    SignalsResponse,
-)
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorLlmResponse, MonitorOutput, MonitorScanner
 from products.replay_vision.backend.temporal.types import ScannerSnapshot
 from products.replay_vision.backend.temporal.video_clock import ActiveSpan, VideoClock
 
@@ -750,8 +750,8 @@ async def test_apply_experiment_scan_context_injects_into_experiment_scanners_on
     # ever learns the experiment; a broken injection silently degrades every experiment scan.
     from uuid import uuid4
 
+    from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.activities.call_scanner_provider import _apply_experiment_scan_context
-    from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.types import CallScannerProviderInputs
 
     inputs = CallScannerProviderInputs(
@@ -789,8 +789,8 @@ async def test_evaluation_calls_fall_back_to_the_persisted_attribution() -> None
     # they would test a suggested prompt without its experiment block.
     from uuid import uuid4
 
+    from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.activities.call_scanner_provider import _apply_experiment_scan_context
-    from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
     from products.replay_vision.backend.temporal.types import CallScannerProviderInputs
 
     inputs = CallScannerProviderInputs(

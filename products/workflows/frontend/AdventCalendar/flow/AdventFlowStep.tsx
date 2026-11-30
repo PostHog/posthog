@@ -40,7 +40,7 @@ interface Caption {
 function doorCaption(door: AdventDoor, today: number): Caption {
     const topic = door.question ? `${door.question.topic}?` : null
     if (door.status === 'open') {
-        return { title: door.reward?.name ?? null, detail: door.answer?.label ?? null }
+        return { title: topic ?? door.reward?.name ?? null, detail: door.answer?.label ?? null }
     }
     if (door.status === 'ready') {
         return { title: topic ?? (door.day === today ? 'Today' : 'Ready to open'), detail: topic && 'Answer to open' }
@@ -73,6 +73,10 @@ const captionId = (node: AdventFlowNode): string => `advent-flow-caption-${node.
 function captionAlign(orientation: AdventFlowOrientation, node: AdventFlowNode): string {
     if (orientation === 'column') {
         return 'items-start justify-center text-left'
+    }
+    if (node.caption.x >= node.tile.x + node.tile.width) {
+        const isAbove = node.caption.y < node.tile.y + node.tile.height / 2
+        return cn('items-start text-left', isAbove ? 'justify-end' : 'justify-start')
     }
     return node.lane === 'upper' ? 'items-center justify-end text-center' : 'items-center justify-start text-center'
 }
