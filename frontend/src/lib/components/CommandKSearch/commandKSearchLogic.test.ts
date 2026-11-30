@@ -196,6 +196,7 @@ describe('commandKSearchLogic', () => {
     })
 
     it('Load more starred keeps the highlight on the first item it reveals', () => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true })
         projectTreeDataLogic.actions.loadShortcutsSuccess(
             Array.from({ length: 7 }, (_, index) => ({
                 id: `star-${index}`,

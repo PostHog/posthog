@@ -213,8 +213,10 @@ export function tabSections({
     railEnabled,
 }: TabSectionsInput): CommandKSection[] {
     if (tab === ALL_TAB) {
-        const limited = emptyMode ? withStarredLimit(sections, starredLimit) : sections
-        return railEnabled ? withBuckets(limited, featureFlags) : limited
+        if (!railEnabled) {
+            return sections
+        }
+        return withBuckets(emptyMode ? withStarredLimit(sections, starredLimit) : sections, featureFlags)
     }
     const built = emptyMode
         ? emptySectionsForPane(local, tab, featureFlags)
