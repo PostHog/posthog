@@ -16,7 +16,7 @@ export function RecommendationConnectSearchConsole({
     const { reportRecommendationsActionClicked } = useActions(recommendationsLogic)
     return (
         <div className="flex flex-wrap items-center justify-between gap-3 rounded border px-3 py-2">
-            <span className="text-xs text-secondary">{SEARCH_CONSOLE_MISSING_MESSAGE}</span>
+            <span className="min-w-48 flex-1 text-xs text-secondary">{SEARCH_CONSOLE_MISSING_MESSAGE}</span>
             <LemonButton
                 size="xsmall"
                 type="secondary"
