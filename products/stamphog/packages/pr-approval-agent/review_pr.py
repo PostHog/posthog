@@ -1284,7 +1284,7 @@ class Pipeline:
         fam = self.familiarity
         prov = self.provenance
         lifted = cl.get("lifted_files") or {}
-        substantive_lines, substantive_files = substantive_size(pr.files)
+        substantive_lines, substantive_files = substantive_size(pr.files, pr.generated_paths)
         posthoganalytics.capture(
             distinct_id=pr.author,
             event="stamphog_review_completed",
