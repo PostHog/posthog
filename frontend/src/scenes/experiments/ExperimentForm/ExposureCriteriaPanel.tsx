@@ -6,6 +6,7 @@ import { LemonButton, LemonCollapse, LemonSelect, LemonTag, Tooltip } from '@pos
 import { TaxonomicFilterGroupType } from 'lib/components/TaxonomicFilter/types'
 import { TestAccountFilterSwitch } from 'lib/components/TestAccountFiltersSwitch'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { SeriesActionFilter } from 'scenes/insights/filters/ActionFilter/ActionFilter'
 import { MathAvailability } from 'scenes/insights/filters/ActionFilter/ActionFilterRow/types'
 import { teamLogic } from 'scenes/teamLogic'
@@ -21,6 +22,7 @@ import { ChartDisplayCategory, type Experiment, type FeatureFlagBasicType } from
 import { DefaultExposureEventNote } from 'products/experiments/frontend/components/DefaultExposureEventNote'
 import { NegatedEventFilterNote } from 'products/experiments/frontend/components/NegatedEventFilterNote'
 import { SelectableCard } from 'products/experiments/frontend/components/SelectableCard'
+import { commonActionFilterProps } from 'products/experiments/frontend/components/Selectors'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { WarehouseNativeExposureFields } from 'products/experiments/frontend/warehouseNative/WarehouseNativeExposureFields'
 import {
@@ -31,14 +33,13 @@ import {
 } from 'products/experiments/frontend/warehouseNative/warehouseNativeSources'
 
 import {
-    EXPERIMENT_EXPOSURE_EVENT,
     EXPOSURE_DEFAULT_EVENT,
+    draftDefaultExposureEvent,
     exposureEventLabel,
     getActivationConfig,
     resolveFilterTestAccounts,
     resolvedExposureEvent,
 } from '../exposureContract'
-import { commonActionFilterProps } from '../Metrics/Selectors'
 import { exposureConfigToSeries, seriesToExposureConfig } from '../utils'
 
 const DEFAULT_EXPOSURE_CONFIG: ExperimentEventExposureConfig = {
@@ -332,10 +333,10 @@ export function ExposureCriteriaPanel({
             !!warehouseExposure,
             metricDataSources ?? { warehouseNative: false, posthog: false }
         )
-    const experimentExposureEventEnabled = useFeatureFlag('EXPERIMENT_EXPOSURE_EVENT')
+    const { preflight } = useValues(preflightLogic)
     const defaultExposureEvent = resolvedExposureEvent(
         experiment,
-        experimentExposureEventEnabled ? EXPERIMENT_EXPOSURE_EVENT : EXPOSURE_DEFAULT_EVENT
+        draftDefaultExposureEvent(preflight?.experiment_exposure_event_cutoff)
     )
     const defaultExposureLabel = exposureEventLabel(defaultExposureEvent)
 

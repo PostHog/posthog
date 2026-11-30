@@ -8,7 +8,6 @@ the exposure data does not attribute to a watched variant is ineligible at no cr
 import dataclasses
 
 import structlog
-from temporalio import activity
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.models.team import Team
@@ -20,7 +19,6 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 from products.replay_vision.backend.error_kinds import IneligibleSessionKind
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.scope.load import scope_for
-from products.replay_vision.backend.temporal.decorators import track_activity
 from products.replay_vision.backend.temporal.errors import FailureKind, IneligibleSessionError, ScannerFailureError
 from products.replay_vision.backend.temporal.snapshots import ScannerSnapshot
 from products.replay_vision.backend.temporal.types import ResolveExperimentVariantInputs, ResolveExperimentVariantOutput
@@ -31,12 +29,6 @@ logger = structlog.get_logger(__name__)
 # call's input), and an experiment description has no length bound of its own. Enough for the
 # prompt to know what the experiment tests; anything longer adds history weight, not signal.
 _MAX_DESCRIPTION_CHARS = 2_000
-
-
-@activity.defn
-@track_activity()
-async def resolve_experiment_variant_activity(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariantOutput:
-    return await resolve_experiment_variant(inputs)
 
 
 async def resolve_experiment_variant(inputs: ResolveExperimentVariantInputs) -> ResolveExperimentVariantOutput:
