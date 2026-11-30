@@ -2,9 +2,9 @@
 +++ .depot/actions/pnpm-install/action.yml
 @@
 +# Depot mirror of .github/actions/pnpm-install (same pattern as .depot/actions/setup-sqlx-cli).
-+# It differs from canonical only in the `inputs.install` guards, the save steps below, which run
-+# only on master, the text that says who writes the cache, and timeout-minutes and
-+# continue-on-error on both restores. GitHub Actions rejects timeout-minutes in a composite step.
++# It differs from canonical only in the save steps below, which run only on master, the text that
++# says who writes the cache, and timeout-minutes on both restores. GitHub Actions rejects
++# timeout-minutes in a composite step.
 +# actions/cache routes to Depot Cache, so shared keys do not collide.
  name: Install pnpm dependencies
  description: |
@@ -38,20 +38,13 @@
            with:
                node-version-file: ${{ inputs.node-version-file }}
 @@
-         - name: Get pnpm store path
-           id: pnpm-store
-+          if: inputs.install != 'false'
-           shell: bash
-           run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
  
          - name: Restore pnpm store
--          if: inputs.cache == 'true'
 +          id: restore
-+          if: inputs.install != 'false' && inputs.cache == 'true'
+           if: inputs.cache == 'true'
 +          timeout-minutes: 2
-+          continue-on-error: true
+           continue-on-error: true
            uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-           with:
 @@
          # on every install, and the check fetches registry metadata even when the store is warm.
          # pnpm records a passed check in lockfile-verified.jsonl, keyed by lockfile path, content
@@ -61,24 +54,14 @@
 +        # another lockfile cannot match.
          - name: Get pnpm cache path
            id: pnpm-cache
-+          if: inputs.install != 'false'
-           shell: bash
-           run: echo "path=$(pnpm cache path --silent)" >> "$GITHUB_OUTPUT"
- 
-         - name: Restore pnpm lockfile verdict
--          if: inputs.cache == 'true'
-+          id: restore-verdict
-+          if: inputs.install != 'false' && inputs.cache == 'true'
-+          timeout-minutes: 2
-+          continue-on-error: true
-           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-           with:
 @@
  
-         - name: Install dependencies
-+          if: inputs.install != 'false'
-           shell: bash
-           working-directory: ${{ inputs.working-directory }}
+         - name: Restore pnpm lockfile verdict
++          id: restore-verdict
+           if: inputs.cache == 'true'
++          timeout-minutes: 2
+           continue-on-error: true
+           uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
 @@
            run: eval "$INSTALL_COMMAND"
  
@@ -87,7 +70,7 @@
 +        # the shared master cache, and they only ever help that one PR's re-runs.
 +        # `depot ci run` (event `api`) has the master ref but runs an unreviewed local patch.
 +        - name: Save pnpm store
-+          if: inputs.install != 'false' && inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore.outputs.cache-hit != 'true'
++          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore.outputs.cache-hit != 'true'
 +          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
 +          with:
 +              path: ${{ steps.pnpm-store.outputs.path }}
@@ -95,7 +78,7 @@
 +
 +        # On a verdict miss the install above ran the check itself, so the record is pnpm's own.
 +        - name: Save pnpm lockfile verdict
-+          if: inputs.install != 'false' && inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore-verdict.outputs.cache-hit != 'true'
++          if: inputs.cache == 'true' && github.ref == 'refs/heads/master' && github.event_name != 'api' && steps.restore-verdict.outputs.cache-hit != 'true'
 +          uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
 +          with:
 +              path: ${{ steps.pnpm-cache.outputs.path }}/lockfile-verified.jsonl
