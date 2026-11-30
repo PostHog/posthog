@@ -1082,6 +1082,20 @@ class TestDeniedTableError(BaseTest):
                 False,
                 True,
             ),
+            # The upstream was dematerialized after this copy read its stale copy, which clears its flag and run time.
+            (
+                "upstream_dematerialized",
+                "SELECT name FROM spans_src",
+                "spans_src",
+                -10,
+                True,
+                False,
+                False,
+                False,
+                False,
+                False,
+                True,
+            ),
         ]
     )
     def test_materialized_view_built_from_an_upstream_copy(
@@ -1096,6 +1110,7 @@ class TestDeniedTableError(BaseTest):
         replacement_table: bool = False,
         upstream_rebuild_in_flight: bool = False,
         renamed_onto_read_name: bool = False,
+        upstream_dematerialized: bool = False,
     ) -> None:
         from posthog.hogql.parser import parse_select
         from posthog.hogql.query import create_default_modifiers_for_team
@@ -1152,6 +1167,8 @@ class TestDeniedTableError(BaseTest):
             jobs = [(-20, -20), (2, 2)]
         if upstream_rebuild_in_flight:
             jobs = [(-20, -20), (-8, 1)]
+        if upstream_dematerialized:
+            jobs = [(-20, -20)]
         for started, finished in jobs:
             job = DataModelingJob.objects.create(
                 team=self.team,
@@ -1162,6 +1179,8 @@ class TestDeniedTableError(BaseTest):
                 last_run_at=built_at + timedelta(minutes=finished),
             )
             DataModelingJob.objects.filter(id=job.id).update(created_at=built_at + timedelta(minutes=started))
+        if upstream_dematerialized:
+            DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(is_materialized=False, last_run_at=None)
         if renamed_onto_read_name:
             ActivityLog.objects.create(
                 team_id=self.team.pk,

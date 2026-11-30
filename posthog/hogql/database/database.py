@@ -1181,7 +1181,7 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
 
     from posthog.models.activity_logging.activity_log import ActivityLog  # noqa: PLC0415
 
-    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
+    from products.data_modeling.backend.facade.models import DataModelingJob, DataWarehouseSavedQuery  # noqa: PLC0415
 
     root = (
         DataWarehouseSavedQuery.objects.filter(team_id=team.pk, id=saved_query_id)
@@ -1201,7 +1201,15 @@ def _copy_fresh_as_of(saved_query_id: str, view_names: Collection[str], team: Te
     upstream = DataWarehouseSavedQuery.objects.filter(
         Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk
     ).exclude(id=saved_query_id)
-    materialized = list(upstream.filter(is_materialized=True).values_list("id", "last_run_at"))
+    # Reverting materialization clears the flag and `last_run_at`, but a copy built from the old copy still holds
+    # what it held, so a view counts while any build of it is on record.
+    materialized = list(
+        upstream.filter(
+            Q(is_materialized=True)
+            | Q(last_run_at__isnull=False)
+            | Q(id__in=DataModelingJob.objects.filter(team_id=team.pk).values("saved_query_id"))
+        ).values_list("id", "last_run_at")
+    )
     fresh_as_of = built_at
     while True:
         bound = fresh_as_of
