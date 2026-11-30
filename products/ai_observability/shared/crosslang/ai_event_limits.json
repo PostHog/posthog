@@ -5,5 +5,13 @@
     "included_bytes_per_event": 100000,
     "media_offload_min_bytes": 15000,
     "text_offload_enabled": false,
-    "text_offload_min_event_bytes": 100000
+    "text_offload_min_event_bytes": 100000,
+    "heavy_properties": [
+        "$ai_input",
+        "$ai_output",
+        "$ai_output_choices",
+        "$ai_input_state",
+        "$ai_output_state",
+        "$ai_tools"
+    ]
 }
