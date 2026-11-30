@@ -115,7 +115,16 @@ _AZURE_SQL_DNS_ZONES = (
     "sql.azuresynapse.azure.cn",
 )
 
-_SERVER_UNREACHABLE_ERROR = "Adaptive Server is unavailable or does not exist"
+# DB-Lib errors 20009 and 20002. FreeTDS 1.5 says "TDS server" where older versions say "Adaptive Server",
+# so a matcher must list both wordings to work with the driver build in use.
+MSSQL_SERVER_UNREACHABLE_ERRORS = (
+    "Adaptive Server is unavailable or does not exist",
+    "TDS server is unavailable or does not exist",
+)
+MSSQL_SERVER_CONNECTION_FAILED_ERRORS = (
+    "Adaptive Server connection failed",
+    "TDS server connection failed",
+)
 
 # The longest a metadata statement waits for a lock before SQL Server ends it with error 1222. The
 # catalog views wait behind a schema modification lock, so an open DDL transaction on the server
@@ -744,7 +753,8 @@ def _connect_first_reachable(servers: list[str], **connect_kwargs: Any) -> pymss
         try:
             return pymssql.connect(server=server, **connect_kwargs)
         except pymssql.OperationalError as e:
-            if _SERVER_UNREACHABLE_ERROR not in " ".join(str(arg) for arg in e.args):
+            message = " ".join(str(arg) for arg in e.args)
+            if not any(wording in message for wording in MSSQL_SERVER_UNREACHABLE_ERRORS):
                 raise
     return pymssql.connect(server=servers[-1], **connect_kwargs)
 
