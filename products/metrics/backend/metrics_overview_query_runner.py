@@ -11,7 +11,7 @@ Capture keeps sample timestamps up to 24 hours ahead of the server clock, so `la
 
 import datetime as dt
 import contextvars
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 
@@ -44,8 +44,8 @@ _QUERY_SETTINGS = HogQLGlobalSettings(
 
 MAX_SERVICES = 500
 
-# The newest-sample read returns the most recent services first. A listed service past this bound keeps its series
-# `last_seen`, which is a lower bound of its newest sample.
+# The newest-sample read returns the most recent services first. When a project has more services than this bound,
+# a second read gets the listed services that the first read left out.
 MAX_NEWEST_SAMPLE_SERVICES = 10 * MAX_SERVICES
 
 DEFAULT_LOOKBACK = dt.timedelta(days=1)
@@ -124,7 +124,7 @@ class MetricsOverviewQueryRunner:
                 return None
             return response.results[0][0]
 
-    def _run_newest_samples(self, since: ast.Expr) -> _NewestSamples:
+    def _run_newest_samples(self, since: ast.Expr, only_services: Sequence[str] = ()) -> _NewestSamples:
         """The newest sample time of the team, and of each service with samples at or after the hour of `since`.
 
         The read does not depend on the series rollup, so it can run at the same time as the other overview reads.
@@ -143,11 +143,23 @@ class MetricsOverviewQueryRunner:
                         toTimeZone(max(timestamp_max), 'UTC') AS newest_sample_at
                     FROM posthog.metric_samples
                     WHERE time_bucket >= toStartOfHour(toTimeZone({since}, 'UTC'))
+                      AND {service_filter}
                     GROUP BY service_name
                     ORDER BY newest_sample_at DESC
                     LIMIT {limit}
                 """,
-                placeholders={"since": since, "limit": ast.Constant(value=MAX_NEWEST_SAMPLE_SERVICES)},
+                placeholders={
+                    "since": since,
+                    "service_filter": (
+                        parse_expr(
+                            "service_name IN {names}",
+                            placeholders={"names": ast.Tuple(exprs=[ast.Constant(value=n) for n in only_services])},
+                        )
+                        if only_services
+                        else ast.Constant(value=True)
+                    ),
+                    "limit": ast.Constant(value=len(only_services) or MAX_NEWEST_SAMPLE_SERVICES),
+                },
             )
             assert isinstance(query, ast.SelectQuery)
 
@@ -271,6 +283,13 @@ class MetricsOverviewQueryRunner:
                     if series_last_seen is not None
                     else _NewestSamples(overall=None, by_service={})
                 )
+            missing = [s.service_name for s in rollup.services if s.service_name not in newest_samples.by_service]
+            if missing and len(newest_samples.by_service) >= MAX_NEWEST_SAMPLE_SERVICES:
+                listed = self._run_newest_samples(window_start, missing)
+                newest_samples = _NewestSamples(
+                    overall=newest_samples.overall, by_service={**newest_samples.by_service, **listed.by_service}
+                )
+
             now = dt.datetime.now(dt.UTC)
             last_seen = _newest(series_last_seen, newest_samples.overall)
 

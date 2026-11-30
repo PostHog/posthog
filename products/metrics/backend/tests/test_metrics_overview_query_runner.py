@@ -181,13 +181,13 @@ class TestMetricsOverviewQueryRunner(ClickhouseTestMixin, APIBaseTest):
             [(name, newest - dt.timedelta(minutes=minutes)) for name, minutes in expected_services],
         )
 
-    def test_overall_last_seen_survives_the_newest_sample_row_bound(self):
+    def test_freshness_survives_the_newest_sample_row_bound(self):
         newest = timezone.now().replace(microsecond=0) - dt.timedelta(minutes=5)
         for service_name, minutes_before_newest, has_labels in [
             ("api", 30, True),
+            ("api", 10, False),
             ("worker", 30, True),
             ("worker", 0, False),
-            ("cron", 20, True),
         ]:
             seed_metric(
                 team_id=self.team.id,
@@ -202,6 +202,10 @@ class TestMetricsOverviewQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert overview.last_seen is not None
         self.assertEqual(dt.datetime.fromisoformat(overview.last_seen), newest)
+        self.assertEqual(
+            sorted((s.service_name, dt.datetime.fromisoformat(s.last_seen)) for s in overview.services),
+            [("api", newest - dt.timedelta(minutes=10)), ("worker", newest)],
+        )
 
     @parameterized.expand(
         [("services", "MetricsOverviewServicesQuery"), ("newest_sample", "MetricsOverviewNewestSampleQuery")]
