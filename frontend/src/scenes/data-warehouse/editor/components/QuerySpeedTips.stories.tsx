@@ -116,10 +116,10 @@ export const EveryFilterIndexed: Story = {
     ),
 }
 
-export const RefreshingAfterAnEdit: Story = {
+export const FilterReadsEveryRowWithoutFix: Story = {
     render: () => (
         <div className="max-w-3xl">
-            <QuerySpeedTips predicates={PREDICATES} queryScan={null} refreshing />
+            <QuerySpeedTips predicates={[PREDICATES[4]]} queryScan={null} />
         </div>
     ),
 }

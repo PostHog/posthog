@@ -1,3 +1,4 @@
+import clsx from 'clsx'
 import posthog from 'posthog-js'
 
 import { IconInfo, IconWarning } from '@posthog/icons'
@@ -33,9 +34,13 @@ function summarize(predicates: PredicateIndexUsage[]): string {
 
 const SPEED_TIPS_OPENED_EVENT = 'sql-editor-speed-tips-opened'
 
+function offersFix(predicate: PredicateIndexUsage): boolean {
+    return !!(predicate.fix || predicate.fix_action || predicate.quickfix || predicate.ai_fix_prompt)
+}
+
 function tipCount(predicates: PredicateIndexUsage[], queryScan: QueryScanState | null): number {
     const fixableFindings = queryScan?.findings.filter((finding) => finding.actionable) ?? []
-    return predicates.filter(readsEveryRow).length + fixableFindings.length
+    return predicates.filter(offersFix).length + fixableFindings.length
 }
 
 function triggerLabel(
@@ -97,8 +102,10 @@ export function QuerySpeedTips({
                 <div className="flex flex-col gap-2 max-w-160" data-attr="sql-editor-speed-tips">
                     {queryScan && <EditorQueryScanBanner />}
                     {predicates.length > 0 && (
-                        <div className="flex flex-col gap-1 p-2">
-                            <span className="text-xs font-semibold">{summarize(predicates)}</span>
+                        <div className={clsx('flex flex-col gap-1 p-2', refreshing && 'opacity-60')}>
+                            <span className="text-xs font-semibold">
+                                {refreshing ? 'Checking filters' : summarize(predicates)}
+                            </span>
                             <QueryIndexUsageTable
                                 predicates={predicates}
                                 stale={stale}
@@ -114,8 +121,9 @@ export function QuerySpeedTips({
             <LemonButton
                 size="xsmall"
                 type="tertiary"
-                loading={refreshing}
-                icon={tips > 0 ? <IconWarning className="text-warning" /> : <IconInfo />}
+                icon={
+                    tips > 0 || predicates.some(readsEveryRow) ? <IconWarning className="text-warning" /> : <IconInfo />
+                }
                 data-attr="sql-editor-speed-tips-button"
             >
                 {label}
