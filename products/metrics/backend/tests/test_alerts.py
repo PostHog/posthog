@@ -17,6 +17,7 @@ from parameterized import parameterized
 from pydantic import ValidationError
 from rest_framework import status
 
+from posthog import redis
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.client.connection import ClickHouseUser, Workload
 from posthog.models import OrganizationMembership, Team, User
@@ -24,7 +25,6 @@ from posthog.models.integration import Integration
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.scoping import team_scope
 from posthog.models.utils import generate_random_token_personal, hash_key_value
-from posthog.temporal.alerts.admission import hold_evaluation_slot, release_evaluation_slot
 
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -44,7 +44,13 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
-from products.metrics.backend.alerts.evaluation import ABSENT_RESOLVE_AFTER, INFLIGHT_KEY, evaluate_metrics_alert_batch
+from products.alerts_platform.backend.facade.fair_share_pool import FairSharePool, release_token, take_token
+from products.metrics.backend.alerts.evaluation import (
+    ABSENT_RESOLVE_AFTER,
+    BATCH_POOL_KEY,
+    QUERY_POOL_KEY,
+    evaluate_metrics_alert_batch,
+)
 from products.metrics.backend.alerts.freshness import (
     CHECKPOINT_EVAL_DELAY,
     IngestionReach,
@@ -53,6 +59,7 @@ from products.metrics.backend.alerts.freshness import (
     freshness_workload,
 )
 from products.metrics.backend.alerts.source_config import MetricsPlatformAlertConfig
+from products.metrics.backend.query_counts import list_metric_query_counts
 from products.metrics.backend.tests._seeder import seed_metric, truncate_metrics_tables
 from products.product_analytics.backend.facade.models import Insight
 
@@ -299,6 +306,9 @@ class TestPartitionCheckpointRead(ClickhouseTestMixin, APIBaseTest):
 class TestMetricsAlertEvaluation(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
+        redis.get_client().delete(
+            *(f"{key}:{part}" for key in (BATCH_POOL_KEY, QUERY_POOL_KEY) for part in ("inflight", "teams", "wanting"))
+        )
         self.cutoff = timezone.now().replace(second=0, microsecond=0) + timedelta(minutes=5)
         self.enterContext(patch("posthoganalytics.feature_enabled", return_value=True))
         self.snuffle = MagicMock()
@@ -401,6 +411,9 @@ class TestMetricsAlertEvaluation(APIBaseTest):
 
         assert self._kinds(first) == {"a": AlertEventKind.FIRING, "b": AlertEventKind.FIRING}
         assert self.snuffle.call_args.kwargs["data"]["time"] == str((self.due_at - CHECKPOINT_EVAL_DELAY).timestamp())
+        assert [(count.metric_name, count.query_count) for count in list_metric_query_counts(self.team)] == [
+            ("kafka_consumer_group_lag", 1)
+        ]
 
         self._next_check(first)
         self.checkpoint.return_value = self.due_at
@@ -550,15 +563,16 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         assert (evaluation.outcomes, self.snuffle.call_count) == ((), 0)
         assert [call.args for call in skipped.call_args_list] == [("metrics", "team_missing")] * 2
 
-    @override_settings(ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES=1)
-    def test_a_batch_over_the_pool_limit_stays_due_for_a_later_tick(self) -> None:
+    @parameterized.expand([("batch_pool", BATCH_POOL_KEY), ("query_pool", QUERY_POOL_KEY)])
+    @override_settings(ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_BATCHES=1, ALERTS_PLATFORM_METRICS_MAX_INFLIGHT_QUERIES=1)
+    def test_a_batch_a_full_pool_turns_away_stays_due_for_a_later_tick(self, _name: str, key: str) -> None:
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "2000")))
-        slot = slot_of(self.due_at, self.cutoff)
-        held_until = hold_evaluation_slot("other-batch", limit=1, key=INFLIGHT_KEY)
-        assert held_until is not None
-        with team_scope(self.team.id):
-            deferred = evaluate_metrics_alert_batch(self.team.id, slot, self.cutoff)
-        release_evaluation_slot("other-batch", held_until=held_until, key=INFLIGHT_KEY)
+        pool = FairSharePool(key=key, limit=1, lease_seconds=60)
+        other_team = take_token(pool, self.team.id + 1)
+        assert other_team is not None
+        with patch("products.metrics.backend.alerts.evaluation.FIRST_TOKEN_WAIT_SECONDS", 0):
+            deferred = self._evaluate_batch()
+        release_token(pool, other_team)
 
         assert (deferred.outcomes, deferred.omitted, self.snuffle.call_count) == ((), 1, 0)
         assert self._kinds(self._evaluate()) == {"a": AlertEventKind.FIRING}
