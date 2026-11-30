@@ -102,6 +102,7 @@ import {
     STARRED_PAGE_SIZE,
     adjacentTab,
     commandKTabs,
+    sidebarItemId,
     tabCounts,
     tabLabel,
     tabSections,
@@ -330,9 +331,6 @@ export interface commandKSearchLogicActions {
     setHighlightedKey: (key: string | null) => {
         key: string | null
     }
-    showMoreStarred: () => {
-        value: true
-    }
     showQuery: (query: SectionsQuery) => {
         query: SectionsQuery
     }
@@ -548,7 +546,6 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
         applyCorrection: (correction: SearchCorrection) => ({ correction }),
         setActiveTab: (tab: CommandKTab, via: TabChangeVia) => ({ tab, via }),
         moveTab: (direction: 1 | -1) => ({ direction }),
-        showMoreStarred: true,
         announce: (message: string) => ({ message }),
     }),
     reducers({
@@ -597,7 +594,9 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
         starredLimit: [
             STARRED_PAGE_SIZE as number,
             {
-                showMoreStarred: (state) => state + STARRED_PAGE_SIZE,
+                // Starred pages instead of expanding whole, so each Load more adds the next page.
+                expandGroup: (state, { group }) => (group === 'starred' ? state + STARRED_PAGE_SIZE : state),
+                setChipsAndText: () => STARRED_PAGE_SIZE,
             },
         ],
         /** Read out by a polite live region, since the highlight and the tab change without focus moving. */
@@ -806,7 +805,7 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                           .map((pane) => {
                               const { label, title, icon } = TODAY_PANES[pane]
                               return {
-                                  id: `sidebar-${pane}`,
+                                  id: sidebarItemId(pane),
                                   name: label,
                                   category: 'sidebar',
                                   icon,
@@ -1282,14 +1281,7 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                 } else if (row.kind === 'expand') {
                     // The new rows take the expand row's place, so the highlight lands on the first of them.
                     const index = values.selectableRows.findIndex((candidate) => candidate.key === row.key)
-                    if (row.group === 'starred') {
-                        const shown = values.starredLimit
-                        actions.showMoreStarred()
-                        const loaded = Math.min(values.starredLimit, values.localLists.starred.length) - shown
-                        actions.announce(`Loaded ${loaded} more starred ${loaded === 1 ? 'item' : 'items'}`)
-                    } else {
-                        actions.expandGroup(row.group)
-                    }
+                    actions.expandGroup(row.group)
                     const next = values.selectableRows[index]
                     if (next) {
                         actions.setHighlightedKey(next.key)
@@ -1318,6 +1310,14 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                 }
             },
             clearQuery: () => actions.setChipsAndText([], '', 0),
+            expandGroup: ({ group }) => {
+                if (group === 'starred') {
+                    // The reducer already added the page, so the previous limit is one page back.
+                    const shown = values.starredLimit - STARRED_PAGE_SIZE
+                    const loaded = Math.min(values.starredLimit, values.localLists.starred.length) - shown
+                    actions.announce(`Loaded ${loaded} more starred ${loaded === 1 ? 'item' : 'items'}`)
+                }
+            },
             moveTab: ({ direction }) => {
                 if (values.hasTabs) {
                     actions.setActiveTab(adjacentTab(values.tabs, values.activeTab, direction), 'keyboard')

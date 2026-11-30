@@ -79,7 +79,7 @@ The input is always in exactly one mode, decided from the token under the cursor
 ### Empty mode
 
 - Sections in this fixed order: **Recents** (5), **Starred**, **Products**.
-- Under All, **Starred** shows 5 items and its count. A **Load N more** row adds the next 5, and the highlight moves to the first item it added (the 6th, then the 11th), so ↵ can keep paging. Changing the query does not reset it, since Starred shows only with an empty input.
+- Under All, **Starred** shows 5 items and its count. A **Load N more** row adds the next 5, and the highlight moves to the first item it added (the 6th, then the 11th), so ↵ can keep paging. Any change to the query collapses it back to 5, like Show all in Settings.
 - Same data sources as today (`recentItemsModel`, `projectTreeDataLogic` shortcuts, `getTreeItemsProducts()`).
 - Zero network requests on open. Everything comes from already-loaded models.
 - First row is highlighted.

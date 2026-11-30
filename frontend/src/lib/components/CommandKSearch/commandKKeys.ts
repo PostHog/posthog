@@ -21,9 +21,9 @@ export interface KeyState {
     /** Tab completes a filter row or asks AI. With neither, it moves focus as usual. */
     tabHasAction: boolean
     /** The caret sits at the very end of the text with nothing selected. */
-    atEnd?: boolean
+    atEnd: boolean
     /** The palette shows tabs, so ← at the start and → at the end switch between them. */
-    hasTabs?: boolean
+    hasTabs: boolean
 }
 
 /** What a key press does in the search input, or null to let the input handle it. */

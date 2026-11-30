@@ -52,6 +52,7 @@ export type CommandKSectionKey =
     | 'notice'
     | 'loading-more'
     | 'tab-empty'
+    | 'pages'
     | 'best-matches'
     | `group-${string}`
 
@@ -134,6 +135,7 @@ const SECTION_LABELS: Record<Exclude<CommandKSectionKey, `group-${string}`>, str
     notice: '',
     'loading-more': '',
     'tab-empty': '',
+    pages: 'Pages',
 }
 
 export const isSelectable = (row: CommandKRow): boolean =>

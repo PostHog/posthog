@@ -33,6 +33,11 @@ export function commandKTabs(railEnabled: boolean, shownRailPanes: TodayRailPane
 
 export const tabLabel = (tab: CommandKTab): string => (tab === ALL_TAB ? 'All' : TODAY_PANES[tab].label)
 
+const SIDEBAR_ITEM_PREFIX = 'sidebar-'
+
+/** The id of the row that opens a pane's sidebar. `itemPane` reads the pane back from it. */
+export const sidebarItemId = (pane: TodayRailPane): string => `${SIDEBAR_ITEM_PREFIX}${pane}`
+
 const paneCache = new WeakMap<FeatureFlagsSet, Map<string, TodayRailPane | null>>()
 
 /** The pane a path belongs to. Memoized per flag set, because the route matcher walks every product on each call. */
@@ -53,8 +58,8 @@ function paneForHref(href: string, featureFlags: FeatureFlagsSet): TodayRailPane
  * Log out, belong to no pane and show only under All.
  */
 export function itemPane(item: SearchItem, featureFlags: FeatureFlagsSet): TodayRailPane | null {
-    if (item.category === 'sidebar' && item.id.startsWith('sidebar-')) {
-        return item.id.slice('sidebar-'.length) as TodayRailPane
+    if (item.category === 'sidebar' && item.id.startsWith(SIDEBAR_ITEM_PREFIX)) {
+        return item.id.slice(SIDEBAR_ITEM_PREFIX.length) as TodayRailPane
     }
     if (item.category === 'settings' || item.itemType === 'settings') {
         return 'settings'
@@ -106,10 +111,13 @@ function withBuckets(sections: CommandKSection[], featureFlags: FeatureFlagsSet)
 /** Limits All's Starred section to `limit` items, ending it with a Load more row while more remain. */
 function withStarredLimit(sections: CommandKSection[], limit: number): CommandKSection[] {
     return sections.map((section) => {
-        if (section.key !== 'starred' || section.rows.length <= limit) {
+        if (section.key !== 'starred') {
             return section
         }
         const remaining = section.rows.length - limit
+        if (remaining <= 0) {
+            return { ...section, count: section.rows.length }
+        }
         return {
             ...section,
             count: section.rows.length,
@@ -189,7 +197,7 @@ function emptySectionsForPane(
         section('recents', 'Recents', local.recents.filter(inPane)),
         section('starred', 'Starred', local.starred.filter(inPane)),
         section('products', 'Products', products),
-        section('data-management', 'Pages', pages),
+        section('pages', 'Pages', pages),
         section('settings', 'Settings', settings),
     ].filter((built) => built.rows.length > 0)
 }

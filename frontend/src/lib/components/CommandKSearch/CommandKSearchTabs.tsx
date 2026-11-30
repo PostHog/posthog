@@ -5,7 +5,6 @@ import { Tabs, TabsList, TabsTrigger, cn } from '@posthog/quill'
 
 import { TODAY_PANES } from '~/layout/today/todayRailItems'
 
-import { COMMAND_K_LISTBOX_ID } from './CommandKSearchInput'
 import { commandKSearchLogic } from './commandKSearchLogic'
 import { ALL_TAB, CommandKTab, tabLabel } from './commandKTabs'
 
@@ -48,7 +47,7 @@ export function CommandKSearchTabs(): JSX.Element | null {
             data-attr="command-k-tabs"
         >
             <div ref={listRef} className="overflow-x-auto px-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-                <TabsList variant="line" aria-label="Search in" aria-controls={COMMAND_K_LISTBOX_ID}>
+                <TabsList variant="line" aria-label="Search in">
                     {tabs.map((tab) => {
                         const count = tabItemCounts?.[tab]
                         const empty = tabItemCounts !== null && !count

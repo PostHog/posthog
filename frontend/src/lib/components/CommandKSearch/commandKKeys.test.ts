@@ -3,6 +3,8 @@ import { KeyIntent, KeyState, keyIntent } from './commandKKeys'
 const NO_MODIFIERS = { metaKey: false, ctrlKey: false }
 const state = (overrides: Partial<KeyState> = {}): KeyState => ({
     atStart: false,
+    atEnd: false,
+    hasTabs: false,
     chipCount: 0,
     chipSelection: null,
     tabHasAction: false,
