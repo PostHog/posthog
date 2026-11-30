@@ -1,4 +1,4 @@
-import { Pool, PoolClient, QueryResultRow } from 'pg'
+import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg'
 import { Counter } from 'prom-client'
 import { v4 as uuidv4 } from 'uuid'
 
@@ -149,7 +149,9 @@ export class MessageDelivery {
             return await this.attempt(mode, attempt, token, call)
         }
         const wouldStop =
-            claimed === 'claim_failed' ? this.claimFailed(attempt, token) : await this.readSettled(attempt)
+            claimed === 'claim_failed'
+                ? this.claimFailed(attempt, token)
+                : await this.readAfterLostClaim(attempt, token)
         if (mode === 'shadow') {
             this.count(mode, labelOf(wouldStop), 'stop')
             logger.info('Shadow email delivery would not have sent this email', {
@@ -237,8 +239,24 @@ export class MessageDelivery {
         return { kind: 'not_attempted', reason, retryAt, carry: { ...attempt.carry, notAttemptedRetries: retries } }
     }
 
-    private async readSettled(attempt: MessageDeliveryAttempt): Promise<DeliveryResult> {
-        const result = await this.pool.query<DeliveryRow>(READ_SQL, [attempt.messageId, this.observerMarginMs])
+    private async readAfterLostClaim(attempt: MessageDeliveryAttempt, token: string): Promise<DeliveryResult> {
+        try {
+            return await this.readSettled(attempt, Date.now() + attempt.claimTimeoutMs)
+        } catch (error) {
+            logger.warn('Could not read an email delivery', {
+                messageId: attempt.messageId,
+                teamId: attempt.teamId,
+                error: String(error),
+            })
+            return this.claimFailed(attempt, token)
+        }
+    }
+
+    private async readSettled(attempt: MessageDeliveryAttempt, deadline: number): Promise<DeliveryResult> {
+        const result = await this.queryBefore<DeliveryRow>(deadline, READ_SQL, [
+            attempt.messageId,
+            this.observerMarginMs,
+        ])
         const row = result.rows[0]
         switch (row?.state) {
             case 'sent':
@@ -249,7 +267,7 @@ export class MessageDelivery {
                 return { kind: 'already_settled', state: 'unknown' }
             case 'attempt_started':
                 if (!attempt.carry?.unsentTokens?.includes(row.attempt_token)) {
-                    return await this.observeOtherAttempt(attempt, row)
+                    return await this.observeOtherAttempt(attempt, row, deadline)
                 }
                 return { kind: 'not_attempted', reason: 'job_lost' }
             case 'not_sent':
@@ -258,11 +276,15 @@ export class MessageDelivery {
         }
     }
 
-    private async observeOtherAttempt(attempt: MessageDeliveryAttempt, row: DeliveryRow): Promise<DeliveryResult> {
+    private async observeOtherAttempt(
+        attempt: MessageDeliveryAttempt,
+        row: DeliveryRow,
+        deadline: number
+    ): Promise<DeliveryResult> {
         if (!row.observable) {
             return this.retryLater(attempt, 'in_flight', new Date(row.observable_at))
         }
-        const written = await this.pool.query(OBSERVER_UNKNOWN_SQL, [
+        const written = await this.queryBefore(deadline, OBSERVER_UNKNOWN_SQL, [
             attempt.messageId,
             row.attempt_token,
             this.observerMarginMs,
@@ -271,7 +293,7 @@ export class MessageDelivery {
             this.count(this.modeOf(attempt.teamId), 'observer_unknown', 'stop')
             return { kind: 'already_settled', state: 'unknown' }
         }
-        return await this.readSettled(attempt)
+        return await this.readSettled(attempt, deadline)
     }
 
     private async settle(messageId: string, token: string, outcome: SesSendOutcome): Promise<boolean> {
@@ -293,12 +315,16 @@ export class MessageDelivery {
         return false
     }
 
-    private async queryBefore(deadline: number, text: string, values: unknown[]): Promise<{ rowCount: number | null }> {
+    private async queryBefore<R extends QueryResultRow = QueryResultRow>(
+        deadline: number,
+        text: string,
+        values: unknown[]
+    ): Promise<QueryResult<R>> {
         const client = await this.connectBefore(deadline)
         let broken: Error | undefined
         try {
             const query = { text, values, query_timeout: Math.max(1, deadline - Date.now()) }
-            return await client.query<QueryResultRow>(query)
+            return await client.query<R>(query)
         } catch (error) {
             broken = error instanceof Error ? error : new Error(String(error))
             throw error

@@ -2,12 +2,13 @@ import { Pool, PoolClient } from 'pg'
 import { register } from 'prom-client'
 import { v7 as uuidv7 } from 'uuid'
 
-import { CYCLOTRON_QUEUE_ROLES } from '../../types'
-import { CyclotronV2Manager } from '../cyclotron-v2/manager'
 import { DeliveryMode, DeliveryResult, MessageDelivery, MessageDeliveryAttempt } from './message-delivery'
 import { SesSendOutcome } from './ses-transport'
 
 const DB_URL = 'postgres://posthog:posthog@localhost:5432/test_cyclotron_node'
+const SCHEMA = 'message_delivery_test'
+const TABLES = ['cyclotron_jobs', 'cyclotron_idempotency_keys', 'cyclotron_email_deliveries']
+const SCHEMA_URL = `${DB_URL}?options=${encodeURIComponent(`-c search_path=${SCHEMA}`)}`
 const TEAM_ID = 2
 
 const ACCEPTED: SesSendOutcome = { kind: 'accepted', messageId: 'ses-message-1' }
@@ -32,16 +33,20 @@ type DeliveryRow = {
 
 describe('MessageDelivery', () => {
     let pool: Pool
-    let manager: CyclotronV2Manager
 
     beforeAll(async () => {
-        pool = new Pool({ connectionString: DB_URL })
-        manager = new CyclotronV2Manager({ pool: { dbUrl: DB_URL }, depthLimit: 1_000_000, ...CYCLOTRON_QUEUE_ROLES })
-        await manager.connect()
+        const admin = new Pool({ connectionString: DB_URL })
+        await admin.query(`DROP SCHEMA IF EXISTS ${SCHEMA} CASCADE`)
+        await admin.query(`CREATE SCHEMA ${SCHEMA}`)
+        for (const table of TABLES) {
+            await admin.query(`CREATE TABLE ${SCHEMA}.${table} (LIKE public.${table} INCLUDING ALL)`)
+        }
+        await admin.end()
+        pool = new Pool({ connectionString: SCHEMA_URL })
     })
 
     afterAll(async () => {
-        await manager.disconnect()
+        await pool.query(`DROP SCHEMA ${SCHEMA} CASCADE`)
         await pool.end()
     })
 
@@ -56,9 +61,13 @@ describe('MessageDelivery', () => {
         })
 
     const runningJob = async (): Promise<{ jobId: string; lockId: string }> => {
-        const jobId = await manager.createJob({ teamId: TEAM_ID, queueName: 'email' })
+        const jobId = uuidv7()
         const lockId = uuidv7()
-        await pool.query(`UPDATE cyclotron_jobs SET status = 'running', lock_id = $2 WHERE id = $1`, [jobId, lockId])
+        await pool.query(
+            `INSERT INTO cyclotron_jobs (id, team_id, queue_name, status, priority, scheduled, created, last_transition, lock_id)
+             VALUES ($1, $2, 'email', 'running', 0, NOW(), NOW(), NOW(), $3)`,
+            [jobId, TEAM_ID, lockId]
+        )
         return { jobId, lockId }
     }
 
@@ -384,6 +393,41 @@ describe('MessageDelivery', () => {
         })
     })
 
+    describe('a row that cannot be read after a lost claim', () => {
+        const poolWhoseReadsFail = (): Pool => {
+            const failing = new Pool({ connectionString: SCHEMA_URL })
+            failing.on('connect', (client) => {
+                const query = client.query.bind(client) as (...args: unknown[]) => unknown
+                client.query = ((config: string | { text: string }, ...rest: unknown[]) =>
+                    (typeof config === 'string' ? config : config.text).trimStart().startsWith('SELECT')
+                        ? Promise.reject(new Error('read failed'))
+                        : query(config, ...rest)) as typeof client.query
+            })
+            return failing
+        }
+
+        it.each<[DeliveryMode, Partial<DeliveryResult>, number]>([
+            ['enforce', { kind: 'not_attempted', reason: 'claim_failed' }, 0],
+            ['shadow', { kind: 'attempted', outcome: ACCEPTED }, 1],
+        ])('in %s mode is treated like a claim that cannot be written', async (mode, expected, sends) => {
+            const messageId = uuidv7()
+            await deliveredOnce(messageId, ACCEPTED)
+            const failingPool = poolWhoseReadsFail()
+            const ses = provider(ACCEPTED)
+
+            try {
+                const result = await delivery(mode, { pool: failingPool }).deliverOnce(
+                    await attemptFor(messageId),
+                    ses.call
+                )
+                expect(result).toMatchObject(expected)
+            } finally {
+                await failingPool.end()
+            }
+            expect(ses.sent).toHaveLength(sends)
+        })
+    })
+
     it('sends a message once when two workers attempt it at the same time', async () => {
         const messageId = uuidv7()
         const ses = provider(ACCEPTED)
@@ -394,9 +438,11 @@ describe('MessageDelivery', () => {
         )
 
         expect(ses.sent).toHaveLength(1)
-        expect(results.map((result) => result.kind).sort()).toEqual(
-            ['attempted', expect.stringMatching(/^(already_sent|not_attempted)$/)].sort()
-        )
+        const kinds = results.map((result) => result.kind)
+        expect(kinds.filter((kind) => kind === 'attempted')).toHaveLength(1)
+        expect(kinds.filter((kind) => kind !== 'attempted')).toEqual([
+            expect.stringMatching(/^(already_sent|not_attempted)$/),
+        ])
     })
 
     describe('in shadow mode', () => {
