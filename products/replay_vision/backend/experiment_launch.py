@@ -50,7 +50,7 @@ def start_scanners_waiting_for_launch(
     # Deferred: both are heavy, and this module loads in every process at startup.
     from posthog.event_usage import report_user_action  # noqa: PLC0415
 
-    from products.replay_vision.backend.api.scanners.lifecycle import scanner_lifecycle_properties  # noqa: PLC0415
+    from products.replay_vision.backend.scanner_lifecycle import scanner_lifecycle_properties  # noqa: PLC0415
 
     for scanner in started:
         if scanner.created_by is None:

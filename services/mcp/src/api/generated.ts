@@ -736,7 +736,7 @@ export namespace Schemas {
       /** Checks that day where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -788,7 +788,7 @@ export namespace Schemas {
       /** Checks where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -861,7 +861,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -902,7 +902,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1000,7 +1000,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1081,6 +1081,13 @@ export namespace Schemas {
       branded_answers: number;
       /** Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers. */
       non_branded_answers: number;
+      /**
+         * The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text.
+         * @nullable
+         */
+      avg_mention_place: number | null;
+      /** Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1. */
+      tracked_competitors: number;
     }
 
     export interface AEORankedBrand {
@@ -48240,10 +48247,10 @@ export namespace Schemas {
     }
 
     export interface ErrorTrackingStackFrameBatchGetRequest {
-      /** Raw frame IDs in 'hash/part' format to resolve in a single request. */
-      raw_ids: string[];
+      /** Raw frame IDs in 'hash/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set. */
+      raw_ids?: string[];
       /**
-         * Optional symbol set reference to scope the lookup to a single symbol set.
+         * Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.
          * @nullable
          */
       symbol_set?: string | null;
@@ -79476,6 +79483,7 @@ export namespace Schemas {
      * * `auto` - Automatic
      * * `select` - Dropdown
      * * `slider` - Slider
+     * * `table` - Editable table
      */
     export type NotebookAppInputKindEnum = typeof NotebookAppInputKindEnum[keyof typeof NotebookAppInputKindEnum];
 
@@ -79484,6 +79492,7 @@ export namespace Schemas {
       Auto: 'auto',
       Select: 'select',
       Slider: 'slider',
+      Table: 'table',
     } as const;
 
     /**
@@ -79554,8 +79563,15 @@ export namespace Schemas {
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
-       * * `slider` - Slider */
+       * * `slider` - Slider
+       * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
+      /**
+         * Additional list variables displayed alongside the first column of a table input.
+         * @maxItems 9
+         * @items.maxLength 80
+         */
+      table_columns?: string[];
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
@@ -101388,25 +101404,25 @@ export namespace Schemas {
          * @nullable
          */
       default_integration_id?: number | null;
-      /** What PostHog does with untagged replies in threads this person started.
+      /** What PostHog does with untagged replies in threads this person started. Null uses the workspace default.
        *
        * * `auto` - Answer automatically
        * * `ask` - Ask first
        * * `never` - Never answer */
-      untagged_followup_mode?: SlackUntaggedModeEnum;
-      /** What PostHog does with this person's top-level channel questions that do not tag it.
+      untagged_followup_mode?: SlackUntaggedModeEnum | null;
+      /** What PostHog does with this person's top-level channel questions that do not tag it. Null uses the workspace default.
        *
        * * `auto` - Answer automatically
        * * `ask` - Ask first
        * * `never` - Never answer */
-      untagged_question_mode?: SlackUntaggedModeEnum;
-      /** What PostHog does when someone else tags it in a thread this person started.
+      untagged_question_mode?: SlackUntaggedModeEnum | null;
+      /** What PostHog does when someone else tags it in a thread this person started. Null uses the workspace default.
        *
        * * `never` - Ignore others
        * * `ask_per_person` - Ask for each person
        * * `ask_per_thread` - Ask once for each thread
        * * `allow` - Allow anyone */
-      thread_join_mode?: SlackThreadJoinModeEnum;
+      thread_join_mode?: SlackThreadJoinModeEnum | null;
       /** Whether PostHog picks the model for each task this person starts from Slack. */
       auto_model_choice?: boolean;
       /** Whether PostHog sends this person short tips about Slack app features. */
@@ -101415,11 +101431,55 @@ export namespace Schemas {
       chatgpt_apps_enabled?: boolean;
     }
 
+    /**
+     * * `channel` - Post in the channel
+     * * `inviter` - Only the person who added the app
+     * * `off` - No greeting
+     */
+    export type SlackChannelWelcomeModeEnum = typeof SlackChannelWelcomeModeEnum[keyof typeof SlackChannelWelcomeModeEnum];
+
+
+    export const SlackChannelWelcomeModeEnum = {
+      Channel: 'channel',
+      Inviter: 'inviter',
+      Off: 'off',
+    } as const;
+
     export interface PatchedSlackAppWorkspaceSettingsUpdate {
       /** Replaces the workspace's reaction choices. A reaction left out inherits PostHog's default. */
       reactions?: SlackAppReactionChoices;
       /** Whether PostHog works in Slack channels shared with other organizations. */
       external_channels_enabled?: boolean;
+      /**
+         * ID of the Slack integration of the workspace's default project. Null removes the default.
+         * @nullable
+         */
+      default_integration_id?: number | null;
+      /** Where PostHog sends its greeting when someone adds the app to a channel. Null restores posting in the channel.
+       *
+       * * `channel` - Post in the channel
+       * * `inviter` - Only the person who added the app
+       * * `off` - No greeting */
+      channel_welcome_mode?: SlackChannelWelcomeModeEnum | null;
+      /** The default for untagged replies in a person's threads. Null uses PostHog's default.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_followup_mode?: SlackUntaggedModeEnum | null;
+      /** The default for a person's untagged channel questions. Null uses PostHog's default.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_question_mode?: SlackUntaggedModeEnum | null;
+      /** The default for others tagging PostHog in a person's thread. Null uses PostHog's default.
+       *
+       * * `never` - Ignore others
+       * * `ask_per_person` - Ask for each person
+       * * `ask_per_thread` - Ask once for each thread
+       * * `allow` - Allow anyone */
+      thread_join_mode?: SlackThreadJoinModeEnum | null;
     }
 
     export type PatchedSubscriptionWriteContextsItem = {
@@ -123121,6 +123181,14 @@ export namespace Schemas {
       FirstWorkflow: 'first-workflow',
     } as const;
 
+    export interface SetupTestTicket {
+      /**
+         * First customer message of the test ticket. Defaults to a short sample message.
+         * @maxLength 5000
+         */
+      message?: string;
+    }
+
     /**
      * * `covered` - Covered
      * * `slice` - Slice
@@ -125071,6 +125139,20 @@ export namespace Schemas {
       organization_name: string;
     }
 
+    /**
+     * * `untagged_followup_mode` - Untagged replies in a person's threads
+     * * `untagged_question_mode` - Untagged questions in channels
+     * * `thread_join_mode` - Others in a person's threads
+     */
+    export type SlackReplyDefaultEnum = typeof SlackReplyDefaultEnum[keyof typeof SlackReplyDefaultEnum];
+
+
+    export const SlackReplyDefaultEnum = {
+      UntaggedFollowupMode: 'untagged_followup_mode',
+      UntaggedQuestionMode: 'untagged_question_mode',
+      ThreadJoinMode: 'thread_join_mode',
+    } as const;
+
     export interface SlackAppPersonalSettings {
       /**
          * The Slack user this person linked in this workspace. Null when they have not linked one.
@@ -125107,6 +125189,8 @@ export namespace Schemas {
        * * `ask_per_thread` - Ask once for each thread
        * * `allow` - Allow anyone */
       thread_join_mode: SlackThreadJoinModeEnum;
+      /** The reply settings this person never picked, so their value comes from the workspace default or PostHog's default. */
+      inherited_settings: SlackReplyDefaultEnum[];
       /** Whether PostHog picks the model for each task this person starts from Slack. */
       auto_model_choice: boolean;
       /** Whether PostHog sends this person short tips about Slack app features. */
@@ -125130,6 +125214,36 @@ export namespace Schemas {
       reactions: SlackAppReactionChoices;
       /** Whether PostHog works in Slack channels shared with other organizations. */
       external_channels_enabled: boolean;
+      /**
+         * ID of the Slack integration of the workspace's default project. Null when there is none: PostHog then uses the only connected project, or asks.
+         * @nullable
+         */
+      default_integration_id: number | null;
+      /** Where PostHog sends its greeting when someone adds the app to a channel.
+       *
+       * * `channel` - Post in the channel
+       * * `inviter` - Only the person who added the app
+       * * `off` - No greeting */
+      channel_welcome_mode: SlackChannelWelcomeModeEnum;
+      /** The default for untagged replies in a person's threads, for people who never picked. Null uses PostHog's default, ask first.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_followup_mode: SlackUntaggedModeEnum | null;
+      /** The default for a person's untagged channel questions, for people who never picked. Null uses PostHog's default, ask first.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_question_mode: SlackUntaggedModeEnum | null;
+      /** The default for others tagging PostHog in a person's thread, for people who never picked. Null uses PostHog's default, allow anyone.
+       *
+       * * `never` - Ignore others
+       * * `ask_per_person` - Ask for each person
+       * * `ask_per_thread` - Ask once for each thread
+       * * `allow` - Allow anyone */
+      thread_join_mode: SlackThreadJoinModeEnum | null;
     }
 
     export interface SlackAppSettings {
