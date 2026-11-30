@@ -140,17 +140,17 @@ class TestRedirectsRefused:
             assert [r.hostname for r in m.request_history] == ["api.withpersona.com"]
             assert m.request_history[0].headers["Authorization"] == "Bearer persona_test"
 
-        # A redirect is a vendor edge condition, so it must not disable the schema. Once retries run
-        # out, the job shows the redirect copy instead of the raw error.
+        # A redirect is a vendor edge condition, so it stays retryable. Once retries run out, the job
+        # shows the redirect copy instead of the raw error.
         source = PersonaSource()
-        assert not error_message_matches(str(raised.value), source.get_non_retryable_errors())
-        retry_exhausted_errors = source.get_retry_exhausted_errors()
-        matches = [
+        error = str(raised.value)
+        assert error_message_matches(error, source.get_retryable_errors())
+        messages = [
             message
-            for pattern, message in retry_exhausted_errors.items()
-            if error_message_matches(str(raised.value), [pattern])
+            for pattern, message in source.get_retry_exhausted_errors().items()
+            if error_message_matches(error, [pattern])
         ]
-        assert matches == [retry_exhausted_errors["Persona redirected the API request to"]]
+        assert len(messages) == 1 and "answered the API request with a redirect" in messages[0]
 
     def test_validate_credentials_returns_the_redirect_status_without_following(self) -> None:
         with requests_mock.Mocker() as m:

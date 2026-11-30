@@ -102,6 +102,10 @@ Sandbox and production environments use separate API keys — use the one for th
             "403 Client Error: Forbidden for url: https://api.withpersona.com": "Your Persona API key is missing the read permissions needed to sync this data. Grant the required access in your Persona dashboard, then reconnect.",
         }
 
+    def get_retryable_errors(self) -> set[str]:
+        # Temporal retries a refused redirect, so each attempt logs at warning, not as an exception.
+        return set(self.get_retry_exhausted_errors())
+
     def get_retry_exhausted_errors(self) -> dict[str, str]:
         # A refused redirect stays retryable (#101797): it is a vendor edge condition the customer
         # cannot fix, so it must not disable the schema. This only replaces the raw error text.
