@@ -6,6 +6,7 @@ message becomes blocks.
 """
 
 import re
+import unicodedata
 from http.client import HTTPException
 from typing import Any, Final
 from urllib.error import HTTPError, URLError
@@ -70,7 +71,9 @@ IMAGE_REFUSAL: Final = "invalid_blocks"
 # `<url>` link. The URL is the visible text of its link, so it cannot disguise another destination.
 # Only a rule detail whose label ends `_url` becomes a link, so ingested data cannot choose the site it
 # opens: a rule label takes no template, and `validate_annotations` lets none into a `_url` host.
-_LINK_VALUE: Final = re.compile(r"https?://[^\s<>|]+")
+# A rule label takes no URL check, so the value must be `https`, as a `_url` annotation must, and hold
+# no format character, which could reverse what the link shows.
+_LINK_VALUE: Final = re.compile(r"https://[^\s<>|]+")
 _LINK_LABEL: Final = re.compile(r"[\w .-]+")
 MAX_LINK_LINES: Final = 8
 
@@ -78,7 +81,9 @@ MAX_LINK_LINES: Final = 8
 def _is_link(detail: MessageDetail) -> bool:
     if not detail.label.endswith("_url"):
         return False
-    return bool(_LINK_VALUE.fullmatch(detail.value) and _LINK_LABEL.fullmatch(detail.label))
+    if not (_LINK_VALUE.fullmatch(detail.value) and _LINK_LABEL.fullmatch(detail.label)):
+        return False
+    return all(unicodedata.category(char) != "Cf" for char in detail.value)
 
 
 def _line(detail: MessageDetail) -> str:

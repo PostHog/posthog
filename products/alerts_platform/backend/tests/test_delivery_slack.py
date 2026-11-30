@@ -139,6 +139,21 @@ class TestSlackBlocks(SimpleTestCase):
         assert "&lt;!channel&gt;" in text["text"]["text"]
         assert "<!" not in text["text"]["text"] + links["text"]["text"]
 
+    @parameterized.expand(
+        [
+            ("plain_http", "http://x.example.com/login"),
+            ("bidi_override", "https://x.example.com/\u202egpj.exe"),
+            ("zero_width_space", "https://x.example.com/\u200bpath"),
+        ]
+    )
+    def test_a_url_label_value_that_is_not_plain_https_stays_plain_text(self, _name: str, value: str) -> None:
+        message = alert_message(rule_details=(MessageDetail(label="dashboard_url", value=value),))
+
+        blocks = blocks_for(message)
+
+        assert not any("<http" in block.get("text", {}).get("text", "") for block in blocks)
+        assert f"*dashboard_url:* {value}" in blocks[1]["text"]["text"]
+
     def test_a_source_detail_under_a_url_label_stays_plain_text(self) -> None:
         message = alert_message(details=(MessageDetail(label="source_url", value="https://evil.example.com/login"),))
 
