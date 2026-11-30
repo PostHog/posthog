@@ -31,6 +31,7 @@ import type {
 
 import { availableSourcesLogic } from '../NewSourceScene/availableSourcesLogic'
 import {
+    SSH_FIELD,
     buildKeaFormDefaultFromSourceDetails,
     getErrorsForFields,
     resolveConnectErrorMessage,
@@ -110,10 +111,42 @@ function mergeDeep(base: Record<string, any>, overrides: Record<string, any>): R
     return merged
 }
 
-// The form starts empty, so a select left on the default it shows, or a switch group turned off again, sends no
-// value and the API rejects the payload. Put the schema defaults under what the user set, as the new source wizard does.
-const withFieldDefaults = (sourceConfig: SourceConfigResponseApi, payload: Record<string, any>): Record<string, any> =>
-    mergeDeep(buildKeaFormDefaultFromSourceDetails({ [sourceConfig.name]: sourceConfig }).payload, payload)
+const isSwitchOn = (enabled: unknown): boolean => enabled === true || enabled === 'True'
+
+// The API rejects a required select or a turned-off switch group the form never set. Other untouched fields
+// stay absent, so a reconnect keeps their stored values and an agent's inline values still apply.
+function withShownDefaults(fields: SourceFieldConfig[], payload: Record<string, any>): Record<string, any> {
+    const filled = { ...payload }
+    for (const field of fields) {
+        if (field.type === 'select' && !field.multiple) {
+            if (field.options.some((option) => (option.fields?.length ?? 0) > 0)) {
+                const group = isPlainObject(filled[field.name]) ? filled[field.name] : {}
+                const selection = group.selection ?? (field.required ? field.defaultValue : undefined)
+                if (selection) {
+                    const option = field.options.find((candidate) => candidate.value === selection)
+                    filled[field.name] = withShownDefaults(option?.fields ?? [], { ...group, selection })
+                }
+            } else if (field.required && field.defaultValue && !filled[field.name]) {
+                filled[field.name] = field.defaultValue
+            }
+        } else if (field.type === 'switch-group' || field.type === 'ssh-tunnel') {
+            const group = filled[field.name]
+            if (!isPlainObject(group)) {
+                continue
+            }
+            const groupField = field.type === 'ssh-tunnel' ? SSH_FIELD : field
+            filled[field.name] = isSwitchOn(group.enabled)
+                ? withShownDefaults(groupField.fields, group)
+                : mergeDeep(
+                      buildKeaFormDefaultFromSourceDetails({
+                          group: { fields: [groupField] } as unknown as SourceConfigResponseApi,
+                      }).payload[groupField.name],
+                      group
+                  )
+        }
+    }
+    return filled
+}
 
 export interface MigrationParams {
     migrationId: string
@@ -417,7 +450,7 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                 values.sourceConfig
                     ? getErrorsForFields(values.sourceConfig.fields, {
                           prefix: '',
-                          payload: withFieldDefaults(values.sourceConfig, formValues.payload ?? {}),
+                          payload: withShownDefaults(values.sourceConfig.fields, formValues.payload ?? {}),
                       })
                     : {},
             submit: async (formValues) => {
@@ -440,7 +473,7 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
                         values.sourceConfig.fields,
                         // Prefilled values are read-only, and the API rejects a payload that changes one.
                         mergeDeep(
-                            withFieldDefaults(values.sourceConfig, formValues.payload ?? {}),
+                            withShownDefaults(values.sourceConfig.fields, formValues.payload ?? {}),
                             values.migrationPrefill ?? {}
                         )
                     )
