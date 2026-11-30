@@ -20,7 +20,7 @@ from posthog.hogql_queries.utils.breakdowns import BREAKDOWN_NULL_STRING_LABEL, 
 from posthog.hogql_queries.utils.result_series import get_series_key
 
 from products.dashboards.backend.facade.contracts import Frame, FrameField, FrameMeta
-from products.dashboards.backend.v2.frames import TIME_SERIES_DISPLAYS, _trends_series_labels, metric_total_meta
+from products.dashboards.backend.v2.frames import TIME_SERIES_DISPLAYS, metric_total_meta, trends_series_labels
 
 _BREAKDOWN_LABELS = {BREAKDOWN_NULL_STRING_LABEL: "None", BREAKDOWN_OTHER_STRING_LABEL: "Other"}
 
@@ -71,6 +71,7 @@ def _trends_frames(query: TrendsQuery, result: InsightResult) -> list[Frame] | N
     has_formula = bool(
         trends_filter and (trends_filter.formula or trends_filter.formulas or trends_filter.formulaNodes)
     )
+    breakdown = query.breakdownFilter.breakdown if query.breakdownFilter else None
     action_names = {int(key): name for key, name in (result.action_names or {}).items() if key.isdigit()}
     frames: list[Frame] = []
     for index, series in enumerate(result.result or []):
@@ -79,9 +80,7 @@ def _trends_frames(query: TrendsQuery, result: InsightResult) -> list[Frame] | N
         frames.append(
             Frame(
                 name=f"{name} (previous)" if is_previous else name,
-                labels=_trends_series_labels(
-                    series, index, query.breakdownFilter.breakdown if query.breakdownFilter else None
-                ),
+                labels=trends_series_labels(series, index, breakdown),
                 fields=[
                     FrameField(
                         name="time", type="time", values=[_wall_clock_ms(day, timezone) for day in series["days"]]
