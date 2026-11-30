@@ -44,7 +44,7 @@ from products.alerts_platform.backend.facade.contracts import (
     SourceBatchEvaluation,
     SourceKind,
 )
-from products.alerts_platform.backend.facade.enums import OnMissingData
+from products.alerts_platform.backend.facade.enums import OnMissingData, PlatformAlertCheckStatus
 from products.metrics.backend.alerts.evaluation import ABSENT_RESOLVE_AFTER, INFLIGHT_KEY, evaluate_metrics_alert_batch
 from products.metrics.backend.alerts.freshness import (
     CHECKPOINT_EVAL_DELAY,
@@ -544,26 +544,18 @@ class TestMetricsAlertEvaluation(APIBaseTest):
         assert [group.firing_episode for group in lost.groups] == [fired.groups[0].firing_episode]
         assert [dict(delivery.incident_actions) for delivery in lost_batch.deliveries] == [{}]
 
-        # Each return follows a failed check, because a failed check reads the group as errored.
+        # A broken configuration reads every group as BROKEN while its stored state stays no_data.
+        # Each check below starts from that read, so it runs failed_without_data and failed_while_firing.
         self._next_check(lost)
+        with team_scope(self.team.id):
+            platform_testing.set_check_status(self.configuration_id, PlatformAlertCheckStatus.BROKEN)
         self.checkpoint.return_value = self.due_at
-        self.snuffle.return_value = _response(400, {"status": "error", "error": "parse error"})
-        failed = self._evaluate()
-        assert failed.failure is not None
-
-        self._next_check(failed)
-        self.checkpoint.return_value = self.due_at
-        self.snuffle.return_value = _response(200, _vector())
         still_lost = self._evaluate()
         assert still_lost.groups == ()
 
         self._next_check(still_lost)
-        self.checkpoint.return_value = self.due_at
-        self.snuffle.return_value = _response(400, {"status": "error", "error": "parse error"})
-        failed_again = self._evaluate()
-        assert failed_again.failure is not None
-
-        self._next_check(failed_again)
+        with team_scope(self.team.id):
+            platform_testing.set_check_status(self.configuration_id, PlatformAlertCheckStatus.BROKEN)
         self.checkpoint.return_value = self.due_at
         self.snuffle.return_value = _response(200, _vector(({"group": "a"}, "10")))
         returned_batch = self._evaluate_batch()
