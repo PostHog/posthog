@@ -183,7 +183,6 @@ class InstanceSettingsSerializer(serializers.Serializer):
         if request is not None:
             self._log_setting_change(request, instance.key, before_value, new_value_parsed)
 
-
         return instance
 
     def _log_setting_change(self, request: Request, key: str, before_value: Any, new_value: Any) -> None:
