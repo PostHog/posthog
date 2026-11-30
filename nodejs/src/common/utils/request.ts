@@ -578,22 +578,29 @@ function admittingConnector(allowH2: boolean): buildConnector.connector {
     }
 }
 
+// A lookup past the deadline keeps one of libuv's few DNS threads, so above this backlog a tunnel skips the limit.
+const MAX_TUNNEL_LOOKUPS_IN_FLIGHT = 64
+let tunnelLookupsInFlight = 0
+
 // undici starts no timer and ignores the abort signal before CONNECT, so a lookup or Redis call that stalls lets the
 // tunnel through at the connect timeout, as a failed lookup does. The proxy checks the name itself.
 function admittingTunnel(connect: buildConnector.connector): buildConnector.connector {
     return (options, callback) => {
-        if (!installedConnectionRateLimiter()) {
+        if (!installedConnectionRateLimiter() || tunnelLookupsInFlight >= MAX_TUNNEL_LOOKUPS_IN_FLIGHT) {
             connect(options, callback)
             return
         }
+        tunnelLookupsInFlight++
         let timer: NodeJS.Timeout | undefined
         const deadline = new Promise<void>((resolve) => {
             timer = setTimeout(resolve, requestConfig.EXTERNAL_REQUEST_CONNECT_TIMEOUT_MS)
         })
-        const admitted = staticLookupAsync(options.hostname).then(
-            (addresses) => admitNewConnection(options.hostname, addresses),
-            () => undefined
-        )
+        const admitted = staticLookupAsync(options.hostname)
+            .finally(() => tunnelLookupsInFlight--)
+            .then(
+                (addresses) => admitNewConnection(options.hostname, addresses),
+                () => undefined
+            )
         Promise.race([admitted, deadline])
             .finally(() => clearTimeout(timer))
             .then(

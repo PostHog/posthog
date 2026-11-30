@@ -649,6 +649,33 @@ describe('fetch', () => {
             }
         )
 
+        test('skips the limit for a new tunnel once stalled lookups fill the backlog', async () => {
+            const closing = http.createServer((_req, res) => {
+                res.setHeader('connection', 'close')
+                res.end('ok')
+            })
+            await new Promise<void>((resolve) => closing.listen(0, '127.0.0.1', resolve))
+            const url = `http://localhost:${(closing.address() as AddressInfo).port}/`
+            try {
+                await withIsolatedProxy(
+                    createTunnelingProxy(),
+                    async (fresh) => {
+                        require('./connection-rate-limiter').limitNewConnectionsWith(connectionLimitRedis, 5_000)
+                        const lookup = jest.mocked(require('dns/promises').lookup)
+                        lookup.mockReturnValue(new Promise(() => {}))
+                        const statuses = await Promise.all(range(65).map(() => fresh.fetch(url).then((r) => r.status)))
+
+                        expect(statuses).toEqual(range(65).map(() => 200))
+                        expect(lookup).toHaveBeenCalledTimes(64)
+                    },
+                    { EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1' }
+                )
+            } finally {
+                closing.closeAllConnections()
+                closing.close()
+            }
+        })
+
         test('returns each address in a DNS answer once', async () => {
             await withIsolatedRequestModule(
                 { EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_PER_SECOND: '1' },
