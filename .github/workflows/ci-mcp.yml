@@ -477,7 +477,6 @@ jobs:
         # Not on master push either — see the hourly `schedule` trigger.
         if: >-
             needs.changes.outputs.mcp == 'true' && github.event_name != 'push'
-            && (github.event.pull_request.draft != true || startsWith(github.head_ref, 'trunk-merge/'))
         env:
             OPT_OUT_CAPTURE: 1
             MCP_CATALOG_SYNC_ON_WORKER_READY: 0
