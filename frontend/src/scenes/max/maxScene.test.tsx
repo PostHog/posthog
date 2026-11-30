@@ -1,11 +1,14 @@
 import { cleanup, render } from '@testing-library/react'
 import { router } from 'kea-router'
 
+import { getCurrentTeamId, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 import { urls } from 'scenes/urls'
 
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { initKeaTests } from '~/test/init'
 
 import { Max, scene } from './Max'
+import { maxLogic } from './maxLogic'
 
 // The heavy runner is irrelevant here; record what the scene hands it.
 const renderedSelections: { taskId?: string; chatId?: string }[] = []
@@ -55,5 +58,22 @@ describe('Max scene parameters', () => {
         render(<Max />)
 
         expect(renderedSelections).toEqual([expected])
+    })
+
+    it('hands an in-app request to the legacy chat of the AI scene', () => {
+        router.actions.push(urls.ai())
+        render(<Max tabId="ai-tab" />)
+
+        aiPromptLogic.actions.requestPrompt('scene', {
+            id: 'in-app-request',
+            createdAt: Date.now(),
+            projectId: getCurrentTeamId(),
+            userId: getCurrentUserIdOrNone(),
+            prompt: 'Why did sign-ups drop?',
+            autoSubmit: true,
+        })
+
+        expect(maxLogic.findMounted({ panelId: 'ai-tab' })?.values.question).toBe('Why did sign-ups drop?')
+        expect(aiPromptLogic.values.pendingPrompts.scene).toBeNull()
     })
 })
