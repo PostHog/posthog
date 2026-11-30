@@ -3869,6 +3869,8 @@ export type WebAnalyticsSampling = {
 export interface WebAnalyticsQueryModifiers {
     /** Serve web overview and stats table queries from the dimensional precompute tables when they hold ready data for the whole date range. Falls back to the normal path otherwise. */
     useDimensionalTables?: boolean
+    /** Serve the Page, Entry page and Exit page breakdowns from the dimensional tables by first picking the paths with the most views, then computing the metrics for those paths only. Unset, a per-project flag decides. */
+    useDimensionalTopKPaths?: boolean
 }
 
 interface WebAnalyticsQueryBase<R extends Record<string, any>> extends DataNode<R> {
@@ -4098,6 +4100,10 @@ export enum MCPDashboardSection {
     ProtocolVersion = 'protocolVersion',
     Tool = 'tool',
     ErrorType = 'errorType',
+    ToolShare = 'toolShare',
+    Harness = 'harness',
+    ErrorTypeShare = 'errorTypeShare',
+    User = 'user',
     LabUsers = 'labUsers',
     NamedModelUsers = 'namedModelUsers',
     Reliability = 'reliability',
@@ -4324,6 +4330,21 @@ export interface MCPToolQualityRowItem {
     previous_p95_duration_ms: number | null
     /** Distinct sessions that called the tool in the previous period. */
     previous_sessions: integer
+    /** The description from the tool's latest call that sent one. */
+    description?: string | null
+    /** The $mcp_tool_category from the tool's latest call that sent one. */
+    category?: string | null
+    /** Calls, errors and p95 per interval in the current window, for the row's volume chart. */
+    buckets?: MCPToolQualityRowBucket[]
+}
+
+export interface MCPToolQualityRowBucket {
+    /** Bucket start as a project-timezone wall clock ("YYYY-MM-DD HH:mm:ss"). */
+    bucket: string
+    calls: integer
+    errors: integer
+    /** 0 when no call in the bucket carried a duration. */
+    p95_duration_ms: number
 }
 
 export type MCPToolQualitySortColumn =
@@ -4367,6 +4388,10 @@ export interface MCPToolQualityRowsQuery extends DataNode<MCPToolQualityRowsQuer
     limit?: integer
     /** Number of matching tools to skip. */
     offset?: integer
+    /** Also return each row's volume chart buckets, which costs one more query. */
+    includeBuckets?: boolean
+    /** Bucket granularity of each row's volume chart. Defaults to day. */
+    interval?: IntervalType
 }
 
 export type CachedMCPToolQualityRowsQueryResponse = CachedQueryResponse<MCPToolQualityRowsQueryResponse>
@@ -4389,6 +4414,20 @@ export interface MCPToolQualityDailyStatItem {
 
 export interface MCPToolQualityDailyStatsQueryResponse extends AnalyticsQueryResponseBase {
     results: MCPToolQualityDailyStatItem[]
+    /** Window totals and the previous period's, set only when the query asks for them. */
+    totals?: MCPToolQualityTotals
+}
+
+export interface MCPToolQualityTotals {
+    calls: integer
+    errors: integer
+    p50: number
+    p95: number
+    previous_calls: integer
+    previous_errors: integer
+    /** null when no call in the previous period carried a duration. */
+    previous_p50: number | null
+    previous_p95: number | null
 }
 
 /** Interval-bucketed activity series for the Tool quality tab (optionally scoped to one tool). */
@@ -4403,6 +4442,10 @@ export interface MCPToolQualityDailyStatsQuery extends DataNode<MCPToolQualityDa
     categories?: string[]
     /** Restrict to a single $mcp_tool_name; omitted means the aggregate across all tools. */
     toolName?: string
+    /** Also return window totals and the previous period's, for the Tool quality tiles. */
+    includeTotals?: boolean
+    /** Case-insensitive substring search on the effective tool name, so the tiles match the searched table. */
+    search?: string
 }
 
 export type CachedMCPToolQualityDailyStatsQueryResponse = CachedQueryResponse<MCPToolQualityDailyStatsQueryResponse>
@@ -4553,6 +4596,13 @@ export interface MCPMissingCapabilitiesItem {
     distinct_id: string
     /** JSON-encoded person email/name for display; "{}" when neither resolved. */
     person_properties: string
+    /** The model the agent self-reported, from $mcp_llm_model; empty when the report did not say. */
+    model: string
+    /** The change the agent suggested, from $mcp_feedback_suggested_improvement; empty when it gave none. */
+    suggested_improvement: string
+    /** Whether the agent says it still finished the user's task, from $mcp_feedback_task_completed (or an in-app
+     * report's blocked flag): "blocked", "completed", or "not_reported" when the report did not say. */
+    outcome: string
 }
 
 export interface MCPMissingCapabilitiesQueryResponse extends AnalyticsQueryResponseBase {
@@ -4567,8 +4617,12 @@ export interface MCPMissingCapabilitiesQuery extends DataNode<MCPMissingCapabili
     dateRange?: DateRange
     /** Exclude reports from the project's internal and test users. */
     filterTestAccounts?: boolean
+    /** Property filters applied to the report events, such as the shared harness and model filters. */
+    properties?: MCPAnalyticsPropertyFilter[]
     /** Case-insensitive substring match over the report text. */
     search?: string
+    /** Only reports with one of these outcomes: "blocked", "completed" or "not_reported". */
+    outcomes?: string[]
     /** Page size; defaults to 100, capped at 500. */
     limit?: integer
     /** Reports to skip before returning results. Combine with limit to page through them;
@@ -4863,11 +4917,21 @@ export interface WebVitalsPathBreakdownQuery extends WebAnalyticsQueryBase<WebVi
     // This tuple represents a [good, poor] threshold, where values below good are good and values above poor are poor
     // Values in between the two values are the threshold for needs_improvements
     thresholds: [number, number]
+    /**
+     * Drop pages with fewer samples than this in the period, so a page with a handful of
+     * slow loads does not outrank a busy page with a real problem. No floor when omitted.
+     */
+    minSamples?: positive_integer
     /** Opt this specific query into the web vitals path breakdown precompute path. Requires the `web-analytics-precompute-toggle` PostHog feature flag to be on for the team's organization for the gate to pass. **/
     useWebAnalyticsPrecompute?: boolean
 }
 
-export type WebVitalsPathBreakdownResultItem = { path: string; value: number }
+export type WebVitalsPathBreakdownResultItem = {
+    path: string
+    value: number
+    /** Number of `$web_vitals` samples for this metric and page in the period. Unset when served from precomputed buckets. */
+    count?: integer
+}
 export type WebVitalsPathBreakdownResult = Record<WebVitalsMetricBand, WebVitalsPathBreakdownResultItem[]>
 
 // NOTE: The response is an array of results because pydantic requires it, but this will always have a single entry
@@ -6277,6 +6341,7 @@ export type FileSystemIconType =
     | 'pipeline_status'
     | 'llm_evaluations'
     | 'llm_tags'
+    | 'tag'
     | 'llm_datasets'
     | 'llm_playground'
     | 'llm_prompts'
@@ -6306,6 +6371,7 @@ export interface FileSystemImport extends Omit<FileSystemEntry, 'id'> {
     id?: string
     iconType?: FileSystemIconType
     flag?: string
+    requiresOrganizationAdmin?: boolean
     /** Other flags that also show the item. The item is shown when `flag` or any of these is on. */
     alternativeFlags?: string[]
     /** Flags that hide the item when every one of them is on. */
@@ -6991,8 +7057,10 @@ export interface ExperimentQueryResponse {
  * leaves the object out.
  */
 export interface ExperimentWarehouseNativeRowsLeftOut {
-    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. */
+    /** Exposure rows whose variant is not one the flag serves, counted by the value seen. At most the 50 most common values. */
     unknown_variants?: Record<string, integer>
+    /** Exposure rows whose variant is not one the flag serves, in total, including the values that `unknown_variants` leaves out. */
+    unknown_variant_rows?: integer
     /** Exposure rows with an empty entity_id. */
     empty_id?: integer
     /** Exposed entities with no row of the metric query that counted, by variant. */
@@ -7124,6 +7192,7 @@ export type ExperimentExposureHealthFindingCode =
     | 'unserved_variant_exposures'
     | 'events_billing_limit'
     | 'feature_flags_billing_limit'
+    | 'exposure_rows_left_out'
 
 export type ExperimentExposureHealthFindingSeverity = 'critical' | 'warning' | 'info'
 
@@ -7167,6 +7236,7 @@ export type ExperimentExposureHealthCheckKey =
     | 'unserved_variant_exposures'
     | 'events_billing_limit'
     | 'feature_flags_billing_limit'
+    | 'exposure_rows_left_out'
 
 export type ExperimentExposureHealthCheckStatus = 'passed' | 'finding' | 'not_applicable' | 'not_checked'
 
@@ -7183,6 +7253,9 @@ export type ExperimentExposureHealthValueKey =
     | 'kept_by_test_account_filter_percentage'
     | 'unserved_exposed_count'
     | 'unserved_exposed_percentage'
+    | 'left_out_row_count'
+    | 'unknown_variant_row_count'
+    | 'empty_id_row_count'
 
 export type ExperimentExposureHealthRuleSide = 'above' | 'below'
 
@@ -9405,6 +9478,7 @@ export type MarketingAnalyticsRecommendationsDataGapKind =
     | 'posthog_conversion_goals_unusable'
     | 'posthog_campaigns_unmatched'
     | 'posthog_conversions_failed'
+    | 'hidden_search_spend'
 
 export interface MarketingAnalyticsRecommendationsDataGap {
     kind: MarketingAnalyticsRecommendationsDataGapKind
