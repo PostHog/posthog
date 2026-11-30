@@ -204,6 +204,16 @@ DJANGO_GLOBAL_SETTINGS = frozenset(
 # machinery rather than imports — testmon shows they affect many tests.
 MIDDLEWARE_PATTERNS = ("middleware",)
 DB_ROUTER_PATTERNS = ("db_router", "product_db_config")
+DRF_REQUEST_PIPELINE_FILES = frozenset(
+    {
+        "posthog/auth.py",
+        "posthog/exceptions.py",
+        "posthog/ip_restrictions.py",
+        "posthog/permissions.py",
+        "posthog/rate_limit.py",
+        "posthog/renderers.py",
+    }
+)
 
 # Django signal connection patterns in source code
 SIGNAL_CONNECT_NAMES = {
@@ -864,6 +874,10 @@ def ast_select_tests(
     if any(_is_middleware_file(path) for path in changed_prod_files):
         api_client_tests = {p for p, f in features_by_path.items() if f.is_django_api_test}
         _add_group(groups, "middleware_api_tests", api_client_tests)
+
+    if any(path in DRF_REQUEST_PIPELINE_FILES for path in changed_prod_files):
+        api_client_tests = {p for p, f in features_by_path.items() if f.is_django_api_test}
+        _add_group(groups, "drf_request_pipeline_api_tests", api_client_tests)
 
     # ── 8. DB router expansion ───────────────────────────────────────
     # DB routers affect query routing for every ORM operation. Testmon
