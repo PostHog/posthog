@@ -67,7 +67,12 @@ const FINISHED = scanRequest('completed', (index) =>
         ? {
               state: 'succeeded',
               scanner_result: {
-                  model_output: { verdict: ['yes', 'no', 'inconclusive'][index], reasoning: REASONS[index] },
+                  model_output: {
+                      scanner_type: 'monitor',
+                      confidence: 0.9,
+                      verdict: (['yes', 'no', 'inconclusive'] as const)[index],
+                      reasoning: REASONS[index],
+                  },
                   signals_count: 0,
               },
           }

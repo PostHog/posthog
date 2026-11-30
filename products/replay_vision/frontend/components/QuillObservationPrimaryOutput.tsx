@@ -6,8 +6,7 @@ import { copyToClipboard } from 'lib/utils/copyToClipboard'
 import type { ReplayObservationApi } from '../generated/api.schemas'
 import { type ClassifierScannerConfig, type ScorerScannerConfig, configFromSnapshot } from '../replay_scanners/types'
 import { citedTextToPlainText } from '../utils/citations'
-import { VERDICT_LABEL, isSummaryScannerType, readReasoning } from '../utils/observation'
-import { readResult } from './ObservationCard'
+import { VERDICT_LABEL, isSummaryScannerType, readModelOutput, readReasoning } from '../utils/observation'
 import { QuillCitedText } from './QuillCitedText'
 
 function WithReasoning({ tooltip, children }: { tooltip: string | null; children: JSX.Element }): JSX.Element {
@@ -44,7 +43,7 @@ export function QuillObservationPrimaryOutput({
     reasoningTooltip?: boolean
 }): JSX.Element | null {
     const snapshot = observation.scanner_snapshot
-    const result = readResult(observation)
+    const result = readModelOutput(observation)
     if (!snapshot || !result) {
         return null
     }
@@ -76,8 +75,8 @@ export function QuillObservationPrimaryOutput({
     }
 
     if (isSummaryScannerType(scannerType)) {
-        const title = typeof result.title === 'string' ? result.title : null
-        const summary = typeof result.summary === 'string' ? result.summary : null
+        const title = result.title ?? null
+        const summary = result.summary ?? null
         const showCopy = copyable && summary !== null
         return (
             <div className="flex flex-col gap-1">
@@ -115,8 +114,8 @@ export function QuillObservationPrimaryOutput({
     }
 
     if (scannerType === 'classifier') {
-        const fixedTags = Array.isArray(result.tags) ? (result.tags as string[]) : []
-        const freeformTags = Array.isArray(result.tags_freeform) ? (result.tags_freeform as string[]) : []
+        const fixedTags = result.tags ?? []
+        const freeformTags = result.tags_freeform ?? []
         const configuredTags = Array.isArray((config as ClassifierScannerConfig | null)?.tags)
             ? (config as ClassifierScannerConfig).tags
             : []
@@ -169,8 +168,8 @@ export function QuillObservationPrimaryOutput({
     }
 
     if (scannerType === 'scorer') {
-        const score = typeof result.score === 'number' ? result.score : null
-        const resultLabel = typeof result.label === 'string' ? result.label : null
+        const score = result.score ?? null
+        const resultLabel = result.label ?? null
         const scale = (config as ScorerScannerConfig | null)?.scale ?? null
         const scaleMax = typeof scale?.max === 'number' ? scale.max : null
         const scaleLabel = typeof scale?.label === 'string' ? scale.label : null
@@ -190,17 +189,9 @@ export function QuillObservationPrimaryOutput({
         )
     }
 
-    const summary = typeof result.summary === 'string' ? result.summary : null
-    const userType = typeof result.user_type === 'string' ? result.user_type : null
     return (
         <div className="flex flex-col gap-1">
-            {summary && <span className={compact ? 'text-sm truncate' : 'text-sm'}>{summary}</span>}
-            {userType && (
-                <span className="text-muted-foreground text-xs">
-                    <span className="font-medium">User: </span>
-                    {userType}
-                </span>
-            )}
+            {result.summary && <span className={compact ? 'text-sm truncate' : 'text-sm'}>{result.summary}</span>}
         </div>
     )
 }

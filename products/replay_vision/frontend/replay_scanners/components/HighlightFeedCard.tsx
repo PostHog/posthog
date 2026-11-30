@@ -24,7 +24,6 @@ import { pluralize } from 'lib/utils/strings'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
-import { readResult } from '../../components/ObservationCard'
 import {
     ObservationThumbnail,
     observationThumbnailSrc,
@@ -51,6 +50,7 @@ import {
     readScore,
     readVerdict,
     scannerLabel,
+    readModelOutput,
 } from '../../utils/observation'
 import { TimelineChapter, readChapters } from '../../utils/recordingTimeline'
 import { CONFIDENCE_CLASS, VERDICT_ICON, scoreColorFor, scorerScale, verdictClassFor } from '../../utils/resultValence'
@@ -113,7 +113,7 @@ const KEY_MOMENT_LEAD_IN_S = 3
 
 /** The session offset of the moment the scan's answer rests on most, or null on scans that did not pick one. */
 export function observationKeyMomentMs(observation: ReplayObservationApi): number | null {
-    const keyMomentMs = readResult(observation)?.key_moment_ms
+    const keyMomentMs = readModelOutput(observation)?.key_moment_ms
     return typeof keyMomentMs === 'number' && Number.isFinite(keyMomentMs) && keyMomentMs >= 0 ? keyMomentMs : null
 }
 
@@ -143,15 +143,15 @@ export function highlightFeedObservationUrl(observation: ReplayObservationApi, s
 export function highlightCardHeadline(
     observation: ReplayObservationApi
 ): { title: string; body: { text: string; segments?: unknown } | null } | null {
-    const result = readResult(observation)
+    const result = readModelOutput(observation)
     if (!result) {
         return null
     }
     const scannerType =
         (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ??
         (result.scanner_type as ScannerType | undefined)
-    if (scannerType === 'summarizer' && typeof result.title === 'string' && result.title) {
-        const summary = typeof result.summary === 'string' ? result.summary : null
+    if (scannerType === 'summarizer' && result.title) {
+        const summary = result.summary ?? null
         return {
             title: result.title,
             body: summary ? { text: summary, segments: result.summary_segments } : null,
@@ -355,7 +355,7 @@ function HighlightFeedScannerLink({
     scannerName: string
     scannerType: ScannerType | undefined
 }): JSX.Element {
-    const verdict = readResult(observation)?.verdict
+    const verdict = readModelOutput(observation)?.verdict
     const linked = hasScannerPage(observation)
     const chip = <HighlightFeedScannerChip scannerName={scannerName} scannerType={scannerType} />
     return (
@@ -536,7 +536,7 @@ function HighlightCardAnswer({
  * lead with highlightFeedRowSentence.
  */
 export function highlightFeedRowTitle(observation: ReplayObservationApi): string {
-    const result = readResult(observation)
+    const result = readModelOutput(observation)
     const scannerType =
         (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ??
         (result?.scanner_type as ScannerType | undefined)
@@ -581,7 +581,7 @@ export function HighlightFeedRow({
         },
         [rowRef, inViewRef]
     )
-    const result = readResult(observation)
+    const result = readModelOutput(observation)
     // Fall back to the result's own scanner_type when the snapshot is absent, like highlightCardHeadline.
     const scannerType =
         (observation.scanner_snapshot?.scanner_type as ScannerType | undefined) ??

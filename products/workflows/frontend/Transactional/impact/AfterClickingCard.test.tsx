@@ -96,7 +96,12 @@ function finished(scan: ObservationRequestApi, answer: string): ObservationReque
                 ...scan.sessions[0],
                 state: 'succeeded',
                 scanner_result: {
-                    model_output: { scanner_type: 'monitor', verdict: 'inconclusive', reasoning: answer },
+                    model_output: {
+                        scanner_type: 'monitor',
+                        confidence: 0.9,
+                        verdict: 'inconclusive',
+                        reasoning: answer,
+                    },
                     signals_count: 0,
                 },
             },

@@ -56,6 +56,7 @@ from products.replay_vision.backend.api.filters import (
     validate_date_bound,
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
+from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
@@ -169,7 +170,7 @@ class ScannerSnapshotSerializer(serializers.Serializer):
 class ScannerResultSerializer(serializers.Serializer):
     """Mirrors `temporal.types.ScannerResult` for OpenAPI generation."""
 
-    model_output = serializers.JSONField(
+    model_output = ScannerModelOutputField(
         help_text="Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`.",
     )
     signals_count = serializers.IntegerField(

@@ -29608,6 +29608,12 @@ export namespace Schemas {
       scans: string | null;
     }
 
+    export interface ChipSegment {
+      kind?: 'chip';
+      /** @minimum 0 */
+      timestamp_ms: number;
+    }
+
     /**
      * * `code` - Code
      * * `slack` - Slack
@@ -29625,6 +29631,36 @@ export namespace Schemas {
       code?: string;
       /** Slug of a campaign to redeem. Give this or `code`, never both. Any organization member can redeem an allowlisted campaign. */
       campaign_slug?: string;
+    }
+
+    export type ClassifierOutputScannerType = typeof ClassifierOutputScannerType[keyof typeof ClassifierOutputScannerType];
+
+
+    export const ClassifierOutputScannerType = {
+      Classifier: 'classifier',
+    } as const;
+
+    export interface TextSegment {
+      kind?: 'text';
+      value: string;
+    }
+
+    export interface ClassifierOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ClassifierOutputScannerType;
+      /** Subset of the scanner's configured tag vocabulary. */
+      tags: string[];
+      /** Open-text tags emitted by the LLM when the scanner has `allow_freeform_tags=True`; lowercase, deduped. */
+      tags_freeform?: string[];
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the tag choice in concrete moments. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
     }
 
     export interface TagCount {
@@ -53493,6 +53529,68 @@ export namespace Schemas {
       estimated_rows_total?: number | null;
     }
 
+    export type ExperimentOutputScannerType = typeof ExperimentOutputScannerType[keyof typeof ExperimentOutputScannerType];
+
+
+    export const ExperimentOutputScannerType = {
+      Experiment: 'experiment',
+    } as const;
+
+    export type SummaryChapterKindEnum = typeof SummaryChapterKindEnum[keyof typeof SummaryChapterKindEnum];
+
+
+    export const SummaryChapterKindEnum = {
+      Activity: 'activity',
+      Idle: 'idle',
+    } as const;
+
+    /**
+     * One persisted chapter, on the session clock the player seeks to; chapters are in order and never overlap.
+     *
+     * Inactive time between chapters is a gap, listed in `SummarizerOutput.inactive_periods`. Chapters stored
+     * before that list existed can carry `kind: idle` entries, which readers skip.
+     */
+    export interface SummaryChapter {
+      kind?: SummaryChapterKindEnum;
+      /** @minimum 0 */
+      start_ms: number;
+      /** @minimum 0 */
+      end_ms: number;
+      title: string;
+      thumbnail_ms?: number | null;
+    }
+
+    /**
+     * A stretch the replay player marked inactive, which the analysis video cut out.
+     */
+    export interface InactivePeriod {
+      /** @minimum 0 */
+      start_ms: number;
+      /** @minimum 0 */
+      end_ms: number;
+    }
+
+    /**
+     * Persisted output: the summarizer's shape under its own discriminator, so search and the
+     * summary readers work unchanged. The session's variant is not model output; the workflow
+     * stores it beside `model_output` in `scanner_result`.
+     */
+    export interface ExperimentOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ExperimentOutputScannerType;
+      title?: string;
+      summary?: string;
+      summary_segments?: (TextSegment | ChipSegment)[];
+      chapters?: SummaryChapter[];
+      inactive_periods?: InactivePeriod[];
+    }
+
     /**
      * * `uploading` - Uploading
      * * `completed` - Completed
@@ -55045,12 +55143,100 @@ export namespace Schemas {
       variant_sampling_rates?: ScannerSnapshotVariantSamplingRates;
     }
 
+    export type MonitorOutputScannerType = typeof MonitorOutputScannerType[keyof typeof MonitorOutputScannerType];
+
+
+    export const MonitorOutputScannerType = {
+      Monitor: 'monitor',
+    } as const;
+
+    export type MonitorOutputVerdictEnum = typeof MonitorOutputVerdictEnum[keyof typeof MonitorOutputVerdictEnum];
+
+
+    export const MonitorOutputVerdictEnum = {
+      Yes: 'yes',
+      No: 'no',
+      Inconclusive: 'inconclusive',
+    } as const;
+
+    /**
+     * Persisted output: `reasoning` is plain prose; `reasoning_segments` is the same prose pre-split into render-ready text + chip segments.
+     */
+    export interface MonitorOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: MonitorOutputScannerType;
+      /** Did the condition described in the scanner intent occur during the session? `yes` if it did, `no` if it didn't, `inconclusive` only when the session genuinely does not provide enough signal to decide. */
+      verdict: MonitorOutputVerdictEnum;
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the verdict in concrete moments from the video and events. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
+    }
+
+    export type ScorerOutputScannerType = typeof ScorerOutputScannerType[keyof typeof ScorerOutputScannerType];
+
+
+    export const ScorerOutputScannerType = {
+      Scorer: 'scorer',
+    } as const;
+
+    export interface ScorerOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ScorerOutputScannerType;
+      /** Numeric score on the configured scale. */
+      score: number;
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the score in concrete moments. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
+      /** Echoes `scanner_config.scale.label`; workflow-stamped, not model-generated. */
+      label?: string | null;
+    }
+
+    export type SummarizerOutputScannerType = typeof SummarizerOutputScannerType[keyof typeof SummarizerOutputScannerType];
+
+
+    export const SummarizerOutputScannerType = {
+      Summarizer: 'summarizer',
+    } as const;
+
+    /**
+     * Persisted output: the summary turn's fields.
+     */
+    export interface SummarizerOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: SummarizerOutputScannerType;
+      title?: string;
+      summary?: string;
+      summary_segments?: (TextSegment | ChipSegment)[];
+      chapters?: SummaryChapter[];
+      inactive_periods?: InactivePeriod[];
+    }
+
+    export type ScannerModelOutput = ClassifierOutput | ExperimentOutput | MonitorOutput | ScorerOutput | SummarizerOutput;
+
     /**
      * Mirrors `temporal.types.ScannerResult` for OpenAPI generation.
      */
     export interface ScannerResult {
       /** Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`. */
-      model_output: unknown;
+      model_output: ScannerModelOutput;
       /**
          * Number of PostHog Signals emitted from this observation.
          * @minimum 0
