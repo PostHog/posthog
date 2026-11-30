@@ -1322,13 +1322,8 @@ class ExperimentService:
             only_count_matured_users = False
 
         # A duplicate or a copy keeps the source's value, including "none", so it stays like its source.
-        # The effect from `parameters` wins over the team default, which the target would otherwise read first.
-        if creation_mode == "new" and running_time_calculation.get("minimum_detectable_effect") is None:
-            effect = valid_minimum_detectable_effect((parameters or {}).get("minimum_detectable_effect"))
-            if effect is None:
-                effect = team_config.default_minimum_detectable_effect
-            if effect is not None:
-                running_time_calculation = {**running_time_calculation, "minimum_detectable_effect": effect}
+        if creation_mode == "new":
+            running_time_calculation = self._with_default_effect(running_time_calculation, parameters, team_config)
 
         calculation_settings = ExperimentCalculationSettings.from_configuration(
             team=self.team,
@@ -1963,6 +1958,20 @@ class ExperimentService:
 
     def _get_team_experiments_config(self) -> TeamExperimentsConfig:
         return get_or_create_team_extension(self.team, TeamExperimentsConfig)
+
+    @staticmethod
+    def _with_default_effect(
+        running_time_calculation: dict, parameters: dict | None, team_config: TeamExperimentsConfig
+    ) -> dict:
+        if running_time_calculation.get("minimum_detectable_effect") is not None:
+            return running_time_calculation
+        # The effect from `parameters` wins over the team default, which the target would otherwise read first.
+        effect = valid_minimum_detectable_effect((parameters or {}).get("minimum_detectable_effect"))
+        if effect is None:
+            effect = team_config.default_minimum_detectable_effect
+        if effect is None:
+            return running_time_calculation
+        return {**running_time_calculation, "minimum_detectable_effect": effect}
 
     def _apply_stats_config_defaults(
         self, stats_config: dict | None, team_config: TeamExperimentsConfig | None = None
