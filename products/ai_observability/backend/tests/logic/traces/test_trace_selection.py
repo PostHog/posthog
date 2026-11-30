@@ -18,6 +18,7 @@ from products.ai_observability.backend.logic.traces.trace_selection import (
     InvalidTraceCursorError,
     InvalidTraceSelectionError,
     InvalidTraceWindowError,
+    TraceGroupScope,
     TracePosition,
     TraceSelection,
     TraceWindow,
@@ -241,3 +242,61 @@ def test_a_selection_accepts_every_filter_type_traces_support_up_to_the_limit() 
 def test_a_selection_rejects_filters_it_cannot_apply(_name: str, filters: list[dict[str, Any]]) -> None:
     with pytest.raises(InvalidTraceSelectionError):
         selection_with(*filters)
+
+
+@parameterized.expand(
+    [
+        (
+            "properties",
+            {
+                "properties": (
+                    _PROPERTY_FILTER.validate_python({"type": "event", "key": "k", "operator": "exact", "value": "v"}),
+                )
+            },
+        ),
+        ("search", {"search": "refund"}),
+        ("person_id", {"person_id": "person-1"}),
+        ("error", {"error": "Rate limit reached"}),
+        ("tool", {"tool": "search_docs"}),
+        ("failed_tool", {"failed_tool": "search_docs"}),
+        ("group", {"group": TraceGroupScope(key="acme", type_index=0)}),
+        ("quick_filter", {"quick_filter": "errors"}),
+        ("filter_test_accounts", {"filter_test_accounts": True}),
+    ]
+)
+def test_session_scope_rejects_list_filters(_name: str, filters: dict[str, Any]) -> None:
+    with pytest.raises(InvalidTraceSelectionError):
+        TraceSelection(window=WINDOW, session_id="session-1", **filters)
+
+
+@parameterized.expand(
+    [
+        ("empty error", {"error": ""}),
+        *(
+            (f"{scope} {name}", {scope: value})
+            for scope in ("tool", "failed_tool")
+            for name, value in (("empty", ""), ("spaces", "  "))
+        ),
+    ]
+)
+def test_a_scope_no_text_can_match_is_refused(_name: str, scope: dict[str, Any]) -> None:
+    with pytest.raises(InvalidTraceSelectionError):
+        TraceSelection(window=WINDOW, **scope)
+
+
+@parameterized.expand(
+    [
+        ("whitespace error message", {"error": " \t"}),
+        ("tool name of a tab", {"tool": "\t"}),
+        ("failed tool name after spaces and a tab", {"failed_tool": " \tfetch"}),
+    ]
+)
+def test_a_scope_of_other_whitespace_is_kept(_name: str, scope: dict[str, Any]) -> None:
+    assert TraceSelection(window=WINDOW, **scope)
+
+
+def test_session_scope_accepts_window_and_support_flag() -> None:
+    selection = TraceSelection(
+        window=WINDOW, session_id="session-1", include_support_traces=True, filter_test_accounts=False
+    )
+    assert selection.session_id == "session-1"

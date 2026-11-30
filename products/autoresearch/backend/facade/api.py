@@ -98,6 +98,7 @@ from ..training.recipe_validation import RecipeValidationError, feature_sql_hint
 from ..training.schedule import ScheduleRun, research_schedule, schedule_runs_for
 from ..training.shadow_set import shadow_set_ids
 from .contracts import (
+    ActionTarget,
     AgentModelOption,
     AgentModelOptions,
     AgentReasoningEffortOption,
@@ -590,6 +591,7 @@ def _iteration_to_contract(row: AutoresearchIteration) -> Iteration:
         headline=row.headline,
         agent_confidence=row.agent_confidence,
         parent_suggestion=row.parent_suggestion_id,
+        baseline_of_model=row.baseline_of_model_id,
         created_at=row.created_at,
     )
 
@@ -1044,8 +1046,8 @@ def output_person_property_taken(team_id: int, value: str, *, exclude_pipeline_i
     return qs.exists()
 
 
-def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
-    """Resolve an action target to ``(action_name, action_id)``, scoped to the project.
+def resolve_action_target(project_id: int, action_id: Any) -> ActionTarget:
+    """Resolve an action target, scoped to the project.
 
     Actions live on the project's root team, so the lookup matches the labeler's
     (``team__project_id``) rather than the pipeline's own team, which would miss them from
@@ -1067,7 +1069,9 @@ def resolve_action_target(project_id: int, action_id: Any) -> tuple[str, int]:
             f"Action {action_id} has a step that can match '{PREDICTION_EVENT_NAME}'. "
             "Every step of a target action must name an event other than the prediction event."
         )
-    return action.name or "", int(action_id)
+    return ActionTarget(
+        id=action.id, name=action.name or "", team_id=action.team_id, created_by_id=action.created_by_id
+    )
 
 
 # ── Training agent model ───────────────────────────────────────────────────
@@ -1689,6 +1693,10 @@ def record_iteration(
         if "parent_suggestion" in fields:
             parent_suggestion = _parent_suggestion_row(team_id, training_run, fields["parent_suggestion"])
             defaults["parent_suggestion"] = parent_suggestion
+        if "baseline_of_model" in fields:
+            defaults["baseline_of_model"] = _baseline_champion_row(
+                team_id, training_run, fields["baseline_of_model"], iteration_number=iteration_number
+            )
 
         iteration, _ = AutoresearchIteration.objects.update_or_create(
             team_id=team_id,
@@ -1728,6 +1736,35 @@ def _parent_suggestion_row(
     if suggestion.status == AutoresearchSuggestion.Status.DISMISSED:
         raise AutoresearchConflict("parent_suggestion was dismissed, so an iteration cannot act on it.")
     return suggestion
+
+
+def _baseline_champion_row(
+    team_id: int, training_run: AutoresearchTrainingRun, model_id: Any, *, iteration_number: int
+) -> AutoresearchModel | None:
+    """The champion an iteration refits as the run's baseline. Promotion compares candidates with
+    the baseline's score, so only the current champion qualifies, and only once per run."""
+    if not model_id:
+        return None
+    model_uuid = _as_uuid(model_id)
+    champion = None
+    if model_uuid is not None:
+        champion = (
+            AutoresearchModel.objects.for_team(team_id)
+            .filter(id=model_uuid, pipeline=training_run.pipeline, role=AutoresearchModel.Role.CHAMPION)
+            .first()
+        )
+    if champion is None:
+        raise AutoresearchConflict("baseline_of_model must be the current champion of this pipeline.")
+    other_baseline = (
+        AutoresearchIteration.objects.filter(training_run=training_run, baseline_of_model__isnull=False)
+        .exclude(iteration_number=iteration_number)
+        .first()
+    )
+    if other_baseline is not None:
+        raise AutoresearchConflict(
+            f"Iteration {other_baseline.iteration_number} is already this run's baseline. A run has one baseline."
+        )
+    return champion
 
 
 def complete_run(
