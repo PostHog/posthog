@@ -2516,8 +2516,9 @@ filters:
         - '!posthog/tasks/alerts/**/test/**'
         - 'products/alerts/backend/evaluation/**'
         - '!products/alerts/backend/evaluation/test/**'
-        - 'products/alerts/backend/forecast/**'
-        - 'products/alerts/backend/judge/**'
+        - products/alerts/backend/forecast/access.py
+        - products/alerts/backend/judge/contract.py
+        - products/alerts/backend/judge/executor.py
         - products/alerts/backend/facade/api.py
         - products/alerts/backend/facade/contracts.py
         - products/alerts/backend/facade/destinations.py
@@ -2620,16 +2621,9 @@ filters:
         - products/warehouse_sources/backend/logic/credential_auth_types.py
         - products/warehouse_sources/backend/facade/credential_auth_types.py
         - products/warehouse_sources/backend/facade/credential_kinds.py
-        - products/managed_warehouse/backend/facade/access.py
-        - products/managed_warehouse/backend/facade/contracts.py
-        - products/managed_warehouse/backend/facade/feature_flags.py
-        - products/managed_warehouse/backend/facade/query_execution.py
-        - products/managed_warehouse/backend/facade/query_labels.py
-        - products/managed_warehouse/backend/logic/access.py
-        - products/managed_warehouse/backend/query_execution.py
-        - products/managed_warehouse/backend/query_schema.py
-        - products/managed_warehouse/backend/trino_compiler.py
-        - products/managed_warehouse/backend/trino_connection.py
+        - 'products/managed_warehouse/backend/**'
+        - '!products/managed_warehouse/backend/tests/**'
+        - '!products/managed_warehouse/backend/facade/testing.py'
         - 'products/*/backend/hogql_queries/**'
         - '!products/*/backend/hogql_queries/**/test/**'
         - '!products/*/backend/hogql_queries/**/test_*.py'
@@ -2664,7 +2658,9 @@ filters:
         - products/ml_inference/backend/facade/contracts.py
         - products/ml_inference/backend/facade/enums.py
         - products/ml_inference/backend/logic/decisions.py
+        - ee/billing/access_token.py
         - ee/billing/billing_manager.py
+        - ee/billing/grants.py
         - ee/billing/quota_limiting.py
         - ee/models/license.py
         - ee/clickhouse/materialized_columns/columns.py
@@ -2717,10 +2713,8 @@ filters:
         - posthog/sync.py
         - posthog/token_bucket.py
         - posthog/llm_prompt.py
-        - posthog/llm/billing.py
-        - posthog/llm/gateway_client.py
-        - posthog/llm/gateway_usage.py
-        - posthog/llm/managed_decision_model.py
+        - 'posthog/llm/**'
+        - '!posthog/llm/test_*.py'
         - posthog/storage/llm_prompt_cache.py
         - posthog/storage/llm_prompt_cache_keys.py
         - posthog/storage/llm_prompt_cache_payloads.py
@@ -2756,6 +2750,7 @@ filters:
         - 'posthog/egress/limiter/**'
         - 'posthog/egress/transport/**'
         - 'posthog/egress/observability/**'
+        - posthog/egress/typesafe/transport.py
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
         - 'common/hogvm/**'
@@ -2810,28 +2805,9 @@ filters:
         - products/warehouse_suggestions/backend/models.py
         - products/warehouse_suggestions/backend/facade/contracts.py
         - products/warehouse_suggestions/backend/facade/enums.py
-        - products/managed_warehouse/backend/facade/api.py
-        - products/managed_warehouse/backend/facade/client.py
-        - products/managed_warehouse/backend/facade/contracts.py
-        - products/managed_warehouse/backend/facade/cp_teams.py
-        - products/managed_warehouse/backend/facade/feature_flags.py
-        - products/managed_warehouse/backend/facade/team_state.py
-        - products/managed_warehouse/backend/presentation/hogtower.py
-        - products/managed_warehouse/backend/presentation/views.py
-        - products/managed_warehouse/backend/client.py
-        - products/managed_warehouse/backend/common.py
-        - products/managed_warehouse/backend/cp_teams.py
-        - products/managed_warehouse/backend/metrics.py
-        - products/managed_warehouse/backend/model_alias_dispatch.py
-        - products/managed_warehouse/backend/model_observability.py
-        - products/managed_warehouse/backend/models.py
-        - products/managed_warehouse/backend/service_credentials.py
-        - products/managed_warehouse/backend/table_binding.py
-        - products/managed_warehouse/backend/team_state.py
-        - products/managed_warehouse/backend/trino_compiler.py
-        - products/managed_warehouse/backend/trino_connection.py
-        - products/managed_warehouse/backend/trino_execution.py
-        - products/managed_warehouse/backend/trino_materialization.py
+        - 'products/managed_warehouse/backend/**'
+        - '!products/managed_warehouse/backend/tests/**'
+        - '!products/managed_warehouse/backend/facade/testing.py'
         - products/data_warehouse/backend/facade/api.py
         - products/data_warehouse/backend/logic/data_load/create_table.py
         - products/data_warehouse/backend/s3.py
@@ -2901,6 +2877,7 @@ filters:
         - 'products/notifications/backend/**'
         - '!products/notifications/backend/tests/**'
         - '!products/notifications/backend/facade/testing.py'
+        - '!products/notifications/backend/presentation/views.py'
         - products/cdp/backend/facade/api.py
         - products/cdp/backend/models/hog_functions/hog_function.py
         - products/workflows/backend/facade/api.py
@@ -2921,49 +2898,23 @@ filters:
         - posthog/enums.py
         - posthog/event_usage.py
         - posthog/exchange_rate_constants.py
+        - posthog/direct_query_cancellation.py
         - posthog/user_permissions.py
         - posthog/shared_link_user.py
         - posthog/synthetic_user.py
         - posthog/helpers/encrypted_fields.py
-        - posthog/llm/gateway_client.py
-        - posthog/llm/system_one.py
-        - posthog/llm/system_one_client.py
+        - 'posthog/llm/**'
+        - '!posthog/llm/test_*.py'
         - posthog/security/outbound_proxy.py
+        - posthog/egress/limiter/policies.py
+        - posthog/egress/typesafe/transport.py
         - 'posthog/hogql*/**'
         - 'posthog/clickhouse/**'
     ducklakeWorker:
         - *sharedWorkerBase
-        - 'products/managed_warehouse/backend/temporal/**'
-        - 'products/managed_warehouse/backend/logic/verification/**'
-        - products/managed_warehouse/backend/logic/access.py
-        - products/managed_warehouse/backend/logic/ducklake_copy.py
-        - products/managed_warehouse/backend/facade/access.py
-        - products/managed_warehouse/backend/facade/api.py
-        - products/managed_warehouse/backend/facade/client.py
-        - products/managed_warehouse/backend/facade/contracts.py
-        - products/managed_warehouse/backend/facade/cp_teams.py
-        - products/managed_warehouse/backend/facade/feature_flags.py
-        - products/managed_warehouse/backend/facade/team_state.py
-        - products/managed_warehouse/backend/presentation/hogtower.py
-        - products/managed_warehouse/backend/presentation/views.py
-        - products/managed_warehouse/backend/backfill_trino.py
-        - products/managed_warehouse/backend/client.py
-        - products/managed_warehouse/backend/common.py
-        - products/managed_warehouse/backend/cp_teams.py
-        - products/managed_warehouse/backend/duckgres_availability.py
-        - products/managed_warehouse/backend/metrics.py
-        - products/managed_warehouse/backend/model_observability.py
-        - products/managed_warehouse/backend/models.py
-        - products/managed_warehouse/backend/service_credentials.py
-        - products/managed_warehouse/backend/source_job_state.py
-        - products/managed_warehouse/backend/storage.py
-        - products/managed_warehouse/backend/table_binding.py
-        - products/managed_warehouse/backend/team_state.py
-        - products/managed_warehouse/backend/trino_compiler.py
-        - products/managed_warehouse/backend/trino_connection.py
-        - products/managed_warehouse/backend/trino_execution.py
-        - products/managed_warehouse/backend/trino_model_aliases.py
-        - products/managed_warehouse/backend/view_translation_status.py
+        - 'products/managed_warehouse/backend/**'
+        - '!products/managed_warehouse/backend/tests/**'
+        - '!products/managed_warehouse/backend/facade/testing.py'
         - 'products/warehouse_sources/backend/models/**'
         - products/warehouse_sources/backend/facade/api.py
         - products/warehouse_sources/backend/facade/contracts.py
@@ -3078,75 +3029,10 @@ filters:
         - products/stamphog/backend/facade/enums.py
         - products/stamphog/backend/facade/tasks.py
         - products/stamphog/backend/tasks/tasks.py
-        - products/signals/backend/facade/agent_instructions.py
-        - products/signals/backend/facade/api.py
-        - products/signals/backend/facade/monitoring.py
-        - products/signals/backend/facade/report_artefacts.py
-        - products/signals/backend/facade/report_reviewers.py
-        - products/signals/backend/facade/report_tasks.py
-        - products/signals/backend/facade/self_driving.py
-        - products/signals/backend/facade/spend.py
-        - products/signals/backend/facade/trial.py
-        - 'products/signals/backend/trial/**'
-        - products/signals/backend/agent_instructions.py
-        - products/signals/backend/artefact_attribution.py
-        - products/signals/backend/artefact_schemas.py
-        - products/signals/backend/assignment_flags.py
-        - products/signals/backend/billing.py
-        - products/signals/backend/claim_display_name.py
-        - products/signals/backend/credential_redaction.py
-        - products/signals/backend/enums.py
-        - products/signals/backend/free_trial.py
-        - products/signals/backend/implementation_authorization.py
-        - products/signals/backend/implementation_pr.py
-        - products/signals/backend/implementation_pr_cache.py
-        - products/signals/backend/implementation_pr_notification_tasks.py
-        - products/signals/backend/implementation_repositories.py
-        - products/signals/backend/inbox_push_notifications.py
-        - products/signals/backend/models.py
-        - products/signals/backend/pr_owner_assignments.py
-        - products/signals/backend/pricing.py
-        - products/signals/backend/pull_request_label.py
-        - products/signals/backend/pull_request_merger.py
-        - products/signals/backend/pull_requests.py
-        - products/signals/backend/quota.py
-        - products/signals/backend/receivers.py
-        - products/signals/backend/report_access.py
-        - products/signals/backend/report_assignments.py
-        - products/signals/backend/report_check_artefacts.py
-        - products/signals/backend/report_check_evidence.py
-        - products/signals/backend/report_check_final_agents.py
-        - products/signals/backend/report_check_research.py
-        - products/signals/backend/report_checks.py
-        - products/signals/backend/report_claims.py
-        - products/signals/backend/report_content_gates.py
-        - products/signals/backend/report_generation/priority.py
-        - products/signals/backend/report_generation/resolve_reviewers.py
-        - products/signals/backend/report_monitoring_attempts.py
-        - products/signals/backend/report_monitoring_results.py
-        - products/signals/backend/report_task_actions.py
-        - products/signals/backend/reviewer_pr_assignment.py
-        - products/signals/backend/reviewer_pr_ready.py
-        - products/signals/backend/scout_authorship.py
-        - products/signals/backend/scout_harness/deprecation.py
-        - products/signals/backend/scout_harness/lazy_seed.py
-        - products/signals/backend/scout_harness/limits.py
-        - products/signals/backend/scout_harness/precheck.py
-        - products/signals/backend/scout_harness/skill_loader.py
-        - products/signals/backend/scout_harness/tags.py
-        - products/signals/backend/scout_harness/tools/structured_output.py
-        - products/signals/backend/signal_metadata.py
-        - products/signals/backend/slack_inbox_notifications.py
-        - products/signals/backend/slack_report_threads.py
-        - products/signals/backend/spend.py
-        - products/signals/backend/spend_billing.py
-        - products/signals/backend/stack_plan.py
-        - products/signals/backend/supersession.py
-        - products/signals/backend/support_writeback.py
-        - products/signals/backend/task_run_artefacts.py
-        - products/signals/backend/tasks.py
-        - products/signals/backend/transition_credit.py
-        - products/signals/backend/usage.py
+        - 'products/signals/backend/**'
+        - '!products/signals/backend/**/test/**'
+        - '!products/signals/backend/**/tests/**'
+        - '!products/signals/backend/facade/testing.py'
         - products/access_control/backend/facade/user_access_control.py
         - products/access_control/backend/facade/subject_access_control.py
         - products/access_control/backend/facade/contracts.py
@@ -3163,16 +3049,8 @@ filters:
         - products/context_layer/backend/store.py
         - products/exports/backend/facade/api.py
         - products/exports/backend/models/exported_asset.py
-        - products/mcp_store/backend/facade/api.py
-        - products/mcp_store/backend/facade/contracts.py
-        - products/mcp_store/backend/facade/run_scope_hooks.py
-        - products/mcp_store/backend/agents.py
-        - products/mcp_store/backend/borrowed_credential.py
-        - products/mcp_store/backend/gateway.py
-        - products/mcp_store/backend/oauth.py
-        - products/mcp_store/backend/policy.py
-        - products/mcp_store/backend/proxy.py
-        - products/mcp_store/backend/url_policy.py
+        - 'products/mcp_store/backend/**'
+        - '!products/mcp_store/backend/test/**'
         - products/notebooks/backend/facade/api.py
         - products/notebooks/backend/logic.py
         - products/notebooks/backend/models.py
@@ -3216,15 +3094,8 @@ filters:
         - posthog/security/outbound_proxy.py
         - 'posthog/security/pinned_httpx.py'
         - 'posthog/security/pinned_requests.py'
-        - posthog/llm/gateway_client.py
-        - posthog/llm/gateway_internal_client.py
-        - posthog/llm/gateway_usage.py
-        - posthog/llm/managed_decision_model.py
-        - posthog/llm/prompt_templates.py
-        - posthog/llm/semantic_enrichment.py
-        - posthog/llm/system_one.py
-        - posthog/llm/system_one_client.py
-        - posthog/llm/wizard_blocklist.py
+        - 'posthog/llm/**'
+        - '!posthog/llm/test_*.py'
         - posthog/github/attribution.py
         - posthog/github/merge_queue.py
         - posthog/ingress/dispatch/database.py
@@ -3253,6 +3124,7 @@ filters:
         - 'posthog/egress/limiter/**'
         - 'posthog/egress/transport/**'
         - 'posthog/egress/observability/**'
+        - posthog/egress/typesafe/transport.py
 
 images:
     posthog-cloud:
@@ -3368,16 +3240,16 @@ images:
             analytics-platform:
                 repository: posthog-temporal-workers/analytics-platform
                 filter: analyticsPlatformWorker
-                bootstrapPolicyDigest: 1212d2d81b201bed9f508fa64012f78bfde3b50c8bf26d2acfc80ed73b9f0ba4
+                bootstrapPolicyDigest: cf6dc8a9eeb29ed3b6753f4907bcb5ca55ee3623fc3947497ed44c4f4b2fa1e5
             data-modeling:
                 repository: posthog-temporal-workers/data-modeling
                 filter: dataModelingWorker
-                bootstrapPolicyDigest: 8e2f15553869c51ff8a04564cad1787bb99d297892b783175d747039b5b98447
+                bootstrapPolicyDigest: f58ffd2a3f893af439b0e47c68c8d5a21bd0685d38b5bdd1a409433a5aa0b47f
             ducklake:
                 repository: posthog-temporal-workers/ducklake
                 filter: ducklakeWorker
-                bootstrapPolicyDigest: d354019f01f62c2bca602d0b74bbaa00318f9d73726c0503dcbf444a726b25db
+                bootstrapPolicyDigest: 7a750643d53e397655c0ea3176b7d5350eee8cf4670ff842d6378ad565e3e99e
             tasks-agent:
                 repository: posthog-temporal-workers/tasks-agent
                 filter: tasksAgentWorker
-                bootstrapPolicyDigest: c0eff9a03bffbc3ded28fde77323531404872dd1761287a99039dfa30545b11e
+                bootstrapPolicyDigest: ebc5e20b0542178eaba8fe0396a34e1cafeb624c289a4fe70d695956cbf273e7
