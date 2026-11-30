@@ -227,6 +227,18 @@ class TestVisibleSuggestedMetrics(SimpleTestCase):
 
         assert [row.key for row in rows] == expected
 
+    def test_a_proposal_past_the_stored_rows_still_hides_its_measures(self) -> None:
+        uncovered = [
+            _group("merged_a", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+            _group("merged_b", complexity=3, draft_name="revenue", draft_definition=_EVENTS_SQL),
+        ]
+        with patch.object(usage_suggested_metrics, "STORED_SUGGESTED_METRICS", 1):
+            stored = build_suggested_metrics(uncovered, [_proposal("revenue", digests=["merged_a", "merged_b"])])
+
+        rows = visible_suggested_metrics(stored, UsageReader(visible_metric_ids=frozenset(), denied_tables=frozenset()))
+
+        assert [row.key for row in rows] == ["proposal-revenue"]
+
 
 class TestWriteSuggestedMetrics(BaseTest):
     def _snapshot(self, snapshot_status: UsageSnapshotStatus) -> UsageSnapshot:

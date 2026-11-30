@@ -670,7 +670,10 @@ class UsageSnapshotViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
     )
     @drf_action(detail=False, methods=["GET"], url_path="suggested_metrics")
-    @validated_request(query_serializer=SuggestedMetricsQuerySerializer)
+    @validated_request(
+        query_serializer=SuggestedMetricsQuerySerializer,
+        responses={200: SuggestedMetricsPageSerializer, 404: _USAGE_404},
+    )
     def suggested_metrics(self, request: ValidatedRequest, **kwargs) -> Response:
         """One page of the newest finished scan's Suggested list: proposals and measures that no metric covers,
         ranked, without the rows that the reader may not see."""
