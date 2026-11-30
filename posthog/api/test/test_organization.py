@@ -714,6 +714,9 @@ class TestOrganizationAPI(APIBaseTest):
         owner = User.objects.create_and_join(
             self.organization, "owner@hedgebox.net", None, level=OrganizationMembership.Level.OWNER
         )
+        service_account = User.objects.create_and_join(
+            self.organization, "deploys@hedgebox.net", None, type=UserType.SERVICE_ACCOUNT
+        )
 
         # The modal previews the removals with these filters, so the two must agree — an owner shown
         # there would promise a removal that never happens.
@@ -739,7 +742,7 @@ class TestOrganizationAPI(APIBaseTest):
         self.assertTrue(self.organization.enforce_verified_domains)
         self.assertCountEqual(
             self.organization.memberships.values_list("user__email", flat=True),
-            [self.user.email, admitted.email, owner.email],
+            [self.user.email, admitted.email, owner.email, service_account.email],
         )
         self.assertFalse(blocked.organization_memberships.exists())
 

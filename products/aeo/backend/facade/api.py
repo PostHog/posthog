@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 import uuid
 import datetime as dt
+import dataclasses
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from typing import Any
@@ -46,12 +47,17 @@ from products.aeo.backend import (
     dashboard,
     engine_settings,
     gaps,
+    jev,
     keyword_suggestions,
     keywords,
     movers,
     prompt_limit,
     rankings,
+    run_stop,
+    search_details,
+    shadow,
     suggestions,
+    topics,
 )
 from products.aeo.backend.brand import (
     brand_names,
@@ -112,6 +118,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSetOverview,
     PromptSetRankings,
     PromptSetSearch,
+    PromptSetSearchDetail,
     PromptSetSearchPrompt,
     PromptSetTopicCounts,
     PromptStats,
@@ -119,6 +126,7 @@ from products.aeo.backend.facade.contracts import (
     PromptSuggestionRequest,
     PromptTextConflictError,
     PromptTopic,
+    PromptTopicChange,
     PromptUpdate,
     PromptUpdateError,
     PromptVersion,
@@ -129,12 +137,15 @@ from products.aeo.backend.facade.contracts import (
     VisibilityDashboard,
 )
 from products.aeo.backend.models import AEOBrand, AEOCitationCheck, AEOPrompt, AEOPromptVersion
+from products.aeo.backend.page_urls import page_url, page_url_sql
 from products.aeo.backend.runner import run_citation_checks
 from products.aeo.backend.scope import SCOPE_SQL, CheckScope, scope_filter, scope_sql_params, scope_without_segment
 from products.aeo.backend.seeding import PromptCandidate, normalize_prompt, prompt_hash, upsert_prompts
-from products.aeo.backend.stored_results import stored_result
+from products.aeo.backend.stored_results import bump_data_version_on_commit, stored_result
 from products.aeo.backend.tasks.tasks import (
+    capture_aeo_brand_reviewed_task,
     enrich_aeo_check_brands_task,
+    enrich_aeo_check_keywords_task,
     recompute_aeo_own_citations_task,
     set_up_aeo_task,
     suggest_aeo_keywords_task,
@@ -238,6 +249,30 @@ def list_prompt_topics(team_id: int) -> list[PromptTopic]:
     return [PromptTopic(topic=row["label"], prompts=row["prompts"]) for row in rows]
 
 
+def rename_prompt_topic(team_id: int, topic: str, new_topic: str) -> PromptTopicChange:
+    """Rename a topic on every prompt that has it, archived ones included, and on the checks that ran with it.
+    Adds no prompt version. Raises PromptTopicNotFoundError, PromptTopicError and PromptTopicConflictError."""
+    return topics.rename_topic(team_id, topic, new_topic)
+
+
+def merge_prompt_topics(team_id: int, topic: str, into_topic: str) -> PromptTopicChange:
+    """Move every prompt of `topic`, and the checks that ran with it, to `into_topic`. Adds no prompt version.
+    Raises PromptTopicNotFoundError and PromptTopicError."""
+    return topics.merge_topics(team_id, topic, into_topic)
+
+
+def remove_prompt_topic(team_id: int, topic: str) -> PromptTopicChange:
+    """Leave every prompt of `topic`, and the checks that ran with it, with no topic. Adds no prompt version.
+    Raises PromptTopicNotFoundError and PromptTopicError."""
+    return topics.remove_topic(team_id, topic)
+
+
+def set_prompts_topic(team_id: int, prompt_ids: list[uuid.UUID], topic: str) -> PromptTopicChange:
+    """Set one topic on the chosen prompts. Their past checks keep the topic they ran with, and no prompt version
+    is added. Raises PromptNotFoundError and PromptUpdateError."""
+    return topics.set_topic(team_id, prompt_ids, topic)
+
+
 def get_prompt(team_id: int, prompt_id: str) -> Prompt:
     return _to_prompts(team_id, [_get_prompt_row(team_id, prompt_id)])[0]
 
@@ -252,6 +287,9 @@ def update_prompt(team_id: int, prompt_id: str, change: PromptUpdate, *, user_id
     text = _validated_text(change.prompt) if change.prompt is not None else None
     with transaction.atomic():
         limit = prompt_limit.lock(team_id) if change.active else None
+        if change.topic is not None:
+            # A topic change runs one at a time with the topic edits, which read topic names under this lock.
+            prompt_limit.lock_project(team_id)
         # Locks the prompt row, so two concurrent text edits cannot take the same version number.
         prompt = _get_prompt_row(team_id, prompt_id, lock=True)
         _check_update_allowed(prompt, change)
@@ -345,6 +383,15 @@ _CITES_DOMAIN_SQL = """EXISTS (
     ) AS host
     WHERE lower(host) = %s OR right(lower(host), %s) = %s
 )"""
+# Compares pages without their tracking parameters, the way the page reports group them, so a page opens
+# the answers that cited any of its variants.
+_CITES_PAGE_SQL = f"""EXISTS (
+    SELECT 1 FROM jsonb_array_elements_text(
+        CASE WHEN jsonb_typeof("posthog_aeo_citation_check"."cited_urls") = 'array'
+            THEN "posthog_aeo_citation_check"."cited_urls" ELSE '[]'::jsonb END
+    ) AS cited_url(url)
+    WHERE {page_url_sql("cited_url.url")} = %s
+)"""
 # Normalizes each search the same way as `_TOP_SEARCHES_SQL`, so a search from the overview finds its checks.
 _RAN_SEARCH_SQL = """EXISTS (
     SELECT 1 FROM jsonb_array_elements_text(
@@ -371,6 +418,7 @@ def list_prompt_set_citations(
     domain: str | None = None,
     search: str | None = None,
     engine: str | None = None,
+    topic: str | None = None,
     branded: BrandedSegment = BrandedSegment.ALL,
     include_answer_text: bool = False,
 ) -> tuple[list[PromptCitation], int]:
@@ -381,14 +429,17 @@ def list_prompt_set_citations(
         raise ValueError("Pass exactly one of url, domain or search.")
     window = _window(timezone_name, date_from, date_to)
     checks = AEOCitationCheck.objects.for_team(team_id).filter(
-        check_segment_filter(branded),
+        scope_filter(CheckScope(segment=branded, engine=engine, topic=topic)),
         created_at__gte=window.start,
         created_at__lt=window.until,
         check_failed=False,
         mode=CheckMode.WEB_SEARCH,
     )
     if url is not None:
-        checks = checks.filter(cited_urls__contains=[url])
+        checks = checks.filter(
+            # nosemgrep: python.django.security.audit.raw-query.avoid-raw-sql -- constant SQL, the URL is a bound parameter
+            RawSQL(_CITES_PAGE_SQL, [page_url(url)], output_field=BooleanField())
+        )
     elif domain is not None:
         domain = domain.strip().lower()
         checks = checks.filter(
@@ -400,9 +451,6 @@ def list_prompt_set_citations(
             # nosemgrep: python.django.security.audit.raw-query.avoid-raw-sql -- constant SQL, the search is a bound parameter
             RawSQL(_RAN_SEARCH_SQL, [_normalize_search(search)], output_field=BooleanField())
         )
-    if engine is not None:
-        checks = checks.filter(engine=engine)
-
     fields = _CHECK_FIELDS if include_answer_text else tuple(f for f in _CHECK_FIELDS if f != "answer_text")
     page = (
         checks.annotate(
@@ -704,34 +752,49 @@ def get_prompt_set_overview(
     branded: BrandedSegment = BrandedSegment.ALL,
     engine: str | None = None,
     topic: str | None = None,
+    current_prompts: bool = False,
     refresh: bool = False,
 ) -> PromptSetOverview:
     """Web-search checks across the whole prompt set from `date_from` to `date_to` in the team's timezone, the
     same counts for the window of the same length before, the current window split per engine and per topic, and
     how often each engine names the brand without search against with it. Raises InvalidDateRangeError.
     `branded` keeps the checks, and the active prompts, on one side of the branded split. `engine` and `topic`
-    keep the checks of one engine or one topic, and `topic` also keeps the active prompts that have it now."""
+    keep the checks of one engine or one topic, and `topic` also keeps the active prompts that have it now.
+    `current_prompts` leaves out the checks of archived prompts."""
     window = _window(timezone_name, date_from, date_to)
     return stored_result(
         team_id,
         # The name changes with the fields of `PromptSetOverview`, because a result stored by a release with
         # other fields loads without the new ones.
         "overview_v2",
-        _window_key(timezone_name, window, branded, engine, topic),
+        _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: _compute_prompt_set_overview(
-            team_id, timezone_name=timezone_name, window=window, branded=branded, engine=engine, topic=topic
+            team_id,
+            timezone_name=timezone_name,
+            window=window,
+            branded=branded,
+            engine=engine,
+            topic=topic,
+            current_prompts=current_prompts,
         ),
         refresh=refresh,
     )
 
 
 def _window_key(
-    timezone_name: str, window: CheckWindow, branded: BrandedSegment, engine: str | None, topic: str | None
+    timezone_name: str,
+    window: CheckWindow,
+    branded: BrandedSegment,
+    engine: str | None,
+    topic: str | None,
+    current_prompts: bool = False,
 ) -> tuple[Any, ...]:
     """The `stored_result` parameters of a read over `window`. A relative range resolves to its days
     first, so a new day is a new result, and a default request and one that spells the same days out
     share one."""
-    return (timezone_name, window.window_from, window.window_to, branded.value, engine, topic)
+    key = (timezone_name, window.window_from, window.window_to, branded.value, engine, topic)
+    # Appended only when set, so the results stored before the option existed keep their keys.
+    return (*key, "current_prompts") if current_prompts else key
 
 
 def _compute_prompt_set_overview(
@@ -742,8 +805,9 @@ def _compute_prompt_set_overview(
     branded: BrandedSegment,
     engine: str | None,
     topic: str | None,
+    current_prompts: bool = False,
 ) -> PromptSetOverview:
-    scope = CheckScope(segment=branded, engine=engine, topic=topic)
+    scope = CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts)
     target_domains = catalog.own_domains(team_id)
     tz = ZoneInfo(timezone_name)
     counts = _check_counts(prompts=True)
@@ -849,26 +913,56 @@ def get_prompt_set_rankings(
     branded: BrandedSegment = BrandedSegment.ALL,
     engine: str | None = None,
     topic: str | None = None,
+    current_prompts: bool = False,
     refresh: bool = False,
 ) -> PromptSetRankings:
     """How often answers named the project against the brands behind the domains the engines cite
     most, from `date_from` to `date_to` in the team's timezone, with the domains and pages cited most.
     `branded`, `engine` and `topic` keep the checks on one side of the branded split, of one engine, or of
-    one topic. Raises InvalidDateRangeError."""
+    one topic, and `current_prompts` leaves out the checks of archived prompts. Raises InvalidDateRangeError."""
     window = _window(timezone_name, date_from, date_to)
     return stored_result(
         team_id,
         "rankings",
-        _window_key(timezone_name, window, branded, engine, topic),
+        _window_key(timezone_name, window, branded, engine, topic, current_prompts),
         lambda: rankings.get_rankings(
             team_id,
             target_domains=catalog.own_domains(team_id),
             timezone_name=timezone_name,
             window=window,
-            scope=CheckScope(segment=branded, engine=engine, topic=topic),
+            scope=CheckScope(segment=branded, engine=engine, topic=topic, current_prompts=current_prompts),
         ),
         refresh=refresh,
     )
+
+
+def get_prompt_set_search_detail(
+    team_id: int,
+    query: str,
+    *,
+    timezone_name: str,
+    date_from: str | None = None,
+    date_to: str | None = None,
+    branded: BrandedSegment = BrandedSegment.ALL,
+    engine: str | None = None,
+    topic: str | None = None,
+    refresh: bool = False,
+) -> PromptSetSearchDetail:
+    """The sites cited by the answers that ran one web search from `date_from` to `date_to` in the team's
+    timezone, the searches they ran next to it, the tracked keywords it contains and its prompts. `query` is
+    normalized the way the overview's searches are. Raises InvalidDateRangeError."""
+    window = _window(timezone_name, date_from, date_to)
+    query = _normalize_search(query)
+    detail = stored_result(
+        team_id,
+        "search_detail",
+        (*_window_key(timezone_name, window, branded, engine, topic), query),
+        lambda: search_details.get_search_detail(
+            team_id, query, window=window, scope=CheckScope(segment=branded, engine=engine, topic=topic)
+        ),
+        refresh=refresh,
+    )
+    return dataclasses.replace(detail, keywords=search_details.matching_keywords(team_id, query))
 
 
 def get_prompt_set_movers(
@@ -1080,11 +1174,14 @@ def create_brand(team_id: int, new: BrandCreate) -> Brand:
     if catalog.counts_as_own(brand.kind, brand.status):
         _recompute_own_citations_on_commit(brand.team_id)
     _enrich_check_brands_on_commit(brand.team_id)
+    # Rankings read the catalog's competitors, so a stored ranking from before the new brand is stale.
+    bump_data_version_on_commit(brand.team_id)
     return _to_brand(brand)
 
 
-def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
+def update_brand(team_id: int, brand_id: str, change: BrandUpdate, *, by_person: bool = True) -> Brand:
     brand = _get_brand_row(team_id, brand_id)
+    previous_kind, previous_status = brand.kind, brand.status
     # Only the fields sent are written, so two people editing different fields do not undo each other.
     changed: list[str] = []
     if change.name is not None:
@@ -1105,6 +1202,11 @@ def update_brand(team_id: int, brand_id: str, change: BrandUpdate) -> Brand:
     # like no change and still make the brand own together. A recompute with nothing stale writes nothing.
     if "kind" in changed or "status" in changed:
         _recompute_own_citations_on_commit(brand.team_id)
+        # Rankings read the catalog's competitors, so a stored ranking from before the edit is stale.
+        bump_data_version_on_commit(brand.team_id)
+        # A person's verdict on a brand is the ground truth the shadow comparison scores models against.
+        if by_person and jev.mode(brand.team_id) is not None:
+            _capture_brand_reviewed_on_commit(brand, previous_kind=previous_kind, previous_status=previous_status)
     # Kind and status only label the brand rows, which reads join to the catalog. A new name or alias
     # changes which answers name the brand.
     if "name" in changed or "aliases" in changed:
@@ -1127,6 +1229,22 @@ def _recompute_own_citations_on_commit(team_id: int) -> None:
                 recompute_aeo_own_citations_task.apply_async((team_id,), countdown=RECOMPUTE_DEBOUNCE_SECONDS)
         except Exception as error:
             capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
+
+
+def _capture_brand_reviewed_on_commit(brand: AEOBrand, *, previous_kind: str, previous_status: str) -> None:
+    """The review travels in the task, read from the row as this edit saved it, so a later edit cannot relabel it.
+    When the enqueue fails, the brand change stands and only this review goes unscored."""
+
+    def enqueue() -> None:
+        try:
+            review = shadow.brand_review(
+                brand.team_id, brand, previous_kind=previous_kind, previous_status=previous_status
+            )
+            capture_aeo_brand_reviewed_task.delay(brand.team_id, review)
+        except Exception as error:
+            capture_exception(error, {"team_id": brand.team_id})
 
     transaction.on_commit(enqueue)
 
@@ -1189,7 +1307,23 @@ def get_keyword(team_id: int, keyword_id: str) -> Keyword:
 
 def create_keywords(team_id: int, texts: list[str]) -> KeywordCreateResult:
     """Raises KeywordLimitError when the new keywords would take the project past its cap."""
-    return keywords.create_keywords(team_id, texts)
+    result = keywords.create_keywords(team_id, texts)
+    if result.created:
+        _match_new_keywords_on_commit(team_id)
+    return result
+
+
+def _match_new_keywords_on_commit(team_id: int) -> None:
+    """New keywords are matched against the stored answers in the background, once they are visible to
+    the task. When the enqueue fails, the refresh beat finds the unmatched keywords and starts the pass."""
+
+    def enqueue() -> None:
+        try:
+            enrich_aeo_check_keywords_task.delay(team_id)
+        except Exception as error:
+            capture_exception(error, {"team_id": team_id})
+
+    transaction.on_commit(enqueue)
 
 
 def delete_keyword(team_id: int, keyword_id: str) -> None:
@@ -1618,6 +1752,7 @@ def start_setup(team_id: int, request: SetupRequest) -> SetupJob:
                     "run_first_check": request.run_first_check,
                     "only_first_run": request.only_first_run,
                     "activate_paused_prompts": request.activate_paused_prompts,
+                    "prompt_count": request.prompt_count,
                 },
             ),
             expires=auto_setup.SETUP_START_WINDOW_SECONDS,
@@ -1627,6 +1762,20 @@ def start_setup(team_id: int, request: SetupRequest) -> SetupJob:
         auto_setup.fail_job(team_id, job.id, "Setup could not start. Try again in a minute.")
         raise
     return job
+
+
+def reset_setup(team_id: int) -> None:
+    auto_setup.reset(team_id)
+
+
+def cancel_setup(team_id: int, job_id: str) -> SetupJob:
+    return auto_setup.cancel_job(team_id, job_id)
+
+
+def stop_checks(team_id: int) -> None:
+    """Stop the project's check run. Checks already in flight finish and are kept; the rest are dropped. A run that a
+    setup job has yet to queue is skipped when it starts."""
+    run_stop.request_stop(team_id)
 
 
 def get_setup(team_id: int, job_id: str) -> SetupJob:

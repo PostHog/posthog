@@ -27,7 +27,7 @@ import { Spinner } from 'lib/lemon-ui/Spinner/Spinner'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { useAttachedLogic } from 'lib/logic/scenes/useAttachedLogic'
 import { ButtonPrimitive } from 'lib/ui/Button/ButtonPrimitives'
-import { QuillSurfaceContext } from 'lib/ui/QuillSurface/quillSurfaceContext'
+import { QuillSurfaceContext, useQuillSurface } from 'lib/ui/QuillSurface/quillSurfaceContext'
 import { getAccessControlDisabledReason, userHasAccess } from 'lib/utils/accessControlUtils'
 import { interProjectCopyLogic } from 'scenes/resource-transfer/interProjectCopyLogic'
 import { filterTestAccountsDefaultsLogic } from 'scenes/settings/environment/filterTestAccountDefaultsLogic'
@@ -527,6 +527,7 @@ function MatchingEvents({
     steps?: ActionStepType[]
 }): JSX.Element {
     const { filterTestAccountsDefault } = useValues(filterTestAccountsDefaultsLogic)
+    const quillSurface = useQuillSurface()
 
     const query = useMemo(() => {
         const source: Record<string, any> = {
@@ -570,8 +571,10 @@ function MatchingEvents({
             full: true,
             showEventFilter: false,
             showPropertyFilter: false,
+            // The quill section around the table draws the border, so the table drops its own background and border.
+            embedded: quillSurface,
         }
-    }, [id, actionChanged, steps, filterTestAccountsDefault])
+    }, [id, actionChanged, steps, filterTestAccountsDefault, quillSurface])
 
     if (id && !isComplete && !actionChanged) {
         return (
