@@ -2361,6 +2361,21 @@ class TicketNoteSustainedThrottle(UserRateThrottle):
     rate = "60/hour"
 
 
+class TicketTagsBurstThrottle(UserRateThrottle):
+    """
+    The ticket tag list counts every caller per user. The default throttles only count personal API
+    keys, so OAuth and session callers would otherwise run its aggregate query without a budget.
+    """
+
+    scope = "ticket_tags_burst"
+    rate = "60/minute"
+
+
+class TicketTagsSustainedThrottle(UserRateThrottle):
+    scope = "ticket_tags_sustained"
+    rate = "600/hour"
+
+
 class TeamsAdminGraphThrottle(UserRateThrottle):
     """
     Protect the bot's per-tenant Graph API quota. The TeamsTeamsView /

@@ -75,6 +75,8 @@ from posthog.rate_limit import (
     TicketAiRerunSustainedThrottle,
     TicketNoteBurstThrottle,
     TicketNoteSustainedThrottle,
+    TicketTagsBurstThrottle,
+    TicketTagsSustainedThrottle,
 )
 
 from products.access_control.backend.models.role import Role
@@ -1669,7 +1671,7 @@ class TicketViewSet(TaggedItemViewSetMixin, TeamAndOrgViewSetMixin, AccessContro
         ],
         responses={200: TicketTagSerializer(many=True)},
     )
-    @action(detail=False, methods=["get"])
+    @action(detail=False, methods=["get"], throttle_classes=[TicketTagsBurstThrottle, TicketTagsSustainedThrottle])
     def tags(self, request, *args, **kwargs):
         """List the names of the tags on the team's tickets, in alphabetical order.
 

@@ -20,6 +20,7 @@ from posthog.test.base import (
 )
 from unittest.mock import patch
 
+from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import close_old_connections, connection, transaction
 from django.db.utils import IntegrityError
@@ -40,6 +41,7 @@ from posthog.models.oauth import OAuthAccessToken, OAuthApplication
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.uploaded_media import UploadedMedia
 from posthog.models.utils import generate_random_token_personal, hash_key_value
+from posthog.rate_limit import TicketTagsBurstThrottle
 from posthog.redis import get_client
 from posthog.test.persons import create_person
 
@@ -1414,6 +1416,42 @@ class TestTicketTagsList(APIBaseTest):
 
         assert page["count"] == 3
         assert [row["name"] for row in page["results"]] == ["bravo", "charlie"]
+
+    @parameterized.expand(["session", "personal_api_key", "oauth"])
+    def test_throttles_every_kind_of_caller(self, auth):
+        if auth == "personal_api_key":
+            key = self.create_personal_api_key_with_scopes(["ticket:read"])
+        elif auth == "oauth":
+            application = OAuthApplication.objects.create(
+                name="Ticket tags test",
+                client_type=OAuthApplication.CLIENT_CONFIDENTIAL,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                algorithm="RS256",
+                redirect_uris="https://example.com/callback",
+                organization=self.organization,
+                user=self.user,
+            )
+            key = "pha_ticket_tags_throttle_test"
+            OAuthAccessToken.objects.create(
+                user=self.user,
+                application=application,
+                token=key,
+                scope="ticket:read",
+                expires=timezone.now() + timedelta(hours=1),
+                scoped_teams=[self.team.id],
+            )
+        if auth != "session":
+            self.client.logout()
+            self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}")
+        url = f"/api/projects/{self.team.id}/conversations/tickets/tags/"
+
+        cache.clear()
+        try:
+            with patch.object(TicketTagsBurstThrottle, "rate", "1/minute"):
+                assert self.client.get(url).status_code == status.HTTP_200_OK
+                assert self.client.get(url).status_code == status.HTTP_429_TOO_MANY_REQUESTS
+        finally:
+            cache.clear()
 
     def test_limit_is_capped(self):
         self._tag(self.tickets[0], "alpha", "bravo", "charlie")
