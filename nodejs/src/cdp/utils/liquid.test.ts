@@ -184,6 +184,10 @@ describe('LiquidRenderer', () => {
                 '{% comment %}{% liquid\n  (unfinished)\n%}{% endcomment %}',
             ],
             [
+                'a raw block inside a liquid block containing literal liquid syntax',
+                '{% liquid\nraw\nliquid (sample)\nendraw\n%}',
+            ],
+            [
                 'a large email body whose bytes sit outside its Liquid tags',
                 `<img src="data:image/png;base64,${'A'.repeat(1_500_000)}" />{{ person.name }}`,
             ],
@@ -208,6 +212,7 @@ describe('LiquidRenderer', () => {
                 { a: '{{x}}'.repeat(6_000), b: '{{x}}'.repeat(6_000) },
             ],
             ['a single output tag with too many expression tokens', { body: `{{ ${'a '.repeat(100_001)}}}` }],
+            ['an output tag with an oversized quoted string literal', { body: `{{ "${'a'.repeat(250_000)}" }}` }],
             [
                 'an output tag hiding a closer in quotes before many tokens',
                 { body: `{{ "}}" ${'a '.repeat(100_001)}}}` },
@@ -226,8 +231,24 @@ describe('LiquidRenderer', () => {
                 { body: `{% liquid\n${'liquid '.repeat(4)}echo '${'a'.repeat(70_000)}'\n%}` },
             ],
             [
+                'include partial filename containing more tags than the request budget',
+                { body: `{% include '${'{{a}}'.repeat(10_001)}' %}` },
+            ],
+            [
+                'render partial filename containing more tags than the request budget',
+                { body: `{% render '${'{{a}}'.repeat(10_001)}' %}` },
+            ],
+            [
+                'layout partial filename containing more tags than the request budget',
+                { body: `{% layout '${'{{a}}'.repeat(10_001)}' %}` },
+            ],
+            [
                 'valid tags counted before a tokenizer error plus tags in another value',
                 { a: `${'{{x}}'.repeat(6_000)}{{ unclosed`, b: '{{x}}'.repeat(5_000) },
+            ],
+            [
+                'more unclosed tags across separate values than the request tag budget',
+                Object.fromEntries(Array.from({ length: 10_001 }, (_, i) => [`k${i}`, '{{'])),
             ],
         ])('stops on %s across the values that share a budget', (_name, value) => {
             const budget = new LiquidCheckBudget()

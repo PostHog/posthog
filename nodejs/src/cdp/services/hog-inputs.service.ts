@@ -595,9 +595,19 @@ for (const reason of [...LIQUID_LIMIT_REASONS.map(([, reason]) => reason), 'data
 const liquidFailureReason = (message: string, kind: HogVMErrorKind): string =>
     kind === 'limit' ? (LIQUID_LIMIT_REASONS.find(([text]) => message.includes(text))?.[1] ?? kind) : kind
 
+const REDACTED_SECRET_LIMIT_TIMEOUT = new WeakMap<Error, boolean>()
+
 // Only the time limit can pass on another attempt. The other limits fail the same way every time.
-export const isLiquidRenderTimeout = (error: unknown): boolean =>
-    error instanceof Error && isHogLimitError(error) && liquidFailureReason(error.message, 'limit') === 'time'
+export const isLiquidRenderTimeout = (error: unknown): boolean => {
+    if (!(error instanceof Error)) {
+        return false
+    }
+    const redactedTimeout = REDACTED_SECRET_LIMIT_TIMEOUT.get(error)
+    if (redactedTimeout !== undefined) {
+        return redactedTimeout
+    }
+    return isHogLimitError(error) && liquidFailureReason(error.message, 'limit') === 'time'
+}
 
 /**
  * A parse error or a refused filter fails the template on every event. Any other render error is
@@ -635,12 +645,17 @@ const redactSecretLiquidError = (error: unknown, key: string): unknown => {
     if (!kind) {
         return error
     }
-    const detail = isLiquidRenderTimeout(error) ? ' (template render limit exceeded)' : ''
+    const timedOut = isLiquidRenderTimeout(error)
+    const detail = timedOut ? ' (template render limit exceeded)' : ''
     const message = `Liquid template in secret input ${key} could not be rendered${detail}`
     const cause = new HogVMException(message, kind)
-    return error instanceof HogConfigurationError
-        ? new HogConfigurationError(message, { cause })
-        : new Error(message, { cause })
+    const redacted =
+        error instanceof HogConfigurationError
+            ? new HogConfigurationError(message, { cause })
+            : new Error(message, { cause })
+    REDACTED_SECRET_LIMIT_TIMEOUT.set(redacted, timedOut)
+    REDACTED_SECRET_LIMIT_TIMEOUT.set(cause, timedOut)
+    return redacted
 }
 
 export const formatLiquidInput = (

@@ -1,4 +1,16 @@
-import { Context, Emitter, Liquid, Tag, TagToken, Template, TokenKind, Tokenizer, TopLevelToken } from 'liquidjs'
+import {
+    Context,
+    Emitter,
+    Liquid,
+    QuotedToken,
+    Tag,
+    TagToken,
+    Template,
+    TokenKind,
+    Tokenizer,
+    TopLevelToken,
+    evalQuotedToken,
+} from 'liquidjs'
 
 import { rowScopedTriggerTypeForEvent } from '../schema/hogflow'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
@@ -390,6 +402,38 @@ const formatLeafPath = (node: LeafPath | null): string => {
     return segments.reverse().join('')
 }
 
+const PARTIAL_FILE_TAGS = new Set(['include', 'render', 'layout'])
+
+const findOutputTagEnd = (decoded: string, start: number, openLength: number): number => {
+    let p = start + openLength
+    const n = decoded.length
+    while (p < n) {
+        const ch = decoded[p]
+        if (ch === '"' || ch === "'") {
+            const quote = ch
+            p++
+            let escaped = false
+            while (p < n) {
+                const c = decoded[p++]
+                if (c === quote && !escaped) {
+                    break
+                }
+                if (escaped) {
+                    escaped = false
+                } else if (c === '\\') {
+                    escaped = true
+                }
+            }
+            continue
+        }
+        p++
+        if (decoded[p - 2] === '}' && decoded[p - 1] === '}') {
+            return p
+        }
+    }
+    return -1
+}
+
 export class LiquidCheckBudgetExceeded extends Error {}
 
 export class LiquidCheckBudget {
@@ -408,13 +452,39 @@ export class LiquidCheckBudget {
         }
     }
 
-    private chargeLiquidBlock(initialToken: TagToken, options: Liquid['options']): void {
+    private chargeFailedTag(): void {
+        this.tags -= 1
+        if (this.tags < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+    }
+
+    private enqueuePartialFile(tagToken: TagToken, pendingTemplates: string[]): void {
+        const file = tagToken.tokenizer.readValue()
+        if (!file || file.kind !== TokenKind.Quoted) {
+            return
+        }
+        const partialTemplate = evalQuotedToken(file as QuotedToken)
+        this.tagChars -= partialTemplate.length
+        if (this.tagChars < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+        pendingTemplates.push(partialTemplate)
+    }
+
+    private chargeLiquidBlock(initialToken: TagToken, options: Liquid['options'], pendingTemplates: string[]): void {
         const pending: TagToken[] = [initialToken]
         while (pending.length > 0) {
             const tokenizer = pending.pop()!.tokenizer
-            let inComment = false
+            let skippedBlock: 'comment' | 'raw' | null = null
             while (!tokenizer.end()) {
-                const statement = tokenizer.readLiquidTagToken(options)
+                let statement
+                try {
+                    statement = tokenizer.readLiquidTagToken(options)
+                } catch (error) {
+                    this.chargeFailedTag()
+                    throw error
+                }
                 if (!statement) {
                     break
                 }
@@ -422,43 +492,88 @@ export class LiquidCheckBudget {
                 if (this.tags < 0) {
                     throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
                 }
-                if (statement.name === 'comment') {
-                    inComment = true
-                } else if (statement.name === 'endcomment') {
-                    inComment = false
-                } else if (statement.name === 'liquid' && !inComment) {
+                if (skippedBlock !== null) {
+                    if (statement.name === `end${skippedBlock}`) {
+                        skippedBlock = null
+                    }
+                    continue
+                }
+                if (statement.name === 'comment' || statement.name === 'raw') {
+                    skippedBlock = statement.name
+                } else if (statement.name === 'liquid') {
                     this.tagChars -= statement.args.length
                     if (this.tagChars < 0) {
                         throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
                     }
                     pending.push(statement)
+                } else if (PARTIAL_FILE_TAGS.has(statement.name)) {
+                    this.enqueuePartialFile(statement, pendingTemplates)
                 }
             }
         }
     }
 
-    chargeTags(decoded: string): void {
+    chargeTags(initialDecoded: string): void {
         const options = LiquidRenderer.parseOptions()
-        const tokenizer = new Tokenizer(decoded, options.operators)
-        let inComment = false
-        while (!tokenizer.end()) {
-            const token = tokenizer.readTopLevelToken(options)
-            if (token.kind === TokenKind.HTML) {
-                continue
-            }
-            this.tags -= 1
-            this.tagChars -= token.end - token.begin
-            if (this.tags < 0 || this.tagChars < 0) {
-                throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
-            }
-            if (token.kind === TokenKind.Tag) {
-                const tagToken = token as TagToken
-                if (tagToken.name === 'comment') {
-                    inComment = true
-                } else if (tagToken.name === 'endcomment') {
-                    inComment = false
-                } else if (tagToken.name === 'liquid' && !inComment) {
-                    this.chargeLiquidBlock(tagToken, options)
+        const pendingTemplates: string[] = [initialDecoded]
+        while (pendingTemplates.length > 0) {
+            const decoded = pendingTemplates.pop()!
+            const tokenizer = new Tokenizer(decoded, options.operators)
+            let inComment = false
+            let inRaw = false
+            while (!tokenizer.end()) {
+                if (!inRaw) {
+                    if (decoded.startsWith(options.outputDelimiterLeft, tokenizer.p)) {
+                        const outputEnd = findOutputTagEnd(decoded, tokenizer.p, options.outputDelimiterLeft.length)
+                        if (outputEnd === -1) {
+                            this.chargeFailedTag()
+                            throw tokenizer.error(`output ${tokenizer.snapshot(tokenizer.p)} not closed`, tokenizer.p)
+                        }
+                        if (outputEnd - tokenizer.p > this.tagChars) {
+                            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                        }
+                    } else if (decoded.startsWith(options.tagDelimiterLeft, tokenizer.p)) {
+                        const tagClose = decoded.indexOf(options.tagDelimiterRight, tokenizer.p + 1)
+                        if (
+                            tagClose !== -1 &&
+                            tagClose + options.tagDelimiterRight.length - tokenizer.p > this.tagChars
+                        ) {
+                            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                        }
+                    }
+                }
+                let token
+                try {
+                    token = tokenizer.readTopLevelToken(options)
+                } catch (error) {
+                    this.chargeFailedTag()
+                    throw error
+                }
+                if (token.kind === TokenKind.HTML) {
+                    continue
+                }
+                this.tags -= 1
+                this.tagChars -= token.end - token.begin
+                if (this.tags < 0 || this.tagChars < 0) {
+                    throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+                }
+                if (token.kind === TokenKind.Tag) {
+                    const tagToken = token as TagToken
+                    if (tagToken.name === 'raw') {
+                        inRaw = true
+                    } else if (tagToken.name === 'endraw') {
+                        inRaw = false
+                    } else if (tagToken.name === 'comment') {
+                        inComment = true
+                    } else if (tagToken.name === 'endcomment') {
+                        inComment = false
+                    } else if (!inComment) {
+                        if (tagToken.name === 'liquid') {
+                            this.chargeLiquidBlock(tagToken, options, pendingTemplates)
+                        } else if (PARTIAL_FILE_TAGS.has(tagToken.name)) {
+                            this.enqueuePartialFile(tagToken, pendingTemplates)
+                        }
+                    }
                 }
             }
         }

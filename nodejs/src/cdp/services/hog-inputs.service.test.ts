@@ -21,7 +21,13 @@ import { replaceIntegrationInputsWithRefs, signIntegrationRef } from '../utils/i
 import { buildHogFunctionInvocations } from '../utils/invocation-utils'
 import { LIQUID_RENDER_LIMIT_MS, LiquidRenderBudget } from '../utils/liquid'
 import { NATIVE_PUSH_TEMPLATE_ID } from '../utils/push-subscription-utils'
-import { HogInputsService, formatHogInput, formatLiquidInput, getAppIdentifierForPush } from './hog-inputs.service'
+import {
+    HogInputsService,
+    formatHogInput,
+    formatLiquidInput,
+    getAppIdentifierForPush,
+    isLiquidRenderTimeout,
+} from './hog-inputs.service'
 import { serializeInvocation } from './job-queue/job-queue-kafka'
 import { invocationToV2JobInit } from './job-queue/job-queue-postgres-v2'
 import { sanitizeInvocationForPersistence } from './job-queue/shared'
@@ -356,6 +362,26 @@ describe('Hog Inputs', () => {
                 expect(error.cause.message).not.toContain('hunter2')
             }
         )
+
+        it('does not classify a non-timeout limit failure on a secret named like the timeout message as a retryable timeout', async () => {
+            const withSecret = createHogFunction({
+                ...hogFunction,
+                inputs: {
+                    'template render limit': {
+                        value: '{% assign big = (1..1500000) %}{{ big | size }}',
+                        templating: 'liquid',
+                    },
+                } as any,
+                encrypted_inputs: undefined,
+                inputs_schema: [{ key: 'template render limit', type: 'string', secret: true, required: false }],
+            })
+
+            const error = await hogInputsService.buildInputs(withSecret, globals).catch((e) => e)
+
+            expect(error).toBeInstanceOf(Error)
+            expect(error.message).toBe('Liquid template in secret input template render limit could not be rendered')
+            expect(isLiquidRenderTimeout(error)).toBe(false)
+        })
 
         it('reports the parse error of a public liquid input named like an object property', async () => {
             const withPublicInput = createHogFunction({
