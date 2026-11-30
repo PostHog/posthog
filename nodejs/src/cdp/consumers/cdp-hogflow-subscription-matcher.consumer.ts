@@ -81,6 +81,7 @@ const startAtLatest = START_AT_LATEST
 
 const PINNED_GOALS_REFRESH_INTERVAL_MS = 30_000
 const PINNED_GOALS_STARTUP_RETRY_MS = 5_000
+const PINNED_GOALS_STARTUP_WAIT_MS = 45_000
 // When the last successful goals read is older than this, every event of a team with goals is looked up.
 const PINNED_GOALS_MAX_READ_AGE_MS = 5 * 60 * 1000
 // A worker can start a run on a flow version for a while after the save that replaced it.
@@ -1786,15 +1787,21 @@ export class CdpHogflowSubscriptionMatcherConsumer<
     public override async start(): Promise<void> {
         await super.start()
         // Until the goals are read, the parse gate cannot see a team whose only goal flow is paused while its runs
-        // still wait to convert, and would drop that team's events. Kafka keeps them while this waits.
+        // still wait to convert, and would drop that team's events. Kafka keeps them while this waits. The wait stays
+        // well inside the startup probe's budget, because the HTTP server only listens once every service started.
+        const waitUntil = Date.now() + PINNED_GOALS_STARTUP_WAIT_MS
         await this.refreshPinnedGoals()
-        while (this.pinnedGoalsReadAt === 0) {
-            if (this.isStopping) {
-                return
-            }
+        while (this.pinnedGoalsReadAt === 0 && Date.now() < waitUntil) {
             logger.warn('⚠️', 'Waiting for the first conversion goals read before consuming')
             await new Promise((resolve) => setTimeout(resolve, PINNED_GOALS_STARTUP_RETRY_MS))
             await this.refreshPinnedGoals()
+        }
+        if (this.pinnedGoalsReadAt === 0) {
+            const err = new Error(
+                'Starting without conversion goals: teams with only a paused goal flow are not parsed'
+            )
+            logger.error('⚠️', err.message)
+            captureException(err)
         }
         this.pinnedGoalsRefreshTimer = setInterval(() => {
             void this.refreshPinnedGoals().catch((err) => {

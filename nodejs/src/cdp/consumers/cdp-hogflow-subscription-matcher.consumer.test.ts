@@ -420,7 +420,13 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
             expect(byTopic[KAFKA_EVENTS_JSON]?.['metadata.broker.list']).toBeUndefined()
         })
 
-        it('consumes nothing until the goals are read, then parses a team whose only goal flow is paused', async () => {
+        it.each([
+            {
+                name: 'until the goals are read, then parses a team whose only goal flow is paused',
+                readFixedAt: 25_000,
+            },
+            { name: 'for at most 45 seconds while the goals read keeps failing', readFixedAt: null },
+        ])('holds off consuming $name', async ({ readFixedAt }) => {
             jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'queueMicrotask'] })
             try {
                 const connect = jest.fn().mockResolvedValue(undefined)
@@ -443,15 +449,22 @@ describe('CdpHogflowSubscriptionMatcherConsumer', () => {
                 await jest.advanceTimersByTimeAsync(20_000)
                 expect(connect).not.toHaveBeenCalled()
 
-                matcher.failGoalsRead = false
-                await jest.advanceTimersByTimeAsync(5_000)
-                await started
-                expect(connect).toHaveBeenCalled()
-                expect(await parsed()).toBe(1)
+                if (readFixedAt !== null) {
+                    matcher.failGoalsRead = false
+                    await jest.advanceTimersByTimeAsync(readFixedAt - 20_000)
+                    await started
+                    expect(connect).toHaveBeenCalled()
+                    expect(await parsed()).toBe(1)
 
-                matcher.goalRows = []
-                await jest.advanceTimersByTimeAsync(30_000)
-                expect(await parsed()).toBe(0)
+                    matcher.goalRows = []
+                    await jest.advanceTimersByTimeAsync(30_000)
+                    expect(await parsed()).toBe(0)
+                } else {
+                    await jest.advanceTimersByTimeAsync(30_000)
+                    await started
+                    expect(connect).toHaveBeenCalled()
+                    expect(await parsed()).toBe(0)
+                }
             } finally {
                 matcher.clearPinnedGoalsTimer()
                 jest.useRealTimers()
