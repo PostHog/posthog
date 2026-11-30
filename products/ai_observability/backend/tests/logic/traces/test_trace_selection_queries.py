@@ -160,15 +160,12 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         assert (asdict(read.counts) if read.counts else None) == case["expected_counts"]
 
     @parameterized.expand([(case["name"], case) for case in CASES if "search" not in case["selection"]])
-    def test_period_membership_holds_the_traces_each_window_lists_before_the_event_rules(
-        self, _name: str, case: dict[str, Any]
-    ) -> None:
+    def test_period_membership_holds_the_traces_each_window_lists(self, _name: str, case: dict[str, Any]) -> None:
         self.team.test_account_filters = case.get("team_test_account_filters", [])
         self.team.test_account_filters_default_checked = case.get("team_test_account_filters_default_checked", False)
         self.team.save()
         seed(self.team, case["events"])
         selection = to_selection(self.team, case["selection"])
-        unruled = replace(selection, filter_test_accounts=False, include_support_traces=True)
         previous = previous_window(selection.window)
 
         def listed(listing: TraceSelection) -> set[str]:
@@ -181,9 +178,9 @@ class TestTraceSelectionQueries(ClickhouseTestMixin, BaseTest):
         )
         rows = execute_selection(self.team, self.user, selection, membership, "test")
 
-        assert {trace_id for trace_id, in_current, _ in rows if in_current} == listed(unruled)
+        assert {trace_id for trace_id, in_current, _ in rows if in_current} == listed(selection)
         assert {trace_id for trace_id, _, in_previous in rows if in_previous} == listed(
-            replace(unruled, window=previous)
+            replace(selection, window=previous)
         )
 
     def test_period_membership_keeps_only_traces_holding_a_match_with_their_whole_span(self) -> None:

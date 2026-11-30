@@ -72,11 +72,14 @@ def error_scope_field() -> serializers.CharField:
     )
 
 
+# trim_whitespace is off for the tool scopes as for the error scope, because ClickHouse trims a tool name of spaces
+# only, and a name with a tab is another tool.
 def tool_scope_field() -> serializers.CharField:
     return serializers.CharField(
         required=False,
         allow_blank=True,
         max_length=MAX_SCOPE_TEXT_LENGTH,
+        trim_whitespace=False,
         help_text="Lists only traces where any event called the tool with this name. A listed trace keeps its other "
         "events.",
     )
@@ -87,6 +90,7 @@ def failed_tool_scope_field() -> serializers.CharField:
         required=False,
         allow_blank=True,
         max_length=MAX_SCOPE_TEXT_LENGTH,
+        trim_whitespace=False,
         help_text="Lists only traces where a call to the tool with this name failed. A listed trace keeps its other "
         "events.",
     )
