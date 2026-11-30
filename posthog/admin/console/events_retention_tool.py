@@ -41,7 +41,7 @@ def _organization_row(retention: ConfiguredEventsRetention) -> GroupRow:
     return GroupRow(
         text=retention.organization_name,
         detail=f"Default: {default} · Allowed: {allowed}",
-        href=reverse("admin:posthog_organization_change", args=[retention.organization_id]),
+        href=reverse("admin_console_organization", kwargs={"pk": retention.organization_id}),
     )
 
 
