@@ -816,6 +816,8 @@ describe('SesWebhookHandler', () => {
                 'jo@example.com',
                 '"Hidden" <"x<victim@example.net>"@example.org>',
                 '"Recipient" <"a>b"@example.com>',
+                '"Padded" <" pad"@example.com>',
+                '"Cut" <"x<cut"@example.com>',
             ],
         }
         const body = [
@@ -830,6 +832,9 @@ describe('SesWebhookHandler', () => {
                     'victim@example.net',
                     '"Hidden" <"x<victim@example.net>"@example.org>',
                     '"Recipient" <"a>b"@example.com>',
+                    '"Padded" <" pad"@example.com>',
+                    '" pad"@example.com',
+                    '"Cut" <"x<cut"@example.com>',
                 ]),
             },
         ]
@@ -843,7 +848,27 @@ describe('SesWebhookHandler', () => {
         const result = await handler.handleWebhook({ body, headers: {} })
 
         expect(result[arrayKey]).toEqual([expect.objectContaining({ teamId: '1', emailAddresses: ['TO@example.com'] })])
-        expect((await notSentToCount()) - countBefore).toBe(8)
+        expect((await notSentToCount()) - countBefore).toBe(11)
+    })
+
+    it('keeps a bare bounce report for a sent-to entry with a long display name', async () => {
+        const body = [
+            {
+                eventType: 'Bounce',
+                mail: { ...baseMail, destination: [`"${'\u4e2d'.repeat(600)}" <to@example.com>`] },
+                bounce: {
+                    bounceType: 'Permanent',
+                    bouncedRecipients: [{ emailAddress: 'to@example.com', status: '5.1.1' }],
+                    timestamp: '2025-10-03T12:04:00Z',
+                },
+            },
+        ]
+
+        const result = await handler.handleWebhook({ body, headers: {} })
+
+        expect(result.hardBounceRecipients).toEqual([
+            expect.objectContaining({ teamId: '1', emailAddresses: ['to@example.com'] }),
+        ])
     })
 
     it('returns 200, no metrics and no logged payload if tracking code is missing from both carriers', async () => {
@@ -1440,6 +1465,12 @@ describe('SesWebhookHandler', () => {
             ],
             ['a bounce of the cc recipient', {}, bounce('Permanent', 'cc@example.com'), []],
             ['a bounce entry that names two addresses', {}, bounce('Permanent', 'to@example.com, cc@example.com'), []],
+            [
+                'a named bounce of a cc mailbox that differs from To only by quotes',
+                { commonHeaders: { subject: 'Hi', to: ['"\\"jo\\""@example.com'] } },
+                bounce('Permanent', '"Jo" <jo@example.com>'),
+                [],
+            ],
             ['a complaint from a bcc recipient', {}, complaint('bcc@example.com'), []],
             [
                 'a bounce of a test send',
