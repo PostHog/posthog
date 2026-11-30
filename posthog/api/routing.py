@@ -15,6 +15,7 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.routers import DefaultRouter
 from rest_framework.viewsets import GenericViewSet
 
+from posthog.api.mixins import FileSystemViewSetMixin
 from posthog.api.request_scope import ScopeLevel, record_request_scope_shadow
 from posthog.api.scope_resolution import (
     CURRENT_ALIAS,
@@ -236,7 +237,7 @@ class RouterRegistry:
 # NOTE: Previously known as the StructuredViewSetMixin
 # IMPORTANT: Almost all viewsets should inherit from this mixin. It should be the first thing it inherits from to ensure
 # that typing works as expected
-class TeamAndOrgViewSetMixin(_GenericViewSet):
+class TeamAndOrgViewSetMixin(FileSystemViewSetMixin, _GenericViewSet):
     # Defer early IP checks so permissions can resolve token and organization overrides after authentication.
     _ip_restrictions_use_view_scope = True
 

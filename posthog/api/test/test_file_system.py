@@ -21,6 +21,8 @@ from posthog.api.file_system.file_system_logging import log_api_file_system_view
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_view_log import FileSystemViewLog
+from posthog.models.personal_api_key import PersonalAPIKey
+from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
 
 from products.actions.backend.facade.api import get_action
@@ -491,16 +493,19 @@ class TestLogApiFileSystemView(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("anonymous_user", False, True, 0),
-            ("missing_cookie", True, False, 0),
-            ("authenticated_session", True, True, 1),
+            ("anonymous_user", False, True, "", 0),
+            ("missing_cookie", True, False, "", 0),
+            ("authenticated_session", True, True, "", 1),
+            ("agent", True, False, "mcp", 1),
+            ("agent_normalized_header", True, False, " MCP ", 1),
+            ("anonymous_agent", False, False, "mcp", 0),
         ]
     )
     def test_log_api_file_system_view_conditions(
-        self, _name: str, has_user: bool, has_cookie: bool, expected_count: int
+        self, _name: str, has_user: bool, has_cookie: bool, client: str, expected_count: int
     ) -> None:
         FileSystemViewLog.objects.all().delete()
-        request = self.factory.get("/api/test/")
+        request = self.factory.get("/api/test/", HTTP_X_POSTHOG_CLIENT=client)
         request.user = self.user if has_user else AnonymousUser()
         if has_cookie:
             request.COOKIES[settings.SESSION_COOKIE_NAME] = "session-key"
@@ -525,6 +530,43 @@ class TestFileSystemViewSetLogging(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         _ensure_session_cookie(self.client)
+
+    @parameterized.expand([("retrieve",), ("create",), ("partial_update",), ("list",), ("failed_update",)])
+    def test_agent_object_access_updates_recents(self, action: str) -> None:
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(label="Agent", user=self.user, secure_value=hash_key_value(key), scopes=["*"])
+        self.client.logout()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Bearer {key}", HTTP_X_POSTHOG_CLIENT="mcp")
+        flag, detail_url = _create_feature_flag_case(self)
+        base_url = f"/api/projects/{self.team.id}/feature_flags/"
+        FileSystemViewLog.objects.all().delete()
+
+        if action == "create":
+            response = self.client.post(
+                base_url, {"key": "agent-created-flag", "filters": {"groups": [{"properties": []}]}}
+            )
+        elif action == "partial_update":
+            response = self.client.patch(detail_url, {"name": "Agent updated flag"})
+        elif action == "failed_update":
+            response = self.client.patch(detail_url, {"key": ""})
+        else:
+            response = self.client.get(detail_url if action == "retrieve" else base_url)
+
+        if action in {"list", "failed_update"}:
+            assert response.status_code == (400 if action == "failed_update" else 200)
+            assert not FileSystemViewLog.objects.exists()
+            return
+
+        assert response.status_code == (201 if action == "create" else 200), response.data
+        flag_id = response.data["id"] if action == "create" else flag.id
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at", "not_type": "folder"}
+        )
+        assert response.status_code == 200
+        assert [(item["type"], item["ref"]) for item in response.json()["results"]] == [("feature_flag", str(flag_id))]
+        log = FileSystemViewLog.objects.get()
+        assert log.user_id == self.user.id
+        assert log.team_id == self.team.id
 
 
 class TestFileSystemLogViewEndpoint(APIBaseTest):

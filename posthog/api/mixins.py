@@ -17,6 +17,7 @@ from rest_framework.response import Response
 from posthog.api.file_system.file_system_logging import log_api_file_system_view
 from posthog.dataclasses import frozen
 from posthog.exceptions_capture import capture_exception
+from posthog.models.activity_logging.utils import ACTIVITY_LOG_CLIENT_HEADER
 
 logger = structlog.get_logger(__name__)
 
@@ -343,22 +344,28 @@ def validated_request(
 
 
 class FileSystemViewSetMixin:
-    """
-    A mixin for tracking file system views. Each GET on the resource logs a new view.
-    """
+    request: Request
 
-    _file_system_view_instance: Any | None = None
-
-    def get_object(self) -> Any:
+    def get_serializer(self, *args: Any, **kwargs: Any) -> serializers.BaseSerializer:
         parent = cast(Any, super())
-        instance = parent.get_object()
-        self._file_system_view_instance = instance
-        return instance
+        serializer = parent.get_serializer(*args, **kwargs)
+        if self.request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() == "mcp":
+            self._agent_file_system_serializer = serializer
+        return serializer
 
-    def retrieve(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def finalize_response(self, request: Request, response: Response, *args: Any, **kwargs: Any) -> Response:
         parent = cast(Any, super())
-        response = cast(Response, parent.retrieve(request, *args, **kwargs))
-        instance = getattr(self, "_file_system_view_instance", None)
-        if instance is not None:
-            log_api_file_system_view(request, instance)
+        response = cast(Response, parent.finalize_response(request, response, *args, **kwargs))
+        if response.status_code < 300 and getattr(self, "action", None) in {
+            "retrieve",
+            "create",
+            "update",
+            "partial_update",
+        }:
+            serializer = getattr(self, "_agent_file_system_serializer", None)
+            if serializer is not None and serializer.instance is not None:
+                try:
+                    log_api_file_system_view(request, serializer.instance)
+                except Exception as error:
+                    capture_exception(error)
         return response

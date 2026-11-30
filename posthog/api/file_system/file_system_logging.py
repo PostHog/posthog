@@ -9,6 +9,7 @@ from django.http import HttpRequest
 from rest_framework.request import Request
 
 from posthog.models.activity_logging.model_activity import is_impersonated_session
+from posthog.models.activity_logging.utils import ACTIVITY_LOG_CLIENT_HEADER
 from posthog.models.file_system.file_system_view_log import log_file_system_view, resolve_representation
 
 CacheKey = tuple[int, str, str]
@@ -31,13 +32,14 @@ def log_api_file_system_view(
     viewed_at: Optional[datetime] = None,
     team_id: Optional[int] = None,
 ) -> None:
-    """Log a FileSystem view if the request represents an authenticated session."""
-
     user = getattr(request, "user", None)
     if user is None or not getattr(user, "is_authenticated", False):
         return
 
-    if not _has_session_cookie(request):
+    if (
+        not _has_session_cookie(request)
+        and request.headers.get(ACTIVITY_LOG_CLIENT_HEADER, "").strip().lower() != "mcp"
+    ):
         return
 
     if is_impersonated_session(request):
