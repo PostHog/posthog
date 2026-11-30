@@ -37,6 +37,28 @@ const MORE_DRAFTED_MEASURES = [
     { name: 'refund_requests', description: 'Refunds that customers request.', event: 'refund requested' },
 ].map((draft) => ({ ...draft, definition: `SELECT count() FROM events WHERE event = '${draft.event}'` }))
 
+const PURCHASE_REVENUE_SOURCES: Pick<SuggestedMetricApi, 'charts' | 'other_charts' | 'surfaces' | 'agents'> = {
+    charts: [
+        {
+            insight_short_id: 'abc123',
+            insight_name: 'Revenue this month',
+            dashboard_id: 7,
+            dashboard_name: 'Company KPIs',
+            people: 9,
+        },
+        {
+            insight_short_id: 'def456',
+            insight_name: 'Purchases by plan',
+            dashboard_id: null,
+            dashboard_name: null,
+            people: 3,
+        },
+    ],
+    other_charts: 2,
+    surfaces: [{ product: 'sql_editor', people: 2, runs: 9 }],
+    agents: { people: 6, sessions: 11, runs: 31 },
+}
+
 export const USAGE_SNAPSHOT: UsageSnapshotApi = {
     id: 'snapshot-1',
     status: 'done',
@@ -160,25 +182,7 @@ export const USAGE_SNAPSHOT: UsageSnapshotApi = {
                 complexity: 2,
                 priority: 0,
                 built: 212,
-                charts: [
-                    {
-                        insight_short_id: 'abc123',
-                        insight_name: 'Revenue this month',
-                        dashboard_id: 7,
-                        dashboard_name: 'Company KPIs',
-                        people: 9,
-                    },
-                    {
-                        insight_short_id: 'def456',
-                        insight_name: 'Purchases by plan',
-                        dashboard_id: null,
-                        dashboard_name: null,
-                        people: 3,
-                    },
-                ],
-                other_charts: 2,
-                surfaces: [{ product: 'sql_editor', people: 2, runs: 9 }],
-                agents: { people: 6, sessions: 11, runs: 31 },
+                ...PURCHASE_REVENUE_SOURCES,
             },
             {
                 name: 'trial_starts',
@@ -256,7 +260,6 @@ const SUGGESTION_DEFAULTS = {
     agents: null,
 }
 
-// The scan ranks the rows, so the fixture lists them in rank order.
 export const SUGGESTED_METRICS: SuggestedMetricApi[] = [
     {
         ...SUGGESTION_DEFAULTS,
@@ -268,25 +271,7 @@ export const SUGGESTED_METRICS: SuggestedMetricApi[] = [
         people: 14,
         views: 40,
         built: 212,
-        charts: [
-            {
-                insight_short_id: 'abc123',
-                insight_name: 'Revenue this month',
-                dashboard_id: 7,
-                dashboard_name: 'Company KPIs',
-                people: 9,
-            },
-            {
-                insight_short_id: 'def456',
-                insight_name: 'Purchases by plan',
-                dashboard_id: null,
-                dashboard_name: null,
-                people: 3,
-            },
-        ],
-        other_charts: 2,
-        surfaces: [{ product: 'sql_editor', people: 2, runs: 9 }],
-        agents: { people: 6, sessions: 11, runs: 31 },
+        ...PURCHASE_REVENUE_SOURCES,
     },
     {
         ...SUGGESTION_DEFAULTS,
@@ -324,7 +309,6 @@ export const SUGGESTED_METRICS: SuggestedMetricApi[] = [
     },
 ]
 
-/** Answers the suggested metrics endpoint the way the server does: the rows that match the search, one page at a time. */
 export function suggestedMetricsPage({ request }: MockResolverInfo): SuggestedMetricsPageApi {
     const params = new URL(request.url).searchParams
     const search = (params.get('search') ?? '').toLowerCase()

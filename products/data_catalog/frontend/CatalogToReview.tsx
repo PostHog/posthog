@@ -14,7 +14,6 @@ interface SuggestedMetricsProps {
     suggestedMetricCount: number
 }
 
-// The Overview shows only the count, so one row is enough.
 const OVERVIEW_SUGGESTIONS = { listKey: 'overview', pageSize: 1 }
 
 function CatalogToReviewWithSuggestions({ suggestedMetricCount }: SuggestedMetricsProps): JSX.Element | null {

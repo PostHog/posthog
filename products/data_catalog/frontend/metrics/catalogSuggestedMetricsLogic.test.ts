@@ -45,7 +45,6 @@ const SHOWN_EVENT = 'data catalog suggested metrics shown'
 describe('catalogSuggestedMetricsLogic', () => {
     let requests: URLSearchParams[]
 
-    // Filters by the search and returns the requested page, as the server does.
     function suggestedMetricsPage({ request }: MockResolverInfo): SuggestedMetricsPageApi {
         const params = new URL(request.url).searchParams
         requests.push(params)

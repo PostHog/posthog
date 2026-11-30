@@ -11,7 +11,6 @@ import type { SuggestedMetricApi, SuggestedMetricsPageApi } from './generated/ap
 export type SuggestedMetricsPage = SuggestedMetricsPageApi | 'none' | null
 
 export interface SuggestedMetricsPageRequest {
-    /** One-based. */
     page: number
     pageSize: number
     search: string
@@ -35,7 +34,6 @@ export function suggestionRows(suggestions: SuggestedMetricsPage): SuggestedMetr
     return suggestions && suggestions !== 'none' ? suggestions.results : []
 }
 
-/** The rows the reader may see across all pages. The server stops counting at the rows the list shows. */
 export function suggestionCount(suggestions: SuggestedMetricsPage): number {
     return suggestions && suggestions !== 'none' ? suggestions.count : 0
 }

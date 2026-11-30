@@ -14,7 +14,7 @@ export function CatalogSuggestedMetrics(): JSX.Element | null {
     const { suggestions, visibleSuggestions, visibleCount, loadFailed } = useValues(catalogSuggestedMetricsLogic)
 
     // The list shows only when it has rows, so a team with no suggestions sees no trace of it: no skeleton
-    // while the list loads and no notice when the scan or its load fails. The Usage tab reports a failed scan.
+    // while the scan loads and no notice when the scan or its load fails. The Usage tab reports a failed scan.
     if (loadFailed || !suggestions || suggestions === 'none' || visibleSuggestions.length === 0) {
         return null
     }

@@ -119,7 +119,6 @@ export const catalogSuggestedMetricsLogic = kea<catalogSuggestedMetricsLogicType
         ],
     })),
     reducers({
-        // The search of the loaded rows. It follows the search box of the Metrics tab once typing settles.
         search: ['', { setSearch: (_, { search }) => search }],
         page: [
             1,
