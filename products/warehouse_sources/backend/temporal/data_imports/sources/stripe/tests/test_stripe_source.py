@@ -613,6 +613,10 @@ class TestStripeSource:
             # An Organization API key was used — Stripe rejects every request that omits the
             # Stripe-Context header these keys require, matched on the stable boilerplate text.
             "Please include the Stripe-Context header with your target account when using an Organization API key.",
+            # The connected account's Stripe plan doesn't include billing credit grants in live
+            # mode — matched on the stable phrase, ignoring the request id prefix.
+            "Request req_BbUipOQc3Qdbgr: Your custom plan does not include billing credit grants in livemode. "
+            "Contact the sales team at https://stripe.com/contact/sales to upgrade your plan.",
         ],
     )
     def test_non_retryable_errors_match_permission_failures(self, observed_error):
