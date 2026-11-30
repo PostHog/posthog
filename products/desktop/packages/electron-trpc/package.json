@@ -29,12 +29,12 @@
     "clean": "node ../../scripts/rimraf.mjs dist .turbo"
   },
   "devDependencies": {
-    "@trpc/client": "^11.22.1",
-    "@trpc/server": "^11.22.1",
-    "@types/node": "^24.0.0",
+    "@trpc/client": "^11.29.11",
+    "@trpc/server": "^11.29.11",
+    "@types/node": "^24.19.2",
     "@vitest/coverage-v8": "^4.1.12",
     "electron": "^42.11.18",
-    "superjson": "^2.2.2",
+    "superjson": "^2.2.7",
     "typescript": "^5.8.3",
     "vite": "^7.0.0",
     "vitest": "^4.1.12",

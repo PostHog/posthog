@@ -37,7 +37,7 @@
     "drizzle-orm": "^0.45.4",
     "fflate": "^0.8.3",
     "hono": "catalog:",
-    "ignore": "^7.0.14",
+    "ignore": "^7.0.16",
     "inversify": "catalog:",
     "node-pty": "1.1.0",
     "reflect-metadata": "catalog:",
@@ -51,7 +51,7 @@
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "catalog:",
     "drizzle-kit": "^0.31.11",
-    "memfs": "^4.80.0",
+    "memfs": "^4.80.1",
     "tsup": "catalog:",
     "typescript": "catalog:",
     "vitest": "^4.1.12"
