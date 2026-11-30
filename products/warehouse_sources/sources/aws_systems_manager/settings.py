@@ -15,6 +15,8 @@ class SystemsManagerEndpoint:
     timestamps: tuple[str, ...] = ()
     # Top-level keys whose maps have dynamic keys, kept whole as one JSON column.
     json_columns: tuple[str, ...] = ()
+    # Timestamp keys inside the items of a top-level list, which flattening leaves as they are.
+    list_item_timestamps: tuple[tuple[str, tuple[str, ...]], ...] = ()
     # Endpoint whose rows supply the required identifiers for each request to this one.
     parent: str | None = None
 
@@ -150,7 +152,7 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         operation="ListCommands",
         result_key="Commands",
         primary_key=("region", "command_id"),
-        description="Run Command requests with the document, targets, status, and counts of targeted, completed, and failed nodes.",
+        description="Run Command requests from the past 30 days with the document, targets, status, and counts of targeted, completed, and failed nodes.",
         timestamps=("requested_date_time", "expires_after"),
         json_columns=("Parameters",),
     ),
@@ -158,14 +160,15 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         operation="ListCommandInvocations",
         result_key="CommandInvocations",
         primary_key=("region", "command_id", "instance_id"),
-        description="Run Command results for each target node, with status and the start, end, response code, and output of each plugin.",
+        description="Run Command results from the past 30 days for each target node, with status and the start, end, response code, and output of each plugin.",
         timestamps=("requested_date_time",),
+        list_item_timestamps=(("CommandPlugins", ("ResponseStartDateTime", "ResponseFinishDateTime")),),
     ),
     "automation_executions": SystemsManagerEndpoint(
         operation="DescribeAutomationExecutions",
         result_key="AutomationExecutionMetadataList",
         primary_key=("region", "automation_execution_id"),
-        description="Active and ended Automation runbook executions with status, start and end times, and the failure message.",
+        description="Automation runbook executions from the past 30 days with status, start and end times, and the failure message.",
         timestamps=("execution_start_time", "execution_end_time", "scheduled_time"),
         json_columns=("Outputs",),
     ),
@@ -173,12 +176,15 @@ ENDPOINTS: dict[str, SystemsManagerEndpoint] = {
         operation="DescribeAutomationStepExecutions",
         result_key="StepExecutions",
         primary_key=("region", "automation_execution_id", "step_execution_id"),
-        description="Steps of each Automation execution with action, status, start and end times, and failure details.",
+        description="Steps of each Automation execution from the past 30 days with action, status, start and end times, and failure details. Each sync sends one or more requests for each execution, so this table is off by default.",
         timestamps=("execution_start_time", "execution_end_time"),
         json_columns=("Inputs", "Outputs", "OverriddenParameters", "FailureDetails"),
         parent="automation_executions",
     ),
 }
+
+# One request series for each Automation execution in the 30-day history makes this table slow for busy accounts.
+OFF_BY_DEFAULT = frozenset({"automation_step_executions"})
 
 # Ended sessions first, so a session that ends between the two requests cannot appear twice under one key.
 SESSION_STATES = ("History", "Active")

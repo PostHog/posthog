@@ -442,6 +442,50 @@ def test_normalizes_nested_counts_timestamps_and_composite_keys(
 
 
 @pytest.mark.parametrize(
+    "plugin,expected_times",
+    [
+        (
+            {"Name": "aws:runShellScript", "ResponseStartDateTime": 1735689600, "ResponseFinishDateTime": 1735689661.5},
+            {
+                "ResponseStartDateTime": "2025-01-01T00:00:00+00:00",
+                "ResponseFinishDateTime": "2025-01-01T00:01:01.500000+00:00",
+            },
+        ),
+        ({"Name": "aws:runShellScript", "Status": "Pending"}, {}),
+    ],
+)
+def test_command_plugin_times_become_iso_strings(
+    config: AwsSystemsManagerSourceConfig, plugin: dict[str, Any], expected_times: dict[str, str]
+) -> None:
+    result = driver(config).run(
+        "command_invocations",
+        [
+            ScriptedResponse(
+                json={
+                    "CommandInvocations": [
+                        {"CommandId": "command-example", "InstanceId": "i-example", "CommandPlugins": [plugin]}
+                    ]
+                }
+            )
+        ],
+    )
+    assert result.raised is None
+    assert result.rows[0]["command_plugins"] == [{**plugin, **expected_times}]
+    json.dumps(result.rows[0]["command_plugins"])
+
+
+@pytest.mark.parametrize(
+    "schema,expected",
+    [("automation_step_executions", False), ("automation_executions", True), ("compliance_items", True)],
+)
+def test_only_automation_steps_are_off_by_default(
+    config: AwsSystemsManagerSourceConfig, schema: str, expected: bool
+) -> None:
+    schemas = {item.name: item for item in AwsSystemsManagerSource().get_schemas(config, team_id=1)}
+    assert schemas[schema].should_sync_default is expected
+
+
+@pytest.mark.parametrize(
     "schema,result_key,item_id,key,column,data",
     [
         (

@@ -222,14 +222,35 @@ def page_child_payloads(
     ]
 
 
+def _epoch_to_datetime(value: Any) -> Any:
+    if isinstance(value, int | float) and not isinstance(value, bool):
+        return dt.datetime.fromtimestamp(value, tz=dt.UTC)
+    return value
+
+
+def _iso_timestamps(value: Any, names: tuple[str, ...]) -> Any:
+    # List items stay JSON, so store ISO strings rather than datetime objects.
+    if not isinstance(value, dict):
+        return value
+    converted = dict(value)
+    for name in names:
+        time = _epoch_to_datetime(value.get(name))
+        if isinstance(time, dt.datetime):
+            converted[name] = time.isoformat()
+    return converted
+
+
 def normalize_row(item: dict[str, Any], endpoint: SystemsManagerEndpoint, region: str) -> dict[str, Any]:
     json_columns = _JSON_COLUMNS.union(endpoint.json_columns)
+    for list_key, names in endpoint.list_item_timestamps:
+        values = item.get(list_key)
+        if isinstance(values, list):
+            item = {**item, list_key: [_iso_timestamps(value, names) for value in values]}
     row = flatten_nested({key: json.dumps(value) if key in json_columns else value for key, value in item.items()})
     row["region"] = region
     for name in endpoint.timestamps:
-        value = row.get(name)
-        if isinstance(value, int | float) and not isinstance(value, bool):
-            row[name] = dt.datetime.fromtimestamp(value, tz=dt.UTC)
+        if name in row:
+            row[name] = _epoch_to_datetime(row[name])
     return row
 
 

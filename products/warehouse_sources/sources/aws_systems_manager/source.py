@@ -14,6 +14,7 @@ from products.warehouse_sources.sources.aws_systems_manager.settings import (
     ENDPOINTS,
     ERROR_MESSAGES,
     INCREMENTAL_FIELDS,
+    OFF_BY_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     AWS_AUTH_NON_RETRYABLE_ERRORS,
@@ -88,6 +89,7 @@ class AwsSystemsManagerSource(ResumableSource[AwsSystemsManagerSourceConfig, Sys
             INCREMENTAL_FIELDS,
             names,
             descriptions={name: endpoint.description for name, endpoint in ENDPOINTS.items()},
+            should_sync_default={name: name not in OFF_BY_DEFAULT for name in ENDPOINTS},
         )
 
     def validate_credentials(
@@ -137,7 +139,8 @@ Grant these IAM permissions for the tables you select:
 `ssm:ListCommandInvocations`, `ssm:DescribeAutomationExecutions`, and `ssm:DescribeAutomationStepExecutions`.
 
 Connect with an IAM role, or enter an access key ID and secret access key. Include a session token for temporary credentials.
-All tables use full refresh. Create a separate source for each region.""",
+All tables use full refresh. AWS keeps Run Command and Automation history for 30 days, so those tables hold only the past 30 days.
+Create a separate source for each region.""",
             iconPath="/static/services/aws_systems_manager.png",
             docsUrl=API_DOCS_URL,
             keywords=["aws", "ssm"],

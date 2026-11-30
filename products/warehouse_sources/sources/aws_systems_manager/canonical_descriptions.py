@@ -238,7 +238,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "commands": {
-        "description": "Run Command requests in the selected region, with targets, status, and result counts.",
+        "description": "Run Command requests from the past 30 days in the selected region, with targets, status, and result counts.",
         "docs_url": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_ListCommands.html",
         "columns": {
             "region": "AWS region selected for this source.",
@@ -261,7 +261,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "command_invocations": {
-        "description": "Run Command results for each managed node that a command targeted.",
+        "description": "Run Command results from the past 30 days for each managed node that a command targeted.",
         "docs_url": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_ListCommandInvocations.html",
         "columns": {
             "region": "AWS region selected for this source.",
@@ -272,13 +272,13 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "requested_date_time": "Time when the command was requested.",
             "status": "Status of the invocation, such as Success, Failed, or Pending.",
             "status_details": "Detailed status of the invocation on this node.",
-            "command_plugins": "Plugins that ran, each with status, response code, start and end times, and up to 2,500 characters of output.",
+            "command_plugins": "Plugins that ran, each with status, response code, ISO 8601 start and end times, and up to 2,500 characters of output.",
             "standard_output_url": "URL of the standard output in Amazon S3, when output is saved to S3.",
             "standard_error_url": "URL of the standard error in Amazon S3, when output is saved to S3.",
         },
     },
     "automation_executions": {
-        "description": "Active and ended Automation runbook executions in the selected region.",
+        "description": "Automation runbook executions from the past 30 days in the selected region.",
         "docs_url": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DescribeAutomationExecutions.html",
         "columns": {
             "region": "AWS region selected for this source.",
@@ -299,7 +299,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "automation_step_executions": {
-        "description": "Steps of each Automation execution in the selected region.",
+        "description": "Steps of each Automation execution from the past 30 days in the selected region.",
         "docs_url": "https://docs.aws.amazon.com/systems-manager/latest/APIReference/API_DescribeAutomationStepExecutions.html",
         "columns": {
             "region": "AWS region selected for this source.",
