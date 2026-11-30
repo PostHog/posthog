@@ -232,7 +232,10 @@ In Live filters, dragging down from an editor returns to the filter list with th
   It finishes its current hop when refreshing ends and stays still with reduced motion enabled.
 - **Inbox**: rows (source · `#123` PR tag when the report has a PR, green when open, purple when merged, gray otherwise · time),
   pull to refresh, floating nav pill (Home, Inbox selected, Chats, Views) and the Chat button.
-  The Inbox slot has an 8pt blue dot while the loaded list has an unread report. Chats in the pill opens the Chats
+  The Inbox slot has an 8pt blue dot while the loaded list has an unread report.
+  The native rail uses a light or dark icon image with the same 8pt dot and a clear gap around it.
+  The dot fits inside the 24pt icon, so the system does not set its size as a tab badge.
+  Chats in the pill opens the Chats
   screen; the Chat button opens a new chat sheet. A long press on a row (or the screen
   reader's "Show report actions") opens a menu with Hand off to the saved agent (PostHog,
   Claude Code or Codex), Reassign, Resolve, Dismiss, Chat and Mark as read (for an unread report) or Mark as unread.
