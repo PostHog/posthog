@@ -33,7 +33,8 @@ import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { isTodayPaneEnabled } from '~/layout/today/todayPaneFlags'
 import { TODAY_PANES } from '~/layout/today/todayRailItems'
-import { TODAY_RAIL_PANES, todayShellLogic } from '~/layout/today/todayShellLogic'
+import { todayRailLayoutLogic } from '~/layout/today/todayRailLayoutLogic'
+import { TODAY_RAIL_PANES, TodayRailPane, todayShellLogic } from '~/layout/today/todayShellLogic'
 import { groupsModel } from '~/models/groupsModel'
 import { membersLogic } from '~/models/membersLogic'
 import { recentItemsModel } from '~/models/recentItemsModel'
@@ -95,8 +96,20 @@ import {
     requestDebounceMs,
     settleRequest,
 } from './commandKSources'
+import {
+    ALL_TAB,
+    CommandKTab,
+    STARRED_PAGE_SIZE,
+    adjacentTab,
+    commandKTabs,
+    tabCounts,
+    tabLabel,
+    tabSections,
+} from './commandKTabs'
 
 const INPUT_HIGHLIGHT_KEY = 'input'
+
+export type TabChangeVia = 'keyboard' | 'click'
 
 export type CommitVia = 'tab' | 'enter' | 'space' | 'paste' | 'click' | 'typed' | 'see-all'
 
@@ -121,7 +134,11 @@ export interface commandKSearchLogicValues {
     shortcutItems: SearchItem[] // shortcutLogic
     currentTeamId: number | null // teamLogic
     isDarkModeOn: boolean // themeLogic
+    shownRailPanes: TodayRailPane[] // todayRailLayoutLogic
+    todayRailEnabled: boolean // todayShellLogic
     user: UserType | null // userLogic
+    activeTab: CommandKTab
+    announcement: string
     askAiQuestion: string | null
     chipSelection: ChipSelection
     chips: QueryChip[]
@@ -135,6 +152,7 @@ export interface commandKSearchLogicValues {
     expandedGroups: string[]
     filterOptions: FilterOptions
     folders: FileSystemEntry[] | null
+    hasTabs: boolean
     highlightIsFilterRow: boolean
     highlightedKey: string | null
     highlightedRow: CommandKRow | null
@@ -142,6 +160,7 @@ export interface commandKSearchLogicValues {
     localLists: LocalLists
     localQuery: string
     mode: CommandKMode
+    querySections: CommandKSection[]
     recentItems: SearchItem[]
     remote: RemoteSlots
     remoteContext: RemoteContext
@@ -155,8 +174,11 @@ export interface commandKSearchLogicValues {
     selectableRows: CommandKRow[]
     shownQuery: SectionsQuery | null
     sidebarItems: SearchItem[]
+    starredLimit: number
     suggestionsSection: CommandKSection | null
     tabAsksAi: boolean
+    tabItemCounts: Partial<Record<CommandKTab, number>> | null
+    tabs: CommandKTab[]
     text: string
     themeItem: SearchItem | null
     viewAll: ViewAll | null
@@ -201,6 +223,9 @@ export interface commandKSearchLogicActions {
         newTab: boolean
         row: CommandKRow
         via: CommitVia
+    }
+    announce: (message: string) => {
+        message: string
     }
     applyCorrection: (correction: SearchCorrection) => {
         correction: SearchCorrection
@@ -260,6 +285,9 @@ export interface commandKSearchLogicActions {
     moveHighlight: (direction: 1 | -1) => {
         direction: 1 | -1
     }
+    moveTab: (direction: 1 | -1) => {
+        direction: 1 | -1
+    }
     remoteLoaded: (
         query: string,
         results: RemoteResults,
@@ -280,6 +308,13 @@ export interface commandKSearchLogicActions {
     selectChip: (index: ChipSelection) => {
         index: ChipSelection
     }
+    setActiveTab: (
+        tab: CommandKTab,
+        via: TabChangeVia
+    ) => {
+        tab: CommandKTab
+        via: TabChangeVia
+    }
     setChipsAndText: (
         chips: QueryChip[],
         text: string,
@@ -294,6 +329,9 @@ export interface commandKSearchLogicActions {
     }
     setHighlightedKey: (key: string | null) => {
         key: string | null
+    }
+    showMoreStarred: () => {
+        value: true
     }
     showQuery: (query: SectionsQuery) => {
         query: SectionsQuery
@@ -374,7 +412,7 @@ export interface commandKSearchLogicMeta {
             query: SectionsQuery
             stale: boolean
         }
-        sections: (
+        querySections: (
             mode: CommandKMode,
             cursorContext: CursorContext,
             suggestionsSection: CommandKSection | null,
@@ -386,6 +424,23 @@ export interface commandKSearchLogicMeta {
             },
             searchCorrection: SearchCorrection | null,
             expandedGroups: string[]
+        ) => CommandKSection[]
+        tabs: (todayRailEnabled: any, shownRailPanes: any) => CommandKTab[]
+        hasTabs: (tabs: any) => boolean
+        tabItemCounts: (
+            mode: CommandKMode,
+            querySections: any,
+            featureFlags: FeatureFlagsSet,
+            hasTabs: any
+        ) => Partial<Record<CommandKTab, number>> | null
+        sections: (
+            querySections: any,
+            activeTab: any,
+            mode: CommandKMode,
+            localLists: LocalLists,
+            featureFlags: FeatureFlagsSet,
+            starredLimit: any,
+            todayRailEnabled: any
         ) => CommandKSection[]
         selectableRows: (sections: CommandKSection[]) => CommandKRow[]
         highlightedRow: (selectableRows: CommandKRow[], highlightedKey: string | null) => CommandKRow | null
@@ -450,6 +505,10 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
             ['isDarkModeOn'],
             shortcutLogic,
             ['shortcutItems'],
+            todayShellLogic,
+            ['todayRailEnabled'],
+            todayRailLayoutLogic,
+            ['shownRailPanes'],
         ],
         actions: [
             commandLogic,
@@ -487,6 +546,10 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
         foldersLoaded: (folders: FileSystemEntry[]) => ({ folders }),
         markResultOpened: true,
         applyCorrection: (correction: SearchCorrection) => ({ correction }),
+        setActiveTab: (tab: CommandKTab, via: TabChangeVia) => ({ tab, via }),
+        moveTab: (direction: 1 | -1) => ({ direction }),
+        showMoreStarred: true,
+        announce: (message: string) => ({ message }),
     }),
     reducers({
         text: [
@@ -521,6 +584,27 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
             {
                 setHighlightedKey: (_, { key }) => key,
                 setChipsAndText: () => null,
+                setActiveTab: () => null,
+            },
+        ],
+        // Clearing or editing the query keeps the tab. Each open of the palette starts on All.
+        activeTab: [
+            ALL_TAB as CommandKTab,
+            {
+                setActiveTab: (_, { tab }) => tab,
+            },
+        ],
+        starredLimit: [
+            STARRED_PAGE_SIZE as number,
+            {
+                showMoreStarred: (state) => state + STARRED_PAGE_SIZE,
+            },
+        ],
+        /** Read out by a polite live region, since the highlight and the tab change without focus moving. */
+        announcement: [
+            '',
+            {
+                announce: (_, { message }) => message,
             },
         ],
         expandedGroups: [
@@ -799,7 +883,7 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                 remote: RemoteSlots
             ): { query: SectionsQuery; stale: boolean } => pickDisplayedQuery(current, shown, remote),
         ],
-        sections: [
+        querySections: [
             (s) => [
                 s.mode,
                 s.cursorContext,
@@ -837,6 +921,52 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                         )
                             ? searchCorrection
                             : null,
+                }),
+        ],
+        tabs: [
+            (s) => [s.todayRailEnabled, s.shownRailPanes],
+            (todayRailEnabled: boolean, shownRailPanes: TodayRailPane[]): CommandKTab[] =>
+                commandKTabs(todayRailEnabled, shownRailPanes),
+        ],
+        hasTabs: [(s) => [s.tabs], (tabs: CommandKTab[]): boolean => tabs.length > 1],
+        /** Items per tab for the query, shown on the tabs once there is something to count. */
+        tabItemCounts: [
+            (s) => [s.mode, s.querySections, s.featureFlags, s.hasTabs],
+            (
+                mode: CommandKMode,
+                querySections: CommandKSection[],
+                featureFlags: FeatureFlagsSet,
+                hasTabs: boolean
+            ): Partial<Record<CommandKTab, number>> | null =>
+                hasTabs && mode !== 'empty' ? tabCounts(querySections, featureFlags) : null,
+        ],
+        sections: [
+            (s) => [
+                s.querySections,
+                s.activeTab,
+                s.mode,
+                s.localLists,
+                s.featureFlags,
+                s.starredLimit,
+                s.todayRailEnabled,
+            ],
+            (
+                querySections: CommandKSection[],
+                activeTab: CommandKTab,
+                mode: CommandKMode,
+                local: LocalLists,
+                featureFlags: FeatureFlagsSet,
+                starredLimit: number,
+                todayRailEnabled: boolean
+            ): CommandKSection[] =>
+                tabSections({
+                    sections: querySections,
+                    tab: activeTab,
+                    emptyMode: mode === 'empty',
+                    local,
+                    featureFlags,
+                    starredLimit,
+                    railEnabled: todayRailEnabled,
                 }),
         ],
         selectableRows: [
@@ -930,6 +1060,7 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                 has_filters: values.chips.length > 0,
                 filter_keys: values.chips.map((chip) => chip.key),
                 query_length: queryAsText(values.text, values.chips).length,
+                tab: values.activeTab,
             })
             actions.closeCommand()
             if (row.kind === 'ask-ai') {
@@ -1124,6 +1255,9 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                     case 'close':
                         actions.closeCommand()
                         break
+                    case 'switch-tab':
+                        actions.moveTab(intent.direction)
+                        break
                 }
             },
             moveHighlight: ({ direction }) => {
@@ -1146,8 +1280,16 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                         via
                     )
                 } else if (row.kind === 'expand') {
+                    // The new rows take the expand row's place, so the highlight lands on the first of them.
                     const index = values.selectableRows.findIndex((candidate) => candidate.key === row.key)
-                    actions.expandGroup(row.group)
+                    if (row.group === 'starred') {
+                        const shown = values.starredLimit
+                        actions.showMoreStarred()
+                        const loaded = Math.min(values.starredLimit, values.localLists.starred.length) - shown
+                        actions.announce(`Loaded ${loaded} more starred ${loaded === 1 ? 'item' : 'items'}`)
+                    } else {
+                        actions.expandGroup(row.group)
+                    }
                     const next = values.selectableRows[index]
                     if (next) {
                         actions.setHighlightedKey(next.key)
@@ -1176,6 +1318,23 @@ export const commandKSearchLogic = kea<commandKSearchLogicType>([
                 }
             },
             clearQuery: () => actions.setChipsAndText([], '', 0),
+            moveTab: ({ direction }) => {
+                if (values.hasTabs) {
+                    actions.setActiveTab(adjacentTab(values.tabs, values.activeTab, direction), 'keyboard')
+                }
+            },
+            setActiveTab: ({ tab, via }) => {
+                const count = values.tabItemCounts?.[tab]
+                actions.announce(
+                    count === undefined ? `${tabLabel(tab)} tab` : `${tabLabel(tab)} tab, ${count} results`
+                )
+                posthog.capture('command k tab changed', {
+                    tab,
+                    via,
+                    mode: values.mode,
+                    has_query: !values.isPaletteEmpty,
+                })
+            },
             remoteLoaded: () => {
                 showSettledQuery()
                 if (!cache.syncingRemote) {

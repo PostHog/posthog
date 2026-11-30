@@ -1,6 +1,8 @@
 import { SearchItem, filterNewItems } from 'lib/components/Search/searchItems'
 import { SETTINGS_THEME_ITEM_ID, filterSearchItems } from 'lib/components/Search/utils'
 
+import type { TodayRailPane } from '~/layout/today/todayShellLogic'
+
 import type { SearchCorrection } from './commandKCorrection'
 import { CursorContext, FilterDefinition, FilterOptions, ValueOption, matchValueOptions } from './commandKQuery'
 import { buildRankedResults } from './commandKRankedResults'
@@ -49,6 +51,7 @@ export type CommandKSectionKey =
     | 'ask-ai'
     | 'notice'
     | 'loading-more'
+    | 'tab-empty'
     | 'best-matches'
     | `group-${string}`
 
@@ -67,6 +70,8 @@ export type CommandKRow =
           ranked?: boolean
           showCreator?: boolean
           showType?: boolean
+          /** The rail pane a product belongs to, shown at the end of the row under the All tab. */
+          bucket?: TodayRailPane
       }
     | { kind: 'ask-ai'; key: string; question: string }
     | { kind: 'scope'; key: string; type: string; label: string }
@@ -128,6 +133,7 @@ const SECTION_LABELS: Record<Exclude<CommandKSectionKey, `group-${string}`>, str
     'best-matches': 'Best matches',
     notice: '',
     'loading-more': '',
+    'tab-empty': '',
 }
 
 export const isSelectable = (row: CommandKRow): boolean =>

@@ -8,6 +8,8 @@ import { getIconForItem, getItemTypeDisplayName } from 'lib/components/Search/se
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 
 import { ProductIconWrapper, iconForType } from '~/layout/panel-layout/ProjectTree/defaultTree'
+import { TODAY_PANES } from '~/layout/today/todayRailItems'
+import type { TodayRailPane } from '~/layout/today/todayShellLogic'
 import { FileSystemIconType } from '~/queries/schema/schema-general'
 
 import { commandKSearchLogic } from './commandKSearchLogic'
@@ -18,6 +20,23 @@ import { CommandKRow } from './commandKSections'
 export const rowDomId = (key: string): string => `command-k-row-${key.replace(/[^a-zA-Z0-9_-]/g, '_')}`
 
 const SECTIONS_WITH_TYPE_LABEL = new Set(['recents', 'starred', 'results', 'groups'])
+
+/** The rail pane a product lives in, at the end of its row, so the All tab teaches where to find it. */
+function RowBucket({ pane }: { pane: TodayRailPane }): JSX.Element {
+    const { icon, label } = TODAY_PANES[pane]
+    return (
+        <span
+            className="ml-auto flex shrink-0 items-center gap-1 pl-2 text-xs text-muted-foreground"
+            data-attr="command-k-row-bucket"
+        >
+            <span className="flex size-3 items-center [&_svg]:size-3" aria-hidden>
+                {icon}
+            </span>
+            <span className="sr-only">in </span>
+            {label}
+        </span>
+    )
+}
 
 function RowContent({ row }: { row: CommandKRow }): JSX.Element | null {
     switch (row.kind) {
@@ -68,7 +87,12 @@ function RowContent({ row }: { row: CommandKRow }): JSX.Element | null {
         case 'item': {
             const { item } = row
             if (row.ranked) {
-                return <CommandKSearchRankedItem row={row} />
+                return (
+                    <>
+                        <CommandKSearchRankedItem row={row} />
+                        {row.bucket && <RowBucket pane={row.bucket} />}
+                    </>
+                )
             }
             const typeLabel = SECTIONS_WITH_TYPE_LABEL.has(row.section)
                 ? item.groupNoun || getItemTypeDisplayName(item.itemType)
@@ -85,8 +109,13 @@ function RowContent({ row }: { row: CommandKRow }): JSX.Element | null {
                     {item.parentName && (
                         <span className="shrink-0 text-xs text-muted-foreground">in {item.parentName}</span>
                     )}
-                    {item.productCategory && (
-                        <span className="shrink-0 text-xs text-muted-foreground">{item.productCategory}</span>
+                    {/* The rail pane replaces the manifest's category, since the rail is how people find products now. */}
+                    {row.bucket ? (
+                        <RowBucket pane={row.bucket} />
+                    ) : (
+                        item.productCategory && (
+                            <span className="shrink-0 text-xs text-muted-foreground">{item.productCategory}</span>
+                        )
                     )}
                     {item.keybinding && <span className="ml-auto shrink-0">{item.keybinding}</span>}
                     {item.lastViewedAt && (
@@ -147,7 +176,7 @@ const rowContent = (row: CommandKRow): unknown => {
 
 const rowDisplay = (row: CommandKRow): string | null =>
     row.kind === 'item'
-        ? [row.highlightWords?.join(' '), row.duplicates, row.showType, row.showCreator].join('|')
+        ? [row.highlightWords?.join(' '), row.duplicates, row.showType, row.showCreator, row.bucket].join('|')
         : null
 
 export const CommandKSearchRow = memo(

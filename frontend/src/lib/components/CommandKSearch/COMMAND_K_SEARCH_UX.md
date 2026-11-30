@@ -31,6 +31,7 @@ When a change disagrees with this file, change this file in the same PR or don't
 ```text
 ┌──────────────────────────────────────────────────────────────┐
 │ 🔍 is:Dashboard revenue▍        [✨ Press Tab to ask AI] [×]   │  input + chips (+ Cancel)
+│ All 24 · Analytics 9 · People 3 · Release · … · Settings 2    │  tabs (new navigation only)
 ├──────────────────────────────────────────────────────────────┤
 │ SUGGESTIONS            (only while a filter token is active)  │
 │ RESULTS / RECENTS / STARRED / PRODUCTS / ...                  │
@@ -51,6 +52,19 @@ Input controls, carried over from the current palette:
 - **Clear (×)** shows whenever there is text or a chip, and clears both.
 - **Cancel** closes the palette. It shows only with the `today-rail-nav` UI at narrow widths, where the footer hides, as in the current palette.
 
+## Tabs
+
+With the new navigation (`today-rail-nav`), a row of tabs sits under the input: **All**, then one tab per pane the person's rail shows, in their rail order, then **Products** and **Settings**. Without the new navigation there is no rail, so there are no tabs. The rules live in `commandKTabs.ts`.
+
+- A tab keeps the rows whose page belongs to its pane, matched by the same `railPaneForPath` the rail uses, so a tab and the rail never disagree. Settings rows belong to Settings. Rows with no page (Log out, Toggle terminal) show only under All.
+- Sections that belong to the query, not to a pane (Filters, Suggestions, the correction notice, Loading more…, Ask PostHog AI), show on every tab. A group that loses any row to the tab drops its See all / Show all row, because that row counts the whole group.
+- With a query, each tab shows how many items it holds, and a tab with none dims. A tab with no matches says so and points to ← / →.
+- An empty pane tab shows a row that opens the pane's sidebar, then that pane's Recents, Starred, Products, and its other pages (Data management, People, Health). The Settings tab lists the settings levels and sections, not every single setting.
+- Every open starts on **All**. Typing, clearing, or editing chips keeps the tab. Changing tab moves the highlight to the first row and scrolls the list to the top.
+- Focus never leaves the input. `←` at the start of the text (with no chip before the caret) and `→` at the end of the text switch tabs, and they wrap at either end. With an empty input both switch at once. A click on a tab switches without taking focus.
+- Under All, a product row ends with the rail pane it belongs to (icon and name) in place of its manifest category, so people learn where each product lives.
+- A polite live region announces the new tab and its count, and how many starred items Load more added.
+
 ## Modes
 
 The input is always in exactly one mode, decided from the token under the cursor.
@@ -65,6 +79,7 @@ The input is always in exactly one mode, decided from the token under the cursor
 ### Empty mode
 
 - Sections in this fixed order: **Recents** (5), **Starred**, **Products**.
+- Under All, **Starred** shows 5 items and its count. A **Load N more** row adds the next 5, and the highlight moves to the first item it added (the 6th, then the 11th), so ↵ can keep paging. Changing the query does not reset it, since Starred shows only with an empty input.
 - Same data sources as today (`recentItemsModel`, `projectTreeDataLogic` shortcuts, `getTreeItemsProducts()`).
 - Zero network requests on open. Everything comes from already-loaded models.
 - First row is highlighted.
@@ -206,18 +221,18 @@ These are the rules reviewers check. Breaking one is a bug.
 
 ## Keyboard
 
-| Key                     | Action                                                                                                                      |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `↑` / `↓`               | Move highlight. Skips section headers. `↑` on the first row returns to the input. `↓` stops at the last row.                |
-| `↵`                     | Filter key or value row: complete it. Result row: open it.                                                                  |
-| `⌘↵`                    | Open result in a new tab.                                                                                                   |
-| `Tab`                   | Highlighted key or value row: complete it. Any other row, with a query: ask PostHog AI. With neither, focus moves as usual. |
-| `Space`                 | After `key:value`, commits the chip.                                                                                        |
-| `⌫` at start of text    | First press selects the previous chip. Second press removes it.                                                             |
-| `↵` on a selected chip  | Turns the chip back into editable text (`is:dashboard`) with the cursor after it.                                           |
-| `←` / `→` at text edges | Move between chips.                                                                                                         |
-| `Esc`                   | Close the palette.                                                                                                          |
-| `⌘A`                    | Selects the chips and the text together. `⌫`, typing, or cut then replaces all of it. Copy includes the chips as text.      |
+| Key                     | Action                                                                                                                              |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `↑` / `↓`               | Move highlight. Skips section headers. `↑` on the first row returns to the input. `↓` stops at the last row.                        |
+| `↵`                     | Filter key or value row: complete it. Result row: open it.                                                                          |
+| `⌘↵`                    | Open result in a new tab.                                                                                                           |
+| `Tab`                   | Highlighted key or value row: complete it. Any other row, with a query: ask PostHog AI. With neither, focus moves as usual.         |
+| `Space`                 | After `key:value`, commits the chip.                                                                                                |
+| `⌫` at start of text    | First press selects the previous chip. Second press removes it.                                                                     |
+| `↵` on a selected chip  | Turns the chip back into editable text (`is:dashboard`) with the cursor after it.                                                   |
+| `←` / `→` at text edges | Move between chips. With no chip in the way, switch tabs (`←` at the start, `→` at the end). Modified arrows are left to the input. |
+| `Esc`                   | Close the palette.                                                                                                                  |
+| `⌘A`                    | Selects the chips and the text together. `⌫`, typing, or cut then replaces all of it. Copy includes the chips as text.              |
 
 ## Edge cases
 
@@ -241,5 +256,6 @@ Every step emits an event so we can see adoption and drop-off:
 
 - `command k search opened` (source: shortcut, button)
 - `command k filter suggested` / `command k filter committed` (key, value kind, via: tab, enter, space, paste, see-all)
-- `command k result opened` (section, position, has_filters, filter_keys, query_length, ranked_section: `best-matches`, `group-<type>`, or the local section)
+- `command k tab changed` (tab, via: keyboard or click, mode, has_query)
+- `command k result opened` (tab, section, position, has_filters, filter_keys, query_length, ranked_section: `best-matches`, `group-<type>`, or the local section)
 - `command k search abandoned` (closed with no result opened; last mode, had_filters, had_results: whether any result row was on screen)

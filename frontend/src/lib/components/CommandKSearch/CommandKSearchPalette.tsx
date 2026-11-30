@@ -6,9 +6,10 @@ import { COMMAND_K_LISTBOX_ID, CommandKSearchInput } from './CommandKSearchInput
 import { commandKSearchLogic } from './commandKSearchLogic'
 import { rowDomId } from './CommandKSearchRow'
 import { CommandKSearchSection } from './CommandKSearchSection'
+import { CommandKSearchTabs, tabDomId } from './CommandKSearchTabs'
 
 export function CommandKSearchPalette(): JSX.Element {
-    const { sections, highlightedRow } = useValues(commandKSearchLogic)
+    const { sections, highlightedRow, hasTabs, activeTab, announcement } = useValues(commandKSearchLogic)
     const highlightedKey = highlightedRow?.key ?? null
     const scrollerRef = useRef<HTMLDivElement>(null)
 
@@ -32,6 +33,11 @@ export function CommandKSearchPalette(): JSX.Element {
         }
     }, [highlightedKey])
 
+    // A new tab shows other rows, so start it from the top.
+    useEffect(() => {
+        scrollerRef.current?.scrollTo({ top: 0 })
+    }, [activeTab])
+
     return (
         <div
             data-quill
@@ -39,6 +45,10 @@ export function CommandKSearchPalette(): JSX.Element {
             data-attr="command-k-search"
         >
             <CommandKSearchInput />
+            <CommandKSearchTabs />
+            <div role="status" aria-live="polite" className="sr-only">
+                {announcement}
+            </div>
             {/* The top fade starts below the 1.25rem sticky section header. quill-scroll-fade sets the
                 scroll padding from it, which the effect above reads. */}
             <div
@@ -48,7 +58,8 @@ export function CommandKSearchPalette(): JSX.Element {
                 <div
                     id={COMMAND_K_LISTBOX_ID}
                     role="listbox"
-                    aria-label="Search results"
+                    aria-label={hasTabs ? undefined : 'Search results'}
+                    aria-labelledby={hasTabs ? tabDomId(activeTab) : undefined}
                     // The colorful-product-icons group turns on each product's brand color, as in the navbar.
                     className="group/colorful-product-icons colorful-product-icons-true pb-2"
                 >

@@ -74,6 +74,33 @@ describe('keyIntent', () => {
         ],
         ['Tab completes or asks AI when it has an action', 'Tab', state({ tabHasAction: true }), { type: 'complete' }],
         ['Tab with nothing to do moves focus', 'Tab', state(), null],
+        [
+            'ArrowLeft at the start of the text switches to the previous tab',
+            'ArrowLeft',
+            state({ atStart: true, hasTabs: true }),
+            { type: 'switch-tab', direction: -1 },
+        ],
+        [
+            'ArrowRight at the end of the text switches to the next tab',
+            'ArrowRight',
+            state({ atEnd: true, hasTabs: true }),
+            { type: 'switch-tab', direction: 1 },
+        ],
+        ['ArrowRight inside the text moves the caret', 'ArrowRight', state({ hasTabs: true }), null],
+        [
+            'ArrowLeft at the start walks into chips before it switches tabs',
+            'ArrowLeft',
+            state({ atStart: true, atEnd: true, chipCount: 1, hasTabs: true }),
+            { type: 'select-chip', index: 0 },
+        ],
+        ['ArrowRight at the end without tabs is left to the input', 'ArrowRight', state({ atEnd: true }), null],
+        [
+            'Cmd+ArrowRight at the end is left to the input',
+            'ArrowRight',
+            state({ atEnd: true, hasTabs: true }),
+            null,
+            true,
+        ],
     ])('%s', (_, key, keyState, expected, metaKey = false) => {
         expect(keyIntent(key, { ...NO_MODIFIERS, metaKey }, keyState)).toEqual(expected)
     })

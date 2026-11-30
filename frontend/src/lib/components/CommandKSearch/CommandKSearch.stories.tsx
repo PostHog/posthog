@@ -2,11 +2,14 @@ import { Meta, StoryObj } from '@storybook/react'
 import { useActions, useMountedLogic } from 'kea'
 import { useEffect } from 'react'
 
+import { FEATURE_FLAGS } from 'lib/constants'
+
 import { useStorybookMocks } from '~/mocks/browser'
 import { EMPTY_PAGINATED_RESPONSE, toPaginatedResponse } from '~/mocks/handlers'
 
 import { CommandKSearch } from './CommandKSearch'
 import { commandKSearchLogic } from './commandKSearchLogic'
+import type { CommandKTab } from './commandKTabs'
 
 const minutesAgo = (minutes: number): string => new Date(Date.now() - 1000 * 60 * minutes).toISOString()
 
@@ -25,12 +28,32 @@ const MOCK_ENTRIES = [
 
 const fileSystemMock = (): [number, unknown] => [200, toPaginatedResponse(MOCK_ENTRIES)]
 
+const STARRED_NAMES = [
+    'Revenue',
+    'Activation',
+    'Weekly signups',
+    'Checkout funnel',
+    'Churn',
+    'Retention',
+    'Pricing page',
+]
+const MOCK_STARRED = STARRED_NAMES.map((name, index) => ({
+    id: `star-${index}`,
+    path: name,
+    type: index % 2 ? 'insight' : 'dashboard',
+    ref: `${index}`,
+    href: index % 2 ? `/insights/${index}` : `/dashboard/${index}`,
+}))
+const shortcutsMock = (): [number, unknown] => [200, toPaginatedResponse(MOCK_STARRED)]
+
 const MOCKS = {
     '/api/projects/:team_id/file_system/': fileSystemMock,
     '/api/environments/:team_id/file_system/': fileSystemMock,
     '/api/environments/:team_id/file_system/log_view/': () => [200, []],
     '/api/environments/:team_id/persons/': () => [200, EMPTY_PAGINATED_RESPONSE],
     '/api/environments/:team_id/groups/': () => [200, EMPTY_PAGINATED_RESPONSE],
+    '/api/projects/:team_id/file_system_shortcut/': shortcutsMock,
+    '/api/environments/:team_id/file_system_shortcut/': shortcutsMock,
 }
 
 const meta: Meta = {
@@ -44,15 +67,18 @@ export default meta
 
 type Story = StoryObj<{}>
 
-function Frame({ text }: { text?: string }): JSX.Element {
+function Frame({ text, tab }: { text?: string; tab?: CommandKTab }): JSX.Element {
     useStorybookMocks({ get: MOCKS })
     useMountedLogic(commandKSearchLogic)
-    const { inputChanged } = useActions(commandKSearchLogic)
+    const { inputChanged, setActiveTab } = useActions(commandKSearchLogic)
     useEffect(() => {
         if (text) {
             inputChanged(text, text.length, true)
         }
-    }, [text, inputChanged])
+        if (tab) {
+            setActiveTab(tab, 'click')
+        }
+    }, [text, tab, inputChanged, setActiveTab])
     return (
         <div className="flex h-[480px] w-[640px] flex-col overflow-hidden rounded-lg border border-border bg-background">
             <CommandKSearch />
@@ -66,4 +92,19 @@ export const Empty: Story = {
 
 export const ChipAndValueSuggestions: Story = {
     render: () => <Frame text="is:dashboard is:" />,
+}
+
+export const RailTabs: Story = {
+    render: () => <Frame />,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+}
+
+export const RailTabsSearch: Story = {
+    render: () => <Frame text="key" />,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+}
+
+export const RailTabAnalytics: Story = {
+    render: () => <Frame tab="analytics" />,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
 }

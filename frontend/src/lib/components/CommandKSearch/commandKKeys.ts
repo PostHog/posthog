@@ -11,6 +11,7 @@ export type KeyIntent =
     | { type: 'edit-chip'; index: number }
     | { type: 'clear' }
     | { type: 'close' }
+    | { type: 'switch-tab'; direction: 1 | -1 }
 
 export interface KeyState {
     /** The caret sits at the very start of the text with nothing selected. */
@@ -19,15 +20,21 @@ export interface KeyState {
     chipSelection: ChipSelection
     /** Tab completes a filter row or asks AI. With neither, it moves focus as usual. */
     tabHasAction: boolean
+    /** The caret sits at the very end of the text with nothing selected. */
+    atEnd?: boolean
+    /** The palette shows tabs, so ← at the start and → at the end switch between them. */
+    hasTabs?: boolean
 }
 
 /** What a key press does in the search input, or null to let the input handle it. */
 export function keyIntent(
     key: string,
-    modifiers: { metaKey: boolean; ctrlKey: boolean },
+    modifiers: { metaKey: boolean; ctrlKey: boolean; shiftKey?: boolean; altKey?: boolean },
     state: KeyState
 ): KeyIntent | null {
     const { atStart, chipCount, chipSelection } = state
+    // A modified arrow selects or jumps through text, so only a bare arrow leaves the text for the next tab.
+    const bareArrow = !modifiers.metaKey && !modifiers.ctrlKey && !modifiers.shiftKey && !modifiers.altKey
     const chipsBeforeCaret = chipCount > 0 && atStart
     const chipIndex = typeof chipSelection === 'number' ? chipSelection : null
     switch (key) {
@@ -70,7 +77,7 @@ export function keyIntent(
                 return { type: 'select-chip', index: null, keepDefault: true }
             }
             if (!chipsBeforeCaret) {
-                return null
+                return state.hasTabs && atStart && bareArrow ? { type: 'switch-tab', direction: -1 } : null
             }
             return {
                 type: 'select-chip',
@@ -81,7 +88,7 @@ export function keyIntent(
                 return { type: 'select-chip', index: null, keepDefault: true }
             }
             if (chipIndex === null) {
-                return null
+                return state.hasTabs && state.atEnd && bareArrow ? { type: 'switch-tab', direction: 1 } : null
             }
             return { type: 'select-chip', index: chipIndex + 1 < chipCount ? chipIndex + 1 : null }
         default:

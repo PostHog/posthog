@@ -4,6 +4,7 @@ import { searchListsLogic } from 'lib/components/Search/searchListsLogic'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
+import { projectTreeDataLogic } from '~/layout/panel-layout/ProjectTree/projectTreeDataLogic'
 import { todayShellLogic } from '~/layout/today/todayShellLogic'
 import type { SettingSectionId } from '~/scenes/settings/types'
 import { initKeaTests } from '~/test/init'
@@ -192,6 +193,43 @@ describe('commandKSearchLogic', () => {
         const revealed = logic.values.selectableRows[index]
         expect(revealed).toMatchObject({ kind: 'item', item: { category: 'settings' } })
         expect(logic.values.highlightedKey).toBe(revealed.key)
+    })
+
+    it('Load more starred keeps the highlight on the first item it reveals', () => {
+        projectTreeDataLogic.actions.loadShortcutsSuccess(
+            Array.from({ length: 7 }, (_, index) => ({
+                id: `star-${index}`,
+                path: `Starred ${index}`,
+                type: 'insight',
+                ref: `ref-${index}`,
+                href: `/insights/ref-${index}`,
+            }))
+        )
+        const starredRows = (): string[] =>
+            logic.values.sections.find((section) => section.key === 'starred')?.rows.map((row) => row.kind) ?? []
+        expect(starredRows()).toEqual(['item', 'item', 'item', 'item', 'item', 'expand'])
+        logic.actions.setHighlightedKey('starred/load-more')
+
+        logic.actions.applyKeyIntent({ type: 'activate', newTab: false })
+
+        expect(starredRows()).toEqual(Array(7).fill('item'))
+        expect(logic.values.highlightedRow).toMatchObject({ kind: 'item', item: { name: 'Starred 5' } })
+    })
+
+    it('arrows switch tabs from the edges of the text, and clearing the input keeps the tab', () => {
+        featureFlagLogic.actions.setFeatureFlags([], { [FEATURE_FLAGS.TODAY_RAIL_NAV]: true })
+        expect(logic.values.tabs[0]).toEqual('all')
+
+        logic.actions.applyKeyIntent({ type: 'switch-tab', direction: 1 })
+        expect(logic.values.activeTab).toEqual(logic.values.tabs[1])
+        logic.actions.applyKeyIntent({ type: 'switch-tab', direction: -1 })
+        logic.actions.applyKeyIntent({ type: 'switch-tab', direction: -1 })
+        expect(logic.values.activeTab).toEqual('settings')
+
+        logic.actions.inputChanged('zebra', 5, false)
+        logic.actions.clearQuery()
+
+        expect(logic.values.activeTab).toEqual('settings')
     })
 
     it('scrolls back to a setting when its result is opened on the page that already shows it', () => {
