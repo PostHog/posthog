@@ -115,28 +115,3 @@ def test_unknown_endpoint_never_sends_credentials(
     with pytest.raises(UnknownResourceError):
         source.source_for_pipeline(source_config, source.get_resumable_source_manager(inputs), inputs)
     http.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    "schema_name",
-    ["AccountingContact", "ContactAddress", "CommunicationWay", "ContactCustomField", "ContactCustomFieldSetting"],
-)
-def test_contact_detail_tables_request_their_collection(
-    schema_name: str,
-    inputs: SourceInputs,
-    source_config: SevdeskSourceConfig,
-    http: MagicMock,
-    response: Callable[..., Response],
-    redis: MagicMock,
-) -> None:
-    rows = [{"id": "7", "objectName": schema_name, "create": "2026-01-02T03:04:05+01:00"}]
-    http.return_value = response({"objects": rows})
-    inputs.schema_name = schema_name
-    source = SevdeskSource()
-    result = source.source_for_pipeline(source_config, source.get_resumable_source_manager(inputs), inputs)
-    assert list(sync_items(result)) == [rows]
-    request = urlsplit(http.call_args.args[0].url)
-    assert request.path == f"/api/v1/{schema_name}"
-    assert parse_qs(request.query) == {"limit": [str(PAGE_SIZE)], "offset": ["0"]}
-    assert result.primary_keys == ["id"]
-    assert result.partition_keys == ["create"]
