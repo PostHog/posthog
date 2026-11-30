@@ -13,6 +13,7 @@ import type { ResolvedState } from '../request-state-resolver'
 import type { GuidanceCall, GuidanceNotice } from './engine'
 import type { GuidanceProductState } from './product-state'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from './rules'
+import { isSelfDrivingCapOpen, reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from './self-driving-cap'
 
 const RULE_ID = 'error-tracking-sd-activation'
 const SESSION_TTL_SECONDS = 24 * 60 * 60
@@ -53,6 +54,7 @@ const EVAL_HARNESS_CONSUMER = 'eval'
 export interface SelfDrivingGuidanceCaller extends Pick<
     ResolvedState,
     | 'aiConsentGiven'
+    | 'distinctId'
     | 'isImpersonated'
     | 'suppressAnalytics'
     | 'isTaskBound'
@@ -148,8 +150,9 @@ async function lookupActivationGuidance(
         return undefined
     }
     const negativeKey = ineligibleKey(state, String(projectId))
-    const ineligible = await redis.get(negativeKey)
-    if (ineligible || !productState.hasBudgetLeft()) {
+    const capKeys = selfDrivingCapKeys(state.context, String(projectId), state.distinctId)
+    const [ineligible, capOpen] = await Promise.all([redis.get(negativeKey), isSelfDrivingCapOpen(redis, capKeys)])
+    if (ineligible || !capOpen || !productState.hasBudgetLeft()) {
         return undefined
     }
     // Let a failed request throw, because the product-state budget records the rejection as a lookup error.
@@ -170,6 +173,7 @@ async function lookupActivationGuidance(
         return undefined
     }
     const ownedKeys = [countingKey]
+    let releaseCap: (() => Promise<void>) | undefined
     let keepReservation = false
     try {
         if (!productState.hasBudgetLeft()) {
@@ -191,6 +195,11 @@ async function lookupActivationGuidance(
         if (!productState.hasBudgetLeft()) {
             return undefined
         }
+        // A `flag_off` delivery takes the cap too, so the control group is capped like the shown group.
+        releaseCap = await reserveSelfDrivingCapDelivery(redis, capKeys)
+        if (!releaseCap || !productState.hasBudgetLeft()) {
+            return undefined
+        }
 
         const outcome =
             state.toolFeatureFlags?.[MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG] === true ? 'shown' : 'flag_off'
@@ -204,7 +213,10 @@ async function lookupActivationGuidance(
         return notice
     } finally {
         if (!keepReservation) {
-            await Promise.all(ownedKeys.map((key) => redis.del(key).catch(() => undefined)))
+            await Promise.all([
+                ...ownedKeys.map((key) => redis.del(key).catch(() => undefined)),
+                releaseCap?.().catch(() => undefined),
+            ])
         }
     }
 }

@@ -346,6 +346,12 @@ describe('ToolExecutor guidance notices', () => {
             request: () => Promise.reject(new Error('inbox status unavailable')),
         },
         { status: 'slow', mode: 'exec', flag: true, request: () => new Promise<never>(() => {}) },
+        {
+            status: 'not_started with an unreadable delivery cap',
+            mode: 'exec',
+            flag: true,
+            request: () => ({ setup_state: 'not_started' }),
+        },
         { status: 'not_started', mode: 'exec', flag: false, request: () => ({ setup_state: 'not_started' }) },
         {
             status: 'not_started',
@@ -398,13 +404,20 @@ describe('ToolExecutor guidance notices', () => {
             state.context.stateManager.getProjectId = vi.fn().mockResolvedValue('2')
             const executor = new ToolExecutor(catalog, new InstructionsBuilder(''))
 
+            const redis = makeGuidanceRedis()
+            if (status === 'not_started with an unreadable delivery cap') {
+                const get = redis.get
+                vi.spyOn(redis, 'get').mockImplementation((key) =>
+                    key.includes(':cap:') ? Promise.reject(new Error('redis down')) : get(key)
+                )
+            }
             vi.stubEnv('NODE_ENV', nodeEnv)
             if (status === 'slow') {
                 vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
             }
             try {
                 const pending = withSelfDrivingStatusNotes(
-                    makeGuidanceRedis(),
+                    redis,
                     state.context,
                     state.toolFeatureFlags,
                     baseTools,
@@ -438,7 +451,9 @@ describe('ToolExecutor guidance notices', () => {
             ])
             expect(descriptions[0]).toContain(expectNote ? 'reports from agents on these issues' : 'Synthetic')
             expect(descriptions[1]).toContain(expectNote ? 'reports from agents on this issue' : 'Synthetic')
-            expect(inboxStatusReads(state.context.api.request) > 0).toBe(flag && nodeEnv === 'test' && eligible)
+            expect(inboxStatusReads(state.context.api.request) > 0).toBe(
+                flag && nodeEnv === 'test' && eligible && status !== 'not_started with an unreadable delivery cap'
+            )
         }
     )
 })

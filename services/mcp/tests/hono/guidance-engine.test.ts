@@ -2,9 +2,11 @@ import { readdirSync } from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiClient } from '@/api/client'
+import type { RedisLike } from '@/hono/cache/RedisCache'
 import { GuidanceEngine, triggerMatches, type GuidanceCall } from '@/hono/guidance/engine'
 import type { GuidanceRule } from '@/hono/guidance/rule-schema'
 import { GUIDANCE_RULES, MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
+import { withSelfDrivingStatusNotes } from '@/hono/guidance/self-driving-status-note'
 import type { ResolvedState } from '@/hono/request-state-resolver'
 import { MCPClientProfile } from '@/lib/client-detection'
 
@@ -554,6 +556,18 @@ describe('Self-driving activation guidance', () => {
         apiKeyScopes: ['task:write', 'internal_run:read'],
     }
 
+    const DAY_SECONDS = 24 * 60 * 60
+    const WEEK_SECONDS = 7 * DAY_SECONDS
+    const noteTools = ['query-error-tracking-issue', 'self-driving-status-get'].map((name) => ({
+        name,
+        description: `Synthetic ${name}`,
+    })) as unknown as Parameters<typeof withSelfDrivingStatusNotes>[3]
+
+    async function hasStatusNote(redis: RedisLike, state: ResolvedState): Promise<boolean> {
+        const tools = await withSelfDrivingStatusNotes(redis, state.context, state.toolFeatureFlags, noteTools, state)
+        return tools[0]?.description !== noteTools[0]?.description
+    }
+
     function activationState(overrides: Partial<ResolvedState> = {}): ResolvedState {
         const state = makeToolExecutorState(
             [
@@ -783,14 +797,95 @@ describe('Self-driving activation guidance', () => {
         expect(otherProject.context.api.request).not.toHaveBeenCalled()
     })
 
-    it.each([{ carriedContextSessionKey: 'sess-2' }, { distinctId: 'another-user' }])(
-        'keeps different users and sessions separate: %j',
-        async (overrides) => {
-            const engine = new GuidanceEngine(makeGuidanceRedis())
+    it.each([
+        ['another user on the same project', (state: ResolvedState) => (state.distinctId = 'another-user')],
+        [
+            'a new session of the same user on another project',
+            (state: ResolvedState) => {
+                state.carriedContextSessionKey = 'sess-2'
+                vi.mocked(state.context.stateManager.getProjectId).mockResolvedValue('3')
+            },
+        ],
+    ] satisfies [string, (state: ResolvedState) => unknown][])(
+        'keeps the session and delivery caps apart for %s',
+        async (_label, change) => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis)
             await engine.evaluate(activationState(), issueCall)
-            expect(await engine.evaluate(activationState(overrides), issueCall)).toMatchObject({ outcome: 'shown' })
+            const other = activationState()
+            change(other)
+            expect(await hasStatusNote(redis, other)).toBe(true)
+            expect(await engine.evaluate(other, issueCall)).toMatchObject({ outcome: 'shown' })
         }
     )
+
+    it.each([true, false])(
+        'delivers to one user and project at most once a week and three times in 180 days with experiment flag %s',
+        async (enabled) => {
+            const redis = makeGuidanceRedis()
+            const engine = new GuidanceEngine(redis)
+            const onSession = (id: string): ResolvedState =>
+                activationState({
+                    carriedContextSessionKey: id,
+                    toolFeatureFlags: { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: enabled },
+                })
+            const delivered = { outcome: enabled ? 'shown' : 'flag_off' }
+
+            expect(await hasStatusNote(redis, onSession('sess-0'))).toBe(enabled)
+            const concurrent = await Promise.all([
+                engine.evaluate(onSession('sess-1'), issueCall),
+                engine.evaluate(onSession('sess-2'), listCall),
+            ])
+            expect(concurrent.filter(Boolean)).toEqual([expect.objectContaining(delivered)])
+            redis.advance(WEEK_SECONDS - 1)
+            expect(await hasStatusNote(redis, onSession('sess-3'))).toBe(false)
+            expect(await engine.evaluate(onSession('sess-3'), issueCall)).toBeUndefined()
+            redis.advance(1)
+            expect(await hasStatusNote(redis, onSession('sess-4'))).toBe(enabled)
+            expect(await engine.evaluate(onSession('sess-4'), issueCall)).toMatchObject(delivered)
+            redis.advance(WEEK_SECONDS)
+            expect(await engine.evaluate(onSession('sess-5'), issueCall)).toMatchObject(delivered)
+            redis.advance(180 * DAY_SECONDS - 1)
+            expect(await hasStatusNote(redis, onSession('sess-6'))).toBe(false)
+            expect(await engine.evaluate(onSession('sess-6'), issueCall)).toBeUndefined()
+            redis.advance(1)
+            expect(await engine.evaluate(onSession('sess-7'), issueCall)).toMatchObject(delivered)
+        }
+    )
+
+    it('keeps earlier deliveries counted when a later delivery misses the budget', async () => {
+        vi.useFakeTimers()
+        const redis = makeGuidanceRedis()
+        const engine = new GuidanceEngine(redis)
+        const onSession = (id: string): ResolvedState => activationState({ carriedContextSessionKey: id })
+        expect(await engine.evaluate(onSession('sess-1'), issueCall)).toMatchObject({ outcome: 'shown' })
+        redis.advance(WEEK_SECONDS)
+
+        let release!: () => void
+        const stalled = new Promise<void>((resolve) => {
+            release = resolve
+        })
+        const set = redis.set
+        const stalledSet = vi.spyOn(redis, 'set').mockImplementation(async (key, ...args) => {
+            const result = await set(key, ...args)
+            if (key.endsWith(':count')) {
+                await stalled
+            }
+            return result
+        })
+        const pending = engine.evaluate(onSession('sess-2'), issueCall)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(await pending).toBeUndefined()
+        release()
+        await vi.advanceTimersByTimeAsync(0)
+        stalledSet.mockRestore()
+
+        expect(await engine.evaluate(onSession('sess-3'), issueCall)).toMatchObject({ outcome: 'shown' })
+        redis.advance(WEEK_SECONDS)
+        expect(await engine.evaluate(onSession('sess-4'), issueCall)).toMatchObject({ outcome: 'shown' })
+        redis.advance(WEEK_SECONDS)
+        expect(await engine.evaluate(onSession('sess-5'), issueCall)).toBeUndefined()
+    })
 
     it('offers once to a client that opens a new session for every call, and not again in that session', async () => {
         const engine = new GuidanceEngine(makeGuidanceRedis())
@@ -821,6 +916,8 @@ describe('Self-driving activation guidance', () => {
         state.carriedContextSessionKey = 'minted-1'
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
         state.carriedContextSessionKey = 'minted-2'
+        // The delivery cap holds project 2 for this user for a week, so the second conversation reads another project.
+        vi.mocked(state.context.stateManager.getProjectId).mockResolvedValue('3')
         expect(await engine.evaluate(state, issueCall)).toMatchObject({ outcome: 'shown' })
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
         expect(inboxStatusReads(state.context.api.request)).toBe(2)
@@ -836,6 +933,8 @@ describe('Self-driving activation guidance', () => {
         redis.advance(1799)
         expect(await engine.evaluate(state, issueCall)).toBeUndefined()
         redis.advance(1801)
+        // The delivery cap holds project 2 for this user for a week, so the later call reads another project.
+        vi.mocked(state.context.stateManager.getProjectId).mockResolvedValue('3')
         expect(await engine.evaluate(state, listCall)).toMatchObject({ outcome: 'shown' })
     })
 
@@ -863,11 +962,13 @@ describe('Self-driving activation guidance', () => {
         ['readiness', true],
         ['reservation', true],
         ['mirror', true],
+        ['delivery count', true],
         ['redis', false],
         ['project', false],
         ['readiness', false],
         ['reservation', false],
         ['mirror', false],
+        ['delivery count', false],
     ] as const)('bounds a slow %s lookup with flag %s without consuming the allowance', async (phase, enabled) => {
         vi.useFakeTimers()
         const state = activationState({
@@ -903,9 +1004,9 @@ describe('Self-driving activation guidance', () => {
             }
             const set = redis.set
             let writes = 0
-            vi.spyOn(redis, 'set').mockImplementation(async (...args) => {
-                const result = await set(...args)
-                if (++writes === 2) {
+            vi.spyOn(redis, 'set').mockImplementation(async (key, ...args) => {
+                const result = await set(key, ...args)
+                if (phase === 'delivery count' ? key.endsWith(':count') : ++writes === 2) {
                     await stalled
                 }
                 return result

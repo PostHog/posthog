@@ -428,6 +428,7 @@ export class RequestStateResolver {
         ).filter(isHeld)
         const caller = {
             apiKeyScopes,
+            distinctId,
             isImpersonated: _apiKey?.is_impersonated === true,
             suppressAnalytics: props.suppressAnalytics,
             aiConsentGiven: aiConsentGiven ?? undefined,
@@ -493,7 +494,6 @@ export class RequestStateResolver {
                 !readOnly &&
                 mergedFlags[MCP_GATEWAY_FLAG] === true &&
                 !mountsGatewayServersDirectly(props.taskOriginProduct),
-            distinctId,
             renderUiEnabled,
             stepSeconds,
         }

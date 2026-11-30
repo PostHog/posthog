@@ -196,6 +196,7 @@ import type { RedisLike } from '@/hono/cache/RedisCache'
 import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG } from '@/hono/constants'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
+import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
 import { MCP_INTENT_PROMPT_FLAG } from '@/hono/intent-prompt'
 import { MCP_INTERVIEW_RECRUITMENT_FLAG } from '@/hono/interview-recruitment'
 import { RequestStateResolver } from '@/hono/request-state-resolver'
@@ -911,9 +912,11 @@ describe('RequestStateResolver MCP client contexts', () => {
     })
 
     it('appends the Self-driving status note to the resolved tools of a project that has not activated it', async () => {
+        const flagOn = { [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true }
         vi.mocked(resolveFeatureFlagOverrides)
-            .mockReturnValueOnce({ [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true })
-            .mockReturnValueOnce({ [MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG]: true })
+            .mockReturnValueOnce(flagOn)
+            .mockReturnValueOnce(flagOn)
+            .mockReturnValueOnce(flagOn)
         mockContextApi.request.mockReset().mockImplementation(stubSelfDrivingRequests())
         mockAiConsent.current = true
         const tools = ['query-error-tracking-issue', 'self-driving-status-get'].map((name) => ({
@@ -922,7 +925,8 @@ describe('RequestStateResolver MCP client contexts', () => {
             scopes: [],
         }))
         const catalog = { getFilteredTools: vi.fn(() => tools) }
-        const resolver = new RequestStateResolver(catalog as any, makeGuidanceRedis(), {} as Env)
+        const redis = makeGuidanceRedis()
+        const resolver = new RequestStateResolver(catalog as any, redis, {} as Env)
 
         await resolver.resolve(makeProps())
         const state = await resolver.resolve(makeProps())
@@ -933,6 +937,11 @@ describe('RequestStateResolver MCP client contexts', () => {
         ])
         expect(mockContextApi.request).toHaveBeenCalledTimes(1)
         expect(inboxStatusReads(mockContextApi.request)).toBe(1)
+
+        await reserveSelfDrivingCapDelivery(redis, selfDrivingCapKeys(state.context, '1', mockDistinctId.current))
+        expect((await resolver.resolve(makeProps())).allTools.map((tool) => tool.description)).toEqual(
+            tools.map((tool) => tool.description)
+        )
     })
 
     it('honors a dev/test flag override even when evaluation returns nothing', async () => {

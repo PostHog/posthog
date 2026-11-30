@@ -10,6 +10,7 @@ import {
     isSelfDrivingGuidanceCaller,
     type SelfDrivingGuidanceCaller,
 } from './self-driving-activation'
+import { isSelfDrivingCapOpen, selfDrivingCapKeys } from './self-driving-cap'
 
 const STATUS_TOOL = 'self-driving-status-get'
 const STATUS_TTL_SECONDS = 60
@@ -39,11 +40,22 @@ function statusKey(context: Context, projectId: string): string {
     return `mcp:sd-status-note:{${identity}}`
 }
 
-async function lookupNotStarted(redis: RedisLike, context: Context, signal: AbortSignal): Promise<boolean | undefined> {
+async function lookupNoteDue(
+    redis: RedisLike,
+    context: Context,
+    distinctId: string,
+    signal: AbortSignal
+): Promise<boolean | undefined> {
     try {
         const projectId = String(await context.stateManager.getProjectId())
         const key = statusKey(context, projectId)
-        const cached = await redis.get(key)
+        const [cached, capOpen] = await Promise.all([
+            redis.get(key),
+            isSelfDrivingCapOpen(redis, selfDrivingCapKeys(context, projectId, distinctId)),
+        ])
+        if (!capOpen) {
+            return false
+        }
         if (cached === 'not_started' || cached === 'other') {
             return cached === 'not_started'
         }
@@ -58,7 +70,11 @@ async function lookupNotStarted(redis: RedisLike, context: Context, signal: Abor
     }
 }
 
-async function lookupNotStartedWithinBudget(redis: RedisLike, context: Context): Promise<boolean | undefined> {
+async function lookupNoteDueWithinBudget(
+    redis: RedisLike,
+    context: Context,
+    distinctId: string
+): Promise<boolean | undefined> {
     const controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const timeout = new Promise<undefined>((resolve) => {
@@ -68,7 +84,7 @@ async function lookupNotStartedWithinBudget(redis: RedisLike, context: Context):
         }, LOOKUP_BUDGET_MS)
     })
     try {
-        return await Promise.race([lookupNotStarted(redis, context, controller.signal), timeout])
+        return await Promise.race([lookupNoteDue(redis, context, distinctId, controller.signal), timeout])
     } finally {
         clearTimeout(timer)
     }
@@ -85,7 +101,8 @@ function withDescription(tool: Tool<ZodObjectAny>, description: string): Tool<Zo
 /**
  * Appends the Self-driving status note to the error tracking tool descriptions when the project has not started Self-driving setup.
  * Only a caller that could get the activation notice gets the note, and the inbox status is read only for that caller.
- * The tools stay unchanged when the status is unknown, so a failed or slow lookup never adds the note.
+ * The note follows the notice's cap for this user and project, so it disappears for the cooldown after each delivery and while the delivery count is at the hard stop. The note itself does not count as a delivery.
+ * The tools stay unchanged when the status or the cap is unknown, so a failed or slow lookup never adds the note.
  */
 export async function withSelfDrivingStatusNotes(
     redis: RedisLike,
@@ -102,7 +119,7 @@ export async function withSelfDrivingStatusNotes(
     ) {
         return tools
     }
-    if ((await lookupNotStartedWithinBudget(redis, context)) !== true) {
+    if ((await lookupNoteDueWithinBudget(redis, context, caller.distinctId)) !== true) {
         return tools
     }
     return tools.map((tool) => {
