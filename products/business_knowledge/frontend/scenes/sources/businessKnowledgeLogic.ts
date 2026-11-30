@@ -11,11 +11,11 @@ import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
 
 import {
+    addLibrarySources,
     createFileSource,
     createTextSource,
     createUrlSource,
     deleteSource,
-    getSource,
     listLibraries,
     listSources,
     refreshSource,
@@ -73,17 +73,6 @@ export interface FileSourceFormValues {
 }
 
 export type CreateTab = 'text' | 'url' | 'file'
-
-const BULK_LIBRARY_CONCURRENCY = 5
-
-async function addSourceToLibrary(sourceId: string, libraryId: string): Promise<void> {
-    // The request replaces the whole list, so read the list now and keep a change another person just made.
-    const source = await getSource(sourceId)
-    if (source.library_ids.includes(libraryId)) {
-        return
-    }
-    await updateSource(sourceId, { library_ids: [...source.library_ids, libraryId] })
-}
 
 export const REFRESH_INTERVAL_OPTIONS: RefreshIntervalOption[] = [
     { value: 'manual', label: 'Manual only' },
@@ -155,10 +144,10 @@ export interface businessKnowledgeLogicActions {
     addSourcesToLibrary: (
         sourceIds: string[],
         libraryId: string,
-        onDone: (failedSourceIds: string[]) => void
+        onSuccess: () => void
     ) => {
         libraryId: string
-        onDone: (failedSourceIds: string[]) => void
+        onSuccess: () => void
         sourceIds: string[]
     }
     addSourcesToLibraryDone: () => {
@@ -411,10 +400,10 @@ export const businessKnowledgeLogic = kea<businessKnowledgeLogicType>([
         deleteSource: (id: string) => ({ id }),
         refreshSource: (id: string) => ({ id }),
         refreshSourceDone: (id: string) => ({ id }),
-        addSourcesToLibrary: (sourceIds: string[], libraryId: string, onDone: (failedSourceIds: string[]) => void) => ({
+        addSourcesToLibrary: (sourceIds: string[], libraryId: string, onSuccess: () => void) => ({
             sourceIds,
             libraryId,
-            onDone,
+            onSuccess,
         }),
         addSourcesToLibraryDone: true,
     }),
@@ -699,39 +688,22 @@ export const businessKnowledgeLogic = kea<businessKnowledgeLogicType>([
                 lemonToast.error(error?.detail || 'Could not delete the source.')
             }
         },
-        addSourcesToLibrary: async ({ sourceIds, libraryId, onDone }) => {
+        addSourcesToLibrary: async ({ sourceIds, libraryId, onSuccess }) => {
             const libraryName = values.libraryNamesById[libraryId] ?? 'the library'
-            const failedSourceIds: string[] = []
             try {
-                for (let start = 0; start < sourceIds.length; start += BULK_LIBRARY_CONCURRENCY) {
-                    const batch = sourceIds.slice(start, start + BULK_LIBRARY_CONCURRENCY)
-                    const results = await Promise.allSettled(batch.map((id) => addSourceToLibrary(id, libraryId)))
-                    results.forEach((result, index) => {
-                        if (result.status === 'rejected') {
-                            failedSourceIds.push(batch[index])
-                        }
-                    })
-                }
-                const addedCount = sourceIds.length - failedSourceIds.length
+                await addLibrarySources(libraryId, sourceIds)
                 // pinned: analytics event name. Renaming it breaks insights built on it.
-                posthog.capture('business knowledge sources added to library', {
-                    source_count: sourceIds.length,
-                    failed_count: failedSourceIds.length,
-                })
-                if (failedSourceIds.length === 0) {
-                    lemonToast.success(`Added ${pluralize(addedCount, 'source')} to ${libraryName}`)
-                } else if (addedCount === 0) {
-                    lemonToast.error(`Couldn't add the sources to ${libraryName}. Try again.`)
-                } else {
-                    lemonToast.warning(
-                        `Added ${addedCount} of ${sourceIds.length} sources to ${libraryName}. The rest are still selected, so you can try again.`
-                    )
-                }
-                onDone(failedSourceIds)
-                if (addedCount > 0) {
-                    actions.loadSources()
-                    actions.loadLibraries()
-                }
+                posthog.capture('business knowledge sources added to library', { source_count: sourceIds.length })
+                lemonToast.success(`Added ${pluralize(sourceIds.length, 'source')} to ${libraryName}`)
+                onSuccess()
+                actions.loadSources()
+                actions.loadLibraries()
+            } catch (error: any) {
+                lemonToast.error(
+                    error?.data?.source_ids?.[0] ||
+                        error?.detail ||
+                        `Couldn't add the sources to ${libraryName}. Try again.`
+                )
             } finally {
                 actions.addSourcesToLibraryDone()
             }

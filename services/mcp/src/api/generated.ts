@@ -70490,6 +70490,15 @@ export namespace Schemas {
       repos: string[];
     }
 
+    export interface KnowledgeLibraryAddSources {
+      /**
+         * Sources to add to this library. Sources already in it, and every other source in it, stay.
+         * @minItems 1
+         * @maxItems 1000
+         */
+      source_ids: string[];
+    }
+
     export interface KnowledgeLibraryCreate {
       /**
          * Name for the new library.

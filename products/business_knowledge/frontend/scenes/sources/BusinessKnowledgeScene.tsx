@@ -128,11 +128,7 @@ export function BusinessKnowledgeScene(): JSX.Element {
                                 items={libraries.map((library) => ({
                                     label: library.name,
                                     onClick: () =>
-                                        addSourcesToLibrary([...ctx.selectedKeys], library.id, (failedSourceIds) =>
-                                            failedSourceIds.length > 0
-                                                ? ctx.setSelectedKeys(failedSourceIds)
-                                                : ctx.clearSelection()
-                                        ),
+                                        addSourcesToLibrary([...ctx.selectedKeys], library.id, ctx.clearSelection),
                                     'data-attr': 'business-knowledge-bulk-add-to-library-option',
                                 }))}
                             >
