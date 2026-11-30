@@ -69,6 +69,7 @@ const run: WizardRunApi = {
     deadline_at: null,
     error_code: null,
     error_message: null,
+    app_selection: null,
 }
 
 describe('wizardSpendAuditLogic', () => {

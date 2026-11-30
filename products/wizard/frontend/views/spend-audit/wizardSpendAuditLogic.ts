@@ -37,6 +37,7 @@ import type {
     WizardRunCreateRequestApi,
     WizardRunTaskApi,
 } from '../../generated/api.schemas'
+import type { WizardRunTaskListApi } from '../../generated/api.schemas'
 import { wizardEventProperties, wizardRunEventProperties } from '../../lib/wizardAnalytics'
 import {
     wizardCloudProgram,
@@ -145,14 +146,16 @@ export interface wizardSpendAuditLogicActions {
             WizardRunApi,
             'error_code' | 'error_message' | 'finished_at' | 'stage' | 'started_at' | 'status' | 'updated_at'
         > &
-            import('../../generated/api.schemas').WizardRunTaskListApi
+            Partial<Pick<WizardRunApi, 'app_selection'>> &
+            WizardRunTaskListApi
     ) => {
         runId: string
         state: Pick<
             WizardRunApi,
             'error_code' | 'error_message' | 'finished_at' | 'stage' | 'started_at' | 'status' | 'updated_at'
         > &
-            import('../../generated/api.schemas').WizardRunTaskListApi
+            Partial<Pick<WizardRunApi, 'app_selection'>> &
+            WizardRunTaskListApi
     } // wizardRunSyncLogic
     runsLoaded: (
         runs: WizardRunApi[],
