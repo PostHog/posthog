@@ -557,9 +557,9 @@ describe('hogFlowOutputMappingLogic', () => {
             })
 
             it.each([
-                ['an agent field', 'output.score', 'output.rating'],
-                ['a built-in result', 'final_message', 'final_message'],
-            ])('renames the key of %s together with its variable', async (_case, path, renamedPath) => {
+                ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating' }],
+                ['a built-in result', 'final_message', { key: 'rating', result_path: 'final_message', spread: true }],
+            ])('renames the key of %s together with its variable', async (_case, path, renamed) => {
                 selectStep('action-rename', [
                     { key: 'score', label: 'score', type: 'number', default: '', description: '1-5' },
                 ])
@@ -567,35 +567,42 @@ describe('hogFlowOutputMappingLogic', () => {
 
                 logic.actions.setAgentField(0, 'rating')
 
-                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-rename')?.output_variable).toEqual({
-                    key: 'rating',
-                    result_path: renamedPath,
-                    spread: true,
-                })
+                expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-rename')?.output_variable).toEqual(
+                    renamed
+                )
                 expect(wfLogic.values.workflow.variables).toEqual([
                     { key: 'rating', label: 'rating', type: 'number', default: '', description: '1-5' },
                 ])
             })
 
             it.each([
-                ['a key another row already uses', 'summary'],
-                ['an empty name on a saved key', ''],
-                ['a name the task result reserves', 'ci_status'],
-                ['the name of a variable another step writes', 'owner'],
-            ])('refuses %s and leaves every variable alone', async (_case, name) => {
-                const variables = [
-                    { key: 'summary', label: 'summary', type: 'string', default: '' },
-                    { key: 'score', label: 'score', type: 'number', default: '' },
-                    { key: 'owner', label: 'owner', type: 'string', default: '' },
-                ]
+                ['a new key another row already uses', 2, 'summary'],
+                ['a new key named after a variable another step writes', 2, 'owner'],
+                ['a new key the task result reserves', 2, 'ci_status'],
+                ['an empty name on a saved key', 1, ''],
+                ['a rename onto an existing variable', 1, 'notes'],
+            ])('refuses %s and leaves every variable alone', async (_case, index, name) => {
+                const variables = ['summary', 'score', 'notes', 'owner'].map((key) => ({
+                    key,
+                    label: key,
+                    type: 'string',
+                    default: '',
+                }))
                 selectStep('action-collision', variables)
+                wfLogic.actions.setWorkflowInfo({
+                    actions: [
+                        ...wfLogic.values.workflow.actions,
+                        makeActionNode('other-step', { key: 'owner', result_path: 'body.owner' }).data,
+                    ],
+                })
                 const mappings = [
                     { key: 'summary', result_path: 'output.summary' },
                     { key: 'score', result_path: 'output.score' },
+                    { key: '', result_path: '' },
                 ]
                 logic.actions.initMappings(mappings)
 
-                logic.actions.setAgentField(1, name)
+                logic.actions.setAgentField(index, name)
 
                 expect(logic.values.mappings).toEqual(mappings)
                 expect(wfLogic.values.workflow.actions.find((a) => a.id === 'action-collision')?.output_variable).toBe(
@@ -621,7 +628,8 @@ describe('hogFlowOutputMappingLogic', () => {
                     actions: [
                         aiTask('first-task', [{ key: 'pr_urls', result_path: 'pr_urls' }]),
                         aiTask('weekly-report', [
-                            { key: 'report_dates', result_path: 'final_message.dates' },
+                            { key: 'report_dates', result_path: 'final_message.dates', spread: true },
+                            { key: 'report_dates', result_path: 'final_message.date_range' },
                             { key: 'triage_summary', result_path: 'output.summary' },
                             { key: 'task_final_message', result_path: 'final_message' },
                         ]),
