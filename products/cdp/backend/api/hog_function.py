@@ -100,6 +100,7 @@ from products.cdp.backend.validation import (
     masked_secret_input_keys,
     require_viewer_access_to_added_actions,
     reserved_functions_used,
+    template_reads_inputs,
 )
 
 # Maximum size of HOG code as a string in bytes (100KB)
@@ -698,6 +699,32 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
             raise serializers.ValidationError("Cannot modify the type of an existing function")
         return value
 
+    def _validate_alert_destination_inputs(self, attrs: dict, instance: HogFunction) -> None:
+        """An input template renders with every other input in scope, stored secrets included, so a new
+        one that reads inputs could copy a secret into a value the template sends or the test run logs.
+        Values that are already stored pass, so a destination saved before this rule stays editable."""
+        unevaluated = {
+            schema.get("key")
+            for schema in attrs.get("inputs_schema") or []
+            if isinstance(schema, dict) and schema.get("templating") is False
+        }
+        stored = {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}
+        reading = sorted(
+            key
+            for key, item in (attrs.get("inputs") or {}).items()
+            if key not in unevaluated
+            and isinstance(item, dict)
+            and item.get("value") != (stored.get(key) if isinstance(stored.get(key), dict) else {}).get("value")
+            and template_reads_inputs(item.get("value"), item.get("templating"))
+        )
+        if reading:
+            raise serializers.ValidationError(
+                {
+                    "inputs": f"{', '.join(reading)} can't refer to other inputs on an alert notification "
+                    "destination. Use event, person or project values instead."
+                }
+            )
+
     def validate(self, attrs):
         team = self.context["get_team"]()
         attrs["team"] = team  # NOTE: This has to be done at this level
@@ -759,6 +786,8 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 raise serializers.ValidationError(
                     {"hog": "The code of an alert notification destination can't be changed. Edit its inputs instead."}
                 )
+            if isinstance(instance, HogFunction) and current_markers is not None:
+                self._validate_alert_destination_inputs(attrs, instance)
             if (
                 isinstance(instance, HogFunction)
                 and current_markers is not None
