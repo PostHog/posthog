@@ -22,6 +22,7 @@ from products.warehouse_sources.sources.power_bi_admin.settings import (
     PowerBiAdminEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    NETWORK_ERRORS,
     JobStatus,
     ResumableSourceManager,
     SourceResponse,
@@ -29,6 +30,7 @@ from products.warehouse_sources.sources.sdk import (
     poll_until_done,
     raise_for_retryable_status,
     raise_for_status_redacted,
+    vendor_retry,
 )
 
 REQUEST_TIMEOUT_SECONDS = 120
@@ -42,20 +44,31 @@ ADMIN_API_DENIED_ERROR = (
 )
 
 
+class PowerBiAdminScanFailedError(Exception):
+    pass
+
+
+class PowerBiAdminScanSubmitError(Exception):
+    pass
+
+
 @dataclasses.dataclass(frozen=True)
 class PowerBiAdminResumeConfig:
     """Cursor for whichever endpoint the job is walking.
 
     Activity events walk one UTC day at a time, with `continuation_token` holding the
     mid-day cursor. Inventory endpoints walk an OData `$skip` offset. Scan endpoints keep
-    `last_workspace_id`, the highest workspace id already scanned. All live in one dataclass,
-    and the manager is namespaced per endpoint so the formats never mix.
+    `last_workspace_id`, the highest workspace id already scanned, plus the running scan and the
+    last workspace id of its batch while it is polled. All live in one dataclass, and the manager
+    is namespaced per endpoint so the formats never mix.
     """
 
     next_day: Optional[str] = None
     continuation_token: Optional[str] = None
     skip: Optional[int] = None
     last_workspace_id: Optional[str] = None
+    scan_id: Optional[str] = None
+    scan_batch_end: Optional[str] = None
 
 
 def _coerce_date(value: Any) -> Optional[date]:
@@ -97,7 +110,7 @@ def _normalize_activity_event(row: dict[str, Any]) -> dict[str, Any]:
 
 
 class PowerBiAdminClient:
-    """Minimal Power BI admin API client: mints an Entra ID token and issues GETs.
+    """Minimal Power BI admin API client: mints an Entra ID token, issues GETs, and submits workspace scans.
 
     Access tokens last about an hour, so a long sync re-mints on the first 401 rather than
     failing the job.
@@ -143,7 +156,16 @@ class PowerBiAdminClient:
         return self._request("GET", path, params=params, timeout=timeout)
 
     def post(self, path: str, params: Optional[dict[str, str]] = None, json_body: Any = None) -> Any:
-        return self._request("POST", path, params=params, json_body=json_body)
+        # The adapter retries only GETs. A POST that times out or gets a 5xx may still have started a
+        # scan, so only a 429, which starts nothing, is retried here.
+        @vendor_retry()
+        def submit() -> Any:
+            try:
+                return self._request("POST", path, params=params, json_body=json_body, retry_rate_limits_only=True)
+            except NETWORK_ERRORS as e:
+                raise PowerBiAdminScanSubmitError(f"Power BI admin scan request failed: {type(e).__name__}") from e
+
+        return submit()
 
     def _request(
         self,
@@ -152,6 +174,7 @@ class PowerBiAdminClient:
         params: Optional[dict[str, str]] = None,
         json_body: Any = None,
         timeout: int = REQUEST_TIMEOUT_SECONDS,
+        retry_rate_limits_only: bool = False,
     ) -> Any:
         url = f"{BASE_URL}{path}"
         if self._token is None:
@@ -178,7 +201,8 @@ class PowerBiAdminClient:
                 f"Power BI admin API error: status={response.status_code}, body={response.text[:500]}, url={url}"
             )
             # The request URL can carry a continuation token, so neither error puts the query string in its message.
-            raise_for_retryable_status(response, vendor="Power BI admin")
+            if not retry_rate_limits_only or response.status_code == 429:
+                raise_for_retryable_status(response, vendor="Power BI admin")
             raise_for_status_redacted(response)
 
         return response.json()
@@ -288,10 +312,6 @@ def _flatten_children(parents: list[dict[str, Any]], config: PowerBiAdminEndpoin
     ]
 
 
-class PowerBiAdminScanFailedError(Exception):
-    pass
-
-
 def _profile_id(user: dict[str, Any]) -> str:
     profile = user.get("profile")
     return str(profile.get("id") or "") if isinstance(profile, dict) else ""
@@ -328,22 +348,26 @@ def _report_user_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _dataset_datasource_rows(result: dict[str, Any]) -> list[dict[str, Any]]:
-    # Datasets only reference data sources by id; the details are listed once per scan.
+    # Datasets only reference data sources by id; the details are listed once per scan, and a
+    # usage can point at either instance list.
     instances = {
         instance.get("datasourceId"): instance
-        for instance in result.get("datasourceInstances") or []
+        for key in ("datasourceInstances", "misconfiguredDatasourceInstances")
+        for instance in result.get(key) or []
         if instance.get("datasourceId")
     }
     return [
         {
             **instances.get(usage.get("datasourceInstanceId"), {}),
             "datasourceInstanceId": usage.get("datasourceInstanceId"),
+            "is_misconfigured": usage_key == "misconfiguredDatasourceUsages",
             "dataset_id": dataset.get("id"),
             "workspace_id": workspace.get("id"),
         }
         for workspace in result.get("workspaces") or []
         for dataset in workspace.get("datasets") or []
-        for usage in dataset.get("datasourceUsages") or []
+        for usage_key in ("datasourceUsages", "misconfiguredDatasourceUsages")
+        for usage in dataset.get(usage_key) or []
         if usage.get("datasourceInstanceId")
     ]
 
@@ -357,49 +381,94 @@ SCAN_ROW_EXTRACTORS: dict[str, Callable[[dict[str, Any]], list[dict[str, Any]]]]
 
 
 def _scan_status(client: PowerBiAdminClient, scan_id: str) -> JobStatus[None]:
-    status = client.get(f"/workspaces/scanStatus/{scan_id}").get("status") or ""
-    return JobStatus(done=status == "Succeeded", failed=status == "Failed", message=status)
+    body = client.get(f"/workspaces/scanStatus/{scan_id}")
+    status = body.get("status") or ""
+    error = body.get("error") or {}
+    message = f"{status}: {error.get('code')} {error.get('message')}" if error else status
+    return JobStatus(done=status == "Succeeded", failed=status == "Failed", message=message)
 
 
-def _scan(
+def _wait_for_scan(
     client: PowerBiAdminClient,
     resumable_source_manager: ResumableSourceManager[PowerBiAdminResumeConfig],
-    config: PowerBiAdminEndpointConfig,
-    workspace_ids: list[str],
+    scan_id: str,
 ) -> dict[str, Any]:
-    scan_id = client.post(config.path, params=config.scan_params, json_body={"workspaces": workspace_ids})["id"]
     poll_until_done(
         lambda: _scan_status(client, scan_id),
         interval=SCAN_POLL_INTERVAL_SECONDS,
         budget_seconds=SCAN_POLL_BUDGET_SECONDS,
-        # Every batch before this one is already yielded, so the run can stop at the poll.
+        # Every earlier batch is yielded and the staged state holds this scan, so a run handed to
+        # another worker here polls the same scan instead of starting a second one.
         safe_point=resumable_source_manager.safe_point,
-        failed_error=lambda status: PowerBiAdminScanFailedError(f"Power BI admin workspace scan {scan_id} failed"),
+        failed_error=lambda status: PowerBiAdminScanFailedError(
+            f"Power BI admin workspace scan {scan_id} failed ({status.message})"
+        ),
+        timeout_error=lambda status: PowerBiAdminScanFailedError(
+            f"Power BI admin workspace scan {scan_id} did not finish within "
+            f"{SCAN_POLL_BUDGET_SECONDS // 60} minutes ({status.message or 'pending'})"
+        ),
     )
     return client.get(f"/workspaces/scanResult/{scan_id}")
 
 
+def _resumed_scan(
+    client: PowerBiAdminClient,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[PowerBiAdminResumeConfig],
+    scan_id: str,
+) -> Optional[dict[str, Any]]:
+    try:
+        return _wait_for_scan(client, resumable_source_manager, scan_id)
+    except PowerBiAdminScanFailedError as e:
+        logger.warning(f"Power BI admin: the resumed workspace scan failed, scanning its batch again: {e}")
+    except requests.HTTPError as e:
+        # Scan results expire, so an old scan id can be gone.
+        if e.response is None or e.response.status_code != 404:
+            raise
+        logger.warning(f"Power BI admin: the resumed workspace scan {scan_id} is gone, scanning its batch again")
+    return None
+
+
 def _scan_pages(
     client: PowerBiAdminClient,
+    logger: FilteringBoundLogger,
     resumable_source_manager: ResumableSourceManager[PowerBiAdminResumeConfig],
     endpoint: str,
-    last_workspace_id: Optional[str],
+    resume: Optional[PowerBiAdminResumeConfig],
 ) -> Iterator[list[dict[str, Any]]]:
     config = POWER_BI_ADMIN_ENDPOINTS[endpoint]
     extract_rows = SCAN_ROW_EXTRACTORS[endpoint]
+    last_workspace_id = resume.last_workspace_id if resume is not None else None
+
+    if resume is not None and resume.scan_id and resume.scan_batch_end:
+        result = _resumed_scan(client, logger, resumable_source_manager, resume.scan_id)
+        if result is not None:
+            last_workspace_id = resume.scan_batch_end
+            rows = extract_rows(result)
+            resumable_source_manager.save_state(PowerBiAdminResumeConfig(last_workspace_id=last_workspace_id))
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
 
     # The workspace list has no documented order, so sort it: the cursor is then a workspace id,
     # and workspaces created or deleted between attempts cannot shift a resumed walk.
     workspaces = client.get("/workspaces/modified", params={"excludeInActiveWorkspaces": "true"}) or []
+    resumable_source_manager.safe_point()
     workspace_ids = sorted({str(workspace["id"]) for workspace in workspaces if workspace.get("id")})
     if last_workspace_id is not None:
         workspace_ids = [workspace_id for workspace_id in workspace_ids if workspace_id > last_workspace_id]
 
     for start in range(0, len(workspace_ids), SCAN_BATCH_SIZE):
         batch = workspace_ids[start : start + SCAN_BATCH_SIZE]
-        rows = extract_rows(_scan(client, resumable_source_manager, config, batch))
+        scan_id = client.post(config.path, params=config.scan_params, json_body={"workspaces": batch})["id"]
+        resumable_source_manager.save_state(
+            PowerBiAdminResumeConfig(last_workspace_id=last_workspace_id, scan_id=scan_id, scan_batch_end=batch[-1])
+        )
+        rows = extract_rows(_wait_for_scan(client, resumable_source_manager, scan_id))
 
-        resumable_source_manager.save_state(PowerBiAdminResumeConfig(last_workspace_id=batch[-1]))
+        last_workspace_id = batch[-1]
+        resumable_source_manager.save_state(PowerBiAdminResumeConfig(last_workspace_id=last_workspace_id))
         if rows:
             yield rows
         else:
@@ -481,8 +550,7 @@ def _get_rows(
         return
 
     if config.scan_params:
-        last_workspace_id = resume.last_workspace_id if resume is not None else None
-        yield from _scan_pages(client, resumable_source_manager, endpoint, last_workspace_id)
+        yield from _scan_pages(client, logger, resumable_source_manager, endpoint, resume)
         return
 
     start_skip = resume.skip if resume is not None and resume.skip is not None else 0
