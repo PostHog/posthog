@@ -1,8 +1,9 @@
 import uuid
+import functools
 import dataclasses
 from collections.abc import Callable
 from pathlib import Path
-from typing import TypeVar, cast
+from typing import Any, TypeVar, cast
 from urllib.parse import urlencode
 
 from django import forms
@@ -716,20 +717,25 @@ def _get_tool(request: HttpRequest, tool_key: str, record: str | None) -> Consol
     return tool
 
 
-def _moved_under_record(request: HttpRequest, tool: ConsoleTool, record: str | None) -> HttpResponse | None:
-    """A redirect from a tool URL that names its record in the query, such as ?team=7, to the same page under that
-    record. Staff keep bookmarks to these URLs, so they keep working. The redirect keeps the method and the body, so a
-    form opened before the move still posts."""
-    if record is not None or tool.subject is None:
-        return None
-    obj = RECORD_TYPES[tool.subject].find(request.GET.get(tool.subject, ""))
-    if obj is None:
-        return None
-    query = request.GET.copy()
-    del query[tool.subject]
-    part = request.path.removeprefix(reverse("admin_console_tool", kwargs={"tool_key": tool.key}))
-    url = tool.url_for(obj) + part + (f"?{query.urlencode()}" if query else "")
-    return redirect(url, preserve_request=True)
+def _moves_under_record(view: Callable[..., HttpResponse]) -> Callable[..., HttpResponse]:
+    """Redirects a tool URL that names its record in the query, such as ?team=7, to the same URL under that record.
+    Staff keep bookmarks to these URLs, so they keep working. The redirect keeps the method and the body, so a form
+    opened before the move still posts."""
+
+    @functools.wraps(view)
+    def redirect_or_view(request: HttpRequest, **kwargs: Any) -> HttpResponse:
+        tool = console.get_tool(kwargs["tool_key"])
+        if kwargs.get("record") is not None or tool is None or tool.subject is None:
+            return view(request, **kwargs)
+        obj = RECORD_TYPES[tool.subject].find(request.GET.get(tool.subject, ""))
+        if obj is None:
+            return view(request, **kwargs)
+        query = request.GET.copy()
+        del query[tool.subject]
+        part = request.path.removeprefix(reverse("admin_console_tool", kwargs={"tool_key": tool.key}))
+        return redirect(tool.url_for(obj) + part + (f"?{query.urlencode()}" if query else ""), preserve_request=True)
+
+    return redirect_or_view
 
 
 def _query_suffix(request: HttpRequest) -> str:
@@ -763,11 +769,9 @@ def _place_crumbs(
 
 
 @require_safe
+@_moves_under_record
 def tool_page(request: HttpRequest, tool_key: str, record: str | None = None, pk: object = None) -> HttpResponse:
     tool = _get_tool(request, tool_key, record)
-    moved = _moved_under_record(request, tool, record)
-    if moved is not None:
-        return moved
     RecentTools.remember(request, tool)
     app_response = tool.app_page(request)
     if app_response is not None:
@@ -799,14 +803,12 @@ def tool_page(request: HttpRequest, tool_key: str, record: str | None = None, pk
 
 
 @require_safe
+@_moves_under_record
 def tool_live(
     request: HttpRequest, tool_key: str, live_key: str, record: str | None = None, pk: object = None
 ) -> HttpResponse:
     """One live block of a tool page, for console.js to swap in. It reads only, like the page itself."""
     tool = _get_tool(request, tool_key, record)
-    moved = _moved_under_record(request, tool, record)
-    if moved is not None:
-        return moved
     live = tool.live(request, live_key)
     if live is None:
         raise Http404("Unknown live block")
@@ -824,14 +826,12 @@ def tool_live(
 
 
 @require_safe
+@_moves_under_record
 def tool_download(
     request: HttpRequest, tool_key: str, download_key: str, record: str | None = None, pk: object = None
 ) -> HttpResponse:
     """A file a tool hands staff. It reads only, like the tool page that links to it."""
     tool = _get_tool(request, tool_key, record)
-    moved = _moved_under_record(request, tool, record)
-    if moved is not None:
-        return moved
     download = tool.download(request, download_key)
     if download is None:
         raise Http404("Unknown download")
@@ -841,13 +841,11 @@ def tool_download(
     return response
 
 
+@_moves_under_record
 def run_tool_operation(
     request: HttpRequest, tool_key: str, operation_key: str, record: str | None = None, pk: object = None
 ) -> HttpResponse:
     tool = _get_tool(request, tool_key, record)
-    moved = _moved_under_record(request, tool, record)
-    if moved is not None:
-        return moved
     operation = next((op for op in tool.operations(request) if op.key == operation_key), None)
     if operation is None:
         raise Http404("This operation is not available right now")
