@@ -28,7 +28,7 @@ from products.authorization.backend.facade.contracts import Subject
 from products.authorization.backend.facade.enums import Action
 from products.authorization.backend.presentation.resources import resource_for_object
 from products.replay_vision.backend.billing import observation_credits_for_model, projected_monthly_credits
-from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE
+from products.replay_vision.backend.consent import require_ai_consent
 from products.replay_vision.backend.models.replay_scanner import (
     ReplayScanner,
     ScannerDisabledReason,
@@ -647,11 +647,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
         take_over = attrs.pop("take_over_as_creator", False)
         if self.instance is None or self.instance.enabled or not attrs.get("enabled"):
             return
-        if not self.context["get_team"]().organization.is_ai_data_processing_approved:
-            raise serializers.ValidationError(
-                "Your organization needs to allow AI analysis before you can turn on a Replay Vision scanner.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(self.context["get_team"]().id, "turn on a Replay Vision scanner")
         if not creator_can_scan(self.instance):
             if not take_over:
                 raise serializers.ValidationError(
@@ -1140,11 +1136,7 @@ class ReplayScannerSerializer(TaggedItemSerializerMixin, UserAccessControlSerial
     def create(self, validated_data: dict[str, Any]) -> ReplayScanner:
         team = self.context["get_team"]()
         user = acting_user(self.context)
-        if not team.organization.is_ai_data_processing_approved:
-            raise serializers.ValidationError(
-                "Your organization needs to allow AI analysis before you can create a Replay Vision scanner.",
-                code=AI_CONSENT_REQUIRED_CODE,
-            )
+        require_ai_consent(team.id, "create a Replay Vision scanner")
         # Tags become TaggedItem rows below, not a scanner column.
         tags = validated_data.pop("tags", None)
         # Telemetry only, so it must not reach the model constructor.

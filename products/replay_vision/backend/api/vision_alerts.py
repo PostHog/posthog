@@ -71,6 +71,7 @@ from products.replay_vision.backend.models.vision_alert import (
     VisionAlertMetric,
     VisionAlertState,
 )
+from products.replay_vision.backend.scanner_access import require_recording_access
 
 MAX_ALERTS_PER_TEAM = 20
 MAX_DESTINATIONS_PER_ALERT = 5
@@ -576,10 +577,8 @@ class VisionAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
 
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
         super().initial(request, *args, **kwargs)
-        if self.action in self._CONFIG_ACTIONS and not self.user_access_control.check_access_level_for_resource(
-            "session_recording", required_level="viewer"
-        ):
-            raise PermissionDenied("Configuring a Replay Vision alert requires session_recording read access.")
+        if self.action in self._CONFIG_ACTIONS:
+            require_recording_access(self, "Configuring a Replay Vision alert")
 
     def safely_get_queryset(self, queryset: QuerySet) -> QuerySet:
         if self.action == "list":

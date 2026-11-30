@@ -16,8 +16,12 @@ from rest_framework.exceptions import NotFound, PermissionDenied
 from posthog.models.organization import OrganizationMembership
 from posthog.models.team import Team
 from posthog.models.user import User
+from posthog.permissions import request_subject
 
 from products.access_control.backend.facade.user_access_control import UserAccessControl
+from products.authorization.backend.facade import api as authorization
+from products.authorization.backend.facade.contracts import Resource
+from products.authorization.backend.facade.enums import Action, ResourceType
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerDisabledReason
 from products.replay_vision.backend.scope.load import EXPERIMENT_ID_SNAPSHOT_STORES, experiment_id_of
 
@@ -51,6 +55,17 @@ def recording_viewer_access(user: User | None, team: Team) -> UserAccessControl 
     if not access.check_access_level_for_resource("session_recording", required_level="viewer"):
         return None
     return access
+
+
+def require_recording_access(view: Any, activity: str) -> None:
+    """Refuse a request whose user cannot view the project's recordings, since scanner output is derived from them."""
+    allowed = authorization.check(
+        resource=Resource(type=ResourceType.SESSION_RECORDING, project_id=view.team.pk),
+        action=Action.VIEW,
+        subject=request_subject(view.request),
+    )
+    if not allowed:
+        raise PermissionDenied(f"{activity} requires session_recording read access.")
 
 
 def creator_can_scan(scanner: ReplayScanner) -> bool:
@@ -284,8 +299,7 @@ def scanner_for_recording_derived_read(
     if scanner is None:
         raise NotFound()
     viewset.check_object_permissions(viewset.request, scanner)
-    if not viewset.user_access_control.check_access_level_for_resource("session_recording", required_level="viewer"):
-        raise PermissionDenied("Reading replay observations requires session_recording read access.")
+    require_recording_access(viewset, "Reading replay observations")
     # An experiment scanner's output is that experiment's exposed sessions, so reading it needs
     # experiment access too. Not-found, not 403: a denied experiment scanner reads as if it doesn't
     # exist, matching the serializer's targeting redaction.
