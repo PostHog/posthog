@@ -3,7 +3,7 @@
  * MCP service uses these Zod schemas for generated tool handlers.
  * To regenerate: hogli build:openapi
  *
- * PostHog API - MCP 38 enabled ops
+ * PostHog API - MCP 37 enabled ops
  * OpenAPI spec version: 1.0.0
  */
 import * as zod from 'zod'
@@ -8849,19 +8849,12 @@ export const ErrorTrackingReleasesListQueryParams = () => zod.object({
         .optional()
         .describe('Number of results to return per page.'),
     offset: zod.number().optional().describe('The initial index from which to return the results.'),
+    project: zod.string().min(1).optional().describe('Exact release name (app or service name).'),
+    version: zod.string().min(1).optional().describe('Exact release version.'),
 })
 
 export const ErrorTrackingReleasesRetrieveParams = () => zod.object({
     id: zod.string(),
-    project_id: zod
-        .string()
-        .describe(
-            "Project ID of the project you're trying to access. To find the ID of the project, make a call to \/api\/projects\/."
-        ),
-})
-
-export const ErrorTrackingReleasesHashRetrieveParams = () => zod.object({
-    hash_id: zod.string(),
     project_id: zod
         .string()
         .describe(

@@ -511,27 +511,6 @@ const errorTrackingRecommendationsList = (): ToolBase<
     },
 })
 
-const ErrorTrackingReleasesHashRetrieveSchema = () => {
-    const ErrorTrackingReleasesHashRetrieveParams = orvalSchemas.ErrorTrackingReleasesHashRetrieveParams()
-    return ErrorTrackingReleasesHashRetrieveParams.omit({ project_id: true })
-}
-
-const errorTrackingReleasesHashRetrieve = (): ToolBase<
-    ReturnType<typeof ErrorTrackingReleasesHashRetrieveSchema>,
-    unknown
-> => ({
-    name: 'error-tracking-releases-hash-retrieve',
-    schema: ErrorTrackingReleasesHashRetrieveSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof ErrorTrackingReleasesHashRetrieveSchema>>) => {
-        const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<unknown>({
-            method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/error_tracking/releases/hash/${encodeURIComponent(String(params.hash_id))}/`,
-        })
-        return result
-    },
-})
-
 const ErrorTrackingReleasesListSchema = () => {
     const ErrorTrackingReleasesListQueryParams = orvalSchemas.ErrorTrackingReleasesListQueryParams()
     return ErrorTrackingReleasesListQueryParams
@@ -551,6 +530,8 @@ const errorTrackingReleasesList = (): ToolBase<
             query: {
                 limit: params.limit,
                 offset: params.offset,
+                project: params.project,
+                version: params.version,
             },
         })
         const filtered = {
@@ -1273,7 +1254,6 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'error-tracking-issues-tag-definitions-retrieve': errorTrackingIssuesTagDefinitionsRetrieve,
     'error-tracking-issues-tag-partial-update': errorTrackingIssuesTagPartialUpdate,
     'error-tracking-recommendations-list': errorTrackingRecommendationsList,
-    'error-tracking-releases-hash-retrieve': errorTrackingReleasesHashRetrieve,
     'error-tracking-releases-list': errorTrackingReleasesList,
     'error-tracking-releases-retrieve': errorTrackingReleasesRetrieve,
     'error-tracking-settings-get': errorTrackingSettingsGet,

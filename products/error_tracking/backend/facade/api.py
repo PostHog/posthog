@@ -427,8 +427,15 @@ def batch_get_stack_frames(
     return [_to_stack_frame(frame) for frame in logic.batch_get_stack_frames(team_id, raw_ids, symbol_set)]
 
 
-def list_releases(team_id: int, *, page: PageRequest) -> Page[contracts.ErrorTrackingRelease]:
-    return select_page(logic.list_releases(team_id), page).map(_to_release)
+def list_releases(
+    team_id: int, *, page: PageRequest, project: str | None = None, version: str | None = None
+) -> Page[contracts.ErrorTrackingRelease]:
+    releases = logic.list_releases(team_id)
+    if project is not None:
+        releases = releases.filter(project=project)
+    if version is not None:
+        releases = releases.filter(version=version)
+    return select_page(releases, page).map(_to_release)
 
 
 def list_releases_created_between(

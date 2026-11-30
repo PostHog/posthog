@@ -19024,38 +19024,6 @@
             "validators": []
         }
     },
-    "error-tracking-releases-hash-retrieve": {
-        "name": "error-tracking-releases-hash-retrieve",
-        "kind": "http",
-        "requires": [],
-        "hooks": null,
-        "uiApp": null,
-        "request": {
-            "method": "GET",
-            "path": "/api/projects/{project_id}/error_tracking/releases/hash/{hash_id}/",
-            "pathParams": ["hash_id"],
-            "fallbacks": [],
-            "query": null,
-            "body": null,
-            "injectBody": {},
-            "softDelete": null,
-            "transformBody": false
-        },
-        "response": {
-            "list": false,
-            "filter": null,
-            "stripNulls": false,
-            "enrich": null,
-            "agentNote": null,
-            "informational": null,
-            "textInclude": []
-        },
-        "input": {
-            "aliases": {},
-            "casts": {},
-            "validators": []
-        }
-    },
     "error-tracking-releases-list": {
         "name": "error-tracking-releases-list",
         "kind": "http",
@@ -19076,6 +19044,16 @@
                 {
                     "param": "offset",
                     "key": "offset",
+                    "csv": false
+                },
+                {
+                    "param": "project",
+                    "key": "project",
+                    "csv": false
+                },
+                {
+                    "param": "version",
+                    "key": "version",
                     "csv": false
                 }
             ],

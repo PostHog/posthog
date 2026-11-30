@@ -9,6 +9,16 @@
         "offset": {
             "description": "The initial index from which to return the results.",
             "type": "number"
+        },
+        "project": {
+            "description": "Exact release name (app or service name).",
+            "minLength": 1,
+            "type": "string"
+        },
+        "version": {
+            "description": "Exact release version.",
+            "minLength": 1,
+            "type": "string"
         }
     },
     "type": "object"

@@ -3220,6 +3220,26 @@ class TestErrorTracking(APIBaseTest):
         response = self.client.get(f"/api/environments/{self.team.id}/error_tracking/releases/hash/nonexistent-hash")
         assert response.status_code == status.HTTP_404_NOT_FOUND
 
+    def test_releases_list_filters_by_project_and_version_before_pagination(self) -> None:
+        matching = ErrorTrackingRelease.objects.bulk_create(
+            [
+                ErrorTrackingRelease(team=self.team, hash_id="build-a", project="my-app", version="1.2.3"),
+                ErrorTrackingRelease(team=self.team, hash_id="build-b", project="my-app", version="1.2.3"),
+                ErrorTrackingRelease(team=self.team, hash_id="build-c", project="my-app", version="1.2.30"),
+                ErrorTrackingRelease(team=self.team, hash_id="build-d", project="my-app-worker", version="1.2.3"),
+            ]
+        )[:2]
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/error_tracking/releases/",
+            data={"project": "my-app", "version": "1.2.3", "limit": 2},
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        body = response.json()
+        assert body["count"] == 2
+        assert {release["id"] for release in body["results"]} == {str(release.id) for release in matching}
+
     def test_releases_list_paginates_in_sql(self) -> None:
         for i in range(5):
             ErrorTrackingRelease.objects.create(team=self.team, hash_id=f"hash-{i}", version=f"1.0.{i}", project="proj")
