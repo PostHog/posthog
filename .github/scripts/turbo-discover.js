@@ -393,20 +393,37 @@ function productOfFile(file) {
     return rest === undefined ? null : product
 }
 
+// Markdown in a product's prompts/ directory is a prompt that product code sends to a model, or that
+// its tests read, so a change to it reaches the product. Any other Markdown is documentation.
+// The product_prompts_read_at_runtime filter in ci-backend.yml starts this workflow for the same
+// files, because the backend filter's Markdown exclude drops them.
+const PRODUCT_PROMPT_MARKDOWN = /^products\/[^/]+\/(?!frontend\/)(.+\/)?prompts\/.+\.md$/
+
+function isProductPromptMarkdown(file) {
+    return PRODUCT_PROMPT_MARKDOWN.test(file)
+}
+
 const UNDECLARED_PRODUCT_INPUT = /^products\/([^/]+)\/(backend|skills)\/(.+)$/
+
+function isUndeclaredProductInput(file) {
+    if (isProductPromptMarkdown(file)) {
+        return true
+    }
+    const match = UNDECLARED_PRODUCT_INPUT.exec(file)
+    if (!match) {
+        return false
+    }
+    const [, , root, rest] = match
+    return !rest.includes('__pycache__/') && !(root === 'backend' && rest.endsWith('.md'))
+}
 
 function productsWithUndeclaredInputChanges(changedFiles, allProductSet) {
     const products = new Set()
     for (const file of changedFiles) {
-        const match = UNDECLARED_PRODUCT_INPUT.exec(file)
-        if (!match) {
+        if (!isUndeclaredProductInput(file)) {
             continue
         }
-        const [, directory, root, rest] = match
-        if (rest.includes('__pycache__/') || (root === 'backend' && rest.endsWith('.md'))) {
-            continue
-        }
-        const product = moduleToProduct(directory)
+        const product = moduleToProduct(productOfFile(file))
         if (allProductSet.has(product)) {
             products.add(product)
         }
@@ -828,11 +845,11 @@ function watchedPolicyChanges(changedFiles) {
 }
 
 // A file under a product that the product's code, or core's, can run or read: anything outside
-// its frontend and test directories, other than Markdown.
+// its frontend and test directories, other than Markdown that is not a prompt.
 const NOT_PRODUCT_INPUT_DIRS = ['frontend', 'tests', 'test', '__pycache__']
 
 function isProductInputFile(file) {
-    if (productOfFile(file) === null || file.endsWith('.md')) {
+    if (productOfFile(file) === null || (file.endsWith('.md') && !isProductPromptMarkdown(file))) {
         return false
     }
     const directories = file.split('/').slice(2, -1)
@@ -1846,14 +1863,16 @@ function isProductTestFile(file) {
 //   2  an isolated product's contract cascade
 //   3  a non-isolated product change, while it touches no models or migrations
 // A changed file outside products/ that the backend can read leaves the cascade unclassified,
-// because the cascade logic cannot say what it reaches. Markdown and frontend code cannot.
+// because the cascade logic cannot say what it reaches. Markdown other than a prompt, and
+// frontend code, cannot.
 function productCascadePhase(runLegacyReason, changedFiles) {
     if (!PRODUCT_CASCADE_REASONS.has(runLegacyReason) || !Array.isArray(changedFiles)) {
         return null
     }
     const productFiles = []
     for (const file of changedFiles) {
-        if (/\.mdx?$/.test(file) || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
+        const isDocumentation = /\.mdx?$/.test(file) && !isProductPromptMarkdown(file)
+        if (isDocumentation || file.startsWith('frontend/') || PRODUCT_FRONTEND_FILE.test(file)) {
             continue
         }
         if (productOfFile(file) === null) {

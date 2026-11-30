@@ -245,6 +245,7 @@ test('a product cascade gets the lowest phase that covers every file it changed'
             3,
         ],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/facade/temporal_types.py'], 3],
+        ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/prompts/plan.md'], 3],
         ['contract_cascade', ['products/logs/backend/logic.py'], 2],
         ['contract_cascade', ['products/logs/backend/migrations/0002_add_column.py'], 2],
         ['non_isolated_product', ['products/tasks/backend/logic.py', 'products/tasks/backend/tests/test_logic.py'], 3],
@@ -337,6 +338,9 @@ test('a changed non-Python test input selects its own product', () => {
         [['products/access_control/backend/tests/__snapshots__/test_access_control.ambr'], ['access-control']],
         [['products/signals/skills/authoring-scouts/SKILL.md'], ['signals']],
         [['products/signals/backend/AGENTS.md'], []],
+        [['products/signals/backend/reviewer/prompts/core.md'], ['signals']],
+        [['products/signals/mcp/prompts/query-signals.md'], ['signals']],
+        [['products/signals/frontend/prompts/hint.md'], []],
         [['products/signals/frontend/Scouts.tsx'], []],
         [['products/signals/backend/__pycache__/models.cpython-312.pyc'], []],
         [['products/unregistered/backend/fixtures/rows.json'], []],
@@ -693,6 +697,15 @@ test('a changed product file reaches its product whatever Turbo reports, and fro
         ],
         [{ changedFiles: ['products/canvas/frontend/Canvas.tsx'] }, { products: [], runLegacy: false, runLegacyReason: '' }],
         [{ changedFiles: ['products/canvas/backend/AGENTS.md'] }, { products: [], runLegacy: false, runLegacyReason: '' }],
+        // Markdown in a prompts/ directory is read at runtime, so it counts like any other product data file.
+        [
+            { changedFiles: ['products/canvas/backend/reviewer/prompts/core.md'] },
+            { products: ['canvas', 'error-tracking'], runLegacy: true, runLegacyReason: 'contract_cascade' },
+        ],
+        [
+            { changedFiles: ['products/canvas/mcp/prompts/query-canvas.md'] },
+            { products: ['canvas', 'error-tracking'], runLegacy: true, runLegacyReason: 'contract_cascade' },
+        ],
         [
             { changedFiles: ['products/canvas/backend/tests/test_layout.py'] },
             { products: ['canvas'], runLegacy: false, runLegacyReason: '' },

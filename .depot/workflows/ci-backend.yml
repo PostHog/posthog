@@ -241,7 +241,7 @@ jobs:
             # gate reads this output, so the label cannot reach them while the paths
             # filter says false. Nothing under .github/ is in the backend filter, so
             # a sharding or timing script change was untestable on its own PR.
-            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true') && 'true' || 'false' }}
+            backend: ${{ contains(github.event.pull_request.labels.*.name, 'run-ci-backend') && 'true' || ((steps.filter.outputs.backend || 'true') == 'true' || steps.filter.outputs.product_skills_read_at_runtime == 'true' || steps.filter.outputs.product_prompts_read_at_runtime == 'true') && 'true' || 'false' }}
             timing_scripts: ${{ fromJSON(toJSON(steps.filter.outputs)).timing_scripts }}
             backend_files: ${{ steps.filter.outputs.backend_files }}
             migrations: ${{ steps.filter.outputs.migrations || 'true' }}
@@ -305,6 +305,7 @@ jobs:
                   reuse-filters: |
                       backend
                       product_skills_read_at_runtime
+                      product_prompts_read_at_runtime
                       legacy
                       schema
                       timing_scripts
@@ -465,6 +466,15 @@ jobs:
                         - 'products/signals/skills/**'
                         - 'products/review_hog/skills/**'
                         - 'products/workflows/skills/**'
+                      # Prompts that product code sends to a model, or that its tests read. The
+                      # backend filter's '!**/*.md' exclude vetoes them, and no include can undo an
+                      # exclude, so they need a filter of their own. Any Markdown in a prompts/
+                      # directory counts, so a new prompt file needs no entry here.
+                      # isProductPromptMarkdown in turbo-discover.js matches the same files.
+                      product_prompts_read_at_runtime:
+                        - 'products/**/prompts/**/*.md'
+                        - '!products/*/frontend/**'
+                        - '!products/desktop/**'
                       legacy:
                         # Non-product backend code — when only products/ change,
                         # turbo-discover uses Turbo query affectedness to detect changed
