@@ -276,6 +276,19 @@ describe('externalDataSourcesJobs', () => {
         expect(result.results[0]!.latest_error).toBe(`${'e'.repeat(500)}… [truncated, 2000 characters]`)
         expect(result.results[1]!.latest_error).toBe('short')
     })
+
+    it('truncates the error of each sink', async () => {
+        const failedSink = { destination_name: 'Postgres', status: 'failed', latest_error: 'e'.repeat(2000) }
+        const requestMock = vi.fn().mockResolvedValue([{ ...job('2025-01-02'), sinks: [failedSink] }])
+        const context = createMockContext(requestMock)
+        const tool = externalDataSourcesJobs()
+
+        const result = await tool.handler(context, tool.schema.parse({ id: 'source-1' }))
+
+        expect(result.results[0]!.sinks).toEqual([
+            { ...failedSink, latest_error: `${'e'.repeat(500)}… [truncated, 2000 characters]` },
+        ])
+    })
 })
 
 describe('externalDataSyncLogs', () => {

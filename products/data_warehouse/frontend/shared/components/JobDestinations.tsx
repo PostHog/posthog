@@ -1,7 +1,10 @@
 import { Tooltip } from 'lib/lemon-ui/Tooltip'
 import { cn } from 'lib/utils/css-classes'
 
-import { ExternalDataDestinationApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
+import {
+    ExternalDataDestinationApi,
+    ExternalDataJobSinkApi,
+} from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { DESTINATION_ICON_MAP, destinationTypeLabel } from './DestinationIcon'
 import { destinationTarget } from './destinationTarget'
@@ -14,12 +17,21 @@ export interface JobDestinationsProps {
     /** True while `destinationsById` is still being fetched, so an id is not yet unknown. */
     loading?: boolean
     failedDestinationId?: string
+    /** What happened to each destination, on a run that recorded its sinks. */
+    sinks?: readonly ExternalDataJobSinkApi[]
 }
 
 interface Logo {
     key: string
     type: ExternalDataDestinationApi['type']
     title: string
+}
+
+const SINK_STATUS_SUFFIX: Record<ExternalDataJobSinkApi['status'], string> = {
+    running: 'Still loading this run.',
+    completed: 'Loaded this run.',
+    failed: 'Could not load this run.',
+    cancelled: 'Stopped when another destination failed this run.',
 }
 
 function tooltipFor(destination: ExternalDataDestinationApi): string {
@@ -33,7 +45,10 @@ export function JobDestinations({
     destinationsById = {},
     loading,
     failedDestinationId,
+    sinks = [],
 }: JobDestinationsProps): JSX.Element {
+    // With one destination the run's own status already says what happened to it.
+    const sinkByDestination = sinks.length > 1 ? new Map(sinks.map((sink) => [sink.destination_id, sink])) : null
     const known = destinationIds.map((id) => destinationsById[id]).filter(Boolean)
 
     if (destinationIds.length > 0 && known.length === 0) {
@@ -64,24 +79,31 @@ export function JobDestinations({
 
     return (
         <div className="flex items-center gap-1">
-            {logos.map(({ key, type, title }) => (
-                <Tooltip
-                    key={key}
-                    title={key === failedDestinationId ? `${title}. Could not deliver this run.` : title}
-                >
-                    <span
-                        className={cn('flex items-center justify-center size-5', {
-                            'rounded ring-2 ring-danger': key === failedDestinationId,
-                        })}
-                    >
-                        <img
-                            src={DESTINATION_ICON_MAP[type]}
-                            alt={destinationTypeLabel(type)}
-                            className="max-w-full max-h-full"
-                        />
-                    </span>
-                </Tooltip>
-            ))}
+            {logos.map(({ key, type, title }) => {
+                const sink = sinkByDestination?.get(key)
+                const failed = sink ? sink.status === 'failed' : key === failedDestinationId
+                const tooltip = sink
+                    ? `${title}. ${SINK_STATUS_SUFFIX[sink.status]}${sink.latest_error ? ` ${sink.latest_error}` : ''}`
+                    : failed
+                      ? `${title}. Could not deliver this run.`
+                      : title
+                return (
+                    <Tooltip key={key} title={tooltip}>
+                        <span
+                            className={cn('flex items-center justify-center size-5', {
+                                'rounded ring-2 ring-danger': failed,
+                                'opacity-50': sink?.status === 'running' || sink?.status === 'cancelled',
+                            })}
+                        >
+                            <img
+                                src={DESTINATION_ICON_MAP[type]}
+                                alt={destinationTypeLabel(type)}
+                                className="max-w-full max-h-full"
+                            />
+                        </span>
+                    </Tooltip>
+                )
+            })}
         </div>
     )
 }

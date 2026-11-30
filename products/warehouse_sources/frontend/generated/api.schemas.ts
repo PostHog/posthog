@@ -1707,6 +1707,74 @@ export interface SimpleExternalDataSchemaApi {
     sync_type?: ExternalDataSchemaSyncTypeEnumApi | BlankEnumApi | null
 }
 
+/**
+ * * `primary` - Primary
+ * * `scd2` - SCD2
+ */
+export type ExternalDataSinkRoleEnumApi = (typeof ExternalDataSinkRoleEnumApi)[keyof typeof ExternalDataSinkRoleEnumApi]
+
+export const ExternalDataSinkRoleEnumApi = {
+    Primary: 'primary',
+    Scd2: 'scd2',
+} as const
+
+/**
+ * * `running` - Running
+ * * `completed` - Completed
+ * * `failed` - Failed
+ * * `cancelled` - Canceled
+ */
+export type ExternalDataSinkRunStatusEnumApi =
+    (typeof ExternalDataSinkRunStatusEnumApi)[keyof typeof ExternalDataSinkRunStatusEnumApi]
+
+export const ExternalDataSinkRunStatusEnumApi = {
+    Running: 'running',
+    Completed: 'completed',
+    Failed: 'failed',
+    Cancelled: 'cancelled',
+} as const
+
+export interface ExternalDataJobSinkApi {
+    /** The destination this sink writes to. */
+    readonly destination_id: string
+    /** The destination's name. */
+    readonly destination_name: string
+    /** The destination's type. `PostHogWarehouse` is the PostHog warehouse.
+     *
+     * * `PostHogWarehouse` - PostHog warehouse
+     * * `Redshift` - Redshift
+     * * `Snowflake` - Snowflake
+     * * `BigQuery` - BigQuery
+     * * `Postgres` - Postgres
+     * * `Databricks` - Databricks
+     * * `AzureBlob` - Azure Blob
+     * * `S3` - S3
+     * * `MotherDuck` - MotherDuck */
+    readonly destination_type: ExternalDataDestinationTypeEnumApi
+    /** The shape of the rows the sink receives. `primary` is the table as the source has it.
+     *
+     * * `primary` - Primary
+     * * `scd2` - SCD2 */
+    readonly role: ExternalDataSinkRoleEnumApi
+    /** What happened to this sink in the run. `cancelled` means another sink failed the run before this one finished.
+     *
+     * * `running` - Running
+     * * `completed` - Completed
+     * * `failed` - Failed
+     * * `cancelled` - Canceled */
+    readonly status: ExternalDataSinkRunStatusEnumApi
+    /**
+     * Rows this sink loaded, set when the run completes. `null` until then, and on a run that did not complete.
+     * @nullable
+     */
+    readonly rows_synced: number | null
+    /**
+     * Why this sink failed the run. `null` unless `status` is `failed`.
+     * @nullable
+     */
+    readonly latest_error: string | null
+}
+
 export interface ExternalDataJobSerializersApi {
     readonly id: string
     readonly created_at: string
@@ -1737,6 +1805,8 @@ export interface ExternalDataJobSerializersApi {
     readonly billable: boolean | null
     /** Destinations this run delivered to, snapshotted when it started. Empty on runs that predate destinations, which wrote to the PostHog warehouse alone. `rows_synced` counts the rows read from the source once, not once per destination. */
     readonly destination_ids: readonly string[]
+    /** What happened to each destination of the run, one entry per sink. Empty on runs that did not record their sinks. */
+    readonly sinks: readonly ExternalDataJobSinkApi[]
 }
 
 export interface CdcResumeResponseApi {

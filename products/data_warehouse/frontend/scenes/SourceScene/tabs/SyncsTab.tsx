@@ -189,6 +189,7 @@ export const SyncsTab = ({ id, lockedSchema }: SyncsTabProps): JSX.Element => {
                                           destinationIds={job.destination_ids ?? []}
                                           destinationsById={destinationsById}
                                           loading={destinationsLoading}
+                                          sinks={job.sinks}
                                           failedDestinationId={
                                               job.status === ExternalDataJobStatus.Failed && job.latest_error
                                                   ? failedDestinationFor(

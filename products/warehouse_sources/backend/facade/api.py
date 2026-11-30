@@ -422,6 +422,17 @@ def list_revenue_source_settings(
     return [_to_revenue_source_settings(source) for source in sources]
 
 
+def list_sink_runs_for_jobs(
+    team_id: int, job_ids: Collection[str]
+) -> dict[str, list[contracts.ExternalDataJobSinkRun]]:
+    """What happened to each destination of each job, keyed by job id. A job that recorded no sinks is absent."""
+    from products.warehouse_sources.backend.sink_runs import (
+        sink_runs_for_jobs,  # noqa: PLC0415 -- keeps the pipeline metrics off this module's import path
+    )
+
+    return sink_runs_for_jobs(team_id=team_id, job_ids=list(job_ids))
+
+
 def get_schema(schema_id: UUID, team_id: int) -> contracts.ExternalDataSchema:
     return _to_schema(_ExternalDataSchema.objects.select_related("source").get(id=schema_id, team_id=team_id))
 

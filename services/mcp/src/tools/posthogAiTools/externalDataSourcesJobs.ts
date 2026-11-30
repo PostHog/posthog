@@ -27,10 +27,22 @@ const schema = z.preprocess(
 
 type Params = z.infer<typeof schema>
 
+interface JobSink {
+    latest_error?: string | null
+    [key: string]: unknown
+}
+
 interface Job {
     created_at?: string
     latest_error?: string | null
+    sinks?: JobSink[]
     [key: string]: unknown
+}
+
+function withTruncatedError<T extends { latest_error?: string | null }>(item: T): T {
+    return typeof item.latest_error === 'string'
+        ? { ...item, latest_error: truncateText(item.latest_error, ERROR_MAX_LENGTH) }
+        : item
 }
 
 export interface ExternalDataJobsResult {
@@ -74,9 +86,9 @@ const tool = (): ToolBase<typeof schema, ExternalDataJobsResult> => ({
         const results = (jobs ?? [])
             .slice(0, limit)
             .map((job) =>
-                typeof job.latest_error === 'string'
-                    ? { ...job, latest_error: truncateText(job.latest_error, ERROR_MAX_LENGTH) }
-                    : job
+                withTruncatedError(
+                    Array.isArray(job.sinks) ? { ...job, sinks: job.sinks.map(withTruncatedError) } : job
+                )
             )
         const hasMore = results.length === limit
         const last = results[results.length - 1]

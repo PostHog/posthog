@@ -121,6 +121,7 @@ import type {
     ExternalDataSchemaApi,
     ExternalDataSchemaApiAvailableColumnsItem,
     ExternalDataSchemaApiAvailableColumnsItemSensitivity,
+    ExternalDataJobSinkApi,
     IncrementalSyncBlockedReasonEnumApi,
     RowFilterColumnApi,
 } from 'products/warehouse_sources/frontend/generated/api.schemas'
@@ -6634,6 +6635,8 @@ export interface ExternalDataJob {
      * from the source once, not once per destination.
      */
     destination_ids?: string[]
+    /** What happened to each destination of the run. Empty on runs that did not record their sinks. */
+    sinks?: ExternalDataJobSinkApi[]
 }
 
 export interface SimpleDataWarehouseTable {

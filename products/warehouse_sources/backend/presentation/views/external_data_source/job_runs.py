@@ -16,8 +16,15 @@ from rest_framework.response import Response
 
 from posthog.api.utils import action
 
-from products.warehouse_sources.backend.facade.models import ExternalDataJob, ExternalDataSource
+from products.warehouse_sources.backend.facade.api import list_sink_runs_for_jobs
+from products.warehouse_sources.backend.facade.contracts import ExternalDataJobSinkRun
+from products.warehouse_sources.backend.facade.models import (
+    ExternalDataDestination,
+    ExternalDataJob,
+    ExternalDataSource,
+)
 from products.warehouse_sources.backend.facade.source_config import SourceConfigMapResponse
+from products.warehouse_sources.backend.facade.types import ExternalDataSinkRole, ExternalDataSinkRunStatus
 from products.warehouse_sources.backend.presentation.views.external_data_schema import (
     SimpleExternalDataSchemaSerializer,
 )
@@ -54,6 +61,37 @@ class WizardResponse(Response):
             return super().render()
 
 
+class ExternalDataJobSinkSerializer(serializers.Serializer):
+    destination_id = serializers.CharField(read_only=True, help_text="The destination this sink writes to.")
+    destination_name = serializers.CharField(read_only=True, help_text="The destination's name.")
+    destination_type = serializers.ChoiceField(
+        choices=ExternalDataDestination.Type.choices,
+        read_only=True,
+        help_text="The destination's type. `PostHogWarehouse` is the PostHog warehouse.",
+    )
+    role = serializers.ChoiceField(
+        choices=ExternalDataSinkRole.choices,
+        read_only=True,
+        help_text="The shape of the rows the sink receives. `primary` is the table as the source has it.",
+    )
+    status = serializers.ChoiceField(
+        choices=ExternalDataSinkRunStatus.choices,
+        read_only=True,
+        help_text=(
+            "What happened to this sink in the run. `cancelled` means another sink failed the run "
+            "before this one finished."
+        ),
+    )
+    rows_synced = serializers.IntegerField(
+        read_only=True,
+        allow_null=True,
+        help_text="Rows this sink loaded, set when the run completes. `null` until then, and on a run that did not complete.",
+    )
+    latest_error = serializers.CharField(
+        read_only=True, allow_null=True, help_text="Why this sink failed the run. `null` unless `status` is `failed`."
+    )
+
+
 class ExternalDataJobSerializers(serializers.ModelSerializer):
     schema = serializers.SerializerMethodField(read_only=True)
     status = serializers.SerializerMethodField(read_only=True)
@@ -83,6 +121,13 @@ class ExternalDataJobSerializers(serializers.ModelSerializer):
             "the rows read from the source once, not once per destination."
         ),
     )
+    sinks = serializers.SerializerMethodField(
+        read_only=True,
+        help_text=(
+            "What happened to each destination of the run, one entry per sink. Empty on runs that "
+            "did not record their sinks."
+        ),
+    )
 
     class Meta:
         model = ExternalDataJob
@@ -99,6 +144,7 @@ class ExternalDataJobSerializers(serializers.ModelSerializer):
             "cdc_write_mode",
             "billable",
             "destination_ids",
+            "sinks",
         ]
         read_only_fields = [
             "id",
@@ -113,6 +159,7 @@ class ExternalDataJobSerializers(serializers.ModelSerializer):
             "cdc_write_mode",
             "billable",
             "destination_ids",
+            "sinks",
         ]
 
     def get_cdc_write_mode(self, instance: ExternalDataJob) -> str | None:
@@ -127,6 +174,12 @@ class ExternalDataJobSerializers(serializers.ModelSerializer):
             return "Billing limit too low"
 
         return instance.status
+
+    @extend_schema_field(ExternalDataJobSinkSerializer(many=True))
+    def get_sinks(self, instance: ExternalDataJob) -> list[dict[str, Any]]:
+        # Read in one query for the whole page by the view. A caller that passes none shows no sinks.
+        sink_runs: dict[str, list[ExternalDataJobSinkRun]] = self.context.get("sink_runs_by_job", {})
+        return list(ExternalDataJobSinkSerializer(sink_runs.get(str(instance.id), []), many=True).data)
 
     @extend_schema_field(SimpleExternalDataSchemaSerializer)
     def get_schema(self, instance: ExternalDataJob) -> dict[str, Any]:
@@ -204,13 +257,15 @@ class ExternalDataSourceJobRunsMixin(base.ExternalDataSourceViewSetBase):
         if before_date:
             jobs = jobs.filter(created_at__lt=before_date)
 
-        jobs = jobs[:limit]
+        page = list(jobs[:limit])
+        context = {
+            **self.get_serializer_context(),
+            "sink_runs_by_job": list_sink_runs_for_jobs(instance.team_id, [str(job.id) for job in page]),
+        }
 
         return Response(
             status=status.HTTP_200_OK,
-            data=ExternalDataJobSerializers(
-                jobs, many=True, read_only=True, context=self.get_serializer_context()
-            ).data,
+            data=ExternalDataJobSerializers(page, many=True, read_only=True, context=context).data,
         )
 
     @extend_schema(

@@ -3,6 +3,8 @@ from django.db import models
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel, sane_repr
 
+from products.warehouse_sources.backend.types import ExternalDataSinkRole, ExternalDataSinkRunStatus
+
 
 class ExternalDataSink(TeamScopedRootMixin, UUIDModel):
     """One place a schema's rows go: a destination, in the shape its role names.
@@ -10,11 +12,7 @@ class ExternalDataSink(TeamScopedRootMixin, UUIDModel):
     The PostHog warehouse is a sink too, through the team's `PostHogWarehouse` destination row.
     """
 
-    class Role(models.TextChoices):
-        # The table as the source has it.
-        PRIMARY = "primary", "Primary"
-        # Every version of each row.
-        SCD2 = "scd2", "SCD2"
+    Role = ExternalDataSinkRole
 
     # `db_constraint=False`: a real FK constraint to the hot `posthog_team` table would take a
     # lock on it while being created.
@@ -26,7 +24,7 @@ class ExternalDataSink(TeamScopedRootMixin, UUIDModel):
     destination = models.ForeignKey(
         "warehouse_sources.ExternalDataDestination", on_delete=models.CASCADE, related_name="+"
     )
-    role = models.CharField(max_length=32, choices=Role, default=Role.PRIMARY.value)
+    role = models.CharField(max_length=32, choices=Role.choices, default=Role.PRIMARY.value)
     created_at = models.DateTimeField(auto_now_add=True)
 
     __repr__ = sane_repr("id", "schema_id", "destination_id", "role")
@@ -45,11 +43,7 @@ class ExternalDataSinkRun(TeamScopedRootMixin, UUIDModel):
     completes when every one of its sink runs has completed.
     """
 
-    class Status(models.TextChoices):
-        RUNNING = "running", "Running"
-        COMPLETED = "completed", "Completed"
-        FAILED = "failed", "Failed"
-        CANCELLED = "cancelled", "Canceled"
+    Status = ExternalDataSinkRunStatus
 
     team = models.ForeignKey("posthog.Team", on_delete=models.CASCADE, db_constraint=False, related_name="+")
     # No index of its own because the unique constraint below leads with `job`.
@@ -57,7 +51,7 @@ class ExternalDataSinkRun(TeamScopedRootMixin, UUIDModel):
         "warehouse_sources.ExternalDataJob", on_delete=models.CASCADE, db_index=False, related_name="+"
     )
     sink = models.ForeignKey(ExternalDataSink, on_delete=models.CASCADE, related_name="+")
-    status = models.CharField(max_length=32, choices=Status, default=Status.RUNNING.value)
+    status = models.CharField(max_length=32, choices=Status.choices, default=Status.RUNNING.value)
     # Set once, from the job, when the job completes. A retried attempt resets the job's count, so
     # adding per sink as batches land would count the earlier attempt's rows too.
     rows_synced = models.BigIntegerField(null=True, blank=True)

@@ -428,6 +428,19 @@ class ExternalDataJob:
     source_prefix: str | None
 
 
+@dataclass(frozen=True)
+class ExternalDataJobSinkRun:
+    """What happened to one destination of a sync run."""
+
+    destination_id: str
+    destination_name: str
+    destination_type: str
+    role: str
+    status: str
+    rows_synced: int | None
+    latest_error: str | None
+
+
 # --- Column annotation ---
 
 

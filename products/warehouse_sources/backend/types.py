@@ -12,6 +12,8 @@ from products.warehouse_sources.backend.facade.types import (
     ExternalDataSchemaStatus as ExternalDataSchemaStatus,
     ExternalDataSchemaSyncFrequency as ExternalDataSchemaSyncFrequency,
     ExternalDataSchemaSyncType as ExternalDataSchemaSyncType,
+    ExternalDataSinkRole as ExternalDataSinkRole,
+    ExternalDataSinkRunStatus as ExternalDataSinkRunStatus,
     ExternalDataSourceAccessMethod as ExternalDataSourceAccessMethod,
     ExternalDataSourceCreatedVia as ExternalDataSourceCreatedVia,
     ExternalDataSourceStatus as ExternalDataSourceStatus,

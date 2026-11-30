@@ -17,6 +17,7 @@ from django.utils import timezone
 
 from posthog.dataclasses import frozen
 
+from products.warehouse_sources.backend.facade.contracts import ExternalDataJobSinkRun
 from products.warehouse_sources.backend.models.external_data_destination import (
     ExternalDataDestination,
     get_or_create_warehouse_destination,
@@ -220,3 +221,36 @@ def saved_post_load_result(*, job_id: str, team_id: int) -> WarehousePostLoadRes
         return None
     queryable_folder, table_size_written = row
     return WarehousePostLoadResult(queryable_folder=queryable_folder, table_size_written=bool(table_size_written))
+
+
+def sink_runs_for_jobs(*, team_id: int, job_ids: list[str]) -> dict[str, list[ExternalDataJobSinkRun]]:
+    """The sink runs of each job, keyed by job id, in one query. A job without sink runs is absent."""
+    rows = (
+        ExternalDataSinkRun.objects.for_team(team_id, canonical=True)
+        .filter(job_id__in=job_ids)
+        .order_by("sink__destination__name", "sink_id")
+        .values_list(
+            "job_id",
+            "sink__destination_id",
+            "sink__destination__name",
+            "sink__destination__type",
+            "sink__role",
+            "status",
+            "rows_synced",
+            "latest_error",
+        )
+    )
+    by_job: dict[str, list[ExternalDataJobSinkRun]] = {}
+    for job_id, destination_id, name, destination_type, role, status, rows_synced, latest_error in rows:
+        by_job.setdefault(str(job_id), []).append(
+            ExternalDataJobSinkRun(
+                destination_id=str(destination_id),
+                destination_name=name,
+                destination_type=destination_type,
+                role=role,
+                status=status,
+                rows_synced=rows_synced,
+                latest_error=latest_error,
+            )
+        )
+    return by_job

@@ -1587,6 +1587,22 @@ class ExternalDataJobStatus(LabeledStrEnum):
     BILLING_LIMIT_TOO_LOW = "BillingLimitTooLow", "BillingLimitTooLow"
 
 
+class ExternalDataSinkRole(LabeledStrEnum):
+    """The shape of the rows a sink receives."""
+
+    # The table as the source has it.
+    PRIMARY = "primary", "Primary"
+    # Every version of each row.
+    SCD2 = "scd2", "SCD2"
+
+
+class ExternalDataSinkRunStatus(LabeledStrEnum):
+    RUNNING = "running", "Running"
+    COMPLETED = "completed", "Completed"
+    FAILED = "failed", "Failed"
+    CANCELLED = "cancelled", "Canceled"
+
+
 class ExternalDataJobPipelineVersion(LabeledStrEnum):
     V1 = "v1-dlt-sync", "v1-dlt-sync"
     V2 = "v2-non-dlt", "v2-non-dlt"

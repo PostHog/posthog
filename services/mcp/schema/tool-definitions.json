@@ -716,7 +716,7 @@
         }
     },
     "external-data-sources-jobs": {
-        "description": "List sync job history for a data warehouse source. Takes the source id (`id`, or `source_id`) from external-data-sources-list, not a table id. Returns `{results, has_more, next_before}`: jobs newest first, with status, rows synced, and errors cut to 500 characters. `limit` sets the page size (1-100, default 20). To get older jobs, pass `next_before` as `before`. Filter by date range (after/before as ISO timestamps) and by table names (`schemas`, a list such as [\"users\", \"orders\"]).",
+        "description": "List sync job history for a data warehouse source. Takes the source id (`id`, or `source_id`) from external-data-sources-list, not a table id. Returns `{results, has_more, next_before}`: jobs newest first, with status, rows synced, and errors cut to 500 characters. A job that records its sinks lists them in `sinks`, one per destination, each with its own `status` (running, completed, failed or cancelled), `rows_synced` and `latest_error`, so you can see which destination failed the run. `limit` sets the page size (1-100, default 20). To get older jobs, pass `next_before` as `before`. Filter by date range (after/before as ISO timestamps) and by table names (`schemas`, a list such as [\"users\", \"orders\"]).",
         "category": "Data warehouse",
         "feature": "data_warehouse",
         "summary": "List sync job history for a source, paged, with date and table filters.",

@@ -79,6 +79,7 @@ from products.warehouse_sources.backend.models.custom_oauth2_integration import 
 from products.warehouse_sources.backend.models.external_data_destination import (
     ExternalDataDestination,
     ExternalDataSourceDestination,
+    get_or_create_warehouse_destination,
 )
 from products.warehouse_sources.backend.models.warehouse_migration import WarehouseMigration, WarehouseMigrationItem
 from products.warehouse_sources.backend.presentation.views.external_data_schema import ExternalDataSchemaSerializer
@@ -104,6 +105,7 @@ from products.warehouse_sources.backend.presentation.views.external_data_source.
 )
 from products.warehouse_sources.backend.presentation.views.external_data_source.viewset import ExternalDataSourceViewSet
 from products.warehouse_sources.backend.self_managed_access import MIGRATION_MARKER_KEY
+from products.warehouse_sources.backend.sink_runs import create_sink_runs, fail_sink_run, run_sinks_for_job
 from products.warehouse_sources.backend.temporal.data_imports.sources import SourceRegistry
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.bigquery import BigQuerySourceConfig
 from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.source import BigQuerySource
@@ -7517,6 +7519,77 @@ class TestExternalDataSource(APIBaseTest):
         assert len(data) == 1
         assert data[0]["id"] == str(job.pk)
         assert data[0]["billable"] is False
+
+    def _job_with_sinks(self, source, schema, destination_ids: list[str]) -> ExternalDataJob:
+        job = ExternalDataJob.objects.create(
+            team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING, rows_synced=100
+        )
+        create_sink_runs(
+            job_id=str(job.id), team_id=self.team.pk, schema_id=str(schema.id), destination_ids=destination_ids
+        )
+        return job
+
+    @parameterized.expand([("no_sink_runs", None), ("warehouse_only", 0), ("warehouse_and_postgres", 1)])
+    def test_source_jobs_show_each_sink(self, _name: str, external_destinations: int | None) -> None:
+        source = self._create_external_data_source()
+        schema = self._create_external_data_schema(source.pk)
+        if external_destinations is None:
+            ExternalDataJob.objects.create(
+                team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
+            )
+        else:
+            postgres = ExternalDataDestination.objects.for_team(self.team.pk).create(
+                team_id=self.team.pk, type=ExternalDataDestination.Type.POSTGRES, name="Analytics Postgres"
+            )
+            destination_ids = (
+                [str(get_or_create_warehouse_destination(self.team.pk).id), str(postgres.id)]
+                if external_destinations
+                else []
+            )
+            job = self._job_with_sinks(source, schema, destination_ids)
+            if external_destinations:
+                fail_sink_run(
+                    job_id=str(job.id), team_id=self.team.pk, sink_id=self._sink_id(job, postgres.id), error="refused"
+                )
+
+        response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/jobs")
+
+        assert response.status_code == status.HTTP_200_OK
+        sinks = [
+            (sink["destination_type"], sink["status"], sink["latest_error"]) for sink in response.json()[0]["sinks"]
+        ]
+        assert (
+            sinks
+            == {
+                None: [],
+                0: [("PostHogWarehouse", "running", None)],
+                1: [("Postgres", "failed", "refused"), ("PostHogWarehouse", "running", None)],
+            }[external_destinations]
+        )
+
+    def _sink_id(self, job: ExternalDataJob, destination_id) -> str:
+        return next(
+            sink.sink_id
+            for sink in run_sinks_for_job(job_id=str(job.id), team_id=self.team.pk)
+            if sink.external_destination_id == str(destination_id)
+        )
+
+    def test_source_jobs_read_the_sinks_of_a_page_in_one_query(self) -> None:
+        source = self._create_external_data_source()
+        schema = self._create_external_data_schema(source.pk)
+        url = f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/jobs"
+        self._job_with_sinks(source, schema, [])
+        self.client.get(url)  # warms the per-request caches, so both counts below exclude them
+        with CaptureQueriesContext(connection) as one_job:
+            self.client.get(url)
+
+        for _ in range(3):
+            self._job_with_sinks(source, schema, [])
+        with CaptureQueriesContext(connection) as four_jobs:
+            response = self.client.get(url)
+
+        assert [len(job["sinks"]) for job in response.json()] == [1, 1, 1, 1]
+        assert len(four_jobs.captured_queries) == len(one_job.captured_queries)
 
     def test_source_jobs_pagination(self):
         source = self._create_external_data_source()
