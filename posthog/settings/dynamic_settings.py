@@ -125,31 +125,6 @@ CONSTANCE_CONFIG = {
         "Whether to use query path using person_id and person_properties on events or the old query",
         bool,
     ),
-    "AUTO_START_ASYNC_MIGRATIONS": (
-        get_from_env("AUTO_START_ASYNC_MIGRATIONS", False, type_cast=str_to_bool),
-        "Whether the earliest unapplied async migration should be triggered automatically on server startup.",
-        bool,
-    ),
-    "ASYNC_MIGRATIONS_DISABLE_AUTO_ROLLBACK": (
-        get_from_env("ASYNC_MIGRATIONS_DISABLE_AUTO_ROLLBACK", False, type_cast=str_to_bool),
-        "Used to disable automatic rollback of failed async migrations.",
-        bool,
-    ),
-    "ASYNC_MIGRATIONS_AUTO_CONTINUE": (
-        get_from_env("ASYNC_MIGRATIONS_AUTO_CONTINUE", True, type_cast=str_to_bool),
-        "Whether to resume the migration, when celery worker crashed.",
-        bool,
-    ),
-    "ASYNC_MIGRATIONS_BLOCK_UPGRADE": (
-        get_from_env("ASYNC_MIGRATIONS_BLOCK_UPGRADE", True, type_cast=str_to_bool),
-        "(Advanced) Whether having an async migration running, errored or required should prevent upgrades.",
-        bool,
-    ),
-    "ASYNC_MIGRATIONS_IGNORE_POSTHOG_VERSION": (
-        get_from_env("ASYNC_MIGRATIONS_IGNORE_POSTHOG_VERSION", False, type_cast=str_to_bool),
-        "(Advanced) Whether to ignore async migrations posthog version restrictions",
-        bool,
-    ),
     "STRICT_CACHING_TEAMS": (
         get_from_env("STRICT_CACHING_TEAMS", ""),
         "Whether to always try to find cached data for historical intervals on trends",
@@ -207,11 +182,6 @@ CONSTANCE_CONFIG = {
         "Socket timeout in seconds for SMTP connections. Bounds how long a send waits on an "
         "unresponsive relay before raising (and being retried), instead of blocking forever.",
         int,
-    ),
-    "ASYNC_MIGRATIONS_OPT_OUT_EMAILS": (
-        get_from_env("ASYNC_MIGRATIONS_OPT_OUT_EMAILS", False, type_cast=str_to_bool),
-        "Used to disable emails from async migrations service",
-        bool,
     ),
     "GITHUB_APP_SLUG": (
         get_from_env("GITHUB_APP_SLUG", default=""),
@@ -490,13 +460,8 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "HOGQL_PROPERTIES_NARROWING_ENABLED",
     "HOGQL_SHARED_INSIGHT_DATABASE_ENABLED",
     "HOGQL_TEAM_FLAG_CACHE_TTL_SECONDS",
-    "AUTO_START_ASYNC_MIGRATIONS",
     "AGGREGATE_BY_DISTINCT_IDS_TEAMS",
     "TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES",
-    "ASYNC_MIGRATIONS_DISABLE_AUTO_ROLLBACK",
-    "ASYNC_MIGRATIONS_AUTO_CONTINUE",
-    "ASYNC_MIGRATIONS_BLOCK_UPGRADE",
-    "ASYNC_MIGRATIONS_IGNORE_POSTHOG_VERSION",
     "EMAIL_ENABLED",
     "EMAIL_HOST",
     "EMAIL_PORT",
@@ -507,7 +472,6 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "EMAIL_DEFAULT_FROM",
     "EMAIL_REPLY_TO",
     "EMAIL_TIMEOUT",
-    "ASYNC_MIGRATIONS_OPT_OUT_EMAILS",
     "PERSON_ON_EVENTS_ENABLED",
     "PERSON_ON_EVENTS_V2_ENABLED",
     "CLICKHOUSE_HOGQL_USE_NEW_EVENTS_SCHEMA",

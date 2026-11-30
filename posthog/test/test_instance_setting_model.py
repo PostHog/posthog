@@ -70,14 +70,14 @@ def test_can_retrieve_multiple_settings(db):
         [
             "MATERIALIZED_COLUMNS_ENABLED",
             "WEB_ANALYTICS_WARMING_DAYS",
-            "ASYNC_MIGRATIONS_AUTO_CONTINUE",
+            "STATIC_COHORT_RECONCILIATION_ENABLED",
         ]
     )
 
     assert returned == {
         "WEB_ANALYTICS_WARMING_DAYS": 20000,
         "MATERIALIZED_COLUMNS_ENABLED": True,
-        "ASYNC_MIGRATIONS_AUTO_CONTINUE": True,
+        "STATIC_COHORT_RECONCILIATION_ENABLED": True,
     }
 
 
