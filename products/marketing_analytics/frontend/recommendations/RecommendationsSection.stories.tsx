@@ -283,6 +283,26 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         impactDirection: 'gain',
     }),
     recommendation({
+        rule: 'ad_assets',
+        level: 'campaign',
+        subject: 'Search - Generic',
+        campaign: 'Search - Generic',
+        action: 'Add callouts',
+        reason: 'It has 0 callouts at the campaign or account level. Google recommends at least 4 sitelinks and 4 callouts in each Search campaign, so its ads can show extra links and selling points.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'Open Assets in Google Ads and filter by Campaign for this campaign.',
+                copyValue: 'Search - Generic',
+                url: 'https://ads.google.com/aw/assetreport/associations',
+                linkText: 'Assets',
+            },
+            {
+                text: 'Add callouts to the campaign, such as short selling points like a free trial or no credit card needed, until it has at least 4.',
+            },
+        ],
+    }),
+    recommendation({
         rule: 'auto_apply',
         level: 'account',
         subject: 'Acme Ads',

@@ -9342,6 +9342,10 @@ export interface MarketingAnalyticsRecommendationsSource {
     keywordTable?: string
     /** Google Ads recommendation types the account auto-applies, used to flag changes made without review. */
     recommendationSubscriptionTable?: string
+    /** Google Ads assets linked to the account, used to count the sitelinks and callouts every campaign can show. */
+    customerAssetTable?: string
+    /** Google Ads assets linked to each campaign, used to count its own sitelinks and callouts. */
+    campaignAssetTable?: string
     /** Google Ads daily campaign conversions split by conversion action. */
     campaignConversionActionTable?: string
     /** Google Ads daily search term conversions split by conversion action. */
@@ -9389,6 +9393,7 @@ export type MarketingAnalyticsRecommendationRule =
     | 'search_settings'
     | 'ad_copy'
     | 'auto_apply'
+    | 'ad_assets'
 
 export type MarketingAnalyticsRecommendationLevel = 'account' | 'campaign' | 'search_term' | 'ad_group'
 

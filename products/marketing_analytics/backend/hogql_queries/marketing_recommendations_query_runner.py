@@ -61,11 +61,13 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     RECOMMENDATION_SOURCE_TYPES,
     Ad,
     AdGroupAds,
+    CampaignAssets,
     CampaignStats,
     ExcludedSearch,
     FlaggedAd,
     Keyword,
     KeywordTracking,
+    LinkedAssets,
     NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
@@ -399,6 +401,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if missing:
                 # Campaign and search term CPAs feed each other, so the account falls back as a whole.
                 actions = None
+            account_assets, campaign_assets = self._linked_assets(source)
             campaigns = tuple(
                 self._campaigns(source, actions, posthog_by_campaign, bool(posthog and posthog.unmatched_campaigns))
             )
@@ -435,6 +438,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                         customer_id=self._customer_id(source),
                         account_name=self._account_name(source),
                         auto_applied_types=self._auto_applied_types(source),
+                        account_assets=account_assets,
+                        campaign_assets=campaign_assets,
                         search_term_conversions=posthog_by_campaign is None,
                         posthog_conversions_unmatched=bool(posthog and posthog.unmatched_campaigns),
                     )
@@ -1082,6 +1087,42 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             if row[1] in spend and spend[row[1]][0]
         ]
 
+    def _linked_assets(
+        self, source: MarketingAnalyticsRecommendationsSource
+    ) -> tuple[LinkedAssets | None, tuple[CampaignAssets, ...]]:
+        customer, campaign = source.customerAssetTable, source.campaignAssetTable
+        if not customer or not campaign or not self._readable(customer) or not self._readable(campaign):
+            return None, ()
+        # Links that Google will not serve, such as disapproved assets, do not count toward the recommended number.
+        serving = (
+            "toString({status}) = 'ENABLED' AND toString({primary_status}) NOT IN ('NOT_ELIGIBLE', 'REMOVED', 'PAUSED')"
+        )
+        counts = f"""
+            countIf(toString({{field_type}}) = 'SITELINK' AND {serving}),
+            countIf(toString({{field_type}}) = 'CALLOUT' AND {serving})
+        """
+        account = self._select(
+            f"SELECT {counts} FROM {{table}}",
+            customer,
+            field_type=ast.Field(chain=["customer_asset_field_type"]),
+            status=ast.Field(chain=["customer_asset_status"]),
+            primary_status=ast.Field(chain=["customer_asset_primary_status"]),
+        )
+        rows = self._select(
+            f"SELECT toString(campaign_id), {counts} FROM {{table}} GROUP BY campaign_id",
+            campaign,
+            field_type=ast.Field(chain=["campaign_asset_field_type"]),
+            status=ast.Field(chain=["campaign_asset_status"]),
+            primary_status=ast.Field(chain=["campaign_asset_primary_status"]),
+        )
+        return (
+            LinkedAssets(sitelinks=int(account[0][0] or 0), callouts=int(account[0][1] or 0)),
+            tuple(
+                CampaignAssets(campaign_id=row[0], assets=LinkedAssets(sitelinks=int(row[1]), callouts=int(row[2])))
+                for row in rows
+            ),
+        )
+
     def _auto_applied_types(self, source: MarketingAnalyticsRecommendationsSource) -> tuple[str, ...]:
         table = source.recommendationSubscriptionTable
         if not table or not self._readable(table):
@@ -1322,6 +1363,8 @@ def _recommendation_source(source_type: str, tables: dict[str, str]) -> Marketin
             adGroupStatsTable=tables.get("ad_group_stats"),
             keywordTable=tables.get("keyword"),
             recommendationSubscriptionTable=tables.get("recommendation_subscription"),
+            customerAssetTable=tables.get("customer_asset"),
+            campaignAssetTable=tables.get("campaign_asset"),
             performanceMaxSearchTermTable=tables.get("performance_max_search_term_stats"),
             campaignConversionActionTable=tables.get("campaign_conversion_action_stats"),
             searchTermConversionActionTable=tables.get("search_term_conversion_action_stats"),

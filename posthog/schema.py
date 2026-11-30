@@ -7565,6 +7565,10 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
         default=None,
         description=("Google Ads ad table, used to read the ad copy and landing pages of each ad group."),
     )
+    campaignAssetTable: str | None = Field(
+        default=None,
+        description=("Google Ads assets linked to each campaign, used to count its own sitelinks and callouts."),
+    )
     campaignConversionActionTable: str | None = Field(
         default=None,
         description="Google Ads daily campaign conversions split by conversion action.",
@@ -7574,6 +7578,12 @@ class MarketingAnalyticsRecommendationsSource(BaseModel):
     )
     campaignStatsTable: str | None = Field(default=None, description="Google Ads daily campaign stats table.")
     campaignTable: str | None = Field(default=None, description="Google Ads campaign table.")
+    customerAssetTable: str | None = Field(
+        default=None,
+        description=(
+            "Google Ads assets linked to the account, used to count the sitelinks and callouts every campaign can show."
+        ),
+    )
     customerTable: str | None = Field(
         default=None,
         description="Google Ads customer table, used for the account currency.",

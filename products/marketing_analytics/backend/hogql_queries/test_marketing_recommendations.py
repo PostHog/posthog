@@ -12,11 +12,13 @@ from products.marketing_analytics.backend.hogql_queries.marketing_recommendation
     SEARCH_CONSOLE_URL,
     Ad,
     AdGroupAds,
+    CampaignAssets,
     CampaignStats,
     ExcludedSearch,
     FlaggedAd,
     Keyword,
     KeywordTracking,
+    LinkedAssets,
     NetworkSpend,
     OrganicQueryStats,
     PolicyAds,
@@ -1813,6 +1815,85 @@ class TestMarketingRecommendations(SimpleTestCase):
             [("account", True)] if expected else []
         )
         for rec in rows:
+            validate_identity(rec.identity)
+
+    @parameterized.expand(
+        [
+            (
+                "enough_on_the_campaign",
+                LinkedAssets(sitelinks=0, callouts=0),
+                LinkedAssets(sitelinks=4, callouts=4),
+                {},
+                None,
+            ),
+            (
+                "missing_callouts",
+                LinkedAssets(sitelinks=0, callouts=0),
+                LinkedAssets(sitelinks=6, callouts=0),
+                {},
+                (
+                    "Add callouts",
+                    "It has 0 callouts at the campaign or account level",
+                    "Add callouts to the campaign, such as short selling points like a free trial or no credit card needed, until it has at least 4.",
+                ),
+            ),
+            (
+                "account_assets_cover_a_campaign_without_its_own",
+                LinkedAssets(sitelinks=4, callouts=4),
+                None,
+                {},
+                None,
+            ),
+            (
+                "campaign_sitelinks_replace_the_account_ones",
+                LinkedAssets(sitelinks=8, callouts=4),
+                LinkedAssets(sitelinks=2, callouts=0),
+                {},
+                (
+                    "Add sitelinks",
+                    "It has 2 sitelinks at the campaign or account level",
+                    "Add sitelinks to the campaign, such as links to pricing, docs or a signup page, until it has at least 4.",
+                ),
+            ),
+            (
+                "both_missing",
+                LinkedAssets(sitelinks=0, callouts=1),
+                None,
+                {},
+                (
+                    "Add sitelinks and callouts",
+                    "It has 0 sitelinks and 1 callout at the campaign or account level",
+                    "Add at least 4 callouts to the campaign, such as short selling points like a free trial or no credit card needed. Callouts added to the campaign replace the ones linked to the account.",
+                ),
+            ),
+            ("tables_not_synced", None, None, {}, None),
+            ("paused_campaign", LinkedAssets(sitelinks=0, callouts=0), None, {"primary_status": "PAUSED"}, None),
+            ("not_search", LinkedAssets(sitelinks=0, callouts=0), None, {"channel_type": "PERFORMANCE_MAX"}, None),
+            ("under_one_percent_of_search_spend", LinkedAssets(sitelinks=0, callouts=0), None, {"cost": 5.0}, None),
+        ]
+    )
+    def test_ad_assets_asks_for_four_sitelinks_and_four_callouts(
+        self,
+        _name: str,
+        account: LinkedAssets | None,
+        own: LinkedAssets | None,
+        campaign: dict[str, object],
+        expected: tuple[str, str, str] | None,
+    ) -> None:
+        big = _campaign(id="c2", name="Other", cost=1000.0)
+        inputs = replace(
+            _inputs((_campaign(**campaign), big)),
+            account_assets=account,
+            campaign_assets=(CampaignAssets(campaign_id="c1", assets=own),) if own else (),
+        )
+
+        rows = [rec for rec in recommend(inputs) if rec.rule == "ad_assets" and rec.subject == "Search"]
+
+        assert [(rec.action, rec.reason.split(". ")[0], (rec.steps or [])[-1].text) for rec in rows] == (
+            [expected] if expected else []
+        )
+        for rec in rows:
+            assert rec.identity.campaign_id == "c1"
             validate_identity(rec.identity)
 
 

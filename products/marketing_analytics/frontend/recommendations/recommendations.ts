@@ -32,6 +32,7 @@ export const RECOMMENDATION_RULE_LABELS: Record<MarketingAnalyticsRecommendation
     search_settings: 'Search campaign settings',
     ad_copy: 'Ad copy',
     auto_apply: 'Auto-applied recommendations',
+    ad_assets: 'Sitelinks and callouts',
 }
 
 export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommendationRule, string> = {
@@ -57,6 +58,8 @@ export const RECOMMENDATION_RULE_DESCRIPTIONS: Record<MarketingAnalyticsRecommen
     ad_copy:
         'Search ad groups with at least 1% of spend that have no enabled responsive search ad, that have keywords Google rates below average for expected click-through rate or ad relevance, or, with 1,000 or more impressions a month, fewer than 2 ads rated Good or Excellent for ad strength.',
     auto_apply: 'Google Ads accounts with spend that apply at least one type of Google recommendation without review.',
+    ad_assets:
+        'Search campaigns with at least 1% of Search spend that have fewer than 4 sitelinks or 4 callouts at the campaign or account level.',
 }
 
 // Completes "Benchmark $40, ...".
@@ -94,6 +97,7 @@ const RULE_CATEGORIES: Record<
     search_settings: 'waste',
     ad_copy: 'fix',
     auto_apply: 'fix',
+    ad_assets: 'fix',
 }
 
 export const RECOMMENDATION_CATEGORY_LABELS: Record<RecommendationCategory, string> = {
@@ -392,6 +396,16 @@ const DATA_GAP_TABLES: Omit<RecommendationDataGap, 'sourceId' | 'sourceName'>[] 
         rules: ['auto_apply'],
     },
     {
+        table: 'customer_asset',
+        purpose: 'count the sitelinks and callouts linked to the whole account.',
+        rules: ['ad_assets'],
+    },
+    {
+        table: 'campaign_asset',
+        purpose: 'count the sitelinks and callouts linked to each campaign.',
+        rules: ['ad_assets'],
+    },
+    {
         table: 'campaign_impression_share_stats',
         purpose: 'tell budget limits from ad rank limits.',
         rules: ['budget_constrained', 'scale_campaign'],
@@ -481,6 +495,8 @@ export function recommendationsSource(source: ExternalDataSource): MarketingAnal
             adGroupStatsTable: syncedTable(source, 'ad_group_stats'),
             keywordTable: syncedTable(source, 'keyword'),
             recommendationSubscriptionTable: syncedTable(source, 'recommendation_subscription'),
+            customerAssetTable: syncedTable(source, 'customer_asset'),
+            campaignAssetTable: syncedTable(source, 'campaign_asset'),
         }
     }
     if (source.source_type === 'GoogleSearchConsole') {

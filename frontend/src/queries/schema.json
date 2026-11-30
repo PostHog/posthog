@@ -41081,7 +41081,8 @@
                 "conversion_mismatch",
                 "search_settings",
                 "ad_copy",
-                "auto_apply"
+                "auto_apply",
+                "ad_assets"
             ],
             "type": "string"
         },
@@ -41317,6 +41318,10 @@
                     "description": "Google Ads ad table, used to read the ad copy and landing pages of each ad group.",
                     "type": "string"
                 },
+                "campaignAssetTable": {
+                    "description": "Google Ads assets linked to each campaign, used to count its own sitelinks and callouts.",
+                    "type": "string"
+                },
                 "campaignConversionActionTable": {
                     "description": "Google Ads daily campaign conversions split by conversion action.",
                     "type": "string"
@@ -41331,6 +41336,10 @@
                 },
                 "campaignTable": {
                     "description": "Google Ads campaign table.",
+                    "type": "string"
+                },
+                "customerAssetTable": {
+                    "description": "Google Ads assets linked to the account, used to count the sitelinks and callouts every campaign can show.",
                     "type": "string"
                 },
                 "customerTable": {

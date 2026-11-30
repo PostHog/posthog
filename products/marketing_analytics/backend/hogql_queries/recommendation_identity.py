@@ -14,7 +14,14 @@ from posthog.dataclasses import frozen
 ACCOUNT_AGNOSTIC_RULES = frozenset({Rule.CONTENT_GAP, Rule.KEYWORD_GAP, Rule.STRIKING_DISTANCE})
 SEARCH_TERM_RULES = frozenset({Rule.BRAND_OVERLAP, Rule.SPEND_WITHOUT_CONVERSIONS}) | ACCOUNT_AGNOSTIC_RULES
 CAMPAIGN_RULES = frozenset(
-    {Rule.BRAND_LEAK, Rule.POLICY_LIMITED, Rule.REVIEW_CAMPAIGN, Rule.SCALE_CAMPAIGN, Rule.SEARCH_SETTINGS}
+    {
+        Rule.BRAND_LEAK,
+        Rule.POLICY_LIMITED,
+        Rule.REVIEW_CAMPAIGN,
+        Rule.SCALE_CAMPAIGN,
+        Rule.SEARCH_SETTINGS,
+        Rule.AD_ASSETS,
+    }
 )
 # The ad group id is the subject, so a renamed ad group keeps its resolution.
 AD_GROUP_RULES = frozenset({Rule.AD_COPY})

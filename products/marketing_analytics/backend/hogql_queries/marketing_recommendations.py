@@ -127,6 +127,7 @@ ADS_CAMPAIGNS_URL = "https://ads.google.com/aw/campaigns"
 ADS_KEYWORDS_URL = "https://ads.google.com/aw/keywords"
 ADS_ADS_URL = "https://ads.google.com/aw/ads"
 ADS_ASSET_GROUPS_URL = "https://ads.google.com/aw/assetgroup"
+ADS_ASSETS_URL = "https://ads.google.com/aw/assetreport/associations"
 ADS_POLICY_ISSUES_URL = "https://ads.google.com/aw/policy/ads/issues"
 ADS_NEGATIVE_KEYWORDS_URL = "https://ads.google.com/aw/keywords/negative"
 ADS_SEARCH_TERMS_URL = "https://ads.google.com/aw/keywords/searchterms"
@@ -175,6 +176,10 @@ MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
 BELOW_AVERAGE = "BELOW_AVERAGE"
 QUALITY_KEYWORDS_SHOWN = 3
 AUTO_APPLY_TYPES_SHOWN = 5
+RECOMMENDED_SITELINKS = 4
+RECOMMENDED_CALLOUTS = 4
+ASSET_SITELINK_EXAMPLES = "links to pricing, docs or a signup page"
+ASSET_CALLOUT_EXAMPLES = "short selling points like a free trial or no credit card needed"
 # Only these types move spend, so the auto_apply card warns about spend only when one of them is active.
 AUTO_APPLY_SPEND_LABELS: Mapping[str, str] = {
     "CAMPAIGN_BUDGET": "raise your budgets",
@@ -204,6 +209,18 @@ BENCHMARK_LABELS = {
     BenchmarkSource.CAMPAIGN: "the campaign's non-brand CPA",
     BenchmarkSource.ACCOUNT: "the account's non-brand CPA",
 }
+
+
+@frozen
+class LinkedAssets:
+    sitelinks: int
+    callouts: int
+
+
+@frozen
+class CampaignAssets:
+    campaign_id: str
+    assets: LinkedAssets
 
 
 @frozen
@@ -358,6 +375,9 @@ class RecommendationInputs:
     customer_id: str | None = None
     account_name: str = GOOGLE_ADS_ACCOUNT_LABEL
     auto_applied_types: tuple[str, ...] = ()
+    # None when the asset link tables are not synced, so an unknown count never reads as zero.
+    account_assets: LinkedAssets | None = None
+    campaign_assets: tuple[CampaignAssets, ...] = ()
     keyword_tracking: KeywordTracking | None = None
     ads: tuple[Ad, ...] = ()
     keywords: tuple[Keyword, ...] = ()
@@ -1086,7 +1106,67 @@ class _Recommender:
             for campaign in self.campaigns.values()
             if (recommendation := self._search_settings(campaign))
         )
+        recommendations.extend(
+            recommendation for campaign in self.campaigns.values() if (recommendation := self._ad_assets(campaign))
+        )
         return recommendations
+
+    def _ad_assets(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation | None:
+        account = self.inputs.account_assets
+        if (
+            account is None
+            or campaign.channel_type != "SEARCH"
+            or campaign.primary_status in INACTIVE_STATUSES
+            or campaign.cost < MINOR_IMPACT_SHARE * self.search_cost
+        ):
+            return None
+        own = next((linked.assets for linked in self.inputs.campaign_assets if linked.campaign_id == campaign.id), None)
+        missing: list[tuple[str, int, str]] = []
+        for label, own_count, account_count, recommended, examples in (
+            (
+                "sitelink",
+                own.sitelinks if own else 0,
+                account.sitelinks,
+                RECOMMENDED_SITELINKS,
+                ASSET_SITELINK_EXAMPLES,
+            ),
+            ("callout", own.callouts if own else 0, account.callouts, RECOMMENDED_CALLOUTS, ASSET_CALLOUT_EXAMPLES),
+        ):
+            # Assets of a type linked to the campaign replace the account's assets of that type.
+            count = own_count or account_count
+            if count >= recommended:
+                continue
+            step = f"Add {label}s to the campaign, such as {examples}, until it has at least {recommended}."
+            if not own_count and account_count:
+                step = (
+                    f"Add at least {recommended} {label}s to the campaign, such as {examples}. {label.capitalize()}s "
+                    f"added to the campaign replace the ones linked to the account."
+                )
+            missing.append((label, count, step))
+        if not missing:
+            return None
+        action = "Add " + " and ".join(f"{label}s" for label, _, _ in missing)
+        counts = _join([f"{count} {label}{'' if count == 1 else 's'}" for label, count, _ in missing])
+        return self._campaign_recommendation(
+            MarketingAnalyticsRecommendationRule.AD_ASSETS,
+            campaign,
+            action,
+            f"It has {counts} at the campaign or account level. Google recommends at least {RECOMMENDED_SITELINKS} "
+            f"sitelinks and {RECOMMENDED_CALLOUTS} callouts in each Search campaign, so its ads can show extra links "
+            "and selling points.",
+            None,
+            "gain",
+            "measured",
+            steps=(
+                Step(
+                    text="Open Assets in Google Ads and filter by Campaign for this campaign.",
+                    copyValue=campaign.name,
+                    url=ADS_ASSETS_URL,
+                    linkText="Assets",
+                ),
+                *(Step(text=step) for _, _, step in missing),
+            ),
+        )
 
     def _search_settings(self, campaign: CampaignStats) -> MarketingAnalyticsRecommendation | None:
         if campaign.channel_type != "SEARCH" or campaign.primary_status in INACTIVE_STATUSES:
