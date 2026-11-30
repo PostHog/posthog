@@ -968,15 +968,11 @@ def has_live_third_party_oauth_access(user: "User") -> bool:
     return User.objects.filter(pk=user.pk).filter(has_refresh_token | has_access_token).exists()
 
 
-CHAT_CONNECTOR_CLIENT_IDS: tuple[str, ...] = (
-    "https://claude.ai/oauth/mcp-oauth-client-metadata",
-    "https://chatgpt.com/oauth/client.json",
-    "https://chatgpt.com/oauth/kxnWncnkxM6t/client.json",
-)
+CLAUDE_APP_CONNECTOR_CLIENT_ID = "https://claude.ai/oauth/mcp-oauth-client-metadata"
 
 
-def has_live_chat_connector_oauth_access(user: "User") -> bool:
-    connector = {"application__client_id__in": CHAT_CONNECTOR_CLIENT_IDS}
+def has_live_claude_app_oauth_access(user: "User") -> bool:
+    connector = {"application__client_id": CLAUDE_APP_CONNECTOR_CLIENT_ID}
     has_refresh_token = Exists(live_oauth_refresh_tokens(user).filter(**connector))
     has_access_token = Exists(live_oauth_access_tokens(user).filter(**connector))
     return User.objects.filter(pk=user.pk).filter(has_refresh_token | has_access_token).exists()
