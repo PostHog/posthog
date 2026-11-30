@@ -39,6 +39,24 @@ from posthog.temporal.session_replay.rasterize_recording.types import Navigation
 
 from products.exports.backend.models.exported_asset import ExportedAsset
 from products.replay_vision.backend.consent import is_ai_data_processing_approved
+from products.replay_vision.backend.core.scanners.base import (
+    STEP_CORE,
+    STEP_LOOKUPS,
+    STEP_MAX_OUTPUT_TOKENS,
+    STEP_SIGNALS,
+    TIMESTAMP_CITATION_RE,
+    BaseScanner,
+    BaseScannerOutput,
+    ChipSegment,
+    MissionStep,
+    Segment,
+    SignalFinding,
+    SignalsResponse,
+    TextSegment,
+    render_signals_instruction,
+)
+from products.replay_vision.backend.core.scanners.classifier import ClassifierScanner
+from products.replay_vision.backend.core.scanners.experiment import ExperimentScanner
 from products.replay_vision.backend.distinct_ids import replay_vision_distinct_id
 from products.replay_vision.backend.gemini_client import AI_PRODUCT, replay_gemini_client
 from products.replay_vision.backend.learned_rules import ScanRules, load_scan_rules
@@ -73,24 +91,6 @@ from products.replay_vision.backend.temporal.network_capture import SessionNetwo
 from products.replay_vision.backend.temporal.network_tool import NetworkIndex, build_network_index
 from products.replay_vision.backend.temporal.pii_check import keep_unrequested_pii_out
 from products.replay_vision.backend.temporal.scanners import scanner_from_snapshot
-from products.replay_vision.backend.temporal.scanners.base import (
-    STEP_CORE,
-    STEP_LOOKUPS,
-    STEP_MAX_OUTPUT_TOKENS,
-    STEP_SIGNALS,
-    TIMESTAMP_CITATION_RE,
-    BaseScanner,
-    BaseScannerOutput,
-    ChipSegment,
-    MissionStep,
-    Segment,
-    SignalFinding,
-    SignalsResponse,
-    TextSegment,
-    render_signals_instruction,
-)
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierScanner
-from products.replay_vision.backend.temporal.scanners.experiment import ExperimentScanner
 from products.replay_vision.backend.temporal.state import load_scanner_llm_inputs, load_session_network
 from products.replay_vision.backend.temporal.types import (
     CallScannerProviderInputs,

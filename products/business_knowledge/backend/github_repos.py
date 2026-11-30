@@ -36,6 +36,7 @@ from posthog.models.integration_repository_cache import (
 )
 from posthog.models.team.team import Team
 from posthog.models.user import User
+from posthog.synthetic_user import SyntheticUser
 
 from .learning_settings import get_environment_business_knowledge_config
 from .models import TeamBusinessKnowledgeConfig
@@ -81,6 +82,11 @@ class GithubReposError(Exception):
 class RepositoryHitKind(models.TextChoices):
     PATH = "path", "Path"
     README = "readme", "Readme"
+
+
+class RepositoryVisibility(models.TextChoices):
+    PUBLIC = "public", "Public"
+    PRIVATE = "private", "Private"
 
 
 class RepositoryCacheStatus(models.TextChoices):
@@ -142,7 +148,7 @@ def connection_status(team: Team) -> dict[str, Any]:
     repos = _repo_names(config.github_repos) if config is not None else []
     integration = _integration_for(team.id, integration_id) if integration_id is not None else None
     if integration is None:
-        return {"connected": False, "integration_id": None, "integration_name": "", "repos": []}
+        return {"connected": False, "integration_id": None, "integration_name": "", "repos": [], "repo_visibility": []}
     account = integration.config.get("account", {}) if isinstance(integration.config, dict) else {}
     name = account.get("name", "") if isinstance(account, dict) else ""
     return {
@@ -150,7 +156,29 @@ def connection_status(team: Team) -> dict[str, Any]:
         "integration_id": integration.id,
         "integration_name": name if isinstance(name, str) else "",
         "repos": repos,
+        "repo_visibility": _repo_visibility(integration, repos),
     }
+
+
+def _repo_visibility(integration: IntegrationRecord, repos: list[str]) -> list[dict[str, str]]:
+    # A cache read only, so the status endpoint never waits on GitHub. Repositories cached before
+    # GitHub's `private` flag was stored have no entry, and the UI shows no label for them.
+    listed = GitHubIntegration(
+        integration, source="business_knowledge", priority=Priority.NORMAL
+    ).list_all_cached_repositories(allow_refresh=False)
+    private_by_name = {
+        item["full_name"].lower(): item["private"]
+        for item in listed
+        if isinstance(item, dict) and isinstance(item.get("full_name"), str) and isinstance(item.get("private"), bool)
+    }
+    return [
+        {
+            "full_name": full_name,
+            "visibility": RepositoryVisibility.PRIVATE if private_by_name[full_name] else RepositoryVisibility.PUBLIC,
+        }
+        for full_name in repos
+        if full_name in private_by_name
+    ]
 
 
 def connect_github(team: Team, integration_id: int) -> dict[str, Any]:
@@ -193,7 +221,7 @@ def select_github_repos(team: Team, repos: list[str]) -> dict[str, Any]:
 
 def search_repositories(
     team: Team,
-    user: User,
+    user: User | SyntheticUser,
     query: str,
     repo: str | None,
     library_id: UUID | None = None,
@@ -227,7 +255,7 @@ def search_repositories(
 
 
 def read_repository_file(
-    team: Team, user: User, repo: str, path: str, library_id: UUID | None = None
+    team: Team, user: User | SyntheticUser, repo: str, path: str, library_id: UUID | None = None
 ) -> RepositoryFile:
     integration, allowed = _require_allowlist(team)
     full_name = repo.lower()
@@ -618,7 +646,7 @@ def _serialized_chars(result: RepositorySearchOutcome | RepositoryFile) -> int:
 
 def _capture_tool(
     team: Team,
-    user: User,
+    user: User | SyntheticUser,
     tool: str,
     result_count: int,
     states: list[RepositoryCacheState],

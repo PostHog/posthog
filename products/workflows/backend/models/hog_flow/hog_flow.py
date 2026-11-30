@@ -251,6 +251,8 @@ class HogFlow(Taggable, UUIDTModel):
     # The record another product's "message these people" entry point started this flow from, as
     # "<kind>:<id>". A later broadcast from the same record warns that this one already went out.
     source_record = models.CharField(max_length=255, null=True, blank=True)
+    entry_attempt_id = models.UUIDField(null=True, blank=True)
+    first_real_send_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
     created_by = models.ForeignKey("posthog.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
@@ -310,6 +312,8 @@ class HogFlow(Taggable, UUIDTModel):
     # a draft's secrets are promoted to `encrypted_inputs` on publish and dropped on discard, without
     # touching the live values.
     draft_encrypted_inputs: EncryptedJSONStringField = EncryptedJSONStringField(null=True, blank=True)
+    # Distinguish workflows disabled from live so MCP content edits still stage while status is draft.
+    disabled_from_active = models.BooleanField(default=False, db_default=False)
 
     # Skip-forward map for deleted steps: {deleted_action_id: next surviving action_id}. Maintained
     # by the API whenever a live graph edit deletes actions, so runs parked on a deleted step can
