@@ -57,13 +57,16 @@ class TestWarehouseColumnAnnotation(APIBaseTest):
         assert results[0]["description_source"] == "ai_generated"
 
     def test_patch_marks_as_user_edited(self):
+        code_ref = {"path": "app/models/charge.py", "line": 12, "commit_sha": None}
         annotation = WarehouseColumnAnnotation.objects.for_team(self.team.pk).create(
             team=self.team,
             table=self.table,
             column_name="amount",
             description="charge amount in cents",
-            description_source=WarehouseColumnAnnotation.DescriptionSource.AI_GENERATED,
+            description_source=WarehouseColumnAnnotation.DescriptionSource.CODE_DERIVED,
+            code_ref=code_ref,
         )
+        assert self.client.get(self._url(f"{annotation.id}/")).json()["code_ref"] == code_ref
 
         response = self.client.patch(self._url(f"{annotation.id}/"), {"description": "amount the customer paid, USD"})
         assert response.status_code == 200, response.json()
@@ -71,6 +74,7 @@ class TestWarehouseColumnAnnotation(APIBaseTest):
         assert body["description"] == "amount the customer paid, USD"
         assert body["description_source"] == "user_edited"
         assert body["is_user_edited"] is True
+        assert body["code_ref"] is None
 
         annotation.refresh_from_db()
         assert annotation.is_user_edited is True

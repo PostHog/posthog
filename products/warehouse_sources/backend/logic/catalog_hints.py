@@ -166,7 +166,17 @@ def save_description_hints(
             rows,
             update_conflicts=True,
             unique_fields=["source", "table_name", "column_name"],
-            update_fields=["description", "code_path", "code_line", "commit_sha", "created_by", "updated_at"],
+            # A re-sent hint is pending again, so the next sync applies the new text.
+            update_fields=[
+                "description",
+                "code_path",
+                "code_line",
+                "commit_sha",
+                "created_by",
+                "status",
+                "drop_reason",
+                "updated_at",
+            ],
         )
     return len(rows)
 

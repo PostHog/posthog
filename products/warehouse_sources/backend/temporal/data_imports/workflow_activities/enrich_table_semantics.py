@@ -618,6 +618,8 @@ def _upsert_annotation(
         description=description,
         source=source,
         ai_model=ai_model,
+        # A citation belongs to code-derived text only, so a canonical write over such text drops it.
+        extra_fields={"code_ref": None},
     )
 
 

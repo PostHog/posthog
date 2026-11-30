@@ -3,6 +3,8 @@ from django.db import models
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import CreatedMetaFields, UpdatedMetaFields, UUIDModel, sane_repr
 
+from products.warehouse_sources.backend.types import WarehouseCatalogHintDropReason, WarehouseCatalogHintStatus
+
 
 class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFields, UUIDModel):
     """A description of a source table or column that an agent took from the project's source code.
@@ -26,6 +28,12 @@ class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     code_path = models.CharField(max_length=512)
     code_line = models.PositiveIntegerField(null=True, blank=True)
     commit_sha = models.CharField(max_length=40, blank=True, default="")
+    status = models.CharField(
+        max_length=16, choices=WarehouseCatalogHintStatus.choices, default=WarehouseCatalogHintStatus.PENDING
+    )
+    drop_reason = models.CharField(
+        max_length=32, choices=WarehouseCatalogHintDropReason.choices, blank=True, default=""
+    )
 
     __repr__ = sane_repr("source_id", "table_name", "column_name")
 

@@ -32,6 +32,8 @@ __all__ = [
     "ManagedWarehouseSQLMode",
     "PartitionSettings",
     "SourceKey",
+    "WarehouseCatalogHintDropReason",
+    "WarehouseCatalogHintStatus",
     "WarehouseColumnAnnotationDescriptionSource",
     "source_key",
 ]
@@ -1695,6 +1697,19 @@ _DESCRIPTION_SOURCE_PRECEDENCE = (
     WarehouseColumnAnnotationDescriptionSource.CANONICAL,
     WarehouseColumnAnnotationDescriptionSource.USER_EDITED,
 )
+
+
+class WarehouseCatalogHintStatus(LabeledStrEnum):
+    """What the last post-sync step did with a catalog hint. A re-sent hint is pending again."""
+
+    PENDING = "pending", "Pending"
+    APPLIED = "applied", "Applied"
+    DROPPED = "dropped", "Dropped"
+
+
+class WarehouseCatalogHintDropReason(LabeledStrEnum):
+    COLUMN_NOT_SYNCED = "column_not_synced", "The synced table has no such column"
+    OUTRANKED = "outranked", "A curated or user-written description takes precedence"
 
 
 class WarehouseColumnSensitivity(LabeledStrEnum):

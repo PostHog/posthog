@@ -26,7 +26,7 @@ from django.db import close_old_connections
 from structlog.contextvars import bind_contextvars
 from temporalio import activity, workflow
 from temporalio.common import RetryPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ActivityError, WorkflowAlreadyStartedError
 from temporalio.workflow import ParentClosePolicy
 
 from posthog.models.team.team import Team
@@ -38,6 +38,7 @@ from products.managed_warehouse.backend.facade.temporal import (
     DataImportsDuckLakeCopyInputs,
     DuckLakeCopyDataImportsWorkflow,
 )
+from products.warehouse_sources.backend.logic.catalog_hint_application import apply_hints, hints_waiting
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.external_product_hooks import (
@@ -152,6 +153,11 @@ def _emit_signals_gate(gate: PostImportGateContext) -> bool:
     return emit_signals_enabled_for(gate.team_id, gate.source_type, gate.schema.name, gate.ai_data_processing_approved)
 
 
+def _catalog_hints_gate(gate: PostImportGateContext) -> bool:
+    # Hints come from the customer's own code, not from a model, so the AI data-processing opt-in does not gate them.
+    return gate.schema.table_id is not None and hints_waiting(gate.team_id, gate.schema.source_id, gate.schema.name)
+
+
 def _enrichment_gate(gate: PostImportGateContext) -> bool:
     # Same gates create_external_data_job_model_activity applies for V2, but evaluated
     # post-register: columns this sync added are already visible, so enrichment picks
@@ -212,6 +218,28 @@ def cleanup_source_after_sync_activity(inputs: PostImportWorkflowInputs) -> None
         return
     source_model = job.pipeline
     SourceRegistry.get_source(source_model.source_type).cleanup_after_sync(source_model, job)
+
+
+@activity.defn
+@with_internal_db_retries
+def apply_catalog_hints_activity(inputs: PostImportWorkflowInputs) -> None:
+    """Write the table's waiting catalog hints as code-derived descriptions."""
+    close_old_connections()
+    apply_hints(inputs.team_id, uuid.UUID(inputs.schema_id))
+
+
+async def _start_catalog_hints(inputs: PostImportWorkflowInputs, ctx: PostImportContext) -> None:
+    # Awaited, so the hints land before semantic enrichment starts and the LLM skips the described columns.
+    try:
+        await workflow.execute_activity(
+            apply_catalog_hints_activity,
+            inputs,
+            start_to_close_timeout=dt.timedelta(minutes=5),
+            retry_policy=RetryPolicy(maximum_attempts=3),
+        )
+    except ActivityError:
+        # The hints stay waiting and apply on a later sync, so the steps after this one still run.
+        workflow.logger.warning("Catalog hints failed to apply, continuing", extra={"schema_id": inputs.schema_id})
 
 
 async def _start_emit_signals(inputs: PostImportWorkflowInputs, ctx: PostImportContext) -> None:
@@ -346,6 +374,7 @@ async def _start_source_cleanup(inputs: PostImportWorkflowInputs, ctx: PostImpor
 
 
 EMIT_SIGNALS_STEP = "emit-signals"
+CATALOG_HINTS_STEP = "catalog-hints"
 SEMANTIC_ENRICHMENT_STEP = "semantic-enrichment"
 TABLE_STATISTICS_STEP = "table-statistics"
 TABLE_SIZE_STEP = "table-size"
@@ -358,6 +387,7 @@ SOURCE_CLEANUP_STEP = "source-cleanup"
 # gate on the activity side, commands on the workflow side, nothing in the workflow body.
 POST_IMPORT_STEPS: tuple[PostImportStep, ...] = (
     PostImportStep(key=EMIT_SIGNALS_STEP, enabled=_emit_signals_gate, start=_start_emit_signals),
+    PostImportStep(key=CATALOG_HINTS_STEP, enabled=_catalog_hints_gate, start=_start_catalog_hints),
     PostImportStep(key=SEMANTIC_ENRICHMENT_STEP, enabled=_enrichment_gate, start=_start_semantic_enrichment),
     PostImportStep(key=TABLE_STATISTICS_STEP, enabled=_statistics_gate, start=_start_table_statistics),
     PostImportStep(key=TABLE_SIZE_STEP, enabled=_table_size_gate, start=_start_table_size),

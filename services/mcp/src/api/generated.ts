@@ -30489,6 +30489,21 @@ export namespace Schemas {
       path: string;
     }
 
+    export interface CodeReference {
+      /** Repository-relative path of the file that states the description. */
+      path: string;
+      /**
+         * Line in that file where the fact starts.
+         * @nullable
+         */
+      line: number | null;
+      /**
+         * Commit that the agent read.
+         * @nullable
+         */
+      commit_sha: string | null;
+    }
+
     /**
      * Request body for turning reviews on for a repository from a connected installation.
      */
@@ -91093,6 +91108,8 @@ export namespace Schemas {
       readonly ai_model: string;
       /** True once a user has edited this annotation; such rows are never overwritten. */
       readonly is_user_edited: boolean;
+      /** Where in the project's code a code_derived description came from. Null for any other source. */
+      readonly code_ref: CodeReference | null;
       readonly created_at: string;
       /** @nullable */
       readonly updated_at: string | null;
@@ -103707,6 +103724,8 @@ export namespace Schemas {
       readonly ai_model?: string;
       /** True once a user has edited this annotation; such rows are never overwritten. */
       readonly is_user_edited?: boolean;
+      /** Where in the project's code a code_derived description came from. Null for any other source. */
+      readonly code_ref?: CodeReference | null;
       readonly created_at?: string;
       /** @nullable */
       readonly updated_at?: string | null;

@@ -138,12 +138,14 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         second = {**first, "description": "1 is paid, 2 is refunded."}
 
         assert self._post([first])["status"] == status.HTTP_200_OK
+        WarehouseCatalogHint.objects.for_team(self.team.pk).update(status="applied")
         result = self._post([second])
 
         assert result == {"status": status.HTTP_200_OK, "body": {"saved": 1}}
         assert self._stored() == [
             {"table_name": "public.orders", "column_name": "status", "description": "1 is paid, 2 is refunded."}
         ]
+        assert WarehouseCatalogHint.objects.for_team(self.team.pk).get().status == "pending"
 
     def test_a_refused_batch_stores_nothing_and_names_every_refused_hint(self) -> None:
         valid = {

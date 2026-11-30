@@ -29,6 +29,9 @@ class WarehouseColumnAnnotation(TeamScopedRootMixin, CreatedMetaFields, UpdatedM
     description_source = models.CharField(max_length=32, choices=DescriptionSource.choices)
     ai_model = models.CharField(max_length=128, null=True, blank=True)
     is_user_edited = models.BooleanField(default=False)
+    # Where a `code_derived` description came from: {"path", "line", "commit_sha"}. Kept out of the
+    # description text, which every agent query reads, so the text stays short.
+    code_ref = models.JSONField(null=True, blank=True)
 
     __repr__ = sane_repr("table_id", "column_name", "description_source")
 

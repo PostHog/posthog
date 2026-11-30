@@ -767,6 +767,66 @@ def test_statistics_and_enrichment_start_only_when_the_child_has_work(
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize(
+    "hint_status,expect_hints",
+    [
+        pytest.param(None, False, id="no_hints"),
+        pytest.param("pending", True, id="pending_hint"),
+        pytest.param("applied", False, id="applied_hint"),
+    ],
+)
+def test_catalog_hints_apply_before_enrichment_without_ai_approval(
+    team, hint_status, expect_hints, _no_close_old_connections
+):
+    from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
+    from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
+    from products.warehouse_sources.backend.models.table import DataWarehouseTable
+    from products.warehouse_sources.backend.temporal.data_imports.post_import_job import (
+        CATALOG_HINTS_STEP,
+        PostImportWorkflowInputs,
+        resolve_post_import_context_activity,
+    )
+
+    team.organization.is_ai_data_processing_approved = False
+    team.organization.save()
+    source, schema, job = _create_job(
+        team,
+        status=ExternalDataJob.Status.COMPLETED,
+        schema_snapshot={"last_synced_at": "2026-07-01T00:00:00+00:00"},
+        schema_last_synced_at=None,
+    )
+    credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=team)
+    schema.table = DataWarehouseTable.objects.create(
+        name="stripe_customer",
+        format="Parquet",
+        team=team,
+        credential=credential,
+        url_pattern="https://bucket.s3/data/*",
+        columns={"email": {"clickhouse": "Nullable(String)"}},
+    )
+    schema.save()
+    if hint_status is not None:
+        WarehouseCatalogHint.objects.for_team(team.id).create(
+            team=team,
+            source=source,
+            table_name=schema.name,
+            column_name="email",
+            description="The customer's billing email.",
+            code_path="app/models.py",
+            status=hint_status,
+        )
+
+    ctx = resolve_post_import_context_activity(
+        PostImportWorkflowInputs(
+            team_id=team.pk, job_id=str(job.id), schema_id=str(schema.id), source_id=str(source.id)
+        )
+    )
+
+    assert ctx.steps is not None
+    assert (CATALOG_HINTS_STEP in ctx.steps) is expect_hints
+
+
+@pytest.mark.django_db
 @pytest.mark.parametrize("case", ["job_deleted", "job_not_completed"])
 def test_resolve_context_skips_all_steps_when_job_is_gone_or_not_completed(team, case, _no_close_old_connections):
     # A cancelled job (Completed write suppressed after the final batch) or a deleted job

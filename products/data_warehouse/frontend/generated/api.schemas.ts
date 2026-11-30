@@ -1508,6 +1508,21 @@ export interface PatchedDataWarehouseSavedQueryColumnAnnotationApi {
     readonly updated_at?: string | null
 }
 
+export interface CodeReferenceApi {
+    /** Repository-relative path of the file that states the description. */
+    path: string
+    /**
+     * Line in that file where the fact starts.
+     * @nullable
+     */
+    line: number | null
+    /**
+     * Commit that the agent read.
+     * @nullable
+     */
+    commit_sha: string | null
+}
+
 /**
  * Shared serializer for the physical-table and saved-query-view annotation surfaces.
  *
@@ -1535,6 +1550,8 @@ export interface WarehouseColumnAnnotationApi {
     readonly ai_model: string
     /** True once a user has edited this annotation; such rows are never overwritten. */
     readonly is_user_edited: boolean
+    /** Where in the project's code a code_derived description came from. Null for any other source. */
+    readonly code_ref: CodeReferenceApi | null
     readonly created_at: string
     /** @nullable */
     readonly updated_at: string | null
@@ -1576,6 +1593,8 @@ export interface PatchedWarehouseColumnAnnotationApi {
     readonly ai_model?: string
     /** True once a user has edited this annotation; such rows are never overwritten. */
     readonly is_user_edited?: boolean
+    /** Where in the project's code a code_derived description came from. Null for any other source. */
+    readonly code_ref?: CodeReferenceApi | null
     readonly created_at?: string
     /** @nullable */
     readonly updated_at?: string | null
