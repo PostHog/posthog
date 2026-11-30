@@ -9268,7 +9268,7 @@ class TestCohortGenerationForFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
-            # The Rust service reads a missing row as False, so a team without one must send False.
+            # The Rust service reads a missing row as False. A team without one must send False.
             ("no_config_row", None, False),
             ("row_false", False, False),
             ("row_true", True, True),
