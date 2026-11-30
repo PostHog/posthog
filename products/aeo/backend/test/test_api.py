@@ -30,7 +30,7 @@ from posthog.rate_limit import (
     AEOTopicRelabelBurstRateThrottle,
 )
 
-from products.aeo.backend import brand, catalog
+from products.aeo.backend import brand, catalog, run_stats
 from products.aeo.backend.check_brands import enrich_check_brands
 from products.aeo.backend.engine_settings import engine_schedule
 from products.aeo.backend.engines import top_domains
@@ -685,8 +685,17 @@ class TestAEOPromptAPI(APIBaseTest):
         assert [q["sql"] for q in repeated.captured_queries if "posthog_aeo_citation_check" in q["sql"]] == []
         assert answers(after_write) == expected + 1
 
-    @parameterized.expand([("overview", "overview/"), ("rankings", "rankings/")])
-    def test_current_prompts_leaves_out_the_answers_to_archived_prompts(self, _name: str, path: str) -> None:
+    @parameterized.expand(
+        [
+            ("overview", "overview/", False),
+            ("rankings", "rankings/", False),
+            ("overview_from_run_stats", "overview/", True),
+            ("rankings_from_run_stats", "rankings/", True),
+        ]
+    )
+    def test_current_prompts_leaves_out_the_answers_to_archived_prompts(
+        self, _name: str, path: str, run_stats_written: bool
+    ) -> None:
         def answers(body: dict) -> int:
             return body["current"]["checks"] if path == "overview/" else body["answers"]
 
@@ -698,6 +707,10 @@ class TestAEOPromptAPI(APIBaseTest):
         for prompt_id in ids.values():
             self._record_check(prompt_id, "exa-answer", minutes_ago=30, cited_urls=["https://rival.io/a"])
         AEOPrompt.objects.for_team(self.team.id).filter(id=ids["archived?"]).update(archived_at=timezone.now())
+        if run_stats_written:
+            with self.captureOnCommitCallbacks(execute=True):
+                run_stats.write_pending_run_stats(self.team.pk)
+            assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone)
 
         assert answers(self.client.get(f"{self.url}{path}").json()) == 2
         assert answers(self.client.get(f"{self.url}{path}?current_prompts=true").json()) == 1
@@ -1315,8 +1328,9 @@ class TestAEOPromptAPI(APIBaseTest):
 
         assert statuses == [status.HTTP_200_OK, status.HTTP_200_OK, status.HTTP_429_TOO_MANY_REQUESTS]
 
+    @parameterized.expand([("from_checks", False), ("from_run_stats", True)])
     @time_machine.travel("2026-10-20T12:00:00Z", tick=False)
-    def test_overview_averages_the_own_brand_place_by_first_mention(self) -> None:
+    def test_overview_averages_the_own_brand_place_by_first_mention(self, _name: str, from_run_stats: bool) -> None:
         ids = self._import_prompts([{"prompt": "funnels?"}])
         create_own_brand(self.team, "example.com")
         with team_scope(self.team.pk):
@@ -1337,6 +1351,9 @@ class TestAEOPromptAPI(APIBaseTest):
         ]:
             self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, answer_text=answer)
         self._record_check(ids["funnels?"], "claude-web-search", minutes_ago=10, check_failed=True)
+        if from_run_stats:
+            run_stats.write_pending_run_stats(self.team.pk)
+            assert run_stats.ready(self.team.pk, timezone_name=self.team.timezone)
 
         overview = self.client.get(f"{self.url}overview/").json()
 
