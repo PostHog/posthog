@@ -78,6 +78,16 @@ ENDPOINTS: dict[str, SavingsPlansEndpoint] = {
         fan_out="savings_plans",
         parent_column="savings_plan_id",
     ),
+    "savings_plan_offering_rates": SavingsPlansEndpoint(
+        operation="DescribeSavingsPlansOfferingRates",
+        result_key="searchResults",
+        primary_keys=("offering_id", "product_type", "service_code", "usage_type", "operation"),
+        service="savingsplans",
+        token_key="nextToken",
+        granularity=None,
+        page_size_key="maxResults",
+        page_size=1000,
+    ),
     "purchase_recommendations": SavingsPlansEndpoint(
         operation="GetSavingsPlansPurchaseRecommendation",
         result_key="SavingsPlansPurchaseRecommendation",
@@ -146,6 +156,7 @@ ENDPOINT_DESCRIPTIONS = {
     "coverage_daily": "Daily spend covered by Savings Plans and remaining on-demand spend.",
     "savings_plan_offerings": "Savings Plans offerings with their plan type, term, payment option, and properties.",
     "savings_plan_rates": "Contracted rates of each Savings Plan by service, usage type, and operation.",
+    "savings_plan_offering_rates": "Rates that AWS offers for each Savings Plans offering by service, usage type, and operation.",
     "purchase_recommendations": "Recommended Savings Plans purchases with their expected cost and savings.",
     "purchase_recommendation_details": "Estimated cost, coverage, and utilization behind each purchase recommendation.",
 }
@@ -175,5 +186,9 @@ AWS_SESSION_ACTIONS = (
     "ce:GetSavingsPlansUtilizationDetails",
     "savingsplans:DescribeSavingsPlanRates",
     "savingsplans:DescribeSavingsPlans",
+    "savingsplans:DescribeSavingsPlansOfferingRates",
     "savingsplans:DescribeSavingsPlansOfferings",
 )
+
+# The offering rate catalog holds every public rate in every Region, so it syncs only when selected.
+SHOULD_SYNC_DEFAULT = {"savings_plan_offering_rates": False}

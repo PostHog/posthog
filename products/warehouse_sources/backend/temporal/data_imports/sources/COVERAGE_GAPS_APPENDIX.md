@@ -1663,7 +1663,7 @@ Note: The official AWS SDK model supplies operation names, HTTP methods, require
 
 ## AWS Savings Plans — gaps
 
-Today (8): `coverage_daily`, `purchase_recommendation_details`, `purchase_recommendations`, `savings_plan_offerings`, `savings_plan_rates`, `savings_plans`, `utilization_daily`, `utilization_details_daily`
+Today (9): `coverage_daily`, `purchase_recommendation_details`, `purchase_recommendations`, `savings_plan_offering_rates`, `savings_plan_offerings`, `savings_plan_rates`, `savings_plans`, `utilization_daily`, `utilization_details_daily`
 
 Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/savingsplans/2019-06-28/service-2.json>
 
@@ -1671,7 +1671,7 @@ Diffed against: <https://raw.githubusercontent.com/boto/botocore/develop/botocor
 - [x] `Savings Plan rates (DescribeSavingsPlanRates, POST /DescribeSavingsPlanRates)` — compare contracted rates by service, usage type, operation, and billing unit (medium)
 - [x] `Savings Plans purchase recommendations (GetSavingsPlansPurchaseRecommendation, POST / on Cost Explorer)` — evaluate recommended commitments and expected savings against current utilization and coverage (medium)
 - [x] `Savings Plan purchase recommendation details (GetSavingsPlanPurchaseRecommendationDetails, POST / on Cost Explorer)` — analyze hourly cost, coverage, and utilization estimates behind each recommendation (medium)
-- [ ] `Savings Plans offering rates (DescribeSavingsPlansOfferingRates, POST /DescribeSavingsPlansOfferingRates)` — compare prospective contract prices with current plan rates before a purchase (medium)
+- [x] `Savings Plans offering rates (DescribeSavingsPlansOfferingRates, POST /DescribeSavingsPlansOfferingRates)` — compare prospective contract prices with current plan rates before a purchase (medium) → `savings_plan_offering_rates` (full refresh, off by default)
 
 Note: The Savings Plans SDK model was compared with the static table map. The official ce/2017-10-25/service-2.json model also verifies both missing recommendation operations. Daily coverage and utilization already include the core savings metrics; plan rates require a request for each plan. Recommendations must already exist, while generation, purchase, cancellation, and tagging operations are excluded.
 

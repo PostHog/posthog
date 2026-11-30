@@ -14,6 +14,7 @@ from products.warehouse_sources.sources.aws_savings_plans.settings import (
     ERROR_MESSAGES,
     INCREMENTAL_FIELDS,
     SAVINGS_PLANS_API_VERSION,
+    SHOULD_SYNC_DEFAULT,
 )
 from products.warehouse_sources.sources.sdk import (
     AWS_AUTH_NON_RETRYABLE_ERRORS,
@@ -83,7 +84,12 @@ class AwsSavingsPlansSource(ResumableSource[AwsSavingsPlansSourceConfig, AwsSavi
         api_version: str | None = None,
     ) -> list[SourceSchema]:
         return build_endpoint_schemas(
-            ENDPOINTS, INCREMENTAL_FIELDS, names, descriptions=ENDPOINT_DESCRIPTIONS, merge_only=INCREMENTAL_FIELDS
+            ENDPOINTS,
+            INCREMENTAL_FIELDS,
+            names,
+            descriptions=ENDPOINT_DESCRIPTIONS,
+            merge_only=INCREMENTAL_FIELDS,
+            should_sync_default=SHOULD_SYNC_DEFAULT,
         )
 
     def validate_credentials(
@@ -132,12 +138,14 @@ class AwsSavingsPlansSource(ResumableSource[AwsSavingsPlansSourceConfig, AwsSavi
                 "Grant `ce:GetSavingsPlansCoverage` for daily coverage. "
                 "Grant `savingsplans:DescribeSavingsPlansOfferings` for offerings. "
                 "Grant `savingsplans:DescribeSavingsPlanRates` for plan rates. "
+                "Grant `savingsplans:DescribeSavingsPlansOfferingRates` for offering rates. "
                 "Grant `ce:GetSavingsPlansPurchaseRecommendation` for purchase recommendations. "
                 "Grant `ce:GetSavingsPlanPurchaseRecommendationDetails` for recommendation details. "
                 "Enable Cost Explorer for the metric tables. AWS charges for Cost Explorer requests. "
                 "Daily utilization details require at least one request per day. "
                 "Purchase recommendations need one request for each of 57 plan type, term, payment, and lookback combinations. "
                 "Recommendation details also need one request for each recommendation. "
+                "Offering rates hold the full public rate catalog for every Region, so this table is off by default. "
                 "This source uses the global endpoints in the standard AWS partition. "
                 "Metric imports cover up to 365 days and read the previous seven days again during incremental syncs."
             ),

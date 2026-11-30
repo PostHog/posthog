@@ -175,6 +175,9 @@ def normalize_rows(endpoint: SavingsPlansEndpoint, body: dict[str, Any]) -> list
         return [normalize_recommendation(snake_case(detail))]
     rows = []
     for item in body.get(endpoint.result_key, []):
+        if endpoint.operation == "DescribeSavingsPlansOfferingRates":
+            item = {**(item.get("savingsPlanOffering") or {}), **item}
+            item.pop("savingsPlanOffering", None)
         row = snake_case(item)
         if endpoint.service == "savingsplans":
             for field in ("start", "end", "returnable_until"):

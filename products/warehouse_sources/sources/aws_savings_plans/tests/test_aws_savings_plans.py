@@ -329,6 +329,52 @@ def test_pagination_continues_after_empty_page(name: str, key: str, token: str, 
     assert result.final_state == result.saved_states[-1]
 
 
+def test_offering_rates_walk_pages_and_lift_offering_columns() -> None:
+    offering = {
+        "offeringId": "offering-1",
+        "paymentOption": "No Upfront",
+        "planType": "Compute",
+        "durationSeconds": 31536000,
+        "currency": "USD",
+        "planDescription": "1 year No Upfront Compute Savings Plan",
+    }
+    rate = {
+        "savingsPlanOffering": offering,
+        "rate": "0.0612",
+        "unit": "Hrs",
+        "productType": "EC2",
+        "serviceCode": "AmazonEC2",
+        "usageType": "USE1-BoxUsage:c5.large",
+        "operation": "RunInstances",
+        "properties": [{"name": "region", "value": "us-east-1"}],
+    }
+    result = driver().run(
+        "savings_plan_offering_rates",
+        [
+            ScriptedResponse(json={"searchResults": [rate], "nextToken": "page-2"}),
+            ScriptedResponse(json={"searchResults": [{**rate, "usageType": "USE1-Fargate-vCPU-Hours:perCPU"}]}),
+        ],
+    )
+    assert result.raised is None
+    assert [request.json() for request in result.requests] == [
+        {"maxResults": 1000},
+        {"maxResults": 1000, "nextToken": "page-2"},
+    ]
+    first, second = result.rows
+    assert "savings_plan_offering" not in first
+    assert {key: first[key] for key in ENDPOINTS["savings_plan_offering_rates"].primary_keys} == {
+        "offering_id": "offering-1",
+        "product_type": "EC2",
+        "service_code": "AmazonEC2",
+        "usage_type": "USE1-BoxUsage:c5.large",
+        "operation": "RunInstances",
+    }
+    assert (first["plan_type"], first["duration_seconds"], first["rate"]) == ("Compute", 31536000, Decimal("0.0612"))
+    assert first["properties"] == [{"name": "region", "value": "us-east-1"}]
+    assert (second["offering_id"], second["usage_type"]) == ("offering-1", "USE1-Fargate-vCPU-Hours:perCPU")
+    assert result.committed_states[-1].completed
+
+
 @pytest.mark.parametrize(
     "incremental,last_value,expected",
     [
