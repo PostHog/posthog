@@ -321,6 +321,9 @@ class PrimaryMetric:
     # The current stored result, the one the results page shows after its last calculation. None when no completed
     # result is stored under the metric's current calculation key.
     result: MetricResultStats | None
+    # The conversion or retention window that each user gets after exposure, whatever "Require completed conversion or
+    # retention window" says. 0 when the metric has no window.
+    window_seconds: int = 0
     # The persons or groups that the current stored result counts, across the variants. None without a stored result.
     exposures: int | None = None
     # Since when the stored results show each variant that `result` shows as significant. None without a stored result.
