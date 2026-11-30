@@ -82,6 +82,7 @@ from products.messaging.backend.facade.templates import (
     save_template_draft,
     team_category_id,
     update_template,
+    without_stale_email_document,
 )
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
@@ -506,6 +507,10 @@ class MessageTemplateSerializer(serializers.Serializer):
         # Checked on publish only, so a draft still saves while someone types the address.
         if email and email.get("from") and (error := sender_address_error(self.context["team_id"], email["from"])):
             raise serializers.ValidationError({"content": {"email": {"from": {"email": error}}}})
+        if email and email.get("design"):
+            previous_email = (getattr(self.instance, "content", None) or {}).get("email")
+            email = without_stale_email_document(email, previous_email)
+            data["content"]["email"] = email
         # Programmatically authored templates often supply html without a design, which the
         # visual editor can't open. Wrap the html in a single custom HTML block; the stored
         # html stays untouched, so nothing about the sent email changes.
@@ -1721,8 +1726,6 @@ class MessageTemplatesViewSet(
                 )
 
             new_design = apply_design_operations(design, operations)
-            # The new email editor's document describes the design from before these edits.
-            new_design.pop("emailDocument", None)
             for warning in validate_design(new_design):
                 logger.info("email_template_design_warning", warning=warning, template_id=str(template.id))
 

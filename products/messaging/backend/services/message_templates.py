@@ -158,6 +158,36 @@ def with_editor_design(email: dict[str, Any]) -> dict[str, Any]:
     return email
 
 
+EMAIL_DOCUMENT_DESIGN_KEY = "emailDocument"
+
+
+def without_stale_email_document(email: dict[str, Any], previous_email: Any) -> dict[str, Any]:
+    """The email with the new editor's document dropped once the design changed without it, such as an agent's edit.
+
+    The new editor stores its document next to the design it renders. An edit made to the design alone leaves that
+    document describing the old email, and the editor would reopen the old email from it. When the html sent along is
+    the stored one, it was rendered from the old design too, so it's dropped to be rendered again from the new one."""
+    design = email.get("design")
+    if not isinstance(design, dict) or EMAIL_DOCUMENT_DESIGN_KEY not in design:
+        return email
+    previous: dict[str, Any] = previous_email if isinstance(previous_email, dict) else {}
+    stored_design = previous.get("design")
+    previous_design: dict[str, Any] = stored_design if isinstance(stored_design, dict) else {}
+    design_edited_without_document = previous_design.get(EMAIL_DOCUMENT_DESIGN_KEY) == design[
+        EMAIL_DOCUMENT_DESIGN_KEY
+    ] and _without_document(previous_design) != _without_document(design)
+    if email.get("html") and not design_edited_without_document:
+        return email
+    email = {**email, "design": _without_document(design)}
+    if design_edited_without_document and email.get("html") == previous.get("html"):
+        email.pop("html", None)
+    return email
+
+
+def _without_document(design: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in design.items() if key != EMAIL_DOCUMENT_DESIGN_KEY}
+
+
 def create_template(team_id: int, created_by_id: int | None, fields: dict[str, Any]) -> MessageTemplate:
     fields = dict(fields)
     tags = fields.pop("tags", None)

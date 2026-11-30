@@ -175,6 +175,13 @@ class TestApplyDesignOperations:
         result = apply_design_operations(_sample_design(), [{"op": "remove_row", "id": "row1"}])
         assert result["body"]["rows"] == []
 
+    def test_drops_the_new_editor_document(self):
+        design = {**_sample_design(), "emailDocument": {"version": 2, "doc": {"type": "doc"}, "html": "<p>old</p>"}}
+        result = apply_design_operations(
+            design, [{"op": "update_content", "id": "txt1", "patch": {"values": {"text": "<p>x</p>"}}}]
+        )
+        assert "emailDocument" not in result
+
     def test_does_not_mutate_input(self):
         original = _sample_design()
         snapshot = deepcopy(original)

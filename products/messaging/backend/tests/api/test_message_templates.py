@@ -16,7 +16,7 @@ from products.messaging.backend.models.message_category import MessageCategory
 from products.messaging.backend.models.message_template import MessageTemplate
 from products.messaging.backend.unlayer import UnlayerNotConfiguredError, UnlayerRenderError
 
-MINIMAL_DESIGN = {
+MINIMAL_DESIGN: dict[str, Any] = {
     "counters": {"u_row": 1},
     "schemaVersion": 16,
     "body": {"id": "b", "rows": [{"id": "r", "cells": [1], "columns": [], "values": {}}], "values": {}},
@@ -591,6 +591,52 @@ class TestMessageTemplatesAPI(APIBaseTest):
         mock_render.assert_called_once_with(MINIMAL_DESIGN)
         self.message_template.refresh_from_db()
         assert self.message_template.content["email"]["html"] == "<html><body>Re-rendered</body></html>"
+
+    @parameterized.expand(
+        [
+            ("agent_edits_design_and_resends_stored_html", "edited", "same", "stored", True),
+            ("agent_edits_design_without_html", "edited", "same", None, True),
+            ("new_editor_saves_its_own_edit", "edited", "new", "new", False),
+            ("resave_without_changes", "stored", "same", "stored", False),
+        ]
+    )
+    @patch("products.messaging.backend.presentation.views.message_templates.render_design_html")
+    def test_update_of_new_editor_email(self, _name, design, document, html, edited_outside_editor, mock_render):
+        mock_render.return_value = "<p>Rendered from the edited design</p>"
+        htmls = {"stored": "<p>Stored html</p>", "new": "<p>New editor html</p>"}
+        stored_document = {"version": 2, "doc": {"type": "doc", "content": []}, "html": htmls["stored"]}
+        documents = {"same": stored_document, "new": {**stored_document, "html": htmls["new"]}}
+        designs = {
+            "stored": MINIMAL_DESIGN,
+            "edited": {**MINIMAL_DESIGN, "body": {**MINIMAL_DESIGN["body"], "values": {"backgroundColor": "#000"}}},
+        }
+        self.message_template.content = {
+            "email": {
+                "subject": "Hi",
+                "html": htmls["stored"],
+                "design": {**MINIMAL_DESIGN, "emailDocument": stored_document},
+            }
+        }
+        self.message_template.save()
+        sent: dict[str, Any] = {"subject": "Hi", "design": {**designs[design], "emailDocument": documents[document]}}
+        if html:
+            sent["html"] = htmls[html]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/messaging_templates/{self.message_template.id}/",
+            data={"content": {"email": sent}},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        email = MessageTemplate.objects.get(id=self.message_template.id).content["email"]
+        if edited_outside_editor:
+            assert email["html"] == "<p>Rendered from the edited design</p>"
+            assert email["design"] == designs[design]
+        else:
+            mock_render.assert_not_called()
+            assert email["html"] == htmls[html]
+            assert email["design"] == {**designs[design], "emailDocument": documents[document]}
 
     def test_cannot_bind_template_to_other_teams_message_category_via_patch(self):
         """Regression: PATCH must not accept a MessageCategory pk owned by a different team."""
