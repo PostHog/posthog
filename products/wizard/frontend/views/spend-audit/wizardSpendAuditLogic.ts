@@ -134,6 +134,13 @@ export interface wizardSpendAuditLogicActions {
         integrations: IntegrationType[]
         payload?: any
     } // integrationsLogic
+    awaitRuns: (
+        source: string,
+        waiting: boolean
+    ) => {
+        source: string
+        waiting: boolean
+    } // wizardRunSyncLogic
     checkRuns: (recentOnly?: boolean | undefined) => {
         recentOnly: boolean
     } // wizardRunSyncLogic
@@ -310,6 +317,9 @@ export type wizardSpendAuditLogicType = MakeLogicType<
     wizardSpendAuditLogicMeta
 >
 
+// The modal's registration with the shared run sync, for its watch and its wait.
+const SPEND_AUDIT_WATCH_SOURCE = 'billing_spend_audit'
+
 // pinned: sessionStorage key — the GitHub return reads it after a full page round trip
 const WIZARD_SPEND_AUDIT_CONNECT_KEY = 'wizard_spend_audit_connect'
 
@@ -371,7 +381,7 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
             integrationsLogic,
             ['loadIntegrations', 'loadIntegrationsSuccess'],
             wizardRunSyncLogic({ projectId }),
-            ['checkRuns', 'loadRunData', 'runsLoaded', 'runUpdated', 'watchRuns'],
+            ['awaitRuns', 'checkRuns', 'loadRunData', 'runsLoaded', 'runUpdated', 'watchRuns'],
         ],
     })),
     actions({
@@ -621,6 +631,9 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
                 })
                 actions.loadIntegrations()
                 actions.loadRegistry()
+                // The sync loop retries a failed list quickly while someone waits on it, so a blip
+                // does not stall the auto-start.
+                actions.awaitRuns(SPEND_AUDIT_WATCH_SOURCE, true)
                 actions.checkRuns(true)
                 actions.syncRun()
             },
@@ -676,6 +689,7 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
                 writeConnectIntent(props.projectId, values.connectIntent)
             },
             runsLoaded: () => {
+                actions.awaitRuns(SPEND_AUDIT_WATCH_SOURCE, false)
                 actions.syncRun()
                 startIfReady()
             },
@@ -685,7 +699,7 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
                 if (run && values.isModalOpen && !values.trackedRunId) {
                     actions.trackRun(run.id)
                 }
-                actions.watchRuns('billing_spend_audit', run && values.isModalOpen ? [run.id] : [])
+                actions.watchRuns(SPEND_AUDIT_WATCH_SOURCE, run && values.isModalOpen ? [run.id] : [])
                 if (run) {
                     actions.loadRunData(run)
                 }
@@ -697,7 +711,8 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
                 })
             },
             closeModal: () => {
-                actions.watchRuns('billing_spend_audit', [])
+                actions.awaitRuns(SPEND_AUDIT_WATCH_SOURCE, false)
+                actions.watchRuns(SPEND_AUDIT_WATCH_SOURCE, [])
             },
         }
     }),
@@ -721,6 +736,7 @@ export const wizardSpendAuditLogic: LogicWrapper<wizardSpendAuditLogicType> = ke
         }
     }),
     beforeUnmount(({ actions }) => {
-        actions.watchRuns('billing_spend_audit', [])
+        actions.awaitRuns(SPEND_AUDIT_WATCH_SOURCE, false)
+        actions.watchRuns(SPEND_AUDIT_WATCH_SOURCE, [])
     }),
 ])
