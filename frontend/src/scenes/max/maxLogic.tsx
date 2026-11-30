@@ -176,7 +176,9 @@ export interface maxLogicValues {
     focusCounter: number
     frontendConversationId: string
     headline: string | undefined
-    inAppPromptMode: { mode: AgentMode | null } | null
+    inAppPromptMode: {
+        mode: AgentMode | null
+    } | null
     linkPromptMode: string | null
     messagesLoading: boolean
     onAcceptSessionFilters: ((filters: RecordingUniversalFilters) => void) | null
@@ -323,11 +325,11 @@ export interface maxLogicActions {
     setInAppPromptMode: (mode: AgentMode | null | undefined) => {
         mode: AgentMode | null | undefined
     }
-    setPendingBindTaskId: (taskId: string | null) => {
-        taskId: string | null
-    }
     setLinkPromptMode: (mode: string | null) => {
         mode: string | null
+    }
+    setPendingBindTaskId: (taskId: string | null) => {
+        taskId: string | null
     }
     setQuestion: (question: string) => {
         question: string
