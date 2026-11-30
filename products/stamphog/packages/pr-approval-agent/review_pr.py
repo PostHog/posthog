@@ -490,7 +490,7 @@ class Pipeline:
                 f"{bot_list} still {'have' if len(bots) > 1 else 'has'} a review in flight (👀) after "
                 f"{BOT_REVIEW_WAIT_BUDGET_SECONDS // 60} minutes — not approving over an "
                 "unfinished review. The trigger label has been kept; the review re-runs "
-                "on the next push, or remove and re-apply the label once the reviewer finishes."
+                "on the next push, or comment `@posthog stamp` once the reviewer finishes."
             ),
             "risk": "unknown",
             "issues": [],
@@ -507,7 +507,7 @@ class Pipeline:
             "reasoning": (
                 f"The {checks} check has not completed for this commit. "
                 "Wait for it to finish (visible in the PR's Checks tab), then "
-                "re-apply the trigger label to retry."
+                "comment `@posthog stamp` to retry."
             ),
             "risk": "unknown",
             "issues": [],
@@ -1120,7 +1120,7 @@ class Pipeline:
                             "The review agent couldn't reach its LLM backend — an infrastructure "
                             "or credentials issue, not a problem with this PR. The trigger label "
                             "has been kept; the review retries automatically on the next push, or "
-                            "re-apply the label once the backend recovers."
+                            "comment `@posthog stamp` once the backend recovers."
                         ),
                         "risk": "unknown",
                         "issues": [err_str],

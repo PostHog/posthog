@@ -2785,8 +2785,7 @@ def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | No
     """The review body: the outcome in words, what to do next, then whatever the engine rendered.
 
     ``relabel_label`` is the caller's own label-removal decision rather than a re-derivation of it, so
-    the review cannot tell an author to add a label the run left in place. The hint says "add", not
-    "re-add", because in ALL mode the label may never have been on the PR.
+    the review asks the author to request another review only when this run ended the request.
 
     The engine's ``review_body`` is the rich version (reasoning plus the gate table) and the
     ``reasoning``/``showstoppers`` pair is the fallback when it rendered nothing. The headline is
@@ -2802,13 +2801,11 @@ def _verdict_body(parsed: ReviewerVerdict, verdict: str, relabel_label: str | No
     if _only_a_human_can_approve(parsed):
         headline = _VERDICT_HEADLINES[ReviewVerdict.REFUSED]
         if relabel_label:
-            headline += f"\n\nAdding the `{relabel_label}` label gives the same result unless the changed files change."
+            headline += "\n\nAsking again with `@posthog stamp` gives the same result unless the changed files change."
     elif relabel_label and gate_refused and _deny_categories(parsed) == ["migrations"]:
-        headline += (
-            f"\n\nAdd the `{relabel_label}` label to request another review once the `Migration risk` check passes."
-        )
+        headline += "\n\nComment `@posthog stamp` to request another review once the `Migration risk` check passes."
     elif relabel_label:
-        headline += f"\n\nAdd the `{relabel_label}` label to request another review once you have addressed this."
+        headline += "\n\nComment `@posthog stamp` to request another review once you have addressed this."
     detail = parsed.review_body or _reasoning_detail(parsed)
     return f"{headline}\n\n{neutralize_active_markdown(detail)}".rstrip()
 

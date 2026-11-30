@@ -7,11 +7,9 @@ a fresh ReviewRun, and kicks off the Temporal review workflow once the row commi
 """
 
 import re
-import math
 import hashlib
 from collections.abc import Callable, Collection
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from typing import Any, cast
 
 from django.core.cache import cache
@@ -128,10 +126,10 @@ def _is_base_retarget(payload: dict[str, Any]) -> bool:
 
 
 # Approval dismissal message for the LABEL-mode skip path. Unlike the workflow's dismissal, no re-review
-# follows here (the trigger label is absent), so the copy tells the author how to re-request one.
+# follows here (the trigger label is absent), so the copy tells the author how to request one.
 _LABEL_SKIP_DISMISS_MESSAGE = (
     "New commits were pushed, so the auto-approval from an earlier commit is dismissed. "
-    "Add the trigger label again to request a fresh review."
+    "Comment `@posthog stamp` to request a fresh review."
 )
 
 _AUTHOR_SKIP_DISMISS_MESSAGE = (
@@ -789,21 +787,12 @@ def _clear_trigger_label_from_bot_pr(installation_id: str, repo: str, pr: dict[s
         logger.warning("stamphog_pr_event_bot_label_cleanup_failed", repo=repo, pr_number=pr_number, exc_info=True)
 
 
-def _label_cooldown_message(trigger_label: str, cooldown_ends_at: Any) -> str:
-    # A key armed before the expiry was stored holds True, which says nothing about when it ends.
-    if isinstance(cooldown_ends_at, bool) or not isinstance(cooldown_ends_at, int | float):
-        when = f"in up to {STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes"
-    else:
-        # Rounded up so relabeling at the stated minute never lands inside the cooldown.
-        ends_at_seconds = math.ceil(cooldown_ends_at / 60) * 60
-        ends_at = datetime.fromtimestamp(ends_at_seconds, tz=UTC)
-        minutes_left = max(1, math.ceil((ends_at_seconds - timezone.now().timestamp()) / 60))
-        when = f"at {ends_at:%H:%M} UTC (in about {minutes_left} minute{'s' if minutes_left != 1 else ''})"
+def _label_cooldown_message(trigger_label: str) -> str:
     return (
         f"**No review started.** A review of this pull request started less than "
         f"{STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes ago, and a label can request at most one "
         f"review per {STAMPHOG_LABEL_REREVIEW_COOLDOWN_SECONDS // 60} minutes. "
-        f"The `{trigger_label}` label has been removed. Add it again {when} to request a fresh review."
+        f"The `{trigger_label}` label has been removed. To request another review, comment `@posthog stamp`."
     )
 
 
@@ -837,7 +826,6 @@ def _reject_label_in_cooldown(repo_config: StamphogRepoConfig, pr: dict[str, Any
             .exists()
         ):
             return
-        cooldown_ends_at = cache.get(_label_cooldown_key(repo_config, pr_number))
         client = StamphogGitHubClient(repo_config.installation_id)
         client.remove_pr_label(repo_config.repository, pr_number, repo_config.trigger_label)
         # upsert_sticky_comment reads then creates, so overlapping deliveries could each post a comment.
@@ -846,9 +834,7 @@ def _reject_label_in_cooldown(repo_config: StamphogRepoConfig, pr: dict[str, Any
         client.upsert_sticky_comment(
             repo_config.repository,
             pr_number,
-            neutralize_active_markdown(
-                scrub_credentials(_label_cooldown_message(repo_config.trigger_label, cooldown_ends_at))
-            ),
+            neutralize_active_markdown(scrub_credentials(_label_cooldown_message(repo_config.trigger_label))),
         )
     except Exception:
         logger.warning(
@@ -2080,7 +2066,7 @@ def _label_request_notice(repo_config: StamphogRepoConfig, run: ReviewRun, *, ev
     return (
         "**No new review started.** There are no new comments, reviews, resolved threads or description "
         f"edits since the last review of this commit. {removed} To request another review, answer the review's "
-        "findings, edit the description or resolve review threads, then add the label again."
+        "findings, edit the description or resolve review threads, then comment `@posthog stamp`."
     )
 
 
