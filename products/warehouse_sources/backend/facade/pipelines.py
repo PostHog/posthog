@@ -25,6 +25,8 @@ _LAZY = {
     "acquire_v3_pipeline_lock": "pipelines.pipeline_v3.sync_lock",
     "get_v3_pipeline_lock_holder": "pipelines.pipeline_v3.sync_lock",
     "release_v3_pipeline_lock": "pipelines.pipeline_v3.sync_lock",
+    "take_over_v3_pipeline_lock_if_holder_finished": "workflow_activities.acquire_v3_lock",
+    "clear_resumable_state_of_jobs": "sources.common.resumable",
     "CDCExtractionInput": "cdc.workflows",
     "SyncNewSchemasActivityInputs": "workflow_activities.sync_new_schemas",
     "finish_row_tracking": "row_tracking",

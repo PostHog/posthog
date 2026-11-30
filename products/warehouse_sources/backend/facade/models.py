@@ -36,6 +36,7 @@ from products.warehouse_sources.backend.models.external_data_job import (
 )
 from products.warehouse_sources.backend.models.external_data_schema import (
     CDC_SNAPSHOT_LANE_KEY,
+    HISTORY_BACKFILL_KEY,
     INCREMENTAL_HISTORY_KEY,
     MAX_FULL_REFRESH_INTERVAL_DAYS,
     SCHEDULED_FULL_REFRESH_SYNC_TYPES,
@@ -168,6 +169,7 @@ __all__ = [
     "resolve_sync_type",
     "self_managed_table_ref",
     "CDC_SNAPSHOT_LANE_KEY",
+    "HISTORY_BACKFILL_KEY",
     "INCREMENTAL_HISTORY_KEY",
     "validate_source_prefix",
     "validate_warehouse_table_url_pattern",

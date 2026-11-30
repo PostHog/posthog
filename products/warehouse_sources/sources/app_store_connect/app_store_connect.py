@@ -127,6 +127,13 @@ APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR = (
     "create an analytics report request. Give the key the Admin role, then reconnect."
 )
 
+# 403 on the ONE_TIME_SNAPSHOT create a history backfill starts with. Apple lets only an Admin key
+# create it, and without it a backfill has no history to load.
+APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR = (
+    "Your App Store Connect API key cannot request this table's history. Apple lets only an Admin "
+    "key request the one-time historical snapshot. Give the key the Admin role, then try again."
+)
+
 # The app's ONGOING analytics report request stopped after a period of inactivity, and the key's
 # role can't create the replacement Apple now needs.
 APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR = (
@@ -1673,6 +1680,7 @@ def _get_analytics_report(
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
     selected_app_ids: frozenset[str],
+    history_backfill_before: dict[str, str] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     # Filtering before the loop keeps `_ensure_report_request` away from the excluded apps, so an
     # unselected app never gets an ONGOING analytics report request created on it.
@@ -1688,10 +1696,11 @@ def _get_analytics_report(
         if candidate is not None and (lower_bound is None or candidate > lower_bound):
             lower_bound = candidate
 
-    # The one-time snapshot restates all history, so it only joins the walk when the table is
-    # known to be empty: a first sync, a resync (the reset clears the watermark before the run),
-    # or a full refresh. An established incremental table holds ongoing history the source can't
-    # enumerate, so no report-date boundary could dedupe a snapshot against it. The decision has
+    # The one-time snapshot restates all history, so it only joins the walk when the watermark is
+    # unset: a first sync, a resync (the reset clears the watermark before the run), a full
+    # refresh, or a history backfill. A backfill clears the watermark of a table that already
+    # holds ongoing history, so it records the earliest report date the table held per app
+    # (`history_backfill_before`) and the snapshot only delivers dates before it. The decision has
     # separate state from the main resume checkpoint, because the pipeline reads that checkpoint
     # before this generator starts and uses it to decide whether to overwrite the first batch.
     if snapshot_decision is not None and snapshot_decision.include_snapshot is not None:
@@ -1761,6 +1770,12 @@ def _get_analytics_report(
             # history to a resync.
             hold_for_snapshot = True
         snapshot_cutoff = min((processing_date for _, processing_date in ongoing_instances), default=None)
+        # A backfill into an existing table keeps the snapshot to the dates before the table's
+        # earliest report date for this app, whatever Apple still lists: the table already holds
+        # every later date under the ongoing stream's keys.
+        backfill_before = _to_date((history_backfill_before or {}).get(app_id))
+        if backfill_before is not None and (snapshot_cutoff is None or backfill_before < snapshot_cutoff):
+            snapshot_cutoff = backfill_before
         for instance_id, processing_date in snapshot_plan.instances:
             if lower_bound is not None and processing_date < lower_bound:
                 continue
@@ -1959,6 +1974,34 @@ def check_app_ids(issuer_id: str, key_id: str, private_key: str, app_ids: str | 
     return f"{message} It can read: {listed}. Check the IDs, or clear the field to sync every app."
 
 
+def check_history_snapshot_access(issuer_id: str, key_id: str, private_key: str, app_ids: str | None) -> str | None:
+    """Return why the key can't obtain the one-time historical snapshot of the selected apps, or None.
+
+    An app that already has a snapshot request keeps it. For an app without one the request is
+    created here, which only an Admin key may do. That create is the first thing the backfill run
+    would do, so Apple starts generating the history now. Errors other than a forbidden create
+    propagate, so a caller never reads an unreachable Apple as permission.
+    """
+    logger = structlog.get_logger(__name__)
+    session = _make_session(private_key)
+    token_provider = AppStoreConnectTokenProvider(issuer_id, key_id, private_key)
+    for app_id in _list_app_ids(session, token_provider, logger, parse_app_ids(app_ids)):
+        report_requests = _list_report_requests(session, token_provider, logger, app_id)
+        if any(row.get("accessType") == SNAPSHOT_ACCESS_TYPE for row in report_requests):
+            continue
+        try:
+            _create_report_request(session, token_provider, logger, app_id, SNAPSHOT_ACCESS_TYPE)
+        except AppStoreConnectPermissionError as e:
+            if str(e).startswith(APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR):
+                return APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR
+            return APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR
+        logger.info(
+            f"App Store Connect: requested a one-time historical snapshot for app {app_id} "
+            f"for a history backfill; Apple generates it in 1-2 days."
+        )
+    return None
+
+
 def get_rows(
     issuer_id: str,
     key_id: str,
@@ -1970,6 +2013,7 @@ def get_rows(
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Any = None,
     app_ids: str | None = None,
+    history_backfill_before: dict[str, str] | None = None,
 ) -> Iterator[list[dict[str, Any]]]:
     config = APP_STORE_CONNECT_ENDPOINTS[endpoint]
     session = _make_session(private_key)
@@ -2005,6 +2049,7 @@ def get_rows(
                 should_use_incremental_field,
                 db_incremental_field_last_value,
                 selected_app_ids,
+                history_backfill_before,
             )
         else:  # "sales_report"
             # `/v1/salesReports` returns one file per vendor number, so no app id filter applies.
@@ -2042,6 +2087,7 @@ def app_store_connect_source(
     should_use_incremental_field: bool = False,
     db_incremental_field_last_value: Optional[Any] = None,
     app_ids: Optional[str] = None,
+    history_backfill_before: Optional[dict[str, str]] = None,
 ) -> SourceResponse:
     config = APP_STORE_CONNECT_ENDPOINTS[endpoint]
 
@@ -2058,6 +2104,7 @@ def app_store_connect_source(
             should_use_incremental_field=should_use_incremental_field,
             db_incremental_field_last_value=db_incremental_field_last_value,
             app_ids=app_ids,
+            history_backfill_before=history_backfill_before,
         ),
         primary_keys=config.primary_keys,
         partition_count=1,

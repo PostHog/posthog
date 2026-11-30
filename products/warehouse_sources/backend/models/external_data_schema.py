@@ -300,6 +300,11 @@ MANUAL_RUN_REQUESTED_AT_KEY = "manual_run_requested_at"
 # because a schema that left CDC keeps the mode it had there.
 INCREMENTAL_HISTORY_KEY = "incremental_history"
 
+# Set by a history backfill into an existing table. Holds `report_date_before`, the earliest report
+# date the table held per scope (an App Store Connect app id) when the backfill started. The source
+# loads only the history before it, so no report date lands twice. A reset drops it with the table.
+HISTORY_BACKFILL_KEY = "history_backfill"
+
 
 class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-django-pk -- grandfathered UUIDT primary key
     ModelActivityMixin, CreatedMetaFields, UpdatedMetaFields, UUIDTModel, DeletedMetaFields
@@ -1447,6 +1452,7 @@ class ExternalDataSchema(  # nosemgrep: semgrep.rules.security.prefer-uuid7-djan
             "incremental_field_earliest_value",
             "incremental_staged",
             "incremental_staged_pending",
+            HISTORY_BACKFILL_KEY,
             PREFIX_PROMOTION_KEY,
             APPEND_RUN_MARKER_KEY,
             "partitioning_enabled",

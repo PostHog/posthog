@@ -60,10 +60,12 @@ from products.warehouse_sources.backend.facade.contracts import (
 from products.warehouse_sources.backend.facade.incremental_field_model import apply_stored_suggestion
 from products.warehouse_sources.backend.facade.models import (
     CDC_SNAPSHOT_LANE_KEY,
+    HISTORY_BACKFILL_KEY,
     INCREMENTAL_HISTORY_KEY,
     MAX_FULL_REFRESH_INTERVAL_DAYS,
     SCHEDULED_FULL_REFRESH_SYNC_TYPES,
     SCHEMA_RESOURCE_ID_METADATA_KEY,
+    WORKER_RESTART_ERROR_MESSAGE,
     DataWarehouseTable,
     ExternalDataJob,
     ExternalDataSchema,
@@ -84,9 +86,11 @@ from products.warehouse_sources.backend.facade.models import (
 )
 from products.warehouse_sources.backend.facade.pipelines import (
     acquire_v3_pipeline_lock,
+    clear_resumable_state_of_jobs,
     finish_row_tracking,
     get_v3_pipeline_lock_holder,
     release_v3_pipeline_lock,
+    take_over_v3_pipeline_lock_if_holder_finished,
 )
 from products.warehouse_sources.backend.facade.source_inputs import SourceInputsStore, UnreadableSourceInputsError
 from products.warehouse_sources.backend.facade.source_management import (
@@ -394,7 +398,12 @@ def schema_backfills_history_in_place(schema: ExternalDataSchema) -> bool:
     except Exception as e:
         capture_exception(e)
         return False
-    return source.backfills_history_in_place(schema.name) is True
+    if source.backfills_history_in_place(schema.name) is not True:
+        return False
+    # A table backfills its history once. Until the backfill's run stores a watermark again, the
+    # same backfill can be started again, with the boundary it recorded.
+    config = schema.sync_type_config or {}
+    return HISTORY_BACKFILL_KEY not in config or config.get("incremental_field_last_value") is None
 
 
 def source_requires_exact_column_metadata(source_type: str) -> bool:
@@ -680,6 +689,90 @@ HISTORY_BACKFILL_TRIGGER_ERROR = (
     "Couldn't start the sync. The history loads with the next scheduled sync of this table, "
     "or try again in a few minutes."
 )
+HISTORY_BACKFILL_SCHEDULED_ERROR = (
+    "Couldn't start the sync. The history loads with the next scheduled sync of this table."
+)
+
+# Matches the longest chain of stopped jobs a run continues (see `_jobs_to_continue`).
+_MAX_STOPPED_JOBS_CLEARED = 20
+# More scopes than any one table holds (App Store Connect apps in one account).
+_MAX_HISTORY_BACKFILL_SCOPES = 10_000
+
+
+def _history_backfill_refusal(instance: ExternalDataSchema) -> str | None:
+    """Why the source can't obtain this table's history with its credentials, or None when it can."""
+    source = instance.source
+    source_inputs = SourceInputsStore.load(source)
+    if not source_inputs:
+        raise ValueError("The source has no stored config")
+    source_impl = SourceRegistry.get_source(known_source_key(source.source_type))
+    config = source_impl.parse_config(source_inputs)
+    return source_impl.history_backfill_refusal(config, instance.name)
+
+
+def _history_backfill_boundary(instance: ExternalDataSchema) -> dict[str, str]:
+    """The earliest report date the table holds per scope, as `YYYY-MM-DD`.
+
+    The backfill loads only history before these dates, so no report date lands in the table under
+    both the source's ongoing keys and its history keys.
+    """
+    columns = SourceRegistry.get_source(instance.source.source_type).history_backfill_boundary_columns(instance.name)
+    if columns is None:
+        raise ValueError(f"No history backfill boundary columns for {instance.name}")
+    table = instance.table
+    if table is None or table.deleted:
+        return {}
+
+    from posthog.hogql import ast  # noqa: PLC0415
+    from posthog.hogql.query import execute_hogql_query  # noqa: PLC0415
+
+    from posthog.clickhouse.query_tagging import Feature, Product, tag_queries  # noqa: PLC0415
+
+    query = ast.SelectQuery(
+        select=[
+            ast.Field(chain=[columns.scope]),
+            ast.Call(name="min", args=[ast.Field(chain=[columns.report_date])]),
+        ],
+        select_from=ast.JoinExpr(table=ast.Field(chain=[table.name])),
+        group_by=[ast.Field(chain=[columns.scope])],
+        limit=ast.Constant(value=_MAX_HISTORY_BACKFILL_SCOPES),
+    )
+    tag_queries(product=Product.WAREHOUSE, feature=Feature.QUERY)
+    response = execute_hogql_query(query, instance.team, query_type="history_backfill_boundary")
+    boundary: dict[str, str] = {}
+    for scope, earliest in response.results or []:
+        if scope is None or earliest is None:
+            continue
+        boundary[str(scope)] = (earliest.isoformat() if hasattr(earliest, "isoformat") else str(earliest))[:10]
+    return boundary
+
+
+def _clear_stopped_jobs_resume_state(instance: ExternalDataSchema) -> None:
+    """Drop the resume state of the latest jobs that worker restarts stopped.
+
+    The next run would otherwise continue their cursor, and with it their decision to skip the
+    history, instead of reading from the cleared watermark.
+    """
+    stopped_job_ids: list[str] = []
+    latest_jobs = (
+        ExternalDataJob.objects.filter(team_id=instance.team_id, schema_id=instance.id)
+        .order_by("-created_at")
+        .only("id", "status", "latest_error")[:_MAX_STOPPED_JOBS_CLEARED]
+    )
+    for job in latest_jobs:
+        if job.status != ExternalDataJob.Status.FAILED or job.latest_error != WORKER_RESTART_ERROR_MESSAGE:
+            break
+        stopped_job_ids.append(str(job.id))
+    if stopped_job_ids:
+        clear_resumable_state_of_jobs(instance.team_id, stopped_job_ids)
+
+
+def _release_history_backfill_lock(instance: ExternalDataSchema, lock_token: str) -> bool:
+    # One retry: a lock left behind makes the triggered run skip itself until it is taken over.
+    for _ in range(2):
+        if release_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token):
+            return True
+    return False
 
 
 def backfill_schema_history(instance: ExternalDataSchema) -> Response:
@@ -696,17 +789,42 @@ def backfill_schema_history(instance: ExternalDataSchema) -> Response:
             data={"detail": "Monthly sync limit reached. Please increase your billing limit to resume syncing."},
         )
 
+    try:
+        refusal = _history_backfill_refusal(instance)
+    except Exception as e:
+        logger.exception("Could not check whether the source can backfill history", schema_id=str(instance.id))
+        capture_exception(e)
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
+    if refusal is not None:
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": refusal})
+
     lock_token = str(uuid7())
-    if not acquire_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token):
+    acquired = acquire_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token)
+    if not acquired:
+        acquired = take_over_v3_pipeline_lock_if_holder_finished(instance.team_id, instance.id, lock_token)
+    if not acquired:
         if get_v3_pipeline_lock_holder(instance.team_id, str(instance.id)) is not None:
             return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RUNNING_ERROR})
         return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
     try:
+        updates: dict[str, Any] = {}
+        if HISTORY_BACKFILL_KEY not in (instance.sync_type_config or {}):
+            updates[HISTORY_BACKFILL_KEY] = {"report_date_before": _history_backfill_boundary(instance)}
+        _clear_stopped_jobs_resume_state(instance)
         instance.sync_type_config = update_sync_type_config_keys(
-            instance.id, instance.team_id, removes=["incremental_field_last_value"]
+            instance.id, instance.team_id, updates=updates, removes=["incremental_field_last_value"]
         )
-    finally:
-        release_v3_pipeline_lock(instance.team_id, str(instance.id), lock_token)
+    except Exception as e:
+        logger.exception("Could not prepare the history backfill", schema_id=str(instance.id))
+        capture_exception(e)
+        _release_history_backfill_lock(instance, lock_token)
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_RETRY_ERROR})
+
+    if not _release_history_backfill_lock(instance, lock_token):
+        # A run started now would find this request's lock and skip itself. A scheduled run takes
+        # the lock over once it is old enough, and that run loads the history.
+        logger.warning("Could not release the history backfill lock", schema_id=str(instance.id))
+        return Response(status=status.HTTP_400_BAD_REQUEST, data={"detail": HISTORY_BACKFILL_SCHEDULED_ERROR})
 
     request_manual_runs([instance.id], instance.team_id)
     try:
@@ -3681,9 +3799,11 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
         request=None,
         description=(
             "Load the history the source can backfill into an incremental table, without deleting the rows it "
-            "already holds. Clears the stored incremental cursor and starts a sync, so the next run reads from "
-            "the start of what the source offers and merges it into the table on the primary key. Only tables "
-            "with history_backfill_available can use it. To drop the table and import it again, use resync."
+            "already holds. Records the earliest report date the table holds, clears the stored incremental "
+            "cursor and starts a sync. The next run loads only the history from before that date, so no date "
+            "already in the table is loaded twice. A table backfills its history once: history_backfill_available "
+            "turns false once the backfill's run completes. Refused when the source's credentials can't obtain "
+            "the history. To drop the table and import it again, use resync."
         ),
         responses={
             200: OpenApiResponse(description="The history backfill was started."),
@@ -3692,7 +3812,7 @@ class ExternalDataSchemaViewset(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
                     "type": "object",
                     "properties": {"detail": {"type": "string"}},
                 },
-                description="The table can't backfill its history in place, a sync is running, or the sync could not start.",
+                description="The table can't backfill its history in place, the credentials can't obtain the history, a sync is running, or the sync could not start.",
             ),
         },
     )

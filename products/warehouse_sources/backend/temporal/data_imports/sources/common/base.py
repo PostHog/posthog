@@ -277,6 +277,15 @@ class VersionDeprecation:
     sunset_at: datetime.date | None = None
 
 
+@dataclasses.dataclass(frozen=True)
+class HistoryBackfillBoundaryColumns:
+    """The columns a history backfill of one schema is bounded by."""
+
+    # The column whose values each keep their own history, such as an app id.
+    scope: str
+    report_date: str
+
+
 class _BaseSource(ABC, Generic[ConfigType]):
     """Base class for all data import sources.
 
@@ -397,6 +406,23 @@ class _BaseSource(ABC, Generic[ConfigType]):
 
     def backfills_history_in_place(self, schema_name: str) -> bool:
         return False
+
+    def history_backfill_boundary_columns(self, schema_name: str) -> HistoryBackfillBoundaryColumns | None:
+        """The columns a history backfill of one schema is bounded by.
+
+        The backfill records the earliest report date the table holds per scope and loads only the
+        history before it, so no report date lands in the table twice. Required for every schema
+        `backfills_history_in_place` answers True for: the backfill is refused without it.
+        """
+        return None
+
+    def history_backfill_refusal(self, config: ConfigType, schema_name: str) -> str | None:
+        """Why the source can't obtain the history of one schema with these credentials, or None.
+
+        Checked before a history backfill starts, so a user is told up front instead of the run
+        quietly loading nothing.
+        """
+        return None
 
     @property
     @abstractmethod

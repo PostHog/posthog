@@ -220,7 +220,21 @@ def _defer_failing_schema(schema: ExternalDataSchema | None, inputs: AcquireV3Lo
         return False
 
 
-def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, token: str, logger: Any) -> bool:
+def take_over_v3_pipeline_lock_if_holder_finished(team_id: int, schema_id: uuid.UUID, token: str) -> bool:
+    """Take the lock with `token` when its holder has finished, the same check a starting run makes.
+
+    For a caller outside a workflow that must not mistake a lock left behind by a finished run
+    for a sync that is still running.
+    """
+    inputs = AcquireV3LockActivityInputs(team_id=team_id, schema_id=schema_id)
+    logger = structlog.get_logger(__name__).bind(team_id=team_id)
+    # Django manages a request's connection, and closing it mid-request would break the request.
+    return _take_over_lock_if_holder_finished(inputs, token, logger, close_connections=False)
+
+
+def _take_over_lock_if_holder_finished(
+    inputs: AcquireV3LockActivityInputs, token: str, logger: Any, *, close_connections: bool = True
+) -> bool:
     """Decide whether to take over the Redis pipeline lock from its current holder.
 
     Decision matrix (fail closed on any ambiguity):
@@ -239,7 +253,8 @@ def _take_over_lock_if_holder_finished(inputs: AcquireV3LockActivityInputs, toke
     if holder is None:
         return acquire_v3_pipeline_lock(inputs.team_id, str(inputs.schema_id), token)
 
-    close_old_connections()
+    if close_connections:
+        close_old_connections()
 
     # Meta is only trustworthy if it describes the current holder — a failed
     # cleanup can leave meta from a previous run behind.

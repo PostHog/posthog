@@ -16,6 +16,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     app_store_connect_source,
     check_app_ids,
     check_credentials,
+    check_history_snapshot_access,
 )
 from products.warehouse_sources.sources.app_store_connect.settings import (
     APP_STORE_CONNECT_ENDPOINTS,
@@ -28,6 +29,7 @@ from products.warehouse_sources.sources.sdk import (
     DataWarehouseSourceCategory,
     ExternalDataSourceType,
     FieldType,
+    HistoryBackfillBoundaryColumns,
     ReleaseStatus,
     ResumableSource,
     ResumableSourceManager,
@@ -292,6 +294,15 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
         endpoint = APP_STORE_CONNECT_ENDPOINTS.get(schema_name)
         return endpoint is not None and endpoint.kind == "analytics_report"
 
+    def history_backfill_boundary_columns(self, schema_name: str) -> HistoryBackfillBoundaryColumns | None:
+        # Analytics rows carry Apple's report date in `date`, and each app's history is its own.
+        if not self.backfills_history_in_place(schema_name):
+            return None
+        return HistoryBackfillBoundaryColumns(scope="app_id", report_date="date")
+
+    def history_backfill_refusal(self, config: AppStoreConnectSourceConfig, schema_name: str) -> str | None:
+        return check_history_snapshot_access(config.issuer_id, config.key_id, config.private_key, config.app_ids)
+
     def get_resumable_source_manager(self, inputs: SourceInputs) -> ResumableSourceManager[AppStoreConnectResumeConfig]:
         return ResumableSourceManager[AppStoreConnectResumeConfig](inputs, AppStoreConnectResumeConfig)
 
@@ -314,4 +325,5 @@ Leave **app IDs** blank to sync every app the key can read. To sync only some of
             db_incremental_field_last_value=inputs.db_incremental_field_last_value
             if inputs.should_use_incremental_field
             else None,
+            history_backfill_before=inputs.history_backfill_before,
         )

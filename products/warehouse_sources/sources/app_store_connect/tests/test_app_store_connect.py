@@ -20,6 +20,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     APP_STORE_CONNECT_AGREEMENT_REQUIRED_ERROR,
     APP_STORE_CONNECT_ANALYTICS_CREATE_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_ANALYTICS_INACTIVE_ERROR,
+    APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
     APP_STORE_CONNECT_READ_FORBIDDEN_ERROR,
     BASE_URL,
     JWT_AUDIENCE,
@@ -44,6 +45,7 @@ from products.warehouse_sources.sources.app_store_connect.app_store_connect impo
     app_store_connect_source,
     check_app_ids,
     check_credentials,
+    check_history_snapshot_access,
     get_rows,
     parse_app_ids,
 )
@@ -1298,6 +1300,43 @@ class TestAnalyticsReportStreams:
 _SNAPSHOT_READY_REPORTS = [_resource("analyticsReports", "REPS1", name="App Sessions Standard", category="APP_USAGE")]
 
 
+class TestCheckHistorySnapshotAccess:
+    def _check(self, api: _FakeAnalyticsApi) -> str | None:
+        session = MagicMock()
+        session.get.side_effect = api.get
+        session.post.side_effect = api.post
+        with patch(f"{MODULE}._make_session", return_value=session):
+            return check_history_snapshot_access("issuer", "KEY123", PRIVATE_KEY_PEM, None)
+
+    @parameterized.expand(
+        [
+            ("existing_snapshot_request", None, (), None, []),
+            ("snapshot_requested_now", [], (), None, ["ONE_TIME_SNAPSHOT"]),
+            (
+                "key_cannot_request_the_snapshot",
+                [],
+                ("ONE_TIME_SNAPSHOT",),
+                APP_STORE_CONNECT_HISTORY_SNAPSHOT_FORBIDDEN_ERROR,
+                ["ONE_TIME_SNAPSHOT"],
+            ),
+        ]
+    )
+    def test_the_key_must_be_able_to_obtain_the_snapshot(
+        self,
+        _name: str,
+        snapshot_requests_page: list[dict[str, Any]] | None,
+        forbidden_access_types: tuple[str, ...],
+        expected: str | None,
+        expected_posts: list[str],
+    ) -> None:
+        api = _analytics_api(
+            snapshot_requests_page=snapshot_requests_page, forbidden_access_types=forbidden_access_types
+        )
+
+        assert self._check(api) == expected
+        assert [payload["data"]["attributes"]["accessType"] for _, payload in api.posts] == expected_posts
+
+
 class TestAnalyticsSnapshotBackfill:
     def _ready_api(self) -> _FakeAnalyticsApi:
         """Two ongoing daily instances plus a fulfilled snapshot processed on the same day as the
@@ -1338,6 +1377,21 @@ class TestAnalyticsSnapshotBackfill:
         ]
         # The fulfilled snapshot request is reused, never re-created.
         assert api.posts == []
+
+    @parameterized.expand(
+        [
+            ("table_reaches_past_the_ongoing_window", {"A1": "2026-07-01"}, [date(2024, 6, 1)]),
+            ("table_within_the_ongoing_window", {"A1": "2026-08-15"}, [date(2024, 6, 1), date(2026, 7, 15)]),
+            ("app_not_in_the_table", {"A2": "2026-07-01"}, [date(2024, 6, 1), date(2026, 7, 15)]),
+        ]
+    )
+    def test_a_history_backfill_loads_only_dates_before_the_table_holds(
+        self, _name: str, history_backfill_before: dict[str, str], expected_snapshot_dates: list[date]
+    ) -> None:
+        rows = _collect_analytics(self._ready_api(), _FakeManager(), history_backfill_before=history_backfill_before)
+
+        assert [row["date"] for row in rows if row["_line"] < 0] == expected_snapshot_dates
+        assert [row["date"] for row in rows if row["_line"] > 0] == [date(2026, 7, 30), date(2026, 7, 31)]
 
     def test_download_relists_segments_the_readiness_probe_already_saw(self) -> None:
         # Apple's segment URLs are presigned and expire minutes after being listed. A backlog
