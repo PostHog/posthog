@@ -7,7 +7,6 @@ import { ActivityLogDescription } from './ActivityLogDescription'
 import { AgentAttribution } from './AgentAttribution'
 import { HumanizedActivityLogItem } from './humanizeActivity'
 
-/** The actor, time, summary and attribution of a quill activity row. */
 export function QuillActivityLogRowBody({
     logItem,
     expanded,
@@ -26,9 +25,8 @@ export function QuillActivityLogRowBody({
     )
 
     // Long resource names have no spaces to break on, so they wrap anywhere to fit the panel.
-    // Describers mark changed values with `highlighted-activity`, which `ActivityLog.scss` styles only
-    // inside the Lemon row, so the quill row gives them the same mark. `--mark` is light in both themes,
-    // so the text on it stays dark.
+    // `ActivityLog.scss` styles `highlighted-activity` only inside the Lemon row, so the quill row marks it here.
+    // `--mark` is light in both themes, so the text on it stays dark.
     return (
         <div className="flex min-w-0 flex-1 flex-col gap-1 [overflow-wrap:anywhere] [&_.highlighted-activity]:inline [&_.highlighted-activity]:bg-[var(--mark)] [&_.highlighted-activity]:text-black">
             {logItem.summary ? (

@@ -10,7 +10,6 @@ function RawPayload({ value }: { value: unknown }): JSX.Element {
     return <pre>{JSON.stringify(value, null, 2)}</pre>
 }
 
-/** The tabs an expanded quill activity row shows. */
 export function QuillActivityLogDetails({
     logItem,
     detailsId,
