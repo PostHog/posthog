@@ -26,14 +26,6 @@ const PROJECT_LIMIT_WITHOUT_FEATURE = 1
 const SELF_HOSTED_PROJECT_LIMIT_MESSAGE =
     'Self-hosted PostHog includes one project per organization. Move to PostHog Cloud to use more projects.'
 
-/** Mirrors the no-feature branch of `reached_project_limit` in `posthog/project_creation_limits.py`. */
-function hasReachedUnlicensedProjectLimit(organization: OrganizationType, projectCount: number): boolean {
-    const hasProjectsFeature = !!organization.available_product_features?.some(
-        (feature) => feature.key === AvailableFeature.ORGANIZATIONS_PROJECTS
-    )
-    return !hasProjectsFeature && projectCount >= PROJECT_LIMIT_WITHOUT_FEATURE
-}
-
 /** Mirrors `ALLOWED_WHILE_BLOCKED` in `posthog/middleware.py`. Change one and change the other. */
 const ALLOWED_WHILE_BLOCKED: Record<string, string[]> = {
     '/organization-pending-deletion': ['/organization-pending-deletion', '/signup/', '/agentic/authorize'],
@@ -378,8 +370,8 @@ export const organizationLogic = kea<organizationLogicType>([
                 if (
                     preflight &&
                     isHobby &&
-                    currentOrganization &&
-                    hasReachedUnlicensedProjectLimit(currentOrganization, currentOrganizationProjectCount)
+                    !hasAvailableFeature(AvailableFeature.ORGANIZATIONS_PROJECTS) &&
+                    currentOrganizationProjectCount >= PROJECT_LIMIT_WITHOUT_FEATURE
                 ) {
                     return SELF_HOSTED_PROJECT_LIMIT_MESSAGE
                 }
