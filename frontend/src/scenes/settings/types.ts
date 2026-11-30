@@ -95,6 +95,7 @@ export type SettingSectionId =
     | 'organization-integrations'
     | 'organization-legal-documents'
     | 'organization-members'
+    | 'organization-service-accounts'
     | 'organization-oauth-apps'
     | 'organization-proxy'
     | 'organization-roles'

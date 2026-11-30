@@ -2672,16 +2672,6 @@ export const SETTINGS_MAP: SettingSection[] = [
                 keywords: ['member', 'user', 'role', 'admin', 'owner'],
             },
             {
-                id: 'service-accounts',
-                title: 'Service accounts',
-                description:
-                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
-                component: <ServiceAccounts />,
-                organizationAdminOnly: true,
-                flag: 'SERVICE_ACCOUNTS',
-                keywords: ['service account', 'integration', 'automation'],
-            },
-            {
                 id: 'member-notifications',
                 title: 'Member notifications',
                 description:
@@ -2689,6 +2679,23 @@ export const SETTINGS_MAP: SettingSection[] = [
                 component: <NotificationGovernanceSetting />,
                 organizationAdminOnly: true,
                 keywords: ['notification', 'email', 'member', 'lock', 'digest', 'pipeline'],
+            },
+        ],
+    },
+    {
+        level: 'organization',
+        id: 'organization-service-accounts',
+        title: 'Service accounts',
+        flag: 'SERVICE_ACCOUNTS',
+        minimumAccessLevel: OrganizationMembershipLevel.Admin,
+        settings: [
+            {
+                id: 'service-accounts',
+                title: 'Service accounts',
+                description:
+                    'Create dedicated accounts with their own permissions for Terraform, CI jobs, scripts, or AI agents.',
+                component: <ServiceAccounts />,
+                keywords: ['service account', 'integration', 'automation'],
             },
         ],
     },
