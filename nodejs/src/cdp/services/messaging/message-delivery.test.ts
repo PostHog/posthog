@@ -327,23 +327,24 @@ describe('MessageDelivery', () => {
                     return outcome
                 }
             )
+            const rowWhileBlocked = await rowOf(messageId)
             await releaseRowLock(holder!)
-            return result
+            return { result, rowWhileBlocked }
         }
 
         it('leaves an accepted send attempt_started, so a later attempt waits and never sends it again', async () => {
             const messageId = uuidv7()
 
-            const result = await settleBlockedBy(messageId, ACCEPTED)
+            const { result, rowWhileBlocked } = await settleBlockedBy(messageId, ACCEPTED)
 
             expect(result).toEqual({ kind: 'attempted', outcome: ACCEPTED })
-            expect(await rowOf(messageId)).toMatchObject({ state: 'attempt_started' })
+            expect(rowWhileBlocked).toMatchObject({ state: 'attempt_started' })
         })
 
         it('hands a not_sent attempt its token, and the next attempt takes the row over and sends', async () => {
             const messageId = uuidv7()
 
-            const result = await settleBlockedBy(messageId, THROTTLED)
+            const { result } = await settleBlockedBy(messageId, THROTTLED)
             expect(result).toMatchObject({
                 kind: 'attempted',
                 outcome: THROTTLED,
