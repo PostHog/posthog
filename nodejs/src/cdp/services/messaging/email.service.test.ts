@@ -2257,18 +2257,23 @@ describe('EmailService', () => {
         )
 
         it.each([
-            ['an ordinary template', {}, '$pageview', { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/) }],
+            [
+                'an ordinary template',
+                {},
+                '$pageview',
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1' },
+            ],
             [
                 'a sensitive template',
                 { sensitive: true },
                 '$pageview',
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_sensitive: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_sensitive: 'true' },
             ],
             [
                 'a transactional email run',
                 {},
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a transactional email from a template',
@@ -2276,6 +2281,7 @@ describe('EmailService', () => {
                 TRANSACTIONAL_EMAIL_EVENT,
                 {
                     ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+                    ph_msg: 'invocation-1',
                     ph_email_status: 'true',
                     ph_template_id: '0190e3a1-aaaa-7000-8000-00000000abcd',
                 },
@@ -2286,6 +2292,7 @@ describe('EmailService', () => {
                 TRANSACTIONAL_EMAIL_EVENT,
                 {
                     ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+                    ph_msg: 'invocation-1',
                     ph_email_status: 'true',
                     ph_template_key: 'welcome_v2',
                 },
@@ -2294,25 +2301,25 @@ describe('EmailService', () => {
                 'a code send by a key longer than an SES tag allows',
                 { template_key: 'k'.repeat(257) },
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a transactional email whose template id SES would reject',
                 { template_uuid: 'not a tag value' },
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a transactional email whose template id has a dot',
                 { template_uuid: 'template.v2' },
                 TRANSACTIONAL_EMAIL_EVENT,
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_email_status: 'true' },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1', ph_email_status: 'true' },
             ],
             [
                 'a workflow email made from a template',
                 { template_uuid: '0190e3a1-aaaa-7000-8000-00000000abcd' },
                 '$pageview',
-                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/) },
+                { ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/), ph_msg: 'invocation-1' },
             ],
         ])('should send an email if verified, for %s', async (_name, extraMetadata, triggerEvent, expectedTags) => {
             invocation.hogFunction.metadata = { message_category_type: 'transactional', ...extraMetadata }
@@ -2335,6 +2342,26 @@ describe('EmailService', () => {
                     from: '"Test User" <test@posthog-test.com>',
                 }),
             ])
+        })
+
+        it('tags a workflow email step with one message id across a retry and a rerun, and a new one on a loop', async () => {
+            const sendStep = async (step: { actionStepCount: number; attempts: number; rerunAttempts: number }) => {
+                invocation.state.actionId = 'email-step'
+                invocation.state.actionStepCount = step.actionStepCount
+                invocation.state.attempts = step.attempts
+                invocation.state.rerunAttempts = step.rerunAttempts
+                expect((await service.executeSendEmail(invocation)).emailSendResult).toEqual({ status: 'accepted' })
+            }
+
+            await sendStep({ actionStepCount: 2, attempts: 0, rerunAttempts: 0 })
+            await sendStep({ actionStepCount: 2, attempts: 1, rerunAttempts: 0 })
+            await sendStep({ actionStepCount: 2, attempts: 0, rerunAttempts: 1 })
+            await sendStep({ actionStepCount: 5, attempts: 0, rerunAttempts: 0 })
+
+            const [first, retry, rerun, loop] = ses.sent.map((sent) => sent.tags.ph_msg)
+            expect(first).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[0-9a-f]{4}-[0-9a-f]{12}$/)
+            expect([retry, rerun]).toEqual([first, first])
+            expect(loop).not.toEqual(first)
         })
 
         it('names the template the email was rendered with, after its step moves to another template', async () => {
@@ -2367,6 +2394,7 @@ describe('EmailService', () => {
             expect(result.error).toBeUndefined()
             expect(ses.sent[0].tags).toEqual({
                 ph_id: expect.stringMatching(/^[A-Za-z0-9_-]+$/),
+                ph_msg: 'invocation-1',
                 ph_email_status: 'true',
             })
             expect(result.capturedPostHogEvents[0].properties).toMatchObject({
