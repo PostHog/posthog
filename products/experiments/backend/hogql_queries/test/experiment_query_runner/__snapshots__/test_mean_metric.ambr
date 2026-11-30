@@ -740,7 +740,8 @@
             any(t.numeric_value) AS value
      FROM experiment_metric_events_preaggregated AS t
      WHERE and(equals(t.team_id, 99999), in(t.job_id, ['00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000']), equals(t.team_id, 99999), greaterOrEquals(t.timestamp, assumeNotNull(toDateTime('2020-01-01 00:00:00', 'UTC'))), less(t.timestamp, toDateTime64(plus(assumeNotNull(toDateTime('2020-01-15 12:00:00', 'UTC')), toIntervalSecond(0)), 6, 'UTC')))
-     GROUP BY accurateCastOrNull(t.entity_id, 'UUID'),
+     GROUP BY t.job_id,
+              t.entity_id,
               toTimeZone(t.timestamp, 'UTC'),
               t.event_uuid SETTINGS load_balancing='random'),
        entity_metrics AS
@@ -757,7 +758,8 @@
          sum(power(entity_metrics.value, 2)) AS total_sum_of_squares
   FROM entity_metrics
   GROUP BY entity_metrics.variant
-  LIMIT 50000 SETTINGS join_algorithm='grace_hash',
+  LIMIT 50000 SETTINGS optimize_aggregation_in_order=1,
+                       join_algorithm='grace_hash',
                        grace_hash_join_initial_buckets=2,
                        load_balancing='in_order',
                        readonly=2,

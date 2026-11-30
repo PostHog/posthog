@@ -269,6 +269,7 @@ SUBSCRIPTION_SLACK_GALLERY_FEATURE_FLAG_KEY = "subscription-slack-gallery"
 EXPERIMENTS_RATIO_METRIC_EVENTS_PREAGGREGATION_FEATURE_FLAG_KEY = "experiments-ratio-metric-events-preaggregation"
 EXPERIMENTS_CUPED_METRIC_EVENTS_PREAGGREGATION_FEATURE_FLAG_KEY = "experiments-cuped-metric-events-preaggregation"
 EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY = "experiments-precompute-person-resolution"
+EXPERIMENTS_METRIC_EVENTS_IN_ORDER_DEDUP_FEATURE_FLAG_KEY = "experiments-metric-events-in-order-dedup"
 GENERATED_DASHBOARD_PREFIX = "Generated Dashboard"
 
 ENRICHED_DASHBOARD_INSIGHT_IDENTIFIER = "Feature Viewed"

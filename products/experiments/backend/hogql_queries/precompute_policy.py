@@ -15,7 +15,10 @@ from pydantic import BaseModel
 
 from posthog.clickhouse.preaggregation.experiment_exposures_sql import SHARDED_EXPERIMENT_EXPOSURES_TABLE
 from posthog.clickhouse.preaggregation.experiment_metric_events_sql import SHARDED_EXPERIMENT_METRIC_EVENTS_TABLE
-from posthog.constants import EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY
+from posthog.constants import (
+    EXPERIMENTS_METRIC_EVENTS_IN_ORDER_DEDUP_FEATURE_FLAG_KEY,
+    EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY,
+)
 from posthog.models.deletion_targets import DEFAULT_DELETION_TARGETS
 from posthog.models.team.team import Team
 
@@ -95,9 +98,23 @@ def precompute_person_resolution_enabled(team: Team) -> bool:
     """
     if not _person_deletion_sweeps_precomputed_tables():
         return False
+    return _project_flag_enabled(team, EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY)
+
+
+def metric_events_in_order_dedup_enabled(team: Team) -> bool:
+    """
+    Whether a precomputed metric-events read dedups replayed rows with aggregation in order: it
+    groups by the sort columns of the table, so ClickHouse finishes each group as the rows stream
+    past instead of holding every event of the metric in a hash table. Off, the read keeps the hash
+    GROUP BY. Default-off and fail-safe: an absent or unevaluable flag keeps it off.
+    """
+    return _project_flag_enabled(team, EXPERIMENTS_METRIC_EVENTS_IN_ORDER_DEDUP_FEATURE_FLAG_KEY)
+
+
+def _project_flag_enabled(team: Team, flag_key: str) -> bool:
     return bool(
         posthoganalytics.feature_enabled(
-            EXPERIMENTS_PRECOMPUTE_PERSON_RESOLUTION_FEATURE_FLAG_KEY,
+            flag_key,
             str(team.uuid),
             groups={"organization": str(team.organization_id), "project": str(team.id)},
             group_properties={
