@@ -193,7 +193,7 @@ vi.mock('@/hono/request-context', async () => {
 })
 
 import type { RedisLike } from '@/hono/cache/RedisCache'
-import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG } from '@/hono/constants'
+import { MCP_CURSOR_EXEC_MODE_FLAG, MCP_EXEC_SKILLS_FEATURE_FLAG, MCP_SERVED_SKILLS_LIST_FLAG } from '@/hono/constants'
 import { GUIDANCE_RULE_FLAGS } from '@/hono/guidance/rules'
 import { MCP_GUIDANCE_SELF_DRIVING_ACTIVATION_FLAG } from '@/hono/guidance/rules'
 import { reserveSelfDrivingCapDelivery, selfDrivingCapKeys } from '@/hono/guidance/self-driving-cap'
@@ -207,6 +207,7 @@ import { getPostHogClient } from '@/lib/posthog/client'
 import { evaluateFeatureFlags, resolveFeatureFlagOverrides } from '@/lib/posthog/flags'
 import { PROJECT_SECRET_KEY_SCOPES, PROJECT_SECRET_KEY_TOOLS } from '@/lib/project-secret-key'
 import { parseRequestProperties, type RequestProperties } from '@/lib/request-properties'
+import * as servedSkills from '@/skills/served-skills'
 import { TASKS_CONTEXT_TOOL_NAMES } from '@/tools/tasksContext'
 import * as toolDefinitions from '@/tools/toolDefinitions'
 import type { Env } from '@/tools/types'
@@ -758,13 +759,21 @@ describe('RequestStateResolver MCP client contexts', () => {
         MCP_INTERVIEW_RECRUITMENT_FLAG,
         MCP_INTENT_PROMPT_FLAG,
         MCP_CURSOR_EXEC_MODE_FLAG,
+        MCP_SERVED_SKILLS_LIST_FLAG,
+        'flag-only-a-served-skill-names',
     ])('evaluates %s even though no generated tool declares it', async (flag) => {
+        const servedSkillFlags = vi
+            .spyOn(servedSkills, 'getServedSkillFeatureFlags')
+            .mockReturnValue(['flag-only-a-served-skill-names'])
         vi.mocked(evaluateFeatureFlags).mockResolvedValueOnce({ flags: { [flag]: true }, payloads: {} })
+        try {
+            const result = await makeResolver().resolve(makeProps())
 
-        const result = await makeResolver().resolve(makeProps())
-
-        expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
-        expect(result.toolFeatureFlags?.[flag]).toBe(true)
+            expect(evaluateFeatureFlags).toHaveBeenCalledWith(expect.arrayContaining([flag]), 'distinct-id', undefined)
+            expect(result.toolFeatureFlags?.[flag]).toBe(true)
+        } finally {
+            servedSkillFlags.mockRestore()
+        }
     })
 
     it.each([[{ projectId: '1' }], [undefined]])('carries the analytics context %j', async (analyticsContext) => {
