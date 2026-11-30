@@ -378,6 +378,7 @@ def _incident_child_pages(
     parent_cursor = resume.incident_parent_cursor if resume else None
     completed = set(resume.completed_incidents) if resume else set()
     next_parent_cursor: str | None = None
+    pending_parent_cursor: str | None = None
 
     def track_parent(state: dict[str, Any] | None, has_next_page: bool) -> None:
         nonlocal next_parent_cursor
@@ -406,6 +407,14 @@ def _incident_child_pages(
         initial_paginator_state={"cursor": parent_cursor} if parent_cursor else None,
         page_state_hook=track_parent if resume_manager is not None else None,
     ):
+        # Stage the parent advance before this page's first yield, so the pipeline commits it with that batch.
+        if resume_manager is not None and pending_parent_cursor is not None:
+            parent_cursor = pending_parent_cursor
+            pending_parent_cursor = None
+            completed.clear()
+            resume = None
+            resume_manager.save_state(GrafanaIRMResumeConfig(incident_parent_cursor=parent_cursor))
+            reach_safe_point()
         for incident in incident_page:
             incident_id = incident.get("incidentID")
             if not incident_id or incident_id in completed:
@@ -432,12 +441,8 @@ def _incident_child_pages(
                     yield child_page
                 else:
                     reach_safe_point()
-        if resume_manager is not None and next_parent_cursor is not None:
-            parent_cursor = next_parent_cursor
-            completed.clear()
-            resume = None
-            resume_manager.save_state(GrafanaIRMResumeConfig(incident_parent_cursor=parent_cursor))
-            reach_safe_point()
+        pending_parent_cursor = next_parent_cursor
+        reach_safe_point()
 
 
 def _final_schedule_shifts(
