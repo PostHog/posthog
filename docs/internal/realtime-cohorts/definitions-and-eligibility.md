@@ -137,6 +137,8 @@ The limits only gate turning realtime on.
 `cohort_enablement.py` refuses a turn-on that needs more slots than are left, or whose criteria look back further than the plan allows.
 The cohort API refuses the same for a criteria edit of a cohort that is on, when the request's user sees realtime cohorts.
 A cohort that is on keeps its switch while it is daily, static or deleted, so the API judges an edit that brings it back, such as a restore, like a turn-on.
+An edit through the API by a user who sees realtime cohorts can't make a cohort that is on daily, or give it criteria its backfill refuses: it gets a `400` with code `realtime_criteria_unsupported` and is captured as the `cohort realtime edit blocked` event.
+A calculation past the member cap, a resave, an edit by a user outside the rollout, and a restore that changes the criteria in the same request can still make it daily.
 It judges an edit in the transaction that saves it, under the same team lock as a turn-on.
 A cohort that is on keeps running when the plan changes or its start date ages past the limit, and a rename that resends the same criteria is not judged again.
 Such a save of a realtime cohort is not recompiled either, so the history limit and the size cap that the recompile applies are not checked again.
