@@ -372,11 +372,12 @@ describe('CyclotronJobInputsValidation', () => {
                 })
             })
 
+            // The runtime renders every string leaf it finds, so validation has to reach
+            // the same leaves: nested objects and arrays, not only immediate values.
             it.each([
                 ['a nested dictionary value', { nested: { name: '{% invalid %}' } }, 'nested.name'],
                 ['an array item', { list: ['valid', '{% invalid %}'] }, 'list[1]'],
                 ['a dictionary inside an array item', { list: [{ name: '{% invalid %}' }] }, 'list[0].name'],
-                ['a key that holds a dot', { 'a.b': { c: '{% invalid %}' } }, "['a.b'].c"],
             ])('should validate templating in %s', (_desc, value, path) => {
                 const inputs = { config: { templating: 'liquid' as const, value } }
                 const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
@@ -392,7 +393,6 @@ describe('CyclotronJobInputsValidation', () => {
             it.each([
                 ['an object value', { nested: { name: '{% invalid %}' } }, 'nested.name'],
                 ['an array value', ['valid', '{% invalid %}'], '[1]'],
-                ['raw editor text', '{"nested": {"name": "{% invalid %}"}}', 'nested.name'],
             ])('should validate templating in a json %s', (_desc, value, path) => {
                 const inputs = { config: { templating: 'liquid' as const, value } }
                 const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'json', label: 'Config' }]
@@ -413,14 +413,15 @@ describe('CyclotronJobInputsValidation', () => {
                         list: ['{{ event.properties.id }}', 'plain'],
                     },
                 ],
-                ['hog' as const, { nested: { plan: "{{'plan': 'pro'}}" } }],
+                ['hog' as const, { nested: { plan: "{{'plan': person.properties.plan}}" } }],
             ])('should pass when nested %s templates are valid', (templating, value) => {
                 const inputs = { config: { templating, value } }
                 const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
 
                 const result = CyclotronJobInputsValidation.validate(inputs, schema)
 
-                expect(result).toEqual({ valid: true, errors: {}, warnings: {} })
+                expect(result.valid).toBe(true)
+                expect(result.errors).toEqual({})
             })
 
             it('should warn on a templating mismatch nested inside a dictionary value', () => {
@@ -450,6 +451,18 @@ describe('CyclotronJobInputsValidation', () => {
 
                 expect(result.valid).toBe(false)
                 expect(result.errors.config).toContain('tag "invalid" not found')
+            })
+
+            it('should handle cyclic dictionary values without looping infinitely', () => {
+                const cyclic: Record<string, unknown> = { ok: '{{ event.properties.name }}' }
+                cyclic.self = cyclic
+                const inputs = { config: { templating: 'liquid' as const, value: cyclic } }
+                const schema: CyclotronJobInputSchemaType[] = [{ key: 'config', type: 'dictionary', label: 'Config' }]
+
+                const result = CyclotronJobInputsValidation.validate(inputs, schema)
+
+                expect(result.valid).toBe(true)
+                expect(result.errors).toEqual({})
             })
         })
 

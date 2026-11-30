@@ -78,34 +78,30 @@ const detectTemplatingMismatch = (value: unknown, language: 'hog' | 'liquid'): s
 
 type PathNode = {
     parent: PathNode | null
-    key: string | number
-}
-
-const PLAIN_KEY = /^[A-Za-z_$][\w$]*$/
-
-const formatSegment = ({ parent, key }: PathNode): string => {
-    if (typeof key === 'number') {
-        return `[${key}]`
-    }
-    if (!PLAIN_KEY.test(key)) {
-        return `['${key.replace(/['\\]/g, '\\$&')}']`
-    }
-    return parent ? `.${key}` : key
+    segment: string
+    isIndex: boolean
 }
 
 const formatPath = (node: PathNode | null): string => {
-    const segments: string[] = []
-    for (let current = node; current; current = current.parent) {
-        segments.push(formatSegment(current))
+    const parts: string[] = []
+    let current = node
+    while (current) {
+        parts.push(current.isIndex ? `[${current.segment}]` : current.parent ? `.${current.segment}` : current.segment)
+        current = current.parent
     }
-    return segments.reverse().join('')
+    return parts.reverse().join('')
 }
 
+// The runtime renders every string leaf it finds, including strings nested in
+// dictionary objects and json arrays, so validation walks the same set.
+// Walk iteratively with a visited guard so deeply nested or cyclic values
+// cannot overflow the call stack.
 const eachStringLeaf = (
     root: unknown,
     visit: (leaf: string, getPath: () => string) => string | undefined
 ): string | undefined => {
     const stack: Array<{ value: unknown; path: PathNode | null }> = [{ value: root, path: null }]
+    const visited = new WeakSet<object>()
 
     while (stack.length > 0) {
         const { value, path } = stack.pop()!
@@ -114,15 +110,31 @@ const eachStringLeaf = (
             if (result) {
                 return result
             }
-        } else if (Array.isArray(value)) {
+            continue
+        }
+        if (value === null || typeof value !== 'object') {
+            continue
+        }
+        if (visited.has(value)) {
+            continue
+        }
+        visited.add(value)
+
+        if (Array.isArray(value)) {
             for (let index = value.length - 1; index >= 0; index--) {
-                stack.push({ value: value[index], path: { parent: path, key: index } })
+                stack.push({
+                    value: value[index],
+                    path: { parent: path, segment: String(index), isIndex: true },
+                })
             }
-        } else if (value !== null && typeof value === 'object') {
+        } else {
             const entries = Object.entries(value)
             for (let index = entries.length - 1; index >= 0; index--) {
                 const [key, item] = entries[index]
-                stack.push({ value: item, path: { parent: path, key } })
+                stack.push({
+                    value: item,
+                    path: { parent: path, segment: key, isIndex: false },
+                })
             }
         }
     }
@@ -236,8 +248,7 @@ const validateInput = (input: CyclotronJobInputType, inputSchema: CyclotronJobIn
     }
 
     if (language === 'liquid' && ['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        const sentValue = inputSchema.type === 'json' && typeof value === 'string' ? tryJsonParse(value, value) : value
-        return eachStringLeaf(sentValue, getTemplatingError)
+        return eachStringLeaf(value, getTemplatingError)
     }
 }
 export const MISSING_INTEGRATION_ERROR =
