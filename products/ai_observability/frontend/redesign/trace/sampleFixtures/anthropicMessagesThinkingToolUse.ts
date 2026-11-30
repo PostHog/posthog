@@ -120,6 +120,8 @@ const tree: TraceNodeApi[] = [
         model: null,
         stats: sampleStats({ costUsd: 0.0435, inputTokens: 2, outputTokens: 218, latencyMs: 3539 }),
         hasError: false,
+        distributedTraceId: null,
+        distributedSpanId: null,
         children: [
             {
                 id: GENERATION_ID,
@@ -129,6 +131,8 @@ const tree: TraceNodeApi[] = [
                 model: 'claude-opus-5-5',
                 stats: generationStats,
                 hasError: false,
+                distributedTraceId: null,
+                distributedSpanId: null,
                 children: [],
             },
         ],

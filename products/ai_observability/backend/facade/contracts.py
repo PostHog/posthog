@@ -45,6 +45,13 @@ class TraceNode(Contract):
     model: str | None
     stats: TraceNodeStats
     has_error: bool
+    distributed_trace_id: str | None = Field(
+        description="The distributed trace the step ran in, as lowercase hex, from the event's `$trace_id`. Null when "
+        "the event carries no OpenTelemetry trace id. The trace may hold no spans, so check it before linking to it."
+    )
+    distributed_span_id: str | None = Field(
+        description="The step's span in that distributed trace, as lowercase hex, from the event's `$span_id`."
+    )
     children: list["TraceNode"]
 
 
@@ -95,6 +102,10 @@ class Trace(TraceOverview):
     thread_node_ids: list[str]
     default_node_id: str
     node_ids_by_alias: dict[str, str]
+    distributed_trace_ids: list[str] = Field(
+        description="The distinct distributed traces the steps ran in, as lowercase hex: the root event's first, then "
+        "the steps' in tree order. At most 20."
+    )
     git: TraceGit | None = Field(
         description="The branch the trace's work ran on: the latest stamped branch other than main or master, else "
         "the first stamp. Null when no event carries a branch."

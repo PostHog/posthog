@@ -17,6 +17,8 @@ from .trace_selection import CAPTURE_BUFFER
 from .tree import TreeNode, build_tree
 from .usage import Usage, sum_known
 
+MAX_DISTRIBUTED_TRACE_IDS = 20
+
 
 @frozen
 class TraceCompleteness:
@@ -140,6 +142,15 @@ class Trace:
             for event in self.events
             if not event.is_trace_event
         ).aliases
+
+    @cached_property
+    def distributed_trace_ids(self) -> list[str]:
+        """The distinct distributed traces the trace's events ran in. The root event's trace is first, then the
+        steps' traces in tree order, so a caller that wants one trace for the whole AI trace takes the first."""
+        root = [event for event in self.events if event.is_trace_event]
+        ordered = [*root, *(node.event for node in _in_tree_order(self.tree))]
+        ids = dict.fromkeys(trace_id for event in ordered if (trace_id := event.distributed_trace_id))
+        return list(ids)[:MAX_DISTRIBUTED_TRACE_IDS]
 
     @cached_property
     def git(self) -> GitRef | None:

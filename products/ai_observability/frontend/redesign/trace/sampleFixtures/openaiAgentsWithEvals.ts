@@ -152,6 +152,8 @@ const tree: TraceNodeApi[] = [
         model: null,
         stats: sampleStats({ ...runTotals, latencyMs: 8377 }),
         hasError: false,
+        distributedTraceId: null,
+        distributedSpanId: null,
         children: [
             {
                 id: AGENT_SPAN_ID,
@@ -161,6 +163,8 @@ const tree: TraceNodeApi[] = [
                 model: null,
                 stats: sampleStats({ ...runTotals, latencyMs: 8374 }),
                 hasError: false,
+                distributedTraceId: null,
+                distributedSpanId: null,
                 children: [
                     {
                         id: PLAN_GENERATION_ID,
@@ -170,6 +174,8 @@ const tree: TraceNodeApi[] = [
                         model: MODEL,
                         stats: planStats,
                         hasError: false,
+                        distributedTraceId: null,
+                        distributedSpanId: null,
                         children: [],
                     },
                     {
@@ -180,6 +186,8 @@ const tree: TraceNodeApi[] = [
                         model: null,
                         stats: sampleStats({}),
                         hasError: false,
+                        distributedTraceId: null,
+                        distributedSpanId: null,
                         children: [],
                     },
                     {
@@ -190,6 +198,8 @@ const tree: TraceNodeApi[] = [
                         model: MODEL,
                         stats: answerStats,
                         hasError: false,
+                        distributedTraceId: null,
+                        distributedSpanId: null,
                         children: [],
                     },
                 ],

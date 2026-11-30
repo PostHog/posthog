@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timedelta
 
 from posthog.dataclasses import frozen
@@ -17,6 +18,16 @@ def kind_of_event(event_name: str) -> TraceNodeKind:
             return "trace"
         case _:
             return "span"
+
+
+def otel_id(value: str | None, *, byte_count: int) -> str | None:
+    """The value as lowercase hex when it is an OpenTelemetry id of `byte_count` bytes, else None.
+
+    All zeros is OpenTelemetry's "no id" value, so it is None too."""
+    normalized = (value or "").lower()
+    if re.fullmatch(f"[0-9a-f]{{{byte_count * 2}}}", normalized) and normalized.strip("0"):
+        return normalized
+    return None
 
 
 @frozen
@@ -43,6 +54,14 @@ class TraceEvent:
     @property
     def is_trace_event(self) -> bool:
         return self.row.event == "$ai_trace"
+
+    @property
+    def distributed_trace_id(self) -> str | None:
+        return otel_id(self.row.otel_trace_id, byte_count=16)
+
+    @property
+    def distributed_span_id(self) -> str | None:
+        return otel_id(self.row.otel_span_id, byte_count=8)
 
     @property
     def has_error(self) -> bool:

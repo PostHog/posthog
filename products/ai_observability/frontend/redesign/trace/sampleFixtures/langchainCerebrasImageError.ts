@@ -73,6 +73,8 @@ const tree: TraceNodeApi[] = [
         model: null,
         stats: sampleStats({ latencyMs: 2133 }),
         hasError: true,
+        distributedTraceId: null,
+        distributedSpanId: null,
         children: [
             {
                 id: SPAN_ID,
@@ -82,6 +84,8 @@ const tree: TraceNodeApi[] = [
                 model: null,
                 stats: sampleStats({ latencyMs: 2008 }),
                 hasError: true,
+                distributedTraceId: null,
+                distributedSpanId: null,
                 children: [
                     {
                         id: GENERATION_ID,
@@ -91,6 +95,8 @@ const tree: TraceNodeApi[] = [
                         model: 'qwen-3.8-27b',
                         stats: sampleStats({ latencyMs: 2004 }),
                         hasError: true,
+                        distributedTraceId: null,
+                        distributedSpanId: null,
                         children: [],
                     },
                 ],

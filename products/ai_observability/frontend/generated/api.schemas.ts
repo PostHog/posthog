@@ -2125,6 +2125,10 @@ export interface TraceNodeApi {
     model: string | null
     stats: TraceNodeStatsApi
     hasError: boolean
+    /** The distributed trace the step ran in, as lowercase hex, from the event's `$trace_id`. Null when the event carries no OpenTelemetry trace id. The trace may hold no spans, so check it before linking to it. */
+    distributedTraceId: string | null
+    /** The step's span in that distributed trace, as lowercase hex, from the event's `$span_id`. */
+    distributedSpanId: string | null
     children: TraceNodeApi[]
 }
 
@@ -2166,6 +2170,8 @@ export interface TraceApi {
     threadNodeIds: string[]
     defaultNodeId: string
     nodeIdsByAlias: TraceApiNodeIdsByAlias
+    /** The distinct distributed traces the steps ran in, as lowercase hex: the root event's first, then the steps' in tree order. At most 20. */
+    distributedTraceIds: string[]
     /** The branch the trace's work ran on: the latest stamped branch other than main or master, else the first stamp. Null when no event carries a branch. */
     git: TraceGitApi | null
 }

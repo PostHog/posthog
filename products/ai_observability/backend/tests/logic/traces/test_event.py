@@ -81,3 +81,16 @@ def test_latency_ms_treats_zero_and_overflow_as_unknown() -> None:
     assert Usage(latency_s=0.0).latency_ms is None
     assert Usage(latency_s=1e306).latency_ms is None
     assert Usage(latency_s=1.5).latency_ms == 1500.0
+
+
+@parameterized.expand(
+    [
+        ("lowercases hex", "4BF92F3577B34DA6A3CE929D0E0E4736", "4bf92f3577b34da6a3ce929d0e0e4736"),
+        ("all zeros is no id", "0" * 32, None),
+        ("a span-sized id", "00f067aa0ba902b7", None),
+        ("non-hex", "z" * 32, None),
+        ("missing", None, None),
+    ]
+)
+def test_distributed_trace_id(_name: str, value: str | None, expected: str | None) -> None:
+    assert event(otel_trace_id=value).distributed_trace_id == expected

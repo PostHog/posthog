@@ -857,6 +857,8 @@ def _to_node(node: TreeNode, labels: Mapping[str, str]) -> contracts.TraceNode:
         model=node.event.row.model,
         stats=_to_stats(node.display_usage),
         has_error=node.event.has_error,
+        distributed_trace_id=node.event.distributed_trace_id,
+        distributed_span_id=node.event.distributed_span_id,
         children=[_to_node(child, labels) for child in node.children],
     )
 
@@ -917,6 +919,8 @@ def _to_trace(trace: Trace) -> contracts.Trace:
         model=None,
         stats=overview.totals,
         has_error=trace.has_error,
+        distributed_trace_id=None,
+        distributed_span_id=None,
         children=[_to_node(node, trace.node_labels) for node in trace.tree],
     )
     return contracts.Trace(
@@ -928,6 +932,7 @@ def _to_trace(trace: Trace) -> contracts.Trace:
         thread_node_ids=trace.thread_node_ids,
         default_node_id=trace.default_node_id,
         node_ids_by_alias=trace.node_ids_by_alias,
+        distributed_trace_ids=trace.distributed_trace_ids,
         git=_to_git(trace.git) if trace.git is not None else None,
     )
 

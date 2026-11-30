@@ -57,6 +57,8 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
         model: null,
         stats: FIXTURE_STATS,
         hasError: false,
+        distributedTraceId: null,
+        distributedSpanId: null,
         children: [
             {
                 id: 'span-retrieve',
@@ -66,6 +68,8 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                 model: null,
                 stats: { ...noStats, latencyMs: 410 },
                 hasError: false,
+                distributedTraceId: null,
+                distributedSpanId: null,
                 children: [
                     {
                         id: 'embed-question',
@@ -75,6 +79,8 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                         model: 'text-embedding-3-small',
                         stats: { ...noStats, inputTokens: 18, latencyMs: 120, costUsd: 0 },
                         hasError: false,
+                        distributedTraceId: null,
+                        distributedSpanId: null,
                         children: [],
                     },
                     {
@@ -85,6 +91,8 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                         model: null,
                         stats: { ...noStats, latencyMs: 260 },
                         hasError: false,
+                        distributedTraceId: null,
+                        distributedSpanId: null,
                         children: [],
                     },
                 ],
@@ -104,6 +112,8 @@ export const FIXTURE_TREE: TraceNodeApi[] = [
                     latencyMs: 1880,
                 },
                 hasError: false,
+                distributedTraceId: null,
+                distributedSpanId: null,
                 children: [],
             },
         ],

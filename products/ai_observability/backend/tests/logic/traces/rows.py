@@ -38,6 +38,8 @@ def make_row(**overrides: Any) -> TraceEventRow:
         "ingestion_source": None,
         "git_branch": None,
         "git_repo": None,
+        "otel_trace_id": None,
+        "otel_span_id": None,
         "error_text": None,
         "tools_called": (),
         "is_support": False,

@@ -241,3 +241,22 @@ def test_read_completeness(
     assert read_completeness(truncated=truncated, first_timestamp=T0, read_start=read_start) == TraceCompleteness(
         partial=expected[0], cost_and_latency_partial=expected[1]
     )
+
+
+def test_distributed_trace_ids_put_the_root_events_trace_first_then_steps_in_tree_order() -> None:
+    root_id, step_id, child_id = "a" * 32, "b" * 32, "c" * 32
+    linked = trace(
+        {"uuid": "child", "event": "$ai_generation", "parent_id": "step", "timestamp": T0, "otel_trace_id": child_id},
+        {"uuid": "step", "span_id": "step", "timestamp": T0 + SECOND, "otel_trace_id": step_id},
+        {"uuid": "repeat", "timestamp": T0 + 2 * SECOND, "otel_trace_id": step_id},
+        {"uuid": "unlinked", "timestamp": T0 + 2 * SECOND, "otel_trace_id": "0" * 32},
+        {
+            "uuid": "root",
+            "event": "$ai_trace",
+            "parent_id": None,
+            "timestamp": T0 + 3 * SECOND,
+            "otel_trace_id": root_id,
+        },
+    )
+
+    assert linked.distributed_trace_ids == [root_id, step_id, child_id]
