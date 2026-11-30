@@ -406,9 +406,6 @@ class SlackChannel(UUIDModel):
         blank=True,
         help_text="When someone in the channel turned the notes off. PostHog reads nothing from the channel while set.",
     )
-    archived_at = models.DateTimeField(
-        null=True, blank=True, help_text="When Slack reported the channel archived. Cleared when it is unarchived."
-    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

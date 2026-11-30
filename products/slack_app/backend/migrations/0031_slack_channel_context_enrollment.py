@@ -11,15 +11,6 @@ class Migration(migrations.Migration):
     operations = [
         migrations.AddField(
             model_name="slackchannel",
-            name="archived_at",
-            field=models.DateTimeField(
-                blank=True,
-                help_text="When Slack reported the channel archived. Cleared when it is unarchived.",
-                null=True,
-            ),
-        ),
-        migrations.AddField(
-            model_name="slackchannel",
             name="context_enrolled_at",
             field=models.DateTimeField(
                 blank=True,

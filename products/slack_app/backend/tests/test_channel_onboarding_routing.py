@@ -335,12 +335,13 @@ class TestTeamJoinRouting(_SlackRoutingTestBase):
 
 @override_settings(DEBUG=False, CLOUD_DEPLOYMENT="US")
 class TestChannelLifecycleRouting(_SlackRoutingTestBase):
-    def test_an_archived_channel_is_recorded_in_the_region_that_holds_it(self):
+    @parameterized.expand([("channel_deleted",), ("channel_shared",)])
+    def test_a_deleted_or_shared_channel_loses_its_description(self, event_type):
         SlackChannel.objects.create(slack_workspace_id=self.SLACK_TEAM_ID, slack_channel_id="C01", topic="Replays")
 
         result = route_posthog_code_event_to_relevant_region(
-            self._request(), {"type": "channel_archive", "channel": "C01", "user": "U01"}, self.SLACK_TEAM_ID
+            self._request(), {"type": event_type, "channel": "C01", "user": "U01"}, self.SLACK_TEAM_ID
         )
 
         assert result == ROUTE_HANDLED_LOCALLY
-        assert SlackChannel.objects.get(slack_channel_id="C01").archived_at is not None
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
