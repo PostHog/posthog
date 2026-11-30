@@ -545,7 +545,7 @@ async def hogql_table(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
     on_query_start: typing.Callable[[], None] | None = None,
-):
+) -> typing.AsyncGenerator[tuple[pa.RecordBatch, list[tuple[str, str]]]]:
     with _hogql_errors_as_customer_errors():
         async for batch_with_types in _hogql_table_batches(
             query, team, logger, view_name, window, progress, on_query_start
@@ -561,7 +561,7 @@ async def _hogql_table_batches(
     window: "IncrementalWindow | None" = None,
     progress: "_AttemptProgress | None" = None,
     on_query_start: typing.Callable[[], None] | None = None,
-):
+) -> typing.AsyncGenerator[tuple[pa.RecordBatch, list[tuple[str, str]]]]:
     """Execute a HogQL query and yield batches of results.
 
     With a ``window``, the query is narrowed to rows at or after its lower bound before anything
