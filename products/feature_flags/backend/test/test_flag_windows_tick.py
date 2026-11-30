@@ -1,5 +1,5 @@
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -13,17 +13,24 @@ from temporalio.exceptions import ApplicationError
 from temporalio.testing import WorkflowEnvironment
 from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
+from posthog.exceptions import ClickHouseQueryTimeOut
 from posthog.models import Organization, Team
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.temporal.common.registration import validate_registration
 
 from products.feature_flags.backend.facade.temporal import TEMPORAL
+from products.feature_flags.backend.flag_windows.baseline import BaselineHour, HourErrors
+from products.feature_flags.backend.flag_windows.exposure import ExposureBucket
+from products.feature_flags.backend.flag_windows.query import ConditionMatch
+from products.feature_flags.backend.flag_windows.scoring import SETTLE, score_team
 from products.feature_flags.backend.flag_windows.tick import parse_watched_team_ids, tick_team, watched_team_ids
 from products.feature_flags.backend.flag_windows.window import WEB_WINDOW_PARAMETERS
+from products.feature_flags.backend.flag_windows.window_data import WindowData
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.models.observation_window import FlagObservationWindow
 from products.feature_flags.backend.temporal.flag_windows.types import TickFlagWindowsInputs, TickTeamFlagWindowsInputs
 from products.feature_flags.backend.temporal.flag_windows.workflow import TickFlagWindowsWorkflow
+from products.feature_flags.backend.test.flag_window_fixtures import exposure_counts, split
 
 STARTED_AT = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 HOUR = timedelta(hours=1)
@@ -33,7 +40,7 @@ def _filters(rollout: int) -> dict[str, Any]:
     return {"groups": [{"properties": [], "rollout_percentage": rollout}]}
 
 
-class TestTickTeam(BaseTest):
+class _FlagEdits(BaseTest):
     def _flag(self, rollout: int, **fields: Any) -> FeatureFlag:
         flag = FeatureFlag.objects.create(team=self.team, key="new-checkout", filters=_filters(rollout), **fields)
         # Creating the row logs an entry of its own, now.
@@ -51,6 +58,8 @@ class TestTickTeam(BaseTest):
         )
         ActivityLog.objects.filter(pk=entry.pk).update(created_at=at)
 
+
+class TestTickTeam(_FlagEdits):
     def _windows(self) -> list[str]:
         return [
             f"{window.config_before['filters']['groups'][0]['rollout_percentage']}% to "
@@ -122,6 +131,118 @@ class TestTickTeam(BaseTest):
         get_payload.return_value = {"US": {"team_ids": [self.team.pk, unapproved.pk]}}
 
         assert watched_team_ids() == [self.team.pk]
+
+
+EDITED_AT = STARTED_AT + HOUR
+SCORED_AT = EDITED_AT + 13 * HOUR + SETTLE + timedelta(minutes=5)
+
+
+def _window_data(exposed_errors: int | None, hours: int = 13) -> WindowData:
+    """Exposure buckets in which the exposed people have `exposed_errors` errors, or no bucket at all when None."""
+    if exposed_errors is None:
+        return WindowData(exposure=(), errors=(), last_values=())
+    since_edit = split(1000, 1000, (exposed_errors, 10))
+    exposure = tuple(
+        ExposureBucket(
+            start=EDITED_AT + hour * HOUR,
+            in_bucket=exposure_counts(split(250, 750)),
+            since_edit=exposure_counts(since_edit, in_condition={ConditionMatch.REASON: since_edit}),
+        )
+        for hour in range(hours)
+    )
+    return WindowData(exposure=exposure, errors=(), last_values=None)
+
+
+def _no_errors(_team: Team, kinds: list[int | None], _day: date) -> dict[int | None, list[HourErrors]]:
+    return {kind: [HourErrors(active=0, with_errors=0)] * 24 for kind in kinds}
+
+
+def _no_baseline(_team: Team, kinds: list[int | None], day: date) -> dict[int | None, list[BaselineHour]]:
+    midnight = datetime.combine(day, datetime.min.time(), tzinfo=UTC)
+    return {kind: [BaselineHour(start=midnight + hour * HOUR, weeks=()) for hour in range(24)] for kind in kinds}
+
+
+class TestScoreTeam(_FlagEdits):
+    def setUp(self) -> None:
+        super().setUp()
+        baseline = patch("products.feature_flags.backend.flag_windows.scoring.error_baseline", side_effect=_no_baseline)
+        hours = patch("products.feature_flags.backend.flag_windows.scoring.errors_by_hour", side_effect=_no_errors)
+        baseline.start()
+        self.errors_by_hour = hours.start()
+        self.addCleanup(baseline.stop)
+        self.addCleanup(hours.stop)
+        self.flag = self._flag(10)
+        tick_team(self.team.pk, STARTED_AT)
+        self._edit(self.flag, 10, 25, EDITED_AT)
+        tick_team(self.team.pk, EDITED_AT + HOUR)
+
+    def _window(self) -> FlagObservationWindow:
+        return FlagObservationWindow.objects.for_team(self.team.pk).get()
+
+    @parameterized.expand(
+        [
+            ("errors_in_the_exposed_people", 200, "suspicious", None),
+            ("no_errors", 0, "open", None),
+            ("nobody_exposed", None, "closed", "no_reach"),
+        ]
+    )
+    def test_stores_what_the_state_machine_decides(
+        self, _name: str, exposed_errors: int | None, state: str, close_reason: str | None
+    ) -> None:
+        with patch(
+            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(exposed_errors) for edit in edits},
+        ):
+            score_team(self.team.pk, SCORED_AT)
+
+        window = self._window()
+        assert (window.state, window.close_reason, window.scored_until) == (state, close_reason, EDITED_AT + 13 * HOUR)
+
+    def test_reads_the_counts_once_per_hour(self) -> None:
+        with patch(
+            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
+        ) as read:
+            score_team(self.team.pk, SCORED_AT)
+            score_team(self.team.pk, SCORED_AT + timedelta(minutes=15))
+            score_team(self.team.pk, SCORED_AT + HOUR)
+
+        assert read.call_count == 2
+
+    def test_a_query_that_runs_out_of_time_leaves_the_window_for_the_next_tick(self) -> None:
+        with patch(
+            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+            side_effect=ClickHouseQueryTimeOut("timeout"),
+        ):
+            score = score_team(self.team.pk, SCORED_AT)
+
+        window = self._window()
+        assert (score.failed, window.state, window.scored_until) == (1, "open", None)
+
+    def test_leaves_a_revert_to_the_life_cycle(self) -> None:
+        FeatureFlag.objects.filter(pk=self.flag.pk).update(filters=_filters(10))
+        with patch(
+            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(200) for edit in edits},
+        ):
+            score_team(self.team.pk, SCORED_AT)
+
+        window = self._window()
+        assert (window.state, window.scored_until) == ("open", None)
+
+    def test_reads_the_errors_of_a_complete_day_once(self) -> None:
+        with patch(
+            "products.feature_flags.backend.flag_windows.scoring.read_window_data",
+            side_effect=lambda _team, edits, _start, _end: {edit.id: _window_data(0) for edit in edits},
+        ):
+            score_team(self.team.pk, SCORED_AT)
+            score_team(self.team.pk, SCORED_AT + HOUR)
+
+        assert [call.args[2] for call in self.errors_by_hour.call_args_list] == [
+            date(2026, 10, 1),
+            date(2026, 10, 2),
+            date(2026, 10, 2),
+        ]
 
 
 class TestWatchedTeamIds(SimpleTestCase):

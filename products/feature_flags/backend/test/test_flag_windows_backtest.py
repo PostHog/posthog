@@ -25,11 +25,9 @@ from products.early_access_features.backend.models import EarlyAccessFeature
 from products.feature_flags.backend.exposure_change import FlagExposureConfig, classify_exposure_change
 from products.feature_flags.backend.flag_windows.backtest import (
     DEFAULT_PARAMETERS,
-    ActorHours,
     BacktestData,
     BacktestWindow,
     Label,
-    WindowData,
     dump_data,
     fetch_data,
     find_candidates,
@@ -46,6 +44,7 @@ from products.feature_flags.backend.flag_windows.history import FlagHistory, Fla
 from products.feature_flags.backend.flag_windows.opening import watched_edit
 from products.feature_flags.backend.flag_windows.query import WatchedCondition, WatchedEdit
 from products.feature_flags.backend.flag_windows.window import CloseReason
+from products.feature_flags.backend.flag_windows.window_data import ActorHours, WindowData
 from products.feature_flags.backend.models.feature_flag import FeatureFlag
 from products.feature_flags.backend.rollback_reason import RollbackReason
 from products.feature_flags.backend.test.flag_window_fixtures import exposure_counts, split
@@ -693,7 +692,7 @@ class TestFetchData(ClickhouseTestMixin, BaseTest):
             return read(team, edits, *args, **kwargs)
 
         now = EDITED_AT + timedelta(days=3)
-        with patch(f"{fetch_data.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout):
+        with patch(f"{WindowData.__module__}.exposure_by_bucket", side_effect=exposure_or_timeout):
             data = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now)
         # The queries of the slow edit fit now, so the rerun would read it if it read the skipped edits again.
         rerun = fetch_data(self.team, [window, slow], DEFAULT_PARAMETERS, now=now, earlier=data)
