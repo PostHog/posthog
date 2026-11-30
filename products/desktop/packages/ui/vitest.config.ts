@@ -25,6 +25,21 @@ export default defineConfig({
       "dayjs/plugin/utc": "dayjs/plugin/utc.js",
     },
   },
+  server: {
+    fs: {
+      // Vite refuses `?raw` imports outside `fs.allow`, which defaults to this
+      // workspace root. sandboxRuntime.test.ts reads the canvas builder from
+      // products/canvas, so allow its directory and keep the default root.
+      // A file entry does not work, because Vite also checks the id with the
+      // `?raw` query attached.
+      allow: [
+        fileURLToPath(new URL("../..", import.meta.url)),
+        fileURLToPath(
+          new URL("../../../canvas/packages/canvas_builder", import.meta.url),
+        ),
+      ],
+    },
+  },
   test: {
     server: {
       deps: {

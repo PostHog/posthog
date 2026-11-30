@@ -36,7 +36,7 @@
     "electron": "^42.11.16",
     "superjson": "^2.2.2",
     "typescript": "^5.8.3",
-    "vite": "^7.0.0",
+    "vite": "catalog:",
     "vitest": "^4.1.8",
     "zod": "^4.2.0"
   },

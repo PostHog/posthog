@@ -127,6 +127,10 @@ export default defineConfig(({ mode }) => {
       },
       cacheDir: ".vite/cache",
       build: {
+        // The externals below list exactly what stays unbundled. electron-vite's
+        // default externalizes every package.json dependency, which leaves
+        // require() calls for workspace packages that cannot resolve at runtime.
+        externalizeDeps: false,
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
         target: "node18",
@@ -178,6 +182,7 @@ export default defineConfig(({ mode }) => {
         mainFields: ["module", "jsnext:main", "jsnext"],
       },
       build: {
+        externalizeDeps: false,
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
         sourcemap: true,
