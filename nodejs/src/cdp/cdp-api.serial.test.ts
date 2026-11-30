@@ -2610,7 +2610,6 @@ describe('CDP API', () => {
     })
 
     describe('liquid validation', () => {
-        // Raw audience literal: the wire contract with Django's CDP_LIQUID_VALIDATE purpose.
         const mintLiquidToken = (
             teamId: number,
             { secret = 'local-dev-cdp-liquid-validate-jwt', audience = 'posthog:cdp:liquid_validate' } = {}

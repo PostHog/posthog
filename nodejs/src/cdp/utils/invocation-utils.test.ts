@@ -291,7 +291,7 @@ describe('Invocation utils', () => {
             const fns = [
                 // A template the compiler let through with a global the runtime does not have.
                 withInput({ value: '{distinct_id}', bytecode: ['_H', 1, 32, 'distinct_id', 1, 1] }),
-                // A liquid template the renderer refuses fails on every event, so the function owner has to act.
+                // A liquid template the renderer refuses, unchecked at save time.
                 withInput({ value: '{% if %}', templating: 'liquid' }),
                 // A value that does not fit the function it meets.
                 withInput({ value: 'x', bytecode: ['_H', 1, 32, 'bogus', 33, 1, 33, 1, 2, 'dateDiff', 3] }),
