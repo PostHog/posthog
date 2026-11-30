@@ -16,6 +16,16 @@ else
     exit
 fi
 
+# Versioned releases (they ship posthog/version.py) may have pending async migrations,
+# which current PostHog can no longer run. Checked before anything stops the stack or touches a volume.
+if [ -f posthog/posthog/version.py ] && [[ ! "${SKIP_ASYNC_MIGRATIONS_GUARD:-}" =~ ^([yY][eE][sS]|[yY]|1|[tT][rR][uU][eE])$ ]]; then
+    echo "Detected an old versioned PostHog release ($(grep VERSION posthog/posthog/version.py || true))."
+    echo "Newer PostHog no longer runs async migrations. Before upgrading, open /instance/async_migrations"
+    echo "on your current install and complete every pending migration."
+    echo "Then rerun this script with SKIP_ASYNC_MIGRATIONS_GUARD=1."
+    exit 1
+fi
+
 if [ "$REGISTRY_URL" == "" ]
 then
 export REGISTRY_URL="posthog/posthog"
@@ -373,16 +383,6 @@ if grep -qE 'postgres:12-alpine|postgres:12' posthog/docker-compose.hobby.yml 2>
         echo "Please complete the manual upgrade before continuing."
         exit 1
     fi
-fi
-
-# Versioned releases (they ship posthog/version.py) may have pending async migrations,
-# which current PostHog can no longer run. Inspected before git pull replaces the checkout.
-if [ -f posthog/posthog/version.py ] && [[ ! "${SKIP_ASYNC_MIGRATIONS_GUARD:-}" =~ ^([yY][eE][sS]|[yY]|1|[tT][rR][uU][eE])$ ]]; then
-    echo "Detected an old versioned PostHog release ($(grep VERSION posthog/posthog/version.py || true))."
-    echo "Newer PostHog no longer runs async migrations. Before upgrading, open /instance/async_migrations"
-    echo "on your current install and complete every pending migration."
-    echo "Then rerun this script with SKIP_ASYNC_MIGRATIONS_GUARD=1."
-    exit 1
 fi
 
 cd posthog
