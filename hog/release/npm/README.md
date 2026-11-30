@@ -23,7 +23,9 @@ curl -fsSL https://releases.posthog.com/hog/install.sh | sh      # macOS and Lin
 irm https://releases.posthog.com/hog/install.ps1 | iex           # Windows PowerShell
 ```
 
-`hog upgrade` updates hog however you installed it.
+`hog upgrade` updates hog however you installed it. `hog upgrade --channel beta` follows prereleases.
+
+For Tab completion in bash, zsh or fish, load `hog completion <shell>`, as in `eval "$(hog completion bash)"` in `~/.bashrc`. Homebrew sets it up for you.
 
 ## Add PostHog to your app
 
@@ -34,8 +36,8 @@ hog setup
 ```
 
 `hog setup` does the next step, and `hog setup status` shows where the setup stands.
-The steps ask what you want to use PostHog for, log you in through the browser, give your agent the instructions to install the PostHog SDK, and check that events arrive.
-An agent runs `hog setup` after each step and asks you only what it can't decide.
+The steps work out what you want to use PostHog for, log you in through the browser, give your agent the instructions to install the PostHog SDK, and check that events arrive.
+An agent runs `hog setup` after each step and asks you only what it can't decide. At a terminal, hog asks you instead.
 
 ## Log in
 

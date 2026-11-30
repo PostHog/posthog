@@ -1900,7 +1900,7 @@ def _reconcile_warehouse_resume(
 
 
 def stripe_source(
-    api_key: str,
+    api_key: str | Callable[[], str],
     account_id: Optional[str],
     endpoint: str,
     db_incremental_field_last_value: Optional[Any],
@@ -1935,14 +1935,22 @@ def stripe_source(
     webhook_enabled = async_to_sync(webhook_source_manager.webhook_enabled)(webhook_only=webhook_only)
     warehouse_parent = _resolve_warehouse_parent(endpoint, team_id, source_id, use_warehouse_parent)
     warehouse_table_id: Optional[str] = None
+
+    # A callable key is resolved only when the run calls the Stripe API. A webhook run that reads
+    # stored events keeps going while the OAuth connection needs a reconnect.
+    def resolve_api_key() -> str:
+        return api_key if isinstance(api_key, str) else api_key()
+
+    polling_api_key = ""
     if not webhook_enabled:
+        polling_api_key = resolve_api_key()
         warehouse_parent, warehouse_table_id = _reconcile_warehouse_resume(
             endpoint, warehouse_parent, resumable_source_manager, logger
         )
         # A webhook-only endpoint has no list to poll, so its run reads nothing and has no fallback.
         if webhook_source_manager.webhook_missing and not webhook_only:
             fallback = _webhook_fallback(
-                api_key,
+                polling_api_key,
                 endpoint,
                 should_use_incremental_field,
                 db_incremental_field_last_value,
@@ -1956,7 +1964,7 @@ def stripe_source(
     use_parent_gated_expand = (
         not webhook_enabled
         and parent_gated_expand_enabled is not None
-        and _parent_gated_expand_field(api_key, endpoint) is not None
+        and _parent_gated_expand_field(polling_api_key, endpoint) is not None
         and parent_gated_expand_enabled()
     )
 
@@ -1974,7 +1982,9 @@ def stripe_source(
                     refetch,
                     logger,
                     client_factory_provider=lambda: _refetch_client_factory(
-                        api_key_provider() if api_key_provider is not None else api_key, account_id, api_version
+                        api_key_provider() if api_key_provider is not None else resolve_api_key(),
+                        account_id,
+                        api_version,
                     ),
                 )
                 table_transformer = _refetching_webhook_table_transformer(refetcher)
@@ -1993,7 +2003,7 @@ def stripe_source(
             )
 
         return get_rows(
-            api_key=api_key,
+            api_key=polling_api_key,
             account_id=account_id,
             endpoint=endpoint,
             db_incremental_field_last_value=db_incremental_field_last_value,

@@ -14,7 +14,11 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
 from products.tasks.backend.logic.services.agent_egress import AgentEgressRegistry
-from products.tasks.backend.logic.services.agent_egress_git import AgentEgressGitGrants, GitGrantUnavailable
+from products.tasks.backend.logic.services.agent_egress_git import (
+    AgentEgressGitGrants,
+    GitGrantUnavailable,
+    git_read_repositories,
+)
 from products.tasks.backend.logic.services.agent_egress_probe import (
     AGENT_EGRESS_CAPABILITY_REFRESH_SECONDS,
     AgentEgressProbeCertificate,
@@ -236,18 +240,19 @@ class AgentEgressLifecycle:
         run = self._run()
         if (run.state or {}).get("agent_egress_git_reads") is not True:
             return
-        repositories = (run.state or {}).get("repositories", [run.task.repository] if run.task.repository else [])
-        if not getattr(self.config, "route_git_reads", False) or len(repositories) != 1:
+        if not getattr(self.config, "route_git_reads", False):
             raise ValueError("Git routing is not available for this run")
-        repository = repositories[0]
-        if (
-            AgentEgressGitGrants(region=settings.AGENT_EGRESS_REGION).lookup(
-                team_id=run.team_id, run_id=run.id, execution_id=self.execution_id, repository=repository.lower()
-            )
-            is None
-        ):
-            raise GitGrantUnavailable("Git read grant is not available")
-        self._connect(state).configure_git_read(repository)
+        repositories = git_read_repositories(run.state or {}, run.task.repository)
+        grants = AgentEgressGitGrants(region=settings.AGENT_EGRESS_REGION)
+        for repository in repositories:
+            if (
+                grants.lookup(
+                    team_id=run.team_id, run_id=run.id, execution_id=self.execution_id, repository=repository.lower()
+                )
+                is None
+            ):
+                raise GitGrantUnavailable("Git read grant is not available")
+        self._connect(state).configure_git_reads(repositories)
         self._active()
         self._renew()
         with transaction.atomic():

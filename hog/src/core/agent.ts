@@ -84,6 +84,11 @@ function detectAgent(env: Env): { agent: string | undefined; reason: string } {
 
 // The agent hog knows behind a detected name. AI_AGENT can name an agent its own way, as Claude Code's
 // `claude-code_<version>_agent` does, so the agent's own env var decides then.
+// A person who can read the terminal and answer it.
+export function personAtTerminal(mode: Mode, terminal: { stdinIsTTY: boolean; stdoutIsTTY: boolean }): boolean {
+    return mode.format === 'text' && mode.agent === undefined && terminal.stdinIsTTY && terminal.stdoutIsTTY
+}
+
 export function knownAgent(agent: string, env: Env): KnownAgent | undefined {
     const named = KNOWN_AGENTS.find((known) => known === agent)
     if (named) {
