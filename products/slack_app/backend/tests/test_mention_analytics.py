@@ -11,6 +11,7 @@ from posthog.models.team.team import Team
 from posthog.models.user import User
 
 from products.slack_app.backend.api import _report_slack_mention_received
+from products.slack_app.backend.facade.api import record_slack_alert_followup_invite_shown
 
 
 class TestReportSlackMentionReceived:
@@ -129,6 +130,30 @@ class TestReportSlackMentionReceived:
         assert props["slack_user_id"] == event["user"]
         assert props["posthog_user_identified"] is exp_identified
         assert ("$set" in props) is exp_identified
+
+    @parameterized.expand(
+        [
+            ("reply_under_the_alert_invite", "1700.0001", "alert"),
+            ("reply_in_another_thread", "1700.0002", None),
+        ]
+    )
+    @patch("products.slack_app.backend.api.SlackIntegration")
+    @patch("products.slack_app.backend.api.posthoganalytics.capture")
+    @patch("products.slack_app.backend.api.resolve_posthog_user_from_event")
+    def test_thread_mention_names_the_invite_that_opened_the_thread(
+        self, _name, thread_ts, expected_surface, mock_resolve, mock_capture, mock_slack_integration
+    ):
+        mock_resolve.return_value = self.user
+        mock_slack_integration.return_value.client.conversations_replies.return_value = {"messages": [{}] * 2}
+        record_slack_alert_followup_invite_shown(self.integration, channel="C-INVITE", message_ts="1700.0001")
+
+        _report_slack_mention_received(
+            {"type": "app_mention", "channel": "C-INVITE", "ts": "1700.0009", "thread_ts": thread_ts, "user": "U123"},
+            self.integration,
+            "T12345",
+        )
+
+        assert mock_capture.call_args.kwargs["properties"]["followup_invite_surface"] == expected_surface
 
     @parameterized.expand(
         [

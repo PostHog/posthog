@@ -68,6 +68,7 @@ SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 SLACK_APP_CHATGPT_APPS_FLAG = "slack-app-chatgpt-apps"
 WEB_SETTINGS_FLAG_CACHE_SECONDS = 60
 SLACK_APP_CHANNEL_CONTEXT_FLAG = "slack-app-channel-context"
+SLACK_APP_ALERT_FOLLOWUP_INVITE_FLAG = "slack-app-alert-followup-invite"
 
 # Reading a channel's topic and purpose is a `conversations.info` call, which needs the read scope.
 CHANNEL_CONTEXT_REQUIRED_SCOPES: frozenset[str] = frozenset({"channels:read"})
@@ -316,6 +317,18 @@ def is_slack_app_channel_context_enabled(integration: IntegrationRecord) -> bool
         SLACK_APP_CHANNEL_CONTEXT_FLAG,
         integration,
         failure_log_key="slack_app_channel_context_feature_flag_check_failed",
+    )
+
+
+def is_slack_app_alert_followup_invite_enabled(integration: IntegrationRecord) -> bool:
+    """Gate for inviting a channel to mention the bot under an alert PostHog posts. The invite asks for a
+    mention, so only an install that can answer one qualifies. A legacy install gets nothing here, not the
+    setup link, because reinstalling is a separate funnel. The alert belongs to the channel, so no distinct
+    ID is passed."""
+    return has_scopes(integration, REQUIRED_SLACK_SCOPES) and _workspace_flag_enabled(
+        SLACK_APP_ALERT_FOLLOWUP_INVITE_FLAG,
+        integration,
+        failure_log_key="slack_app_alert_followup_invite_feature_flag_check_failed",
     )
 
 

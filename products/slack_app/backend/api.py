@@ -122,6 +122,7 @@ from products.slack_app.backend.services import (
 from products.slack_app.backend.services.channel_metadata import schedule_channel_metadata_refresh
 from products.slack_app.backend.services.channel_settings import resolve_channel_untagged_question_mode
 from products.slack_app.backend.services.commands import SLASH_COMMAND_PREFIX, mention_command_redirect
+from products.slack_app.backend.services.followup_invite import followup_invite_surface_for_thread
 from products.slack_app.backend.services.integration_resolver import (
     ResolutionResult,
     UserResolutionFailure,
@@ -5209,6 +5210,11 @@ def _report_slack_mention_received(
             # "im" marks an assistant DM; channel mentions carry "channel"/"group" or no type at all.
             "slack_channel_type": event.get("channel_type"),
             "posthog_user_identified": identified_distinct_id is not None,
+            # The PostHog message whose follow-up invite opened this thread, if any, so a first
+            # mention can be attributed to the surface that invited it.
+            "followup_invite_surface": followup_invite_surface_for_thread(slack_team_id, channel, thread_ts)
+            if channel and thread_ts and not is_first_message_in_session
+            else None,
             **_slack_attachment_props(event),
         }
         if posthog_user is not None and identified_distinct_id is not None:
