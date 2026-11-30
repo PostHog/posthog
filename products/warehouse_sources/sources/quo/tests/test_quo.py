@@ -329,7 +329,8 @@ class TestContactNotes:
 
 
 def _call(call_id: str, **fields: Any) -> dict[str, Any]:
-    return {"id": call_id, "createdAt": f"2026-02-0{call_id[-1]}T00:00:00Z", **fields}
+    created_at = f"2026-02-0{call_id[-1]}T00:00:00Z"
+    return {"id": call_id, "createdAt": created_at, "answeredAt": created_at, **fields}
 
 
 class TestCallArtifacts:
@@ -344,7 +345,8 @@ class TestCallArtifacts:
         result = _source(
             endpoint,
             [
-                _dated_page([_call("AC1"), _call("AC2")]),
+                # AC3 was never answered, so it gets no request.
+                _dated_page([_call("AC1"), _call("AC3", answeredAt=None), _call("AC2")]),
                 _dated_page([{child_key: "CR1"}], next_cursor="r2"),
                 _dated_page([{child_key: "CR2"}]),
                 # AC2 was deleted after the calls page was read.

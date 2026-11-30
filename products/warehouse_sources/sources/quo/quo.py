@@ -213,7 +213,12 @@ def _dated_fan_out_rows(
         body = response.json()
         resumable_source_manager.safe_point()
 
-        parents = [row for row in body.get("data") or [] if row.get("id")]
+        parents = [
+            row
+            for row in body.get("data") or []
+            if row.get("id")
+            and (config.parent_required_field is None or row.get(config.parent_required_field) is not None)
+        ]
         parent_ids = [row["id"] for row in parents]
         start = 0
         child_cursor: Optional[str] = None

@@ -51,6 +51,8 @@ class QuoEndpointConfig:
     # Optional section of the parent list that holds the row itself. The parent list is asked for it
     # through `include`, so no request is made per parent.
     embedded_section: str | None = None
+    # Parent field that must be set for the parent to have rows. Other parents get no request.
+    parent_required_field: str | None = None
     # Message for a 403 on the per-parent list, when that list has a known permanent cause.
     forbidden_message: str | None = None
 
@@ -134,6 +136,8 @@ QUO_ENDPOINTS: dict[str, QuoEndpointConfig] = {
         dated_parent="calls",
         parent_id_column="callId",
         parent_fields={"createdAt": "callCreatedAt"},
+        # Quo sets answeredAt only on answered calls. A call never answered has no recording.
+        parent_required_field="answeredAt",
     ),
     "call_transcripts": QuoEndpointConfig(
         name="call_transcripts",
@@ -144,6 +148,8 @@ QUO_ENDPOINTS: dict[str, QuoEndpointConfig] = {
         dated_parent="calls",
         parent_id_column="callId",
         parent_fields={"createdAt": "callCreatedAt"},
+        # Quo sets answeredAt only on answered calls. A call never answered has no recording.
+        parent_required_field="answeredAt",
         forbidden_message=CALL_TRANSCRIPTS_FORBIDDEN,
     ),
     "call_voicemails": QuoEndpointConfig(
