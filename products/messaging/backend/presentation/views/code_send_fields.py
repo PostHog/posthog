@@ -50,7 +50,10 @@ CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 ADDRESS_FIELDS = ("cc", "bcc")
 CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments", "headers")
 MAX_CUSTOM_HEADERS = 10
-MAX_CUSTOM_HEADER_VALUE_LENGTH = 998
+# SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
+# three times its UTF-8 size.
+MAX_HEADER_VALUE_LENGTH = 870
+MAX_NON_ASCII_HEADER_VALUE_BYTES = 200
 CUSTOM_HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,76}")
 LIST_HEADERS = frozenset({"in-reply-to", "references", "list-unsubscribe", "list-unsubscribe-post", "list-id"})
 # PostHog reads these to attribute delivery, so a caller must not set them. The CDP API checks the same rules.
@@ -254,27 +257,31 @@ class AttachmentListField(LengthFirstListField):
         )
 
 
-class _NamedStringsField(serializers.DictField):
-    """An object of names to strings, refused whole with one code when an entry or the count is wrong."""
+class _NamedStringsField(serializers.Field):
+    """An object of names to strings, refused whole with one code when it, an entry, or the count is wrong."""
 
     max_items: int
     noun: str
     code: str
 
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(child=serializers.CharField(trim_whitespace=False), **kwargs)
-
     def entry_allowed(self, name: str, value: str) -> bool:
         raise NotImplementedError
 
     def to_internal_value(self, data: Any) -> dict[str, str]:
-        entries = super().to_internal_value(data)
-        if len(entries) > self.max_items or len({name.lower() for name in entries}) < len(entries):
+        # A form field holds a string, not an object, so it is refused instead of read as no entries.
+        if (
+            not isinstance(data, Mapping)
+            or len(data) > self.max_items
+            or len({str(name).lower() for name in data}) < len(data)
+        ):
             raise serializers.ValidationError(f"PostHog can't send these {self.noun}s.", code=self.code)
-        for name, value in entries.items():
-            if not self.entry_allowed(name, value):
+        for name, value in data.items():
+            if not isinstance(value, str) or not self.entry_allowed(name, value):
                 raise serializers.ValidationError(f"PostHog can't send the `{name[:80]}` {self.noun}.", code=self.code)
-        return entries
+        return dict(data)
+
+    def to_representation(self, value: dict[str, str]) -> dict[str, str]:
+        return value
 
 
 @extend_schema_field(
@@ -289,7 +296,8 @@ class CustomHeadersField(_NamedStringsField):
             CUSTOM_HEADER_NAME.fullmatch(name) is not None
             and not lowered.startswith(RESERVED_HEADER_PREFIXES)
             and (lowered in LIST_HEADERS or lowered.startswith("x-"))
-            and 0 < len(value) <= MAX_CUSTOM_HEADER_VALUE_LENGTH
+            and 0 < len(value) <= MAX_HEADER_VALUE_LENGTH
+            and (value.isascii() or len(value.encode()) <= MAX_NON_ASCII_HEADER_VALUE_BYTES)
             and not CONTROL_CHARACTERS.search(value)
         )
 
@@ -372,7 +380,8 @@ _REASONS_BY_CODE = {
         "header goes into the email as one line.",
         fix=f"Send at most {MAX_CUSTOM_HEADERS} headers, each once: `In-Reply-To`, `References`, `List-Unsubscribe`, "
         f"`List-Unsubscribe-Post`, `List-Id` or your own `X-` header, but not `X-PostHog-` or `X-SES-`. Give each a "
-        f"value of 1 to {MAX_CUSTOM_HEADER_VALUE_LENGTH} characters with no line breaks.",
+        f"string value of 1 to {MAX_HEADER_VALUE_LENGTH} characters, or {MAX_NON_ASCII_HEADER_VALUE_BYTES} UTF-8 bytes "
+        "when it holds non-ASCII text, with no line breaks. Send them in a JSON body.",
     ),
     "template_key_only": Reason(
         why="A send with `template_id` takes its recipients and content from the template.",

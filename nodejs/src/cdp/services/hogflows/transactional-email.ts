@@ -151,7 +151,12 @@ const LIST_HEADERS: ReadonlySet<string> = new Set([
     'list-id',
 ])
 // PostHog reads X-PostHog- and X-SES- headers to attribute delivery, so a caller can't set them. Django
-// checks the same rules in products/messaging/backend/presentation/views/code_send_fields.py.
+// checks these rules, and refuses a name sent twice, in products/messaging/backend/presentation/views/code_send_fields.py.
+// SES takes at most 870 characters per header value, and a non-ASCII value goes out RFC 2047 encoded at about
+// three times its UTF-8 size.
+const fitsAnSesHeader = (value: string): boolean =>
+    /^[\x00-\x7f]*$/.test(value) ? value.length <= 870 : Buffer.byteLength(value) <= 200
+
 const isCustomHeaderAllowed = (name: string): boolean => {
     const lowered = name.toLowerCase()
     return (
@@ -235,7 +240,7 @@ export const AcceptedSendSchema = z
                 z
                     .string()
                     .min(1)
-                    .max(998)
+                    .refine(fitsAnSesHeader, { message: 'a header value is too long for SES once encoded' })
                     .refine(...withoutControlCharacters('a header value'))
             )
             .refine((headers) => Object.keys(headers).length <= MAX_CUSTOM_HEADERS, {

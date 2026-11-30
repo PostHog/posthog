@@ -204,7 +204,7 @@ def _observe_cdp_call(seconds: float) -> None:
 
 SANDBOX_FIELDS_UNSUPPORTED = (
     "This project has no verified sending domain, so this email would go out from the PostHog test sender, which "
-    "can't send `cc`, `bcc`, `attachments` or reply headers. Remove those fields, or verify a sending domain at "
+    "can't send `cc`, `bcc`, `attachments`, `headers` or reply headers. Remove those fields, or verify a sending domain at "
     "{setup_url}."
 )
 SANDBOX_MARKETING_UNSUPPORTED = (
@@ -960,6 +960,7 @@ def _field_the_sandbox_sender_cannot_send(email: CodeEmail) -> str | None:
         "bcc": email.bcc,
         "attachments": email.attachments,
         "reply_headers": email.reply_headers,
+        "headers": email.headers,
         "category": email.category is not None and email.category.type == MessageCategoryType.MARKETING,
     }
     return next((field for field, value in fields.items() if value), None)
