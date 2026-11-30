@@ -1,5 +1,4 @@
 import json
-from collections.abc import Callable
 from datetime import datetime
 from urllib.parse import urlencode
 from uuid import UUID
@@ -11,8 +10,10 @@ from django.http import HttpRequest, HttpResponse, QueryDict
 from django.urls import reverse
 
 from posthog.admin.console.panels import Owner, ReasonForm, Tone
+from posthog.admin.console.records import RecordLink
 from posthog.admin.console.registry import console
 from posthog.admin.console.tools import (
+    PAGE_PARAM,
     Cell,
     ConsoleTool,
     FieldGroup,
@@ -25,6 +26,7 @@ from posthog.admin.console.tools import (
     Stats,
     Table,
     ToolOperation,
+    ToolPlace,
 )
 from posthog.utils import pluralize
 
@@ -113,28 +115,20 @@ def _temporal_url(path: str) -> str:
     return f"{settings.TEMPORAL_UI_HOST}/namespaces/{settings.TEMPORAL_NAMESPACE}/{path}"
 
 
+def _schema(request: HttpRequest, schema_id: UUID) -> StaffSchemaSummary | None:
+    # The breadcrumb, the page and its operations all read the same schema.
+    return ConsoleTool.once_per_request(request, ("schema", str(schema_id)), lambda: get_schema_for_staff(schema_id))
+
+
+def _source(request: HttpRequest, source_id: UUID) -> StaffSourceSummary | None:
+    return ConsoleTool.once_per_request(request, ("source", str(source_id)), lambda: get_source_for_staff(source_id))
+
+
 def _uuid_param(request: HttpRequest, name: str) -> UUID | None:
     try:
         return UUID(request.GET.get(name, "").strip())
     except ValueError:
         return None
-
-
-def _paging(
-    number: int,
-    num_pages: int,
-    count: int,
-    noun: str,
-    params: dict[str, str],
-    url: Callable[..., str] = _tool_url,
-) -> Paging:
-    return Paging(
-        number=number,
-        num_pages=num_pages,
-        summary=f"{count} {noun} in total",
-        previous_url=url(**params, page=str(number - 1)) if number > 1 else None,
-        next_url=url(**params, page=str(number + 1)) if number < num_pages else None,
-    )
 
 
 def _is_auto_disabled(schema: StaffSchemaSummary) -> bool:
@@ -191,8 +185,8 @@ class SchemaPage:
         return Table(columns=("Temporal schedule", "Link"), rows=tuple(rows))
 
     @staticmethod
-    def jobs(schema: StaffSchemaSummary, page_number: str | None) -> tuple[Table, Paging]:
-        page = list_schema_jobs_for_staff(schema.id, page_number)
+    def jobs(request: HttpRequest, schema: StaffSchemaSummary) -> tuple[Table, Paging]:
+        page = list_schema_jobs_for_staff(schema.id, request.GET.get(PAGE_PARAM))
         rows = []
         for job in page.rows:
             error = job.latest_error or ""
@@ -242,7 +236,7 @@ class SchemaPage:
             rows=tuple(rows),
             empty_text="No jobs found for this schema.",
         )
-        return table, _paging(page.number, page.num_pages, page.count, "jobs", {"schema": str(schema.id)})
+        return table, Paging.build(request, number=page.number, num_pages=page.num_pages, count=page.count, noun="job")
 
     @staticmethod
     def auto_disabled(schema: StaffSchemaSummary) -> tuple[Notice, ...]:
@@ -260,8 +254,8 @@ class SchemaPage:
         )
 
     @classmethod
-    def build(cls, schema: StaffSchemaSummary, page_number: str | None) -> Page:
-        jobs, paging = cls.jobs(schema, page_number)
+    def build(cls, request: HttpRequest, schema: StaffSchemaSummary) -> Page:
+        jobs, paging = cls.jobs(request, schema)
         return Page(
             blocks=(
                 Notice(
@@ -290,8 +284,8 @@ class SchemaPage:
 
 class SourcePage:
     @staticmethod
-    def build(source: StaffSourceSummary, page_number: str | None) -> Page:
-        page = list_source_schemas_for_staff(source.id, page_number)
+    def build(request: HttpRequest, source: StaffSourceSummary) -> Page:
+        page = list_source_schemas_for_staff(source.id, request.GET.get(PAGE_PARAM))
         rows = []
         for schema in page.rows:
             rows.append(
@@ -341,7 +335,7 @@ class SourcePage:
                     rows=tuple(rows),
                     empty_text="No schemas found for this source.",
                 ),
-                _paging(page.number, page.num_pages, page.count, "schemas", {"source": str(source.id)}),
+                Paging.build(request, number=page.number, num_pages=page.num_pages, count=page.count, noun="schema"),
             )
         )
 
@@ -447,7 +441,7 @@ def recreate_schedule(request: HttpRequest, form: forms.Form | None) -> HttpResp
 
 
 def reenable_schema(request: HttpRequest, form: forms.Form | None) -> HttpResponse | None:
-    schema = get_schema_for_staff(_schema_id(request))
+    schema = _schema(request, _schema_id(request))
     assert schema is not None, "The tool offers this operation only for an existing schema"
     result = reenable_schemas_for_staff(
         [SchemaReenableTarget(schema_id=schema.id, team_id=schema.team_id, auto_disabled_at=schema.auto_disabled_at)]
@@ -466,19 +460,37 @@ class WarehouseSourcesTool(ConsoleTool):
     key = TOOL_KEY
     title = "Warehouse sources"
     owner = WAREHOUSE_SOURCES
-    group = "Data"
+    group = "Data warehouse"
     description = "The schemas of one warehouse source, and the partitioning, schedule and jobs of one schema."
 
-    def page(self, request: HttpRequest) -> Page:
-        page_number = request.GET.get("page")
+    def place(self, request: HttpRequest) -> ToolPlace | None:
         schema_id = _uuid_param(request, "schema")
-        schema = get_schema_for_staff(schema_id) if schema_id is not None else None
+        schema = _schema(request, schema_id) if schema_id is not None else None
         if schema is not None:
-            return SchemaPage.build(schema, page_number)
+            source = RecordLink(label=f"{schema.source_type} source", href=_tool_url(source=str(schema.source_id)))
+            return ToolPlace.under(
+                "team", schema.team_id, (source, RecordLink(label=schema.name, href=_tool_url(schema=str(schema.id))))
+            )
         source_id = _uuid_param(request, "source")
-        source = get_source_for_staff(source_id) if source_id is not None else None
+        found = _source(request, source_id) if source_id is not None else None
+        if found is None:
+            return None
+        return ToolPlace.under(
+            "team",
+            found.team_id,
+            (RecordLink(label=f"{found.source_type} source", href=_tool_url(source=str(found.id))),),
+        )
+
+    def page(self, request: HttpRequest) -> Page:
+
+        schema_id = _uuid_param(request, "schema")
+        schema = _schema(request, schema_id) if schema_id is not None else None
+        if schema is not None:
+            return SchemaPage.build(request, schema)
+        source_id = _uuid_param(request, "source")
+        source = _source(request, source_id) if source_id is not None else None
         if source is not None:
-            return SourcePage.build(source, page_number)
+            return SourcePage.build(request, source)
         return Page(
             blocks=(
                 Notice(
@@ -491,7 +503,7 @@ class WarehouseSourcesTool(ConsoleTool):
 
     def operations(self, request: HttpRequest) -> list[ToolOperation]:
         schema_id = _uuid_param(request, "schema")
-        schema = get_schema_for_staff(schema_id) if schema_id is not None else None
+        schema = _schema(request, schema_id) if schema_id is not None else None
         if schema is None:
             return []
         partitioning = schema.partitioning
@@ -719,7 +731,7 @@ class ReenableToolPage:
             )
         selection = form.selection() if form.is_bound else AutoDisabledSchemaFilter(days=DEFAULT_DAYS)
         summary = summarize_auto_disabled_schemas_for_staff(selection)
-        page = list_auto_disabled_schemas_for_staff(selection, request.GET.get("page"))
+        page = list_auto_disabled_schemas_for_staff(selection, request.GET.get(PAGE_PARAM))
         blocks: list[Notice | Filters | Stats | Table | Paging] = [
             Notice(text=cls.INTRO),
             filters,
@@ -748,7 +760,7 @@ class ReenableToolPage:
                 rows=_schema_rows(page.rows),
                 empty_text="No auto-disabled schemas match these filters.",
             ),
-            _paging(page.number, page.num_pages, page.count, "schemas", _filter_params(selection), _reenable_url),
+            Paging.build(request, number=page.number, num_pages=page.num_pages, count=page.count, noun="schema"),
         ]
         return Page(blocks=tuple(blocks))
 
@@ -877,7 +889,7 @@ class ReenableAutoDisabledSchemasTool(ConsoleTool):
     key = REENABLE_TOOL_KEY
     title = "Re-enable auto-disabled schemas"
     owner = WAREHOUSE_SOURCES
-    group = "Data"
+    group = "Data warehouse"
     description = (
         "Schemas PostHog stopped syncing after an error that retrying would not fix. Re-enables them after a preview."
     )

@@ -106,6 +106,7 @@ VALIDATE_MODULE = f"{ACTIVITIES}.validate"
 REVIEW_REPLY_MODULE = f"{ACTIVITIES}.review_reply"
 CLARIFY_MODULE = f"{ACTIVITIES}.clarify"
 PERSIST_REPLY_MODULE = f"{ACTIVITIES}.persist_reply"
+RUN_CITATIONS_MODULE = "products.conversations.backend.temporal.ai_reply.run_citations"
 PERSIST_KNOWLEDGE_GAP_MODULE = f"{ACTIVITIES}.persist_knowledge_gap"
 RECORD_TRIAGE_MODULE = f"{ACTIVITIES}.record_triage"
 PIPELINE_MODULE = "products.conversations.backend.temporal.pipeline"
@@ -193,6 +194,7 @@ async def test_workflow_persists_on_high_score(
     assert "confidence=0.85" in result
     assert "attempts=1" in result
     mock_persist.assert_called_once()
+    assert mock_persist.call_args.args[0].run_id
     mock_persist_gaps.assert_not_called()
     assert mock_record_triage.call_args_list[-1][0][0].patch["published"] is True
 
@@ -1432,6 +1434,71 @@ class TestPersistReplyActivity:
         assert comment.item_context["persist_as"] == "reply"
         assert "investigation_summary" not in comment.item_context
 
+    @parameterized.expand(
+        [
+            ("reply_recorded", "reply", False),
+            ("clarification_recorded", "clarification", False),
+            ("recording_fails", "reply", True),
+        ]
+    )
+    def test_run_citations_never_block_the_note(self, _name, note_kind, recording_fails):
+        from posthog.models.comment import Comment
+        from posthog.models.organization import Organization
+        from posthog.models.scoping import team_scope
+        from posthog.models.team.team import Team
+        from posthog.models.user import User
+
+        from products.business_knowledge.backend import logic as knowledge_logic
+        from products.business_knowledge.backend.models import KnowledgeChunk, KnowledgeRunCitation
+
+        org = Organization.objects.create(name="Test Org")
+        team = Team.objects.create(organization=org, name="Test Team")
+        user = User.objects.create(email="agent@example.com")
+        ticket = Ticket.objects.create_with_number(
+            team=team, channel_source="widget", widget_session_id="session", distinct_id="customer"
+        )
+        source = knowledge_logic.create_text_source(
+            team_id=team.id, created_by_id=user.id, name="Refunds", text="Refunds take five days."
+        )
+        with team_scope(team.id, canonical=True):
+            chunk = KnowledgeChunk.objects.get(source_id=source.id)
+
+        with ExitStack() as stack:
+            if recording_fails:
+                stack.enter_context(
+                    patch(f"{RUN_CITATIONS_MODULE}.record_run_citations", side_effect=RuntimeError("boom"))
+                )
+            if note_kind == "clarification":
+                _clarify_sync(
+                    ClarifyInput(
+                        team_id=team.id,
+                        ticket_id=str(ticket.id),
+                        ticket_type="how_to",
+                        clarifying_questions=["Which plan are you on?"],
+                        citations=[str(chunk.id)],
+                        confidence=0.85,
+                        run_id="run-1",
+                    )
+                )
+            else:
+                _persist_reply_sync(
+                    PersistReplyInput(
+                        team_id=team.id,
+                        ticket_id=str(ticket.id),
+                        reply="Refunds take five days.",
+                        citations=[str(chunk.id)],
+                        confidence=0.85,
+                        run_id="run-1",
+                    )
+                )
+
+        comment = Comment.objects.get(team_id=team.id, item_id=str(ticket.id))
+        assert comment.item_context is not None
+        assert comment.item_context["run_id"] == "run-1"
+        with team_scope(team.id, canonical=True):
+            cited = list(KnowledgeRunCitation.objects.values_list("run_id", "ticket_id", "source_id", "persist_as"))
+        assert cited == ([] if recording_fails else [("run-1", ticket.id, source.id, note_kind)])
+
     def test_findings_note_does_not_present_reply_as_answer(self):
         from posthog.models.comment import Comment
         from posthog.models.organization import Organization
@@ -1620,6 +1687,12 @@ class TestPersistReplyActivity:
                 {"widget": {"account_billing": "bot_reply"}},
                 True,
             ),
+            (
+                "forwarded_email_stays_private_even_if_set_to_bot_reply",
+                {"allow_bot_reply": True, "channel_source": "email", "ticket_type": "how_to", "forwarded": True},
+                {"email": {"how_to": "bot_reply"}},
+                True,
+            ),
         ]
     )
     @pytest.mark.django_db
@@ -1637,6 +1710,7 @@ class TestPersistReplyActivity:
             widget_session_id="aabbccdd-0000-0000-0000-000000000001",
             distinct_id="test-user",
             channel_source=call_kwargs["channel_source"],
+            anonymous_traits={"email_forwarded": True} if call_kwargs.get("forwarded") else {},
         )
 
         output = _persist_reply_sync(
@@ -1909,6 +1983,26 @@ class TestClarifyActivity:
         ticket.refresh_from_db()
         assert ticket.status == Status.PENDING
         assert ticket.ai_triage["status"] == "awaiting_clarification"
+
+    def test_a_later_run_posts_its_own_question(self):
+        from posthog.models.comment import Comment
+
+        ticket = self._ticket()
+        for run_id, question in (("run-1", "Which SDK are you using?"), ("run-2", "Which version?")):
+            _clarify_sync(
+                ClarifyInput(
+                    team_id=ticket.team_id,
+                    ticket_id=str(ticket.id),
+                    ticket_type="how_to",
+                    clarifying_questions=[question],
+                    run_id=run_id,
+                )
+            )
+
+        run_ids = Comment.objects.filter(team_id=ticket.team_id, item_id=str(ticket.id)).values_list(
+            "item_context__run_id", flat=True
+        )
+        assert sorted(run_ids) == ["run-1", "run-2"]
 
     def test_retry_after_private_note_does_not_duplicate(self):
         from posthog.models.comment import Comment
@@ -3605,6 +3699,7 @@ class TestRecordTriageSync:
                 "workflow_id": "wf-1",
                 "run_id": "run-2",
                 "status": "done",
+                "trigger": "customer_reply",
                 "result": "persisted",
                 "ticket_type": "how_to",
                 "attempts": 1,
@@ -3632,6 +3727,7 @@ class TestRecordTriageSync:
             "run_id": "run-2",
             "ai_triage_result": "persisted",
             "ai_triage_status": "done",
+            "trigger": "customer_reply",
             "published": True,
             "threat_type": None,
             "ticket_type": "how_to",

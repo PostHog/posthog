@@ -3,7 +3,7 @@ from django.urls import URLPattern, path, re_path
 
 from posthog.admin.console import views
 from posthog.admin.console.moved import MovedAction, MovedToConsole
-from posthog.admin.console.records import RECORD_TYPES
+from posthog.admin.console.records import RECORD_TYPES, RELATED_SEGMENT
 from posthog.admin.console.registry import ConsoleRegistry, console
 
 
@@ -29,10 +29,30 @@ urlpatterns = [
         for record_type in RECORD_TYPES.values()
         for route in (
             path(
+                f"admin/console/{record_type.plural}/",
+                admin.site.admin_view(views.record_list),
+                {"record": record_type.key},
+                name=f"{record_type.url_name}_list",
+            ),
+            path(
+                f"admin/console/{record_type.plural}/<{record_type.pk_converter}:pk>/<slug:section>/",
+                admin.site.admin_view(views.record_section),
+                {"record": record_type.key},
+                name=f"{record_type.url_name}_section",
+            ),
+            path(
                 f"admin/console/{record_type.plural}/<{record_type.pk_converter}:pk>/",
                 admin.site.admin_view(views.record_detail),
                 {"record": record_type.key},
                 name=record_type.url_name,
+            ),
+            # Before the operation route, which would read "related" as a panel key. The registry refuses a panel
+            # with that key.
+            path(
+                f"admin/console/{record_type.plural}/<{record_type.pk_converter}:pk>/{RELATED_SEGMENT}/<slug:relation_key>/",
+                admin.site.admin_view(views.related_list),
+                {"record": record_type.key},
+                name=record_type.related_url_name,
             ),
             path(
                 f"admin/console/{record_type.plural}/<{record_type.pk_converter}:pk>/<slug:panel_key>/<slug:operation_key>/",
@@ -42,6 +62,7 @@ urlpatterns = [
             ),
         )
     ],
+    path("admin/console/tools/", admin.site.admin_view(views.tools_index), name="admin_console_tools"),
     path(
         "admin/console/tools/<slug:tool_key>/",
         admin.site.admin_view(views.tool_page),
@@ -62,6 +83,7 @@ urlpatterns = [
         admin.site.admin_view(views.run_tool_operation),
         name="admin_console_tool_operation",
     ),
+    path("admin/console/results/", admin.site.admin_view(views.results_index), name="admin_console_results"),
     path(
         "admin/console/results/<slug:result_id>/",
         admin.site.admin_view(views.operation_result),

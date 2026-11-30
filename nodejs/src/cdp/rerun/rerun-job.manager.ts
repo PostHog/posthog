@@ -4,6 +4,7 @@ import { buildIntegerMatcher } from '~/common/config/matchers'
 import { logger } from '~/common/utils/logger'
 
 import { CyclotronV2Manager } from '../services/cyclotron-v2'
+import { CYCLOTRON_QUEUE_ROLES } from '../types'
 import {
     RERUN_MAX_WINDOW_DAYS,
     RERUN_QUEUE_NAME,
@@ -17,6 +18,7 @@ export interface RerunJobManagerConfig {
     maxConnections?: number
     idleTimeoutMs?: number
     depthLimit?: number
+    backgroundDepthCheck?: boolean
     /** Mirror of the Django serializer cap (HOG_INVOCATION_RERUN_MAX_COUNT env var). */
     maxCount: number
     runStartPagingTeams?: string
@@ -44,6 +46,8 @@ export class RerunJobManager {
                 idleTimeoutMs: config.idleTimeoutMs,
             },
             depthLimit: config.depthLimit,
+            backgroundDepthCheck: config.backgroundDepthCheck,
+            ...CYCLOTRON_QUEUE_ROLES,
         })
     }
 

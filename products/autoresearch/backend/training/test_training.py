@@ -1,6 +1,7 @@
 import re
 import uuid
 from datetime import date, timedelta
+from typing import Any
 
 from posthog.test.base import BaseTest
 from unittest.mock import MagicMock, patch
@@ -50,14 +51,20 @@ class TestBuildAgentDescription(TeamScopedTestMixin, BaseTest):
 
     @parameterized.expand(
         [
-            ("without_notebook", False, None, False),
-            ("with_notebook", True, None, False),
-            ("unscorable_champion", False, _UNSCORABLE, False),
-            ("rescue", False, _UNSCORABLE, True),
+            ("without_notebook", False, None, False, None),
+            ("with_notebook", True, None, False, None),
+            ("unscorable_champion", False, _UNSCORABLE, False, None),
+            ("rescue", False, _UNSCORABLE, True, None),
+            ("baseline", False, None, False, "champion-1"),
         ]
     )
     def test_prompt_renders_without_unresolved_placeholders(
-        self, _name: str, report_notebook: bool, unscorable: UnscorableChampion | None, rescue: bool
+        self,
+        _name: str,
+        report_notebook: bool,
+        unscorable: UnscorableChampion | None,
+        rescue: bool,
+        baseline_champion_id: str | None,
     ) -> None:
         pipeline = self._make_pipeline()
         prompt = build_agent_description(
@@ -67,6 +74,7 @@ class TestBuildAgentDescription(TeamScopedTestMixin, BaseTest):
             report_notebook=report_notebook,
             unscorable_champion=unscorable,
             rescue=rescue,
+            baseline_champion_id=baseline_champion_id,
         )
         if unscorable is not None:
             assert "**The current champion cannot score.**" in prompt
@@ -449,6 +457,35 @@ class TestRunTraining(TeamScopedTestMixin, BaseTest):
             training_run.agent_model,
             training_run.agent_reasoning_effort,
         ) == expected
+
+    @parameterized.expand(
+        [
+            ("measured_champion", {"anchor_alignment": "utc_day"}, True),
+            # A stub's score is a placeholder that any candidate replaces, so a refit of it sets no bar.
+            ("stub_champion", {"anchor_alignment": "utc_day", "stub": True}, False),
+            ("no_champion", None, False),
+        ]
+    )
+    def test_dispatch_asks_for_a_baseline_only_when_the_champion_sets_a_bar(
+        self, facade: MagicMock, _name: str, champion_metrics: dict[str, Any] | None, expected: bool
+    ) -> None:
+        self._dispatched(facade)
+        champion_id = "none"
+        if champion_metrics is not None:
+            champion = AutoresearchModel.objects.create(
+                pipeline=self.pipeline,
+                role=AutoresearchModel.Role.CHAMPION,
+                model_recipe={},
+                recipe_hash="champion",
+                holdout_score=0.8,
+                metrics=champion_metrics,
+            )
+            champion_id = str(champion.pk)
+
+        run_training(self.pipeline, iteration_budget=5, user_id=self.user.id)
+
+        description = facade.create_and_run_task.call_args.kwargs["description"]
+        assert (f'`baseline_of_model = "{champion_id}"`' in description) is expected
 
     def test_a_task_run_that_ended_at_dispatch_fails_the_training_run(self, facade: MagicMock) -> None:
         self._dispatched(facade)

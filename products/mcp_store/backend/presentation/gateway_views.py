@@ -72,7 +72,7 @@ from ..policy import (
     is_policy_state_allowed,
     is_read_only_connector_tool,
 )
-from .visibility import slack_dev_mcp_ui_enabled
+from .run_scope import DenyRunWithConnectionSelection
 
 logger = structlog.get_logger(__name__)
 
@@ -358,8 +358,6 @@ class MCPGatewayServerSerializer(serializers.ModelSerializer):
 
     @extend_schema_field(serializers.BooleanField())
     def get_is_team_enabled(self, obj: MCPGatewayServer) -> bool:
-        if obj.template is not None and not obj.template.oauth_credentials_source_is_allowed_for_team(obj.team_id):
-            return False
         return obj.is_team_enabled
 
     @extend_schema_field(serializers.IntegerField())
@@ -733,16 +731,9 @@ class MCPServiceAccountSerializer(serializers.ModelSerializer):
                     "icon_key": server.template.icon_key if server.template else "",
                     "icon_domain": server.template.icon_domain if server.template else "",
                     "connection_state": connection_state,
-                    # Mirrors the run path's grant, server, and credential-source checks so
+                    # Mirrors the run path's grant and server checks so
                     # pickers can hide grants a run cannot mount.
-                    "reachable": (
-                        server.is_team_enabled
-                        and (
-                            server.template is None
-                            or server.template.oauth_credentials_source_is_allowed_for_team(server.team_id)
-                        )
-                        and not getattr(access, "grant_owner_revoked", False)
-                    ),
+                    "reachable": (server.is_team_enabled and not getattr(access, "grant_owner_revoked", False)),
                 }
             )
         return servers
@@ -956,17 +947,13 @@ class MCPGatewayServerViewSet(
     scope_object_read_actions = ["list", "retrieve", "tools"]
     scope_object_write_actions = ["update", "partial_update", "destroy", "policies", "set_template_enabled"]
     serializer_class = MCPGatewayServerSerializer
-    permission_classes = [IsAuthenticated, DenyMCPBuiltInAgentOAuth]
+    permission_classes = [IsAuthenticated, DenyMCPBuiltInAgentOAuth, DenyRunWithConnectionSelection]
     # Fail-closed manager raises if `.all()` runs at import; the real per-request
     # scoping happens in safely_get_queryset.
     queryset = MCPGatewayServer.objects.unscoped()
 
     def safely_get_queryset(self, queryset: QuerySet[MCPGatewayServer]) -> QuerySet[MCPGatewayServer]:
         servers = MCPGatewayServer.objects.for_team(self.team_id)
-        if servers.filter(template__oauth_credentials_source="slack_dev_app").exists() and not slack_dev_mcp_ui_enabled(
-            user=cast(User, self.request.user), team=self.team
-        ):
-            servers = servers.exclude(template__oauth_credentials_source="slack_dev_app")
         if not self._is_project_admin():
             user_id = cast(int, self.request.user.id)
             servers = servers.filter(is_team_enabled=True).exclude(member_revocations__user_id=user_id)
@@ -1763,7 +1750,7 @@ class MCPGatewayMemberViewSet(GatewayAdminMixin, TeamAndOrgViewSetMixin, viewset
             rows.append(
                 {
                     "user": UserBasicSerializer(membership.user).data,
-                    "is_org_admin": membership.level >= OrganizationMembership.Level.ADMIN,
+                    "is_org_admin": membership.effective_level >= OrganizationMembership.Level.ADMIN,
                     "connected_server_ids": connected.get(membership.user_id, []),
                     "revoked_server_ids": revoked.get(membership.user_id, []),
                 }
