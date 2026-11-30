@@ -17,15 +17,19 @@ from parameterized import parameterized
 
 from posthog.schema import (
     ActionConversionGoal,
+    CohortPropertyFilter,
     CompareFilter,
     CustomEventConversionGoal,
     DateRange,
     EventPropertyFilter,
     HogQLQueryModifiers,
+    InlineCohortCalculation,
     PersonPropertyFilter,
     PropertyOperator,
     SessionPropertyFilter,
+    WebAnalyticsQueryModifiers,
     WebOverviewQuery,
+    WebPageDirectoryQuery,
     WebStatsBreakdown,
     WebStatsTableQuery,
 )
@@ -38,13 +42,18 @@ from posthog.models.scoping import team_scope
 from posthog.models.utils import uuid7
 
 from products.actions.backend.facade.testing import create_action
+from products.cohorts.backend.models.cohort import Cohort
 from products.data_tools.backend.models.expression import DataWarehouseExpression
 from products.feature_flags.backend.facade.enums import FlagEvaluationsMode
 from products.feature_flags.backend.models.organization_feature_flags_config import OrganizationFeatureFlagsConfig
 from products.web_analytics.backend.hogql_queries.stats_table import WebStatsTableQueryRunner
+from products.web_analytics.backend.hogql_queries.web_dimensional_read import WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG
 from products.web_analytics.backend.hogql_queries.web_lazy_precompute_common import compute_shape_key
 from products.web_analytics.backend.hogql_queries.web_overview import WebOverviewQueryRunner
+from products.web_analytics.backend.hogql_queries.web_page_directory import WebPageDirectoryQueryRunner
 from products.web_analytics.backend.warming.read_history import shape_read_hours
+
+_DIMENSIONAL_RANGE = DateRange(date_from="2023-12-08", date_to="2023-12-15")
 
 
 @snapshot_clickhouse_queries
@@ -187,6 +196,61 @@ class TestWebStatsTableQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert user_run.get_cache_key() != bypass_run.get_cache_key()
         assert user_run.single_flight_variant() != bypass_run.single_flight_variant()
+
+    @parameterized.expand(
+        [
+            ("overview", WebOverviewQueryRunner, WebOverviewQuery(dateRange=_DIMENSIONAL_RANGE, properties=[])),
+            (
+                "stats_table",
+                WebStatsTableQueryRunner,
+                WebStatsTableQuery(dateRange=_DIMENSIONAL_RANGE, properties=[], breakdownBy=WebStatsBreakdown.PAGE),
+            ),
+            (
+                "page_directory",
+                WebPageDirectoryQueryRunner,
+                WebPageDirectoryQuery(
+                    dateRange=_DIMENSIONAL_RANGE,
+                    properties=[],
+                    webQueryModifiers=WebAnalyticsQueryModifiers(useDimensionalTables=True),
+                ),
+            ),
+        ]
+    )
+    def test_dimensional_read_kill_switch_changes_the_cache_key(self, _name, runner_class, query) -> None:
+        def cache_key(reads_disabled: bool) -> str:
+            with (
+                mock.patch(
+                    "products.web_analytics.backend.hogql_queries.web_dimensional_read.dimensional_team_ids",
+                    return_value=[self.team.pk],
+                ),
+                mock.patch(
+                    "products.web_analytics.backend.hogql_queries.web_dimensional_read.feature_enabled_or_false",
+                    return_value=reads_disabled,
+                ),
+            ):
+                return runner_class(team=self.team, query=query).get_cache_key()
+
+        assert cache_key(reads_disabled=False) != cache_key(reads_disabled=True)
+
+    def test_top_k_paths_flag_changes_the_stats_table_cache_key(self) -> None:
+        query = WebStatsTableQuery(dateRange=_DIMENSIONAL_RANGE, properties=[], breakdownBy=WebStatsBreakdown.PAGE)
+
+        def cache_key(top_k_paths: bool) -> str:
+            with (
+                mock.patch(
+                    "products.web_analytics.backend.hogql_queries.web_dimensional_read.dimensional_team_ids",
+                    return_value=[self.team.pk],
+                ),
+                mock.patch(
+                    "products.web_analytics.backend.hogql_queries.web_dimensional_read.feature_enabled_or_false",
+                    side_effect=lambda key, *args, **kwargs: (
+                        top_k_paths and key == WEB_ANALYTICS_DIMENSIONAL_TOP_K_PATHS_FLAG
+                    ),
+                ),
+            ):
+                return WebStatsTableQueryRunner(team=self.team, query=query).get_cache_key()
+
+        assert cache_key(top_k_paths=False) != cache_key(top_k_paths=True)
 
     @parameterized.expand([("toggle_on", True, True), ("toggle_off", False, False)])
     def test_precompute_toggle_shares_cache_only_when_on(self, _name: str, toggle: bool, shares_key: bool) -> None:
@@ -341,6 +405,49 @@ class TestWebAnalyticsDatabaseBuild(ClickhouseTestMixin, APIBaseTest):
                     conversionGoal=conversion_goal,
                 ),
             )
+
+        with mock.patch.object(Database, "create_for", wraps=Database.create_for) as create_for:
+            runner.calculate()
+
+        assert create_for.called == builds_full_database
+
+    @parameterized.expand(
+        [
+            (
+                "always_inline_on_flag_evaluations_only",
+                InlineCohortCalculation.ALWAYS,
+                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                True,
+            ),
+            (
+                "auto_inline_with_flag_off",
+                InlineCohortCalculation.AUTO,
+                FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY,
+                False,
+            ),
+            ("inline_off", InlineCohortCalculation.OFF, FlagEvaluationsMode.FLAG_EVALUATIONS_ONLY, False),
+            ("always_inline_on_events", InlineCohortCalculation.ALWAYS, FlagEvaluationsMode.EVENTS, False),
+        ]
+    )
+    def test_full_database_is_built_only_when_an_inline_cohort_can_read_flag_calls(
+        self, _name: str, inline: InlineCohortCalculation, mode: FlagEvaluationsMode, builds_full_database: bool
+    ) -> None:
+        OrganizationFeatureFlagsConfig.objects.update_or_create(
+            organization=self.organization, defaults={"flag_evaluations_mode": mode}
+        )
+        cohort = Cohort.objects.create(
+            team=self.team,
+            name="Test users",
+            groups=[{"properties": [{"key": "email", "value": "test@posthog.com", "type": "person"}]}],
+        )
+        runner = WebOverviewQueryRunner(
+            team=self.team,
+            query=WebOverviewQuery(
+                dateRange=DateRange(date_from="2024-01-01", date_to="2024-01-02"),
+                properties=[CohortPropertyFilter(key="id", value=cohort.id, type="cohort")],
+                modifiers=HogQLQueryModifiers(inlineCohortCalculation=inline),
+            ),
+        )
 
         with mock.patch.object(Database, "create_for", wraps=Database.create_for) as create_for:
             runner.calculate()

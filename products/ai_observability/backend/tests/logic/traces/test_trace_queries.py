@@ -100,7 +100,7 @@ class TraceEventsMixin:
 
     def _list_row_events(self) -> list[dict[str, object]]:
         generation_properties: dict[str, object] = {
-            "$ai_tools_called": "search, fetch",
+            "$ai_tools_called": 'search, \tfetch, say_"hi"',
             "$ai_error": {"message": "boom"},
             "$ai_is_error": True,
             "ai_support_impersonated": True,
@@ -116,7 +116,7 @@ class TraceEventsMixin:
         generation, span = by_uuid[GENERATION], by_uuid[SPAN]
 
         assert (generation.tools_called, generation.error_text, generation.is_support) == (
-            ("search", "fetch"),
+            ("search", "\tfetch", 'say_"hi"'),
             '{"message": "boom"}',
             True,
         )

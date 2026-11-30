@@ -12,8 +12,6 @@ import { LemonCollapse } from 'lib/lemon-ui/LemonCollapse'
 import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { humanFriendlyLargeNumber } from 'lib/utils/numbers'
 import { VariantTag } from 'scenes/experiments/ExperimentView/VariantTag'
-import { MetricBreakdownError } from 'scenes/experiments/MetricBreakdowns/MetricBreakdownError'
-import { MetricBreakdowns } from 'scenes/experiments/MetricBreakdowns/MetricBreakdowns'
 import { formatBreakdownLabel } from 'scenes/insights/utils'
 import { teamLogic } from 'scenes/teamLogic'
 
@@ -55,6 +53,8 @@ import {
 } from '~/scenes/experiments/MetricsView/shared/utils'
 import { Experiment, BreakdownAttributionType } from '~/types'
 
+import { MetricBreakdownError } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdownError'
+import { MetricBreakdowns } from 'products/experiments/frontend/components/MetricBreakdowns/MetricBreakdowns'
 import { isLaunched } from 'products/experiments/frontend/experimentStatus'
 import { DetailsModal } from 'products/experiments/frontend/modals/DetailsModal/DetailsModal'
 import { TimeseriesModal } from 'products/experiments/frontend/modals/TimeseriesModal/TimeseriesModal'
