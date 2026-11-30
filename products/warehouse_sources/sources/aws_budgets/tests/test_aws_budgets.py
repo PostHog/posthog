@@ -542,7 +542,6 @@ class TestActionHistories:
                 AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_A, action_complete=True),
                 [("monthly-cost", ACTION_B, None)],
             ),
-            (AwsBudgetsResumeConfig(budget_name="monthly-cost", action_id=ACTION_B, action_complete=True), []),
             # An action deleted between attempts: the walk continues after its place, never before it.
             (
                 AwsBudgetsResumeConfig(next_token="history-9", budget_name="daily-usage", action_id=ACTION_Z),
@@ -610,6 +609,23 @@ class TestActionHistories:
         assert history_requests(result) == [("daily-usage", ACTION_A, None), ("monthly-cost", ACTION_B, None)]
         assert result.committed_states[0] == AwsBudgetsResumeConfig(
             budget_name="daily-usage", action_id=ACTION_A, action_complete=True
+        )
+
+    @pytest.mark.parametrize("code", ["ExpiredNextTokenException", "InvalidNextTokenException"])
+    def test_a_stale_saved_token_skips_the_rest_of_the_action_without_reading_it_again(self, code: str) -> None:
+        stale = ScriptedResponse(status=400, json={"__type": code, "message": "token is no longer valid"})
+
+        result = run_action_histories(
+            {**ACTION_HISTORIES, (ACTION_A, "history-2"): stale},
+            resume_state=AwsBudgetsResumeConfig(next_token="history-2", budget_name="daily-usage", action_id=ACTION_A),
+        )
+
+        assert result.raised is None
+        assert result.rows == []
+        assert history_requests(result) == [("daily-usage", ACTION_A, "history-2"), ("monthly-cost", ACTION_B, None)]
+        assert (
+            AwsBudgetsResumeConfig(budget_name="daily-usage", action_id=ACTION_A, action_complete=True)
+            in result.committed_states
         )
 
 

@@ -443,6 +443,7 @@ def _walk_pages(
     payload: dict[str, Any],
     start_token: Optional[str],
     logger: FilteringBoundLogger,
+    restart_on_stale_token: bool = True,
 ) -> Iterator[tuple[dict[str, Any], Optional[str]]]:
     """Yield each response page with the token that follows it."""
     token = start_token
@@ -457,8 +458,9 @@ def _walk_pages(
             body = send_operation(session, credentials, operation, page_payload)
         except AwsBudgetsError as error:
             # A token saved by an earlier attempt can expire; restart the walk instead of failing
-            # the job. Merge on the primary key absorbs the re-read rows.
-            if resumed and _has_code(error, _STALE_TOKEN_CODES):
+            # the job. A resumed full refresh appends, so a caller that must not re-read pages
+            # turns the restart off and handles the error itself.
+            if restart_on_stale_token and resumed and _has_code(error, _STALE_TOKEN_CODES):
                 logger.debug(f"Saved AWS Budgets page token is no longer valid; restarting. operation={operation}")
                 token = None
                 resumed = False
@@ -665,7 +667,7 @@ def _action_history_rows(
 
         try:
             for body, next_token in _walk_pages(
-                session, credentials, endpoint_config.operation, payload, token, logger
+                session, credentials, endpoint_config.operation, payload, token, logger, restart_on_stale_token=False
             ):
                 # Staged before the yield it covers.
                 resumable_source_manager.save_state(
@@ -682,11 +684,17 @@ def _action_history_rows(
                 else:
                     resumable_source_manager.safe_point()
         except AwsBudgetsError as error:
-            if not _has_code(error, _SKIPPABLE_BUDGET_ERROR_CODES):
+            if token is not None and _has_code(error, _STALE_TOKEN_CODES):
+                # Reading the action again from its first page would append its earlier rows twice.
+                logger.warning(
+                    f"Saved AWS Budgets page token expired; skipping the rest of the action. action_id={action.action_id}"
+                )
+            elif not _has_code(error, _SKIPPABLE_BUDGET_ERROR_CODES):
                 raise
-            logger.debug(
-                f"Skipping a budget action AWS could not report on. action_id={action.action_id}, error={error}"
-            )
+            else:
+                logger.debug(
+                    f"Skipping a budget action AWS could not report on. action_id={action.action_id}, error={error}"
+                )
             resumable_source_manager.save_state(
                 AwsBudgetsResumeConfig(budget_name=action.budget_name, action_id=action.action_id, action_complete=True)
             )
