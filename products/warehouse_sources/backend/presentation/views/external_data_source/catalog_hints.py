@@ -139,6 +139,8 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
     @action(
         methods=["POST"],
         detail=True,
+        # Applied hints become column descriptions, which the annotations API guards with warehouse_table:write.
+        required_scopes=["external_data_source:write", "warehouse_table:write"],
         throttle_classes=[BurstRateThrottle, SustainedRateThrottle, CatalogHintsSourceThrottle],
     )
     def catalog_hints(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:

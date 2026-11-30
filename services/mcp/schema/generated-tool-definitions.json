@@ -7720,7 +7720,7 @@
         "feature": "warehouse_sources",
         "summary": "Send table and column descriptions taken from code",
         "title": "Send table and column descriptions taken from code",
-        "required_scopes": ["external_data_source:write"],
+        "required_scopes": ["external_data_source:write", "warehouse_table:write"],
         "api_operations": ["POST /api/projects/{project_id}/external_data_sources/{id}/catalog_hints/"],
         "annotations": {
             "destructiveHint": false,
