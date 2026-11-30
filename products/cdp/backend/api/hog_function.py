@@ -600,6 +600,7 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         instance = cast(Optional[HogFunction], self.context.get("instance", self.instance))
 
         # Override some default values from the instance that should always be set
+        inputs_provided = "inputs" in data
         data["type"] = data.get("type", instance.type if instance else "destination")
         data["template_id"] = instance.template_id if instance else data.get("template_id")
         data["inputs_schema"] = data.get("inputs_schema", instance.inputs_schema if instance else [])
@@ -679,14 +680,22 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                     data["name"] = data.get("name") or template.name
 
         self.context["top_level_email_input_keys"] = email_design_input_keys(data.get("inputs_schema"))
+        view = self.context.get("view")
         if (
+            isinstance(instance, HogFunction)
+            and view is not None
+            and hasattr(view, "_will_route_update_to_draft")
+            and view._will_route_update_to_draft(instance)
+        ):
+            self.context["skip_liquid_validation"] = True
+        elif (
             isinstance(instance, HogFunction)
             and instance.enabled
             and not instance.deleted
-            and getattr(self.context.get("view"), "action", None) != "publish"
+            and not inputs_provided
+            and getattr(view, "action", None) != "publish"
         ):
-            self.context["unchanged_live_liquid_inputs"] = instance.inputs or {}
-            self.context["unchanged_live_liquid_schema"] = instance.inputs_schema or []
+            self.context["skip_top_level_liquid_validation"] = True
         return super().to_internal_value(data)
 
     # A legacy destination is only ever written by the plugin config migration. One created here would
@@ -1752,6 +1761,17 @@ class HogFunctionViewSet(
         # with the live ones.
         return set(self.request.data.keys()) & set(DRAFT_CONTENT_FIELDS)
 
+    def _will_route_update_to_draft(self, instance: Any) -> bool:
+        if self.action not in ("update", "partial_update"):
+            return False
+        if not self._is_agent_request(self.request):
+            return False
+        if not isinstance(instance, HogFunction) or not instance.enabled:
+            return False
+        if instance.type != HogFunctionType.DESTINATION:
+            return False
+        return bool(self._sent_content_fields())
+
     def _should_route_to_draft(self, serializer: BaseSerializer) -> bool:
         # Guardrail for agent callers (MCP and the surfaces that wrap it; the web builder and raw API
         # keys are unaffected). An agent editing a destination that is running right now stages a
@@ -1759,14 +1779,7 @@ class HogFunctionViewSet(
         # Destinations only for now: transformations add execution-order semantics, site_* types add
         # transpiled-JS concerns, and internal_destination rows are written by other products' code
         # rather than by agents.
-        if not self._is_agent_request(self.request):
-            return False
-        instance = serializer.instance
-        if not isinstance(instance, HogFunction) or not instance.enabled:
-            return False
-        if instance.type != HogFunctionType.DESTINATION:
-            return False
-        return bool(self._sent_content_fields())
+        return self._will_route_update_to_draft(serializer.instance)
 
     def _write_draft(
         self, instance: HogFunction, locked: HogFunction, serializer: BaseSerializer, validated_content: dict

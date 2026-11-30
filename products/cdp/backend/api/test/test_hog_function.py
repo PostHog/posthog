@@ -1281,7 +1281,21 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         with fake_liquid_validate_api() as api:
             staged = self.client.patch(
                 f"/api/projects/{self.team.id}/hog_functions/{function.id}/",
-                data={"hog": "return 1"},
+                data={
+                    "hog": "return 1",
+                    "inputs": {
+                        "email": {
+                            "templating": "liquid",
+                            "value": {
+                                "subject": f"Updated {BROKEN_LIQUID}",
+                                "html": "<p>Hi</p>",
+                                "text": "Hi",
+                                "to": {"email": "a@example.com", "name": ""},
+                                "from": {"email": "b@example.com", "name": "PH"},
+                            },
+                        }
+                    },
+                },
                 HTTP_X_POSTHOG_CLIENT="mcp",
             )
             assert staged.status_code == status.HTTP_200_OK, staged.json()
@@ -1299,8 +1313,42 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
                 data={"confirm": True, "confirm_token": preview.json()["confirm_token"]},
             )
             assert published.status_code == status.HTTP_400_BAD_REQUEST, published.json()
-            assert broken_liquid_error("subject", col=4) in published.json()["detail"]
+            assert broken_liquid_error("subject", col=9) in published.json()["detail"]
             assert len(api.received) >= 1
+
+    def test_mapping_update_does_not_inherit_top_level_broken_liquid_exemption(self) -> None:
+        function = HogFunction.objects.create(
+            team=self.team,
+            name="Enabled destination with broken top-level body",
+            hog="return inputs.body",
+            type="destination",
+            enabled=True,
+            inputs_schema=[{"key": "body", "type": "json", "required": True}],
+            inputs={"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+            mappings=[
+                {
+                    "name": "Event mapping",
+                    "inputs_schema": [{"key": "body", "type": "json", "required": True}],
+                    "inputs": {"body": {"value": {"event": {"name": "{{ event.event }}"}}, "templating": "liquid"}},
+                }
+            ],
+        )
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_functions/{function.id}/",
+                data={
+                    "mappings": [
+                        {
+                            "name": "Event mapping",
+                            "inputs_schema": [{"key": "body", "type": "json", "required": True}],
+                            "inputs": {"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+                        }
+                    ]
+                },
+            )
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"] == broken_liquid_error("event.name")
+        assert [sent.values for sent in api.received] == [{"body": {"event": {"name": BROKEN_LIQUID}}}]
 
     def test_incomplete_mapping_schema_rejected_on_patch_and_legacy_enable_stays_safe(self) -> None:
         function = HogFunction.objects.create(

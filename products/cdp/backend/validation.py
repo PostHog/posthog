@@ -1497,12 +1497,12 @@ class InputsSerializer(serializers.DictField):
                 else:
                     errors[key] = e.detail
 
-        email_design_keys = (
-            self.context.get("top_level_email_input_keys", set())
-            if isinstance(self.parent, MappingsSerializer)
-            else None
-        )
-        errors.update(liquid_template_errors(inputs_schema, result, self.context, email_design_keys=email_design_keys))
+        is_mapping = isinstance(self.parent, MappingsSerializer)
+        if is_mapping or not self.context.get("skip_top_level_liquid_validation"):
+            email_design_keys = self.context.get("top_level_email_input_keys", set()) if is_mapping else None
+            errors.update(
+                liquid_template_errors(inputs_schema, result, self.context, email_design_keys=email_design_keys)
+            )
 
         if errors:
             raise ValidationError(errors)

@@ -2082,7 +2082,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
                 patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
                 patch("products.cdp.backend.validation.LIQUID_VALIDATION_READ_TIMEOUT_SECONDS", 5.0),
-                patch("products.cdp.backend.validation.LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS", 0.2),
+                patch("products.cdp.backend.validation.LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS", 0.05),
             ):
                 started = monotonic()
                 with capture_logs() as logs:
@@ -2091,7 +2091,7 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                         self.inputs,
                         context_extra={
                             "get_team": lambda: SimpleNamespace(id=7),
-                            "_liquid_validation_deadline": started + 0.25,
+                            "_liquid_validation_deadline": started + 0.5,
                         },
                     )
                 release_handler.set()
@@ -2226,6 +2226,51 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 assert calls == 2
         finally:
             release_handler.set()
+            validation._liquid_validation_paused_until = previous_paused_until
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=2.0)
+
+    def test_truncated_200_response_pauses_validation_as_transport_failure(self) -> None:
+        from products.cdp.backend import validation
+
+        calls = 0
+
+        class TruncatedHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                nonlocal calls
+                length = int(self.headers.get("Content-Length", "0"))
+                if length:
+                    self.rfile.read(length)
+                calls += 1
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "100")
+                self.end_headers()
+                self.wfile.write(b'{"errors":{}}')
+                self.wfile.flush()
+
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+        server, thread = self._start_http_stub(TruncatedHandler)
+        previous_paused_until = validation._liquid_validation_paused_until
+        validation._liquid_validation_paused_until = float("-inf")
+        try:
+            url = f"http://127.0.0.1:{server.server_port}"
+            with (
+                override_settings(CDP_LIQUID_VALIDATE_JWT_SECRETS=[LIQUID_VALIDATE_KEY]),
+                patch("posthog.plugins.plugin_server_api.CDP_API_URL", url),
+            ):
+                with capture_logs() as logs:
+                    saved = self._save()
+                assert saved["body"]["value"] == self.inputs["body"]["value"]
+                assert [entry.get("reason") for entry in logs if entry.get("event") == "liquid_validation_skipped"] == [
+                    "request_failed"
+                ]
+                self._save()
+                assert calls == 1
+        finally:
             validation._liquid_validation_paused_until = previous_paused_until
             server.shutdown()
             server.server_close()

@@ -321,6 +321,12 @@ def _iter_response_chunks(response: requests.Response) -> Any:
         while True:
             chunk = raw_fp.read1(8192)
             if not chunk:
+                if not getattr(raw_fp, "chunked", False):
+                    remaining_bytes = getattr(raw_fp, "length", None)
+                    if isinstance(remaining_bytes, int) and remaining_bytes > 0:
+                        raise requests.exceptions.ChunkedEncodingError(
+                            f"Liquid validation response truncated with {remaining_bytes} bytes remaining"
+                        )
                 break
             yield chunk
         return
@@ -346,6 +352,7 @@ def validate_liquid_templates(
         },
         timeout=timeout,
         stream=True,
+        allow_redirects=False,
     )
     if getattr(response, "_content", None) is False:
         if response.status_code != 200:
@@ -370,14 +377,14 @@ def validate_liquid_templates(
                         if remaining <= 0:
                             raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline")
                         _set_response_socket_timeout(response, min(read_timeout, remaining))
-            except (requests.Timeout, requests.ConnectionError, TimeoutError, OSError, http.client.HTTPException) as e:
+            except (requests.RequestException, TimeoutError, OSError, http.client.HTTPException) as e:
                 if deadline is not None and monotonic() >= deadline:
                     raise LiquidValidationDeadlineExceeded("Liquid validation response exceeded deadline") from e
+                if isinstance(e, requests.RequestException):
+                    raise
                 if isinstance(e, TimeoutError):
                     raise requests.ReadTimeout(str(e)) from e
-                if isinstance(e, (OSError, http.client.HTTPException)):
-                    raise requests.ConnectionError(str(e)) from e
-                raise
+                raise requests.ConnectionError(str(e)) from e
             response._content = b"".join(chunks)
         finally:
             response.close()

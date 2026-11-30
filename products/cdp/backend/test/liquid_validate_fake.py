@@ -88,6 +88,7 @@ class FakeLiquidValidateApi:
         headers: dict,
         timeout: float | tuple[float, float],
         stream: bool = False,
+        allow_redirects: bool = False,
     ) -> requests.Response:
         self.received.append(RecordedLiquidRequest(url, json["values"], headers["Authorization"]))
         if self.on_call is not None:
