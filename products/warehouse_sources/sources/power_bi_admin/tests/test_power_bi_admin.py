@@ -464,12 +464,13 @@ def _scan_api(
     workspace_ids: list[str],
     results: dict[str, dict[str, Any]],
     statuses: Optional[list[dict[str, Any]]] = None,
-    rate_limited_posts: int = 0,
+    failed_posts: int = 0,
+    failed_post_status: int = 429,
     gone_scans: frozenset[str] = frozenset(),
 ) -> Callable[[RecordedRequest], ScriptedResponse]:
     # `results` maps the first workspace id of a batch to its scan result.
     status_queue = list(statuses or [])
-    post_failures = [rate_limited_posts]
+    post_failures = [failed_posts]
 
     def respond(request: RecordedRequest) -> ScriptedResponse:
         if request.path == WORKSPACES_PATH:
@@ -477,7 +478,7 @@ def _scan_api(
         if request.path == SCAN_PATH:
             if post_failures[0]:
                 post_failures[0] -= 1
-                return ScriptedResponse(status=429, json={}, headers={"Retry-After": "1"})
+                return ScriptedResponse(status=failed_post_status, json={}, headers={"Retry-After": "1"})
             batch = json.loads(request.body or b"{}")["workspaces"]
             return _body(202, {"id": f"scan-{batch[0]}", "status": "NotStarted"})
         scan_id = request.path.rsplit("/", 1)[1]
@@ -627,12 +628,24 @@ class TestScanEndpoints:
         assert [row["report_id"] for row in result.rows] == expected_reports
         assert result.saved_states[-1] == PowerBiAdminResumeConfig(last_workspace_id="w3")
 
-    def test_rate_limited_scan_request_is_retried(self) -> None:
-        result = _run("report_users", _scan_api(["w1"], {"w1": SCAN_RESULT}, rate_limited_posts=1))
+    @parameterized.expand(
+        [
+            # A 429 starts no scan, so the request is sent again.
+            ("rate_limited", 429, 2, ["r1"]),
+            # A 5xx may have started a scan, so the attempt fails rather than start a second one.
+            ("server_error", 503, 1, []),
+        ]
+    )
+    def test_failed_scan_request(
+        self, _name: str, status: int, expected_posts: int, expected_reports: list[str]
+    ) -> None:
+        api = _scan_api(["w1"], {"w1": SCAN_RESULT}, failed_posts=1, failed_post_status=status)
 
-        assert result.raised is None
-        assert [row["report_id"] for row in result.rows] == ["r1"]
-        assert sum(r.path == SCAN_PATH for r in result.requests) == 2
+        result = _run("report_users", api)
+
+        assert [row["report_id"] for row in result.rows] == expected_reports
+        assert sum(r.path == SCAN_PATH for r in result.requests) == expected_posts
+        assert (result.raised is None) == (status == 429)
 
     def test_scan_is_polled_until_it_succeeds(self) -> None:
         result = _run(

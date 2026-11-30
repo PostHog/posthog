@@ -22,6 +22,7 @@ from products.warehouse_sources.sources.power_bi_admin.settings import (
     PowerBiAdminEndpointConfig,
 )
 from products.warehouse_sources.sources.sdk import (
+    NETWORK_ERRORS,
     JobStatus,
     ResumableSourceManager,
     SourceResponse,
@@ -41,6 +42,14 @@ ADMIN_API_DENIED_ERROR = (
     "Power BI denied access to the admin APIs. Enable service principal access to the read-only "
     "admin APIs in the Fabric admin portal and grant the app Tenant.Read.All."
 )
+
+
+class PowerBiAdminScanFailedError(Exception):
+    pass
+
+
+class PowerBiAdminScanSubmitError(Exception):
+    pass
 
 
 @dataclasses.dataclass(frozen=True)
@@ -101,7 +110,7 @@ def _normalize_activity_event(row: dict[str, Any]) -> dict[str, Any]:
 
 
 class PowerBiAdminClient:
-    """Minimal Power BI admin API client: mints an Entra ID token and issues GETs.
+    """Minimal Power BI admin API client: mints an Entra ID token, issues GETs, and submits workspace scans.
 
     Access tokens last about an hour, so a long sync re-mints on the first 401 rather than
     failing the job.
@@ -147,10 +156,17 @@ class PowerBiAdminClient:
         return self._request("GET", path, params=params, timeout=timeout)
 
     def post(self, path: str, params: Optional[dict[str, str]] = None, json_body: Any = None) -> Any:
-        return self._request("POST", path, params=params, json_body=json_body)
+        # The adapter retries only GETs. A POST that times out or gets a 5xx may still have started a
+        # scan, so only a 429, which starts nothing, is retried here.
+        @vendor_retry()
+        def submit() -> Any:
+            try:
+                return self._request("POST", path, params=params, json_body=json_body, retry_rate_limits_only=True)
+            except NETWORK_ERRORS as e:
+                raise PowerBiAdminScanSubmitError(f"Power BI admin scan request failed: {type(e).__name__}") from e
 
-    # The adapter retries only GETs, and the workspace scan is a POST.
-    @vendor_retry()
+        return submit()
+
     def _request(
         self,
         method: str,
@@ -158,6 +174,7 @@ class PowerBiAdminClient:
         params: Optional[dict[str, str]] = None,
         json_body: Any = None,
         timeout: int = REQUEST_TIMEOUT_SECONDS,
+        retry_rate_limits_only: bool = False,
     ) -> Any:
         url = f"{BASE_URL}{path}"
         if self._token is None:
@@ -184,7 +201,8 @@ class PowerBiAdminClient:
                 f"Power BI admin API error: status={response.status_code}, body={response.text[:500]}, url={url}"
             )
             # The request URL can carry a continuation token, so neither error puts the query string in its message.
-            raise_for_retryable_status(response, vendor="Power BI admin")
+            if not retry_rate_limits_only or response.status_code == 429:
+                raise_for_retryable_status(response, vendor="Power BI admin")
             raise_for_status_redacted(response)
 
         return response.json()
@@ -294,10 +312,6 @@ def _flatten_children(parents: list[dict[str, Any]], config: PowerBiAdminEndpoin
     ]
 
 
-class PowerBiAdminScanFailedError(Exception):
-    pass
-
-
 def _profile_id(user: dict[str, Any]) -> str:
     profile = user.get("profile")
     return str(profile.get("id") or "") if isinstance(profile, dict) else ""
@@ -388,6 +402,10 @@ def _wait_for_scan(
         safe_point=resumable_source_manager.safe_point,
         failed_error=lambda status: PowerBiAdminScanFailedError(
             f"Power BI admin workspace scan {scan_id} failed ({status.message})"
+        ),
+        timeout_error=lambda status: PowerBiAdminScanFailedError(
+            f"Power BI admin workspace scan {scan_id} did not finish within "
+            f"{SCAN_POLL_BUDGET_SECONDS // 60} minutes ({status.message or 'pending'})"
         ),
     )
     return client.get(f"/workspaces/scanResult/{scan_id}")
