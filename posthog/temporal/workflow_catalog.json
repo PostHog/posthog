@@ -805,6 +805,11 @@
     "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "insight-alert-series-values-shadow",
+    "product": "alerts",
+    "task_queues": "ALERTS_PLATFORM_EVALUATION_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "intercom-import-batch",
     "product": "conversations",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"
