@@ -207,3 +207,23 @@ class TestCanvasFileSystemVisibility(APIBaseTest):
         self.assertIn(response.status_code, (403, 404), response.content)
         self.personal_canvas.refresh_from_db()
         self.assertFalse(self.personal_canvas.deleted)
+
+    def test_moving_a_canvas_in_the_tree_keeps_it_openable_and_filed_there_after_a_save(self) -> None:
+        base = f"/api/projects/{self.team.id}"
+        entry = FileSystem.objects.get(team=self.team, type="canvas", ref=str(self.public_canvas.id))
+
+        response = self.client.post(
+            f"{base}/file_system/{entry.id}/move/", {"new_path": "Marketing/Q4/Shared plan"}, format="json"
+        )
+        self.assertEqual(response.status_code, 200, response.content)
+
+        entry.refresh_from_db()
+        self.assertEqual(entry.path, "Marketing/Q4/Shared plan")
+        self.assertEqual(self.client.get(f"{base}/canvases/{self.public_canvas.id}/").status_code, 200)
+
+        self.public_canvas.save()
+        entry.refresh_from_db()
+        self.assertEqual(entry.path, "Marketing/Q4/Shared")
+        self.assertEqual(
+            FileSystem.objects.filter(team=self.team, type="canvas", ref=str(self.public_canvas.id)).count(), 1
+        )
