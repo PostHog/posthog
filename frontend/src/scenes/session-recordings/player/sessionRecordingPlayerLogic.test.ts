@@ -356,7 +356,7 @@ describe('sessionRecordingPlayerLogic', () => {
     })
 
     describe('debug with PostHog AI', () => {
-        it('waits for the chat of the request it hands off', async () => {
+        it('waits for the chat of the request it hands off when clicked again during the load', async () => {
             featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
                 [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
             })
@@ -366,17 +366,33 @@ describe('sessionRecordingPlayerLogic', () => {
             aiPromptLogic.mount()
             sidePanelStateLogic.mount()
             router.actions.push(urls.replaySingle('2'))
+            const realRetryImport = retryImportModule.retryImport
+            let releaseChunk = (): void => {}
+            const chunkLoaded = new Promise<void>((resolve) => {
+                releaseChunk = resolve
+            })
+            const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory) => {
+                await chunkLoaded
+                return realRetryImport(factory)
+            })
             ;(document as any).exitFullscreen = async (): Promise<void> => {}
 
             try {
                 logic.actions.debugRecordingWithAI('Debug this recording', false)
-                await waitFor(() => expect(aiPromptLogic.values.pendingPrompts.sidepanel).not.toBeNull(), {
+                await waitFor(() => expect(debugReplayChatLogic.values.pendingDebugChat).not.toBeNull(), {
                     timeout: 5000,
                 })
-                expect(debugReplayChatLogic.values.pendingDebugChat?.requestId).toBe(
-                    aiPromptLogic.values.pendingPrompts.sidepanel?.id
+                logic.actions.debugRecordingWithAI('Debug this recording', false)
+                await new Promise((resolve) => setTimeout(resolve, 50))
+                releaseChunk()
+
+                await waitFor(() =>
+                    expect(debugReplayChatLogic.values.pendingDebugChat?.requestId).toBe(
+                        aiPromptLogic.values.pendingPrompts.sidepanel?.id
+                    )
                 )
             } finally {
+                loadChunk.mockRestore()
                 delete (document as any).exitFullscreen
             }
         })

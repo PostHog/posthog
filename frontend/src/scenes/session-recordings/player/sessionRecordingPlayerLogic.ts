@@ -3695,7 +3695,7 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
         },
 
         debugRecordingWithAI: async ({ prompt, promptEdited }) => {
-            if (!values.sessionRecordingId || values.debugRecordingPreparing) {
+            if (!values.sessionRecordingId || values.debugRecordingPreparing || cache.debugHandoffInFlight) {
                 return
             }
             actions.setDebugRecordingPreparing(true)
@@ -3743,8 +3743,13 @@ export const sessionRecordingPlayerLogic = kea<sessionRecordingPlayerLogicType>(
             const disposables = cache.disposables
             const opened = openAiPrompt(prompt, { isCancelled: () => disposables.isDisposed, requestId })
             actions.reportRecordingDebuggedWithAI(values.currentPlayerTimeSeconds, promptEdited)
-            if (!(await opened)) {
-                discardDebugHandoff(props, requestId, recordingFile, debugReplayContextItems)
+            cache.debugHandoffInFlight = true
+            try {
+                if (!(await opened)) {
+                    discardDebugHandoff(props, requestId, recordingFile, debugReplayContextItems)
+                }
+            } finally {
+                cache.debugHandoffInFlight = false
             }
         },
 
