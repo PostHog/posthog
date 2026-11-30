@@ -35,6 +35,8 @@ function warehouseConsolePage(
 function dataWarehouseSpecs(): TodayPaneProductSpec[] {
     return [
         { href: urls.dataOps() },
+        // Models moves to Definitions with the console, so the pane does not change without the flag.
+        { href: urls.models(), hiddenWithFlag: FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE },
         { href: urls.dataWarehouseManagedViewsets() },
         warehouseConsolePage('Overview', urls.warehouseOverview(), 'WarehouseOverview', 'warehouse-overview'),
         warehouseConsolePage(
@@ -59,7 +61,7 @@ function dataWarehouseSpecs(): TodayPaneProductSpec[] {
 
 function dataDefinitionSpecs(): TodayPaneProductSpec[] {
     return [
-        { href: urls.models() },
+        { href: urls.models(), shownWithFlag: FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE },
         { href: urls.dataCatalog() },
         { href: urls.eventDefinitions() },
         { href: urls.propertyDefinitions() },

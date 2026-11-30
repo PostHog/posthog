@@ -15,9 +15,13 @@ const CONSOLE_ROWS = [
     ['warehouse-settings', 'Settings', '/warehouse/settings'],
 ] as const
 
+function shownKeys(sectionId: string, flags: Record<string, boolean>): string[] {
+    const found = paneProducts(DATA_PANE).sections.find(({ section }) => section.id === sectionId)
+    return (found?.products ?? []).filter((product) => isPaneProductShown(product, flags)).map(({ key }) => key)
+}
+
 function shownWarehouseKeys(flags: Record<string, boolean>): string[] {
-    const warehouse = paneProducts(DATA_PANE).sections.find(({ section }) => section.id === 'warehouse')
-    return (warehouse?.products ?? []).filter((product) => isPaneProductShown(product, flags)).map(({ key }) => key)
+    return shownKeys('warehouse', flags)
 }
 
 describe('the warehouse section of the Data pane', () => {
@@ -38,6 +42,16 @@ describe('the warehouse section of the Data pane', () => {
             [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE]: consoleOn,
         }
         expect(shownWarehouseKeys(flags).includes('data_warehouse')).toBe(dataOpsShown)
+    })
+
+    it.each([
+        [false, 'warehouse', 'definitions'],
+        [true, 'definitions', 'warehouse'],
+    ])('with the console flag %s, Models shows in %s and not in %s', (consoleOn, shownIn, hiddenIn) => {
+        const flags = { [FEATURE_FLAGS.MANAGED_WAREHOUSE_CONSOLE]: consoleOn }
+
+        expect(shownKeys(shownIn, flags)).toContain('data_modeling')
+        expect(shownKeys(hiddenIn, flags)).not.toContain('data_modeling')
     })
 
     const pathRows: [string, string, string][] = [
