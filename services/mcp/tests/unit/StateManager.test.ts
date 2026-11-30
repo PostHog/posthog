@@ -16,7 +16,7 @@ import { StateManager } from '@/lib/StateManager'
 import type { ApiRedactedPersonalApiKey, ApiUser } from '@/schema/api'
 import type {
     BusinessKnowledgeContent,
-    DefaultContextState,
+    CredentialDefaultsState,
     PinnedActiveContext,
     SessionScopedState,
     State,
@@ -656,13 +656,13 @@ describe('StateManager', () => {
             label: string,
             api: (token: string) => ApiClient
         ): ((token: string, apiKey?: ApiRedactedPersonalApiKey) => Promise<StateManager>) => {
-            const credentialCaches = new Map<string, MemoryCache<DefaultContextState>>()
-            const credentialCacheFor = (ownerKey: string): MemoryCache<DefaultContextState> => {
+            const credentialCaches = new Map<string, MemoryCache<CredentialDefaultsState>>()
+            const credentialCacheFor = (ownerKey: string): MemoryCache<CredentialDefaultsState> => {
                 const existing = credentialCaches.get(ownerKey)
                 if (existing) {
                     return existing
                 }
-                const created = new MemoryCache<DefaultContextState>(`credential-${label}-${credentialCaches.size}`)
+                const created = new MemoryCache<CredentialDefaultsState>(`credential-${label}-${credentialCaches.size}`)
                 credentialCaches.set(ownerKey, created)
                 return created
             }
@@ -715,27 +715,88 @@ describe('StateManager', () => {
         ])(
             'freezes the sessionless default across an OAuth token refresh unless $change',
             async ({ change, apiKey, refreshedApiKey, lookup, expected }) => {
-                let currentUser = mockUser
-                const managerForToken = managersSharingCredentialStores(
-                    change,
-                    (token) =>
-                        ({
-                            config: { apiToken: token },
-                            users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
-                            projects: () => ({ get: async () => lookup }),
-                        }) as unknown as ApiClient
-                )
+                vi.useFakeTimers()
+                try {
+                    let currentUser = mockUser
+                    const managerForToken = managersSharingCredentialStores(
+                        change,
+                        (token) =>
+                            ({
+                                config: { apiToken: token },
+                                users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                                projects: () => ({ get: async () => lookup }),
+                            }) as unknown as ApiClient
+                    )
 
-                expect(await (await managerForToken('pha_first', apiKey)).getProjectId()).toBe('456')
+                    expect(await (await managerForToken('pha_first', apiKey)).getProjectId()).toBe('456')
+                    currentUser = {
+                        ...mockUser,
+                        team: {
+                            id: 999,
+                            name: 'Project opened in the browser',
+                            organization: 'org-1',
+                            timezone: 'UTC',
+                        },
+                    }
+                    vi.advanceTimersByTime(61 * 60 * 1000)
+
+                    const refreshed = await managerForToken('pha_refreshed', refreshedApiKey ?? apiKey)
+                    expect(await refreshed.getProjectId()).toBe(expected)
+                } finally {
+                    vi.useRealTimers()
+                }
+            }
+        )
+
+        it('drops a frozen project that is deleted while the same token stays in use', async () => {
+            vi.useFakeTimers()
+            try {
+                let currentUser = mockUser
+                let lookup: unknown = { success: true, data: { id: 456 } }
+                const tokenCache = new MemoryCache<State>('same-token-deleted-project')
+                await tokenCache.clear()
+                await tokenCache.setMany({ apiKey: readableKey, oauthClientId: 'client-1' })
+                const credentialCache = new MemoryCache<CredentialDefaultsState>('credential-same-token')
+                await credentialCache.clear()
+                const api = {
+                    config: { apiToken: 'pha_same' },
+                    users: () => ({ me: async () => ({ success: true, data: currentUser }) }),
+                    projects: () => ({ get: async () => lookup }),
+                } as unknown as ApiClient
+                const mintedConversation = async (id: string): Promise<StateManager> => {
+                    const sessionCache = new MemoryCache<SessionScopedState>(`minted-${id}`)
+                    await sessionCache.clear()
+                    return new StateManager(
+                        tokenCache,
+                        api,
+                        { pin: {}, sessionScoped: true, conversationScoped: true },
+                        sessionCache,
+                        new StateLookupCache(),
+                        () => credentialCache
+                    )
+                }
+
+                expect((await (await mintedConversation('first')).setDefaultOrganizationAndProject()).projectId).toBe(
+                    456
+                )
+                expect((await (await mintedConversation('checked')).setDefaultOrganizationAndProject()).projectId).toBe(
+                    456
+                )
+                lookup = { success: false, error: notFound }
                 currentUser = {
                     ...mockUser,
                     team: { id: 999, name: 'Project opened in the browser', organization: 'org-1', timezone: 'UTC' },
                 }
+                vi.advanceTimersByTime(11 * 60 * 1000)
+                await tokenCache.set('cachedProjectFetchedAt:456', Date.now())
 
-                const refreshed = await managerForToken('pha_refreshed', refreshedApiKey ?? apiKey)
-                expect(await refreshed.getProjectId()).toBe(expected)
+                expect(
+                    (await (await mintedConversation('after-delete')).setDefaultOrganizationAndProject()).projectId
+                ).toBe(999)
+            } finally {
+                vi.useRealTimers()
             }
-        )
+        })
 
         it('reads an organization-only sessionless default again once the owner has a project', async () => {
             let currentUser: ApiUser = { ...mockUser, team: null }

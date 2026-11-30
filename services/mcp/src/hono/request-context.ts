@@ -13,7 +13,14 @@ import {
 import type { RequestProperties } from '@/lib/request-properties'
 import { SessionManager } from '@/lib/SessionManager'
 import { StateManager } from '@/lib/StateManager'
-import type { Context, DefaultContextState, Env, PinnedActiveContext, SessionScopedState, State } from '@/tools/types'
+import type {
+    Context,
+    CredentialDefaultsState,
+    Env,
+    PinnedActiveContext,
+    SessionScopedState,
+    State,
+} from '@/tools/types'
 
 import { RedisCache, type RedisLike } from './cache/RedisCache'
 import { getClientIpSigningKeys, getCustomApiBaseUrl, getPublicBaseUrl } from './constants'
@@ -124,9 +131,9 @@ export class RequestContext {
         )
     }
 
-    private credentialCacheFor(ownerKey: string): RedisCache<DefaultContextState> {
+    private credentialCacheFor(ownerKey: string): RedisCache<CredentialDefaultsState> {
         const digest = createHash('sha256').update(ownerKey).digest()
-        return new RedisCache<DefaultContextState>(
+        return new RedisCache<CredentialDefaultsState>(
             digest.subarray(0, 16).toString('base64url'),
             this.redis,
             'credential',

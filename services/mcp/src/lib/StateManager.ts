@@ -32,6 +32,7 @@ import type {
     CachedOrg,
     CachedProject,
     CachedUser,
+    CredentialDefaultsState,
     DefaultContextState,
     MetricCatalogContent,
     PinnedActiveContext,
@@ -71,7 +72,7 @@ export class StateManager {
         private readonly _pinned?: PinnedActiveContext,
         private readonly _sessionCache?: ScopedCache<SessionScopedState>,
         private readonly lookups = new StateLookupCache(),
-        private readonly _credentialCacheFor?: (ownerKey: string) => ScopedCache<DefaultContextState>
+        private readonly _credentialCacheFor?: (ownerKey: string) => ScopedCache<CredentialDefaultsState>
     ) {}
 
     get pinnedContext(): PinnedActiveContext | undefined {
@@ -349,7 +350,7 @@ export class StateManager {
      * cannot read would otherwise replace the default of a grant that can. A credential without
      * `project:read` cannot check whether its frozen project still exists, so it does not freeze one.
      */
-    private async _getCredentialDefaultsCache(): Promise<ScopedCache<DefaultContextState> | undefined> {
+    private async _getCredentialDefaultsCache(): Promise<ScopedCache<CredentialDefaultsState> | undefined> {
         if (!this._credentialCacheFor || this._usesProjectSecretKey) {
             return undefined
         }
@@ -403,10 +404,12 @@ export class StateManager {
     }
 
     /**
-     * Every call without a handle seeds a new conversation from this store, so the check reuses a
-     * project read from the token cache while it is fresh, and runs once per request in a batch.
+     * Every call without a handle seeds a new conversation from this store, so the check runs once
+     * per request in a batch, and not again while the last check of this store is fresh. The token
+     * cache's project timestamp cannot serve as that record, because a failed project read also
+     * sets it.
      */
-    private async _dropInaccessibleDefault(cache: ScopedCache<DefaultContextState>): Promise<void> {
+    private async _dropInaccessibleDefault(cache: ScopedCache<CredentialDefaultsState>): Promise<void> {
         const projectId = await this._getFrozenProjectId(cache)
         if (projectId === undefined) {
             // An organization without a project gives nothing to freeze and nothing to check. Read
@@ -414,15 +417,15 @@ export class StateManager {
             await cache.delete('defaultContext')
             return
         }
-        const projectKey = String(projectId)
-        const fetchedAt = await this._cache.get(`cachedProjectFetchedAt:${projectKey}` as const)
-        if (!this.isCacheStale(fetchedAt)) {
+        if (!this.isCacheStale(await cache.get('defaultCheckedAt'))) {
             return
         }
+        const projectKey = String(projectId)
         const lost = await this.lookups.get(this._cache.scope, `defaultProjectCheck:${projectKey}`, () =>
             this._hasLostDefaultProject(projectKey)
         )
         if (!lost) {
+            await cache.set('defaultCheckedAt', Date.now())
             return
         }
         // A concurrent request can drop the same project and seed a replacement during the check.
@@ -430,7 +433,11 @@ export class StateManager {
         if ((await this._getFrozenProjectId(cache)) !== projectId) {
             return
         }
-        await Promise.all([cache.delete('defaultContext'), cache.delete('defaultProjectId')])
+        await Promise.all([
+            cache.delete('defaultContext'),
+            cache.delete('defaultProjectId'),
+            cache.delete('defaultCheckedAt'),
+        ])
     }
 
     private async _getFrozenDefaults(
@@ -467,9 +474,14 @@ export class StateManager {
         if (!credentialCache) {
             return this._fetchDefaultOrganizationAndProject()
         }
-        await credentialCache.refreshTtl(['defaultContext', 'defaultProjectId'])
+        await credentialCache.refreshTtl(['defaultContext', 'defaultProjectId', 'defaultCheckedAt'])
         await this._dropInaccessibleDefault(credentialCache)
-        return this._getFrozenDefaults(credentialCache, () => this._fetchDefaultOrganizationAndProject())
+        return this._getFrozenDefaults(credentialCache, async () => {
+            const defaults = await this._fetchDefaultOrganizationAndProject()
+            // The default was just read from the owner's current project, so it needs no check yet.
+            await credentialCache.set('defaultCheckedAt', Date.now())
+            return defaults
+        })
     }
 
     private async _getDefaultOrganizationAndProject(): Promise<NonNullable<SessionScopedState['defaultContext']>> {
