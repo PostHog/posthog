@@ -24,7 +24,7 @@ CAMPAIGN_RULES = frozenset(
     }
 )
 # The ad group id is the subject, so a renamed ad group keeps its resolution.
-AD_GROUP_RULES = frozenset({Rule.AD_COPY})
+AD_GROUP_RULES = frozenset({Rule.AD_COPY, Rule.REVIEW_AD_GROUP})
 
 
 class InvalidRecommendationIdentity(ValueError):
