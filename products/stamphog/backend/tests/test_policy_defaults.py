@@ -107,7 +107,8 @@ def test_pregate_reviews_a_repo_with_no_policy_files() -> None:
         ("apps/billing/secret.yaml", "crypto_secrets"),
         (".github/CODEOWNERS", "stamphog_policy"),
         (".gitattributes", "stamphog_policy"),
-        ("frontend/.gitattributes", None),
+        ("frontend/.gitattributes", "stamphog_policy"),
+        ("frontend/gitattributes.md", None),
     ],
 )
 def test_pregate_merges_the_repo_policy_onto_the_shipped_default(path: str, denied_category: str | None) -> None:
