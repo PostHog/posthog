@@ -21,6 +21,7 @@ from products.warehouse_sources.sources.sdk import (
 from products.warehouse_sources.sources.walmart_marketplace._config import WalmartMarketplaceSourceConfig
 from products.warehouse_sources.sources.walmart_marketplace.settings import ENDPOINTS, INCREMENTAL_FIELDS
 from products.warehouse_sources.sources.walmart_marketplace.walmart_marketplace import (
+    ORDER_CAP_EXCEEDED,
     WalmartResumeConfig,
     validate_credentials as validate_walmart_credentials,
     walmart_marketplace_source,
@@ -45,6 +46,7 @@ class WalmartMarketplaceSource(ResumableSource[WalmartMarketplaceSourceConfig, W
             "401 Client Error: Unauthorized for url: https://marketplace.walmartapis.com": "Walmart rejected your API key. Check the client ID and the client secret in the Walmart Developer Portal, then reconnect the source.",
             "400 Client Error: Bad Request for url: https://marketplace.walmartapis.com/v3/token": "Walmart could not issue a token for your API key. Check the client ID and the client secret, then reconnect the source.",
             "403 Client Error: Forbidden for url: https://marketplace.walmartapis.com": "Your Walmart API key can't read this table. Give the key access to orders, returns and reports in the Walmart Developer Portal.",
+            ORDER_CAP_EXCEEDED: "Walmart found more than 10,000 orders in a single hour, which its orders API can't return, so the orders table can't sync for this account.",
         }
 
     def get_canonical_descriptions(self) -> CanonicalDescriptions:

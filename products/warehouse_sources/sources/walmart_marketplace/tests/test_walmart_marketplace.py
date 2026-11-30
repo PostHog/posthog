@@ -143,6 +143,32 @@ def test_orders_split_a_crowded_window_and_skip_a_refused_fulfillment_type() -> 
     assert [r.param("shipNodeType") for r in orders[len(seller) :]] == ["WFSFulfilled", "3PLFulfilled"]
 
 
+def test_orders_fail_when_a_minimum_window_is_still_over_the_cap() -> None:
+    window_start = (datetime.now(UTC) - timedelta(minutes=30)).replace(microsecond=0)
+    over_cap = ScriptedResponse(
+        json={
+            "list": {
+                "meta": {"totalCount": 12_000, "limit": 200, "nextCursor": "?soIndex=200"},
+                "elements": {"order": [{"purchaseOrderId": "x"}]},
+            }
+        }
+    )
+
+    result = _driver().run(
+        "orders",
+        route({"/v3/token": [TOKEN], "/v3/orders": [over_cap]}),
+        resume_state=WalmartResumeConfig(ship_node_type="SellerFulfilled", window_start=window_start.isoformat()),
+        incremental_field="orderDate",
+        should_use_incremental_field=False,
+    )
+
+    # Reading the capped window would skip orders and still report success.
+    assert "over the 10,000-order cap" in str(result.raised)
+    assert result.rows == []
+    # No cursor moves past the window.
+    assert result.saved_states == []
+
+
 def test_orders_resume_from_the_saved_fulfillment_type_window_and_cursor() -> None:
     window_start = (datetime.now(UTC) - timedelta(hours=2)).replace(microsecond=0)
     window_end = window_start + timedelta(hours=1)

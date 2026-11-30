@@ -38,8 +38,13 @@ from products.warehouse_sources.sources.walmart_marketplace.settings import (
 )
 
 REQUEST_TIMEOUT_SECONDS = 120
+ORDER_CAP_EXCEEDED = "Walmart order window over the 10,000-order cap"
 # Probes run inside an interactive request, so they never retry and give up fast.
 PROBE_TIMEOUT_SECONDS = 10
+
+
+class WalmartOrderCapError(Exception):
+    pass
 
 
 @frozen
@@ -226,9 +231,11 @@ def _order_rows(
                 raise
             total = first_page.total
             if cursor is None and isinstance(total, int) and total > MAX_ORDERS_PER_QUERY:
-                if window_end - window_start > timedelta(seconds=MIN_ORDER_WINDOW_SECONDS):
-                    step = (window_end - window_start) / 2
-                    continue
+                if window_end - window_start <= timedelta(seconds=MIN_ORDER_WINDOW_SECONDS):
+                    # Reading on would skip the orders past the cap and still report success.
+                    raise WalmartOrderCapError(f"{ORDER_CAP_EXCEEDED}: {total} orders from {window_start.isoformat()}")
+                step = (window_end - window_start) / 2
+                continue
             for page in itertools.chain([first_page], pages):
                 rows, next_cursor = page.rows, page.next_cursor
                 if next_cursor:
