@@ -25,6 +25,7 @@ from posthog.integrations import IntegrationManager
 from posthog.models.integration import POSTHOG_CONNECT_KIND, WAREHOUSE_SOURCE_TYPE_CONFIG_KEY
 from posthog.models.property.filter_group_validation import (
     filter_group_error,
+    filter_group_has_empty_group,
     filter_group_has_leaf,
     log_record_filter_group_error,
 )
@@ -1478,6 +1479,10 @@ class HogFunctionFiltersSerializer(serializers.Serializer):
                 raise serializers.ValidationError({"filter_group": error})
             if not filter_group_has_leaf(filter_group):
                 return {}
+            if filter_group_has_empty_group(filter_group):
+                raise serializers.ValidationError(
+                    {"filter_group": "filter_group contains an empty group, which would never match any record."}
+                )
             # Event filter fields don't apply to log records; ingestion matches filter_group directly.
             return {"filter_group": filter_group}
 

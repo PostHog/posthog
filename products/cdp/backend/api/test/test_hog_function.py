@@ -4550,6 +4550,25 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
+                "nested_empty_group_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {"type": "OR", "values": []},
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "env", "operator": "exact", "value": "prod", "type": "log_attribute"}
+                                ],
+                            },
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
                 "malformed_filter_group_rejected",
                 {"filter_group": {"type": "AND", "values": [{"key": "service.name", "value": "api"}]}},
                 status.HTTP_400_BAD_REQUEST,
