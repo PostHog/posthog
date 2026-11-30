@@ -24,6 +24,8 @@ MATCH_SUMMARY_LINES = 10
 MAX_MATCHES_PER_BUNDLE = 500
 # Caps the rows one drain tick loads into memory; a larger backlog drains over later ticks.
 MAX_DRAIN_ALERTS_PER_TICK = 100
+# Leaves the rest of the drain activity's timeout for the produce, flush and stamp after the candidate walk.
+DRAIN_CANDIDATE_WALK_BUDGET = timedelta(seconds=45)
 MATCH_DESCRIPTOR_MAX_CHARS = 200
 # Each summary line carries the scanner's own prose after the descriptor, so the message says what
 # happened without a click. Both caps keep every line short enough that MATCH_SUMMARY_LINES of them

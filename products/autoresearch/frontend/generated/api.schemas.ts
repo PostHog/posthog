@@ -955,8 +955,10 @@ export interface TrainingRunSummaryApi {
      * @nullable
      */
     best_holdout_score: number | null
-    /** Whether this run's best model was promoted to champion (vs kept as challenger). */
+    /** Whether this run found a better model and promoted it to champion. False when the run only refreshed the champion or kept it. */
     champion_promoted: boolean
+    /** Whether this run made the champion's own recipe, refit on this run's data, the new champion, because no candidate beat it by the promotion margin. */
+    champion_refreshed?: boolean
     /** Model class of the run's best model. */
     champion_model_class: string
     /** Kept iterations, highest holdout AUC first — the winning approaches worth reusing. */
@@ -1391,6 +1393,11 @@ export interface RecordIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the current champion when this iteration refits the champion's recipe, unchanged, on this run's materialization. Completion compares every other iteration with this iteration's holdout_score instead of the champion's stored score. Only the current champion is accepted, and only one iteration per run. Omit it on every other iteration.
+     * @nullable
+     */
+    baseline_of_model?: string | null
 }
 
 export type AutoresearchIterationApiRecipeSnapshotFeatureTransformsItem = { [key: string]: unknown }
@@ -1468,6 +1475,11 @@ export interface AutoresearchIterationApi {
      * @nullable
      */
     parent_suggestion?: string | null
+    /**
+     * UUID of the champion whose unchanged recipe this iteration refits on the run's data, if any.
+     * @nullable
+     */
+    baseline_of_model?: string | null
     readonly created_at: string
 }
 
