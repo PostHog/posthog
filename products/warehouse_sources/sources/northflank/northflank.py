@@ -290,6 +290,9 @@ def get_rows(
         return checkpoint
 
     if not config.fan_out_over_projects:
+        if config.parent:
+            yield from _iter_parent_children(fetch_page, config, None, logger, resume, checkpoint_at)
+            return
         if resume is not None and resume.cursor is None:
             return
         params = dict(config.params)
@@ -347,7 +350,7 @@ def get_rows(
 def _iter_parent_children(
     fetch_page: FetchPageFn,
     config: NorthflankEndpointConfig,
-    project_id: str,
+    project_id: str | None,
     logger: FilteringBoundLogger,
     resume: NorthflankResumeConfig | None,
     checkpoint_at: Callable[[str | None, str | None, str | None], Callable[[str | None], None]],
@@ -356,6 +359,9 @@ def _iter_parent_children(
         raise ValueError(f"Northflank endpoint {config.name} has no parent to fan out over")
     parent_config = FAN_OUT_PARENTS[config.parent]
     parent_id_key = config.parent_id_key
+    # Account-level parents (clusters) have no project to scope to or inject.
+    project_column = {"projectId": project_id} if project_id is not None else {}
+    scope = f" in project {project_id}" if project_id is not None else ""
 
     parents = _iter_ids(
         _iter_pages(
@@ -363,7 +369,7 @@ def _iter_parent_children(
             parent_config.path.format(project_id=project_id),
             logger,
             max_pages=MAX_CHILD_PAGES_PER_PROJECT,
-            resource=f"{config.parent} of project {project_id}",
+            resource=f"{config.parent}{scope}",
             data_key=parent_config.data_key,
         ),
         config.parent,
@@ -389,13 +395,13 @@ def _iter_parent_children(
                 config.path.format(project_id=project_id, parent_id=parent_id, stage=stage),
                 logger,
                 max_pages=MAX_CHILD_PAGES_PER_PROJECT,
-                resource=f"{config.name} of {config.parent} {parent_id} in project {project_id}",
+                resource=f"{config.name} of {config.parent} {parent_id}{scope}",
                 data_key=config.data_key,
                 start_cursor=start_cursor,
                 checkpoint=checkpoint_at(project_id, parent_id, stage),
                 not_found_is_empty=config.not_found_is_empty,
             ):
-                yield [{**row, "projectId": project_id, parent_id_key: parent_id, **stage_column} for row in rows]
+                yield [{**row, **project_column, parent_id_key: parent_id, **stage_column} for row in rows]
 
 
 def northflank_source(

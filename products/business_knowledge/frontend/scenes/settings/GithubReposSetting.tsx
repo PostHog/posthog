@@ -2,18 +2,39 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 
 import { LemonButton, LemonDialog, LemonSkeleton, LemonSnack, LemonTag, Link } from '@posthog/lemon-ui'
 
+import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { GitHubRepositoryCombobox } from 'lib/integrations/GitHubRepositoryCombobox'
 import { integrationsLogic } from 'lib/integrations/integrationsLogic'
 import { urls } from 'scenes/urls'
 
-import { MAX_GITHUB_REPOS, githubReposLogic } from './githubReposLogic'
+import { MAX_GITHUB_REPOS, REPO_VISIBILITY_LABELS, githubReposLogic, pickedRepoVisibility } from './githubReposLogic'
+import { QuillGithubReposSetting } from './QuillGithubReposSetting'
 
 export function GithubReposSetting(): JSX.Element {
     useMountedLogic(integrationsLogic)
     const { githubIntegrations, integrationsLoading } = useValues(integrationsLogic)
-    const { connection, connectionLoading, draftRepos, saving, connecting, disconnecting } = useValues(githubReposLogic)
+    const { connection, connectionLoading, draftRepos, repoVisibility, saving, connecting, disconnecting } =
+        useValues(githubReposLogic)
     const { addRepo, removeRepo, saveRepos, connectGithub, disconnectGithub, loadConnection } =
         useActions(githubReposLogic)
+    const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
+
+    const confirmDisconnect = (): void => {
+        LemonDialog.open({
+            title: 'Disconnect GitHub?',
+            description: 'Business knowledge will stop reading these repositories. The GitHub App stays installed.',
+            primaryButton: {
+                children: 'Disconnect',
+                status: 'danger',
+                onClick: disconnectGithub,
+            },
+            secondaryButton: { children: 'Cancel' },
+        })
+    }
+
+    if (todayRailNav) {
+        return <QuillGithubReposSetting onDisconnect={confirmDisconnect} />
+    }
 
     if (connectionLoading && !connection) {
         return <LemonSkeleton className="h-16 w-full max-w-xl" />
@@ -64,6 +85,7 @@ export function GithubReposSetting(): JSX.Element {
         )
     }
 
+    const integrationId = connection.integration_id
     const saved = connection.repos
     const changed = saved.length !== draftRepos.length || saved.some((repo, index) => repo !== draftRepos[index])
     const atCap = draftRepos.length >= MAX_GITHUB_REPOS
@@ -82,19 +104,7 @@ export function GithubReposSetting(): JSX.Element {
                     loading={disconnecting}
                     disabledReason={disconnecting ? 'Disconnecting GitHub' : undefined}
                     data-attr="business-knowledge-github-disconnect"
-                    onClick={() => {
-                        LemonDialog.open({
-                            title: 'Disconnect GitHub?',
-                            description:
-                                'Business knowledge will stop reading these repositories. The GitHub App stays installed.',
-                            primaryButton: {
-                                children: 'Disconnect',
-                                status: 'danger',
-                                onClick: disconnectGithub,
-                            },
-                            secondaryButton: { children: 'Cancel' },
-                        })
-                    }}
+                    onClick={confirmDisconnect}
                 >
                     Disconnect
                 </LemonButton>
@@ -106,17 +116,24 @@ export function GithubReposSetting(): JSX.Element {
             <div className="flex flex-wrap gap-1">
                 {draftRepos.map((repo) => (
                     <LemonSnack key={repo} onClose={saving ? undefined : () => removeRepo(repo)}>
-                        {repo}
+                        <span className="flex items-center gap-1">
+                            {repo}
+                            {repoVisibility[repo] ? (
+                                <LemonTag size="small" type="muted">
+                                    {REPO_VISIBILITY_LABELS[repoVisibility[repo]]}
+                                </LemonTag>
+                            ) : null}
+                        </span>
                     </LemonSnack>
                 ))}
             </div>
             <div className="flex flex-wrap items-center gap-2">
                 <GitHubRepositoryCombobox
-                    integrationId={connection.integration_id}
+                    integrationId={integrationId}
                     value=""
                     onChange={(fullName) => {
                         if (fullName) {
-                            addRepo(fullName)
+                            addRepo(fullName, pickedRepoVisibility(integrationId, fullName))
                         }
                     }}
                     repositoryFilter={(repository) => !draftRepos.includes(repository.full_name.toLowerCase())}

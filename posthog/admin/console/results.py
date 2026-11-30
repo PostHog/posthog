@@ -11,7 +11,22 @@ from django.urls import reverse
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from posthog.admin.console.tools import Cell, GroupRow, Live, Notice, Output, Page, Paging, Row, Secret, Table
+from posthog.admin.console.tools import (
+    Cell,
+    GroupRow,
+    Link,
+    Links,
+    Live,
+    Notice,
+    Output,
+    Page,
+    Paging,
+    Row,
+    Secret,
+    Stat,
+    Stats,
+    Table,
+)
 from posthog.dataclasses import frozen
 
 if TYPE_CHECKING:
@@ -53,7 +68,10 @@ class ResultRead:
 
 class ResultCodec:
     """Turns a result into JSON and back, so the cache can hold it encrypted. Decoding builds only the console
-    types listed here, never an arbitrary object."""
+    types listed here, never an arbitrary object.
+
+    A field added to one of these types needs a default, so a result stored before the deploy still opens.
+    """
 
     @staticmethod
     def _types() -> dict[str, type]:
@@ -61,7 +79,7 @@ class ResultCodec:
         from posthog.admin.console.views import OperationTarget  # noqa: PLC0415
 
         types = (OperationResult, OperationTarget, RecordLink, Page, Notice, Table, Row, GroupRow, Cell, Paging)
-        return {cls.__name__: cls for cls in (*types, Output, Secret)}
+        return {cls.__name__: cls for cls in (*types, Output, Secret, Stats, Stat, Links, Link)}
 
     @classmethod
     def _encode(cls, value: object) -> object:
@@ -78,8 +96,12 @@ class ResultCodec:
         if isinstance(value, list):
             return tuple(cls._decode(item, types) for item in value)
         if isinstance(value, dict):
-            fields = {name: cls._decode(item, types) for name, item in value.items() if name != "__type__"}
-            return types[value["__type__"]](**fields)
+            block_type = types[value["__type__"]]
+            # During a deploy, a newer pod can store a field this pod's type does not have yet. Dropping it shows the
+            # result without that field instead of failing to open it.
+            known = {field.name for field in dataclasses.fields(block_type)}
+            fields = {name: cls._decode(item, types) for name, item in value.items() if name in known}
+            return block_type(**fields)
         return value
 
     @classmethod

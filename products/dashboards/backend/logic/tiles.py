@@ -3,6 +3,8 @@ from datetime import datetime
 
 from django.db.models import Q
 
+from pydantic import JsonValue
+
 from posthog.models.sharing_configuration import SharingConfiguration
 
 from products.dashboards.backend.facade.contracts import InsightPlacement, TilePlacement
@@ -47,6 +49,28 @@ def live_tile_placements(
         TilePlacement(tile_id=tile_id, dashboard_id=dashboard_id, insight_id=insight_id)
         for tile_id, dashboard_id, insight_id in tiles.order_by("id").values_list("id", "dashboard_id", "insight_id")
     ]
+
+
+def live_tile_layouts(*, dashboard_id: int, limit: int) -> list[dict[str, JsonValue]]:
+    return list(DashboardTile.objects.filter(dashboard_id=dashboard_id).values_list("layouts", flat=True)[:limit])
+
+
+def insight_placements(
+    *, team_id: int, dashboard_ids: Collection[int], insight_ids: Collection[int] | None, include_deleted: bool
+) -> list[InsightPlacement]:
+    if not dashboard_ids or (insight_ids is not None and not insight_ids):
+        return []
+    if include_deleted:
+        dashboards = Dashboard.objects_including_soft_deleted.filter(team_id=team_id, id__in=dashboard_ids)
+        tiles = DashboardTile.objects_including_soft_deleted.all()
+    else:
+        dashboards = Dashboard.objects.filter(team_id=team_id, id__in=dashboard_ids)
+        tiles = DashboardTile.objects.all()
+    tiles = tiles.filter(dashboard__in=dashboards, insight_id__isnull=False)
+    if insight_ids is not None:
+        tiles = tiles.filter(insight_id__in=insight_ids)
+    rows = tiles.order_by("id").values_list("insight_id", "dashboard_id")
+    return [InsightPlacement(insight_id=insight_id, dashboard_id=dashboard_id) for insight_id, dashboard_id in rows]
 
 
 def insight_ids_on_template_dashboards(
