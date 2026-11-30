@@ -1620,6 +1620,32 @@ const inboxSourceFilterCatalogsList = (): ToolBase<
     },
 })
 
+const InboxSourceFilterFieldsListSchema = () => {
+    const SignalsSourceConfigsFilterFieldsRetrieveQueryParams =
+        orvalSchemas.SignalsSourceConfigsFilterFieldsRetrieveQueryParams()
+    return SignalsSourceConfigsFilterFieldsRetrieveQueryParams
+}
+
+const inboxSourceFilterFieldsList = (): ToolBase<
+    ReturnType<typeof InboxSourceFilterFieldsListSchema>,
+    Schemas.SourceFilterFieldsResponse
+> => ({
+    name: 'inbox-source-filter-fields-list',
+    schema: InboxSourceFilterFieldsListSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxSourceFilterFieldsListSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SourceFilterFieldsResponse>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/source_configs/filter_fields/`,
+            query: {
+                source_product: params.source_product,
+                source_type: params.source_type,
+            },
+        })
+        return result
+    },
+})
+
 const InboxSourceFilterPreviewSchema = () => {
     const SignalsSourceConfigsFilterPreviewCreateBody = orvalSchemas.SignalsSourceConfigsFilterPreviewCreateBody()
     return SignalsSourceConfigsFilterPreviewCreateBody
@@ -4468,6 +4494,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'inbox-source-configs-retrieve': inboxSourceConfigsRetrieve,
     'inbox-source-configs-update': inboxSourceConfigsUpdate,
     'inbox-source-filter-catalogs-list': inboxSourceFilterCatalogsList,
+    'inbox-source-filter-fields-list': inboxSourceFilterFieldsList,
     'inbox-source-filter-preview': inboxSourceFilterPreview,
     'inbox-steering-instructions-get': inboxSteeringInstructionsGet,
     'inbox-steering-instructions-update': inboxSteeringInstructionsUpdate,

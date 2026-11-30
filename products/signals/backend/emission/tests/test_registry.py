@@ -11,6 +11,8 @@ from posthog.hogql import ast
 from posthog.hogql.functions.mapping import find_hogql_aggregation, find_hogql_function, find_hogql_posthog_function
 from posthog.hogql.visitor import TraversingVisitor
 
+from posthog.models import Team
+
 from products.signals.backend.emission.fetchers.data_warehouse import (
     applies_filters_in_query,
     data_warehouse_record_fetcher,
@@ -25,6 +27,12 @@ from products.signals.backend.emission.registry import (
     register_signal_source,
 )
 from products.signals.backend.models import SignalSourceConfig
+from products.signals.backend.source_filter_guard import (
+    SavedSourceFilters,
+    SourceFilterFields,
+    bind_source_filters,
+    emitter_fields,
+)
 from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
 _BASE_FIELDS = {
@@ -353,7 +361,32 @@ _FILTERABLE_WITHOUT_CURSOR = frozenset(
 )
 
 
+_FILTER_EXAMPLES = [
+    (f"{source_type}/{schema_name}", config, example)
+    for (source_type, schema_name), config in _SIGNAL_TABLE_CONFIGS.items()
+    for example in config.filter_examples
+]
+
+
 class TestFilterableEmitters:
+    @pytest.mark.parametrize(
+        "config, example",
+        [(config, example) for _, config, example in _FILTER_EXAMPLES],
+        ids=[f"{source}:{example[:40]}" for source, _, example in _FILTER_EXAMPLES],
+    )
+    def test_filter_examples_hold_before_the_first_sync(self, config: SignalSourceTableConfig, example: str) -> None:
+        assert applies_filters_in_query(config)
+        saved = SavedSourceFilters.from_config({"properties": [{"type": "hogql", "key": example}]})
+
+        bound = bind_source_filters(
+            saved,
+            SourceFilterFields(emitter_fields=emitter_fields(config.fields), columns=frozenset()),
+            team=Team(id=1, project_id=1),
+            source_alias="source",
+        )
+
+        assert bound.referenced_fields
+
     def test_emitters_without_a_cursor_are_the_listed_ones(self) -> None:
         without_cursor = {
             f"{source_type}/{schema_name}"

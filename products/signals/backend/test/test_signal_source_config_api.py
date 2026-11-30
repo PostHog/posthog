@@ -26,6 +26,7 @@ from posthog.models.utils import generate_random_token_personal, hash_key_value
 from products.access_control.backend.models.access_control import AccessControl
 from products.alerts.backend.models.alert import AlertConfiguration
 from products.product_analytics.backend.facade.models import Insight
+from products.signals.backend.emission.linear_issues import LINEAR_ISSUES_CONFIG
 from products.signals.backend.emission.steering import afetch_source_config
 from products.signals.backend.facade.api import set_signal_source_types_enabled
 from products.signals.backend.facade.source_configs import (
@@ -899,6 +900,90 @@ class TestSignalSourceConfigAPI(APIBaseTest):
         assert response.status_code == status.HTTP_400_BAD_REQUEST
         assert "You need access to the table" in response.json()["detail"]
         assert config.config == {}
+
+    def _filter_fields(self, *, flag: bool = True, **query: str):
+        with patch("products.signals.backend.source_filters.feature_enabled_or_false", return_value=flag):
+            return self.client.get(f"{self._url()}filter_fields/", query)
+
+    def test_filter_fields_list_what_each_configured_source_reads(self) -> None:
+        for source_product, source_type in [
+            ("linear", "issue"),
+            ("datadog", "issue"),
+            ("error_tracking", "issue_created"),
+        ]:
+            SignalSourceConfig.objects.create(team=self.team, source_product=source_product, source_type=source_type)
+
+        response = self._filter_fields()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        body = response.json()
+        assert [(source["source_product"], source["source_type"]) for source in body["results"]] == [
+            ("linear", "issue")
+        ]
+        linear = body["results"][0]
+        assert linear["tables"] == []
+        assert {"name": "priority", "type": "unknown", "read_by_source": True} in linear["filter_fields"]
+        assert all(field["read_by_source"] for field in linear["filter_fields"])
+        assert linear["example_expressions"] == list(LINEAR_ISSUES_CONFIG.filter_examples)
+        assert "JSONExtractString" in body["functions"]
+        assert "icontains" in body["operators"]
+
+    def test_filter_fields_type_fields_and_add_columns_from_the_synced_table(self) -> None:
+        SignalSourceConfig.objects.create(team=self.team, source_product="jira", source_type="issue")
+        string = {"hogql": "StringDatabaseField", "clickhouse": "Nullable(String)", "valid": True}
+        create_synced_table_from_rows(
+            self.team,
+            source_type=ExternalDataSourceType.JIRA,
+            schema_name="issues",
+            table_name="jira_issues",
+            columns={
+                "id": string,
+                "key": string,
+                "self": string,
+                "created": {
+                    "hogql": "DateTimeDatabaseField",
+                    "clickhouse": "Nullable(DateTime64(6, 'UTC'))",
+                    "valid": True,
+                },
+                "fields": {"hogql": "StringJSONDatabaseField", "clickhouse": "Nullable(String)", "valid": True},
+                "story_points": {"hogql": "IntegerDatabaseField", "clickhouse": "Nullable(Int64)", "valid": True},
+            },
+            rows=[],
+            descriptions={},
+            test_bucket="test_signal_source_config_filter_fields",
+        )
+
+        response = self._filter_fields()
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        jira = response.json()["results"][0]
+        assert jira["tables"] == ["jira.issues"]
+        fields = {field["name"]: (field["type"], field["read_by_source"]) for field in jira["filter_fields"]}
+        assert fields["created"] == ("datetime", True)
+        assert fields["status"] == ("string", True)
+        assert fields["updated"] == ("unknown", True)
+        assert fields["story_points"] == ("integer", False)
+        assert fields["fields"] == ("json", False)
+
+    @parameterized.expand(
+        [
+            ("named_source_without_a_config", True, {"source_product": "github", "source_type": "issue"}, ["github"]),
+            ("named_source_that_takes_no_filters", True, {"source_product": "datadog", "source_type": "issue"}, []),
+            ("flag_off", False, {"source_product": "github", "source_type": "issue"}, []),
+        ]
+    )
+    def test_filter_fields_for_one_named_source(
+        self, _name: str, flag: bool, query: dict[str, str], expected: list[str]
+    ) -> None:
+        response = self._filter_fields(flag=flag, **query)
+
+        assert response.status_code == status.HTTP_200_OK, response.json()
+        assert [source["source_product"] for source in response.json()["results"]] == expected
+
+    def test_filter_fields_need_both_parts_of_a_source_name(self) -> None:
+        response = self._filter_fields(source_product="github")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
 
     def test_bulk_disable_is_logged(self) -> None:
         enabled = SignalSourceConfig.objects.create(

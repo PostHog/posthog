@@ -29892,6 +29892,49 @@
             "validators": []
         }
     },
+    "inbox-source-filter-fields-list": {
+        "name": "inbox-source-filter-fields-list",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/source_configs/filter_fields/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": [
+                {
+                    "param": "source_product",
+                    "key": "source_product",
+                    "csv": false
+                },
+                {
+                    "param": "source_type",
+                    "key": "source_type",
+                    "csv": false
+                }
+            ],
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "inbox-source-filter-preview": {
         "name": "inbox-source-filter-preview",
         "kind": "http",

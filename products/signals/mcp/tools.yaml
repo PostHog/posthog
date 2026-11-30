@@ -1110,6 +1110,24 @@ tools:
             `config_set`. Records that fail it never reach AI processing. An empty list means no source takes a filter
             yet.
         feature_flag: signals-source-filters
+    inbox-source-filter-fields-list:
+        operation: signals_source_configs_filter_fields_retrieve
+        enabled: true
+        annotations:
+            readOnly: true
+            destructive: false
+            idempotent: true
+        title: List inbox source filter fields
+        description: >
+            List what a filter on each inbox source can read: the fields the source reads from its records and the
+            columns of its synced warehouse tables, with their types, example expressions, and the functions and
+            operators a filter can use. Save a filter in a source config's `config.filters` with
+            `inbox-source-configs-partial-update` and `config_set`, as an object with a `properties` list. A property
+            is `{"type": "data_warehouse", "key": <field>, "operator": <operator>, "value": <value>}` or `{"type":
+            "hogql", "key": <boolean expression>}`. A record must pass every property, and a record that fails never
+            reaches AI processing. Lists the project's configured sources, or one source when you pass
+            `source_product` and `source_type`. A source that is missing takes no filters.
+        feature_flag: signals-source-filters
     inbox-source-filter-preview:
         operation: signals_source_configs_filter_preview_create
         enabled: true

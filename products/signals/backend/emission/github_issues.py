@@ -245,6 +245,12 @@ GITHUB_ISSUES_CONFIG = SignalSourceTableConfig(
     fields=REQUIRED_FIELDS + PASSTHROUGH_FIELDS + AUTHOR_FIELDS,
     max_records=1000,
     cursor_id_field="id",
+    filter_examples=(
+        "arrayExists(label -> JSONExtractString(label, 'name') = 'bug', JSONExtractArrayRaw(labels))",
+        "NOT arrayExists(label -> JSONExtractString(label, 'name') = 'wontfix', JSONExtractArrayRaw(labels))",
+        "author_association NOT IN ('OWNER', 'MEMBER', 'COLLABORATOR')",
+        "JSONExtractString(user, 'login') NOT LIKE '%[bot]'",
+    ),
     first_sync_lookback_days=1,  # 24 hours
     actionability_prompt=GITHUB_ACTIONABILITY_PROMPT,
     actionability_context_fields=("author_login", "author_association"),

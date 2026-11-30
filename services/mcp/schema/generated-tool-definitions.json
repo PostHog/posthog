@@ -9920,6 +9920,22 @@
         },
         "feature_flag": "signals-source-filters"
     },
+    "inbox-source-filter-fields-list": {
+        "description": "List what a filter on each inbox source can read: the fields the source reads from its records and the columns of its synced warehouse tables, with their types, example expressions, and the functions and operators a filter can use. Save a filter in a source config's `config.filters` with `inbox-source-configs-partial-update` and `config_set`, as an object with a `properties` list. A property is `{\"type\": \"data_warehouse\", \"key\": <field>, \"operator\": <operator>, \"value\": <value>}` or `{\"type\": \"hogql\", \"key\": <boolean expression>}`. A record must pass every property, and a record that fails never reaches AI processing. Lists the project's configured sources, or one source when you pass `source_product` and `source_type`. A source that is missing takes no filters.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "List inbox source filter fields",
+        "title": "List inbox source filter fields",
+        "required_scopes": ["inbox:read", "query:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/source_configs/filter_fields/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        },
+        "feature_flag": "signals-source-filters"
+    },
     "inbox-source-filter-preview": {
         "description": "Check a filter expression before you save it, and see what it does to the source's records from the last 7 days: how many pass, how many it excludes, and the newest records of each with their field values. Each excluded record lists the top-level AND conditions it fails in `failed_conditions`. Use the fields from `inbox-source-filter-catalogs-list`. `status` explains an empty result, for example an invalid expression or a source that has not synced. Records that never become signals, such as Linear issues without a description, are left out of every count. Records that pass can still be skipped later by guidance or deduplication. Saves nothing.",
         "category": "Signals",
