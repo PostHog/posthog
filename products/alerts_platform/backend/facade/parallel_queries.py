@@ -17,6 +17,8 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import datetime
 from threading import BoundedSemaphore
 
+from django.db import connections
+
 from posthog.dataclasses import frozen
 
 from products.alerts_platform.backend.facade.fair_share_pool import (
@@ -106,5 +108,7 @@ def _run_one(
     try:
         query(index, timeout_seconds)
     finally:
+        # Each batch starts fresh threads, so a connection a query opened here would never be reused.
+        connections.close_all()
         release_token(pool, token)
         lanes.release()
