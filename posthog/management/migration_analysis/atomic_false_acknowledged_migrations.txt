@@ -78,3 +78,6 @@ cohorts.0024_backfill_cohort_condition_type
 # failed run resumes safely and re-running changes nothing already repaired.
 conversations.0091_reconcile_signing_secrets
 ai_observability.0089_remove_tagger_state
+# Turns off resolve messages for insight alert copies one batch per transaction, so a check's
+# row lock waits on one batch. Each update matches only rows still sending, so a re-run is a no-op.
+alerts_platform.0030_insight_alerts_skip_resolved

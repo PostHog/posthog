@@ -215,6 +215,11 @@ class PlatformAlertConfigurationSerializer(serializers.Serializer):
     cooldown_minutes = serializers.IntegerField(
         read_only=True, help_text="Minimum minutes between notifications for the same alert."
     )
+    send_resolved = serializers.BooleanField(
+        read_only=True,
+        help_text="Whether destinations get a message when a firing ends. Incident destinations always get "
+        "the resolve, so their incidents close.",
+    )
     schedule_restriction = ScheduleRestrictionField(
         read_only=True,
         allow_null=True,
@@ -400,6 +405,11 @@ class PlatformAlertConfigurationEditSerializer(serializers.Serializer):
         help_text="Minimum minutes between notifications for the same alert.",
     )
     # Optional, so a full update that leaves them out keeps what is stored.
+    send_resolved = serializers.BooleanField(
+        required=False,
+        help_text="Whether destinations get a message when a firing ends. Incident destinations always get "
+        "the resolve, so their incidents close.",
+    )
     labels = serializers.DictField(
         child=serializers.CharField(),
         required=False,
@@ -463,6 +473,7 @@ CREATE_DEFAULTS: dict[str, tuple[Any, str]] = {
     "evaluation_periods": (1, "Defaults to 1."),
     "datapoints_to_alarm": (1, "Defaults to 1."),
     "cooldown_minutes": (0, "Defaults to 0."),
+    "send_resolved": (True, "Defaults to true."),
 }
 
 

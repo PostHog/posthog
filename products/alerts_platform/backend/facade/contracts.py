@@ -387,6 +387,8 @@ class PlatformAlertUpsert:
     # Written only when the upsert creates the copy. An existing copy keeps the grouping its own
     # edits set, because a source row stores none.
     grouping: Grouping = Grouping()
+    # Written only when the upsert creates the copy, as `grouping` is, because a source row stores none.
+    send_resolved: bool = True
     created_by_id: int | None = None
     # None keeps the copy's own, so a source that records no first enable leaves the copy's alone.
     first_enabled_at: datetime | None = None
@@ -1299,6 +1301,7 @@ class PlatformAlertConfigurationView:
     evaluation_periods: int
     datapoints_to_alarm: int
     cooldown_minutes: int
+    send_resolved: bool
     schedule_restriction: dict[str, Any] | None
     next_check_at: datetime | None
     consecutive_failures: int
@@ -1344,6 +1347,7 @@ class PlatformAlertConfigurationEdit:
     annotations: dict[str, str] = field(default_factory=dict)
     # Only a native create reads it, because an edit never moves the schedule. None takes the kind's default.
     check_interval_minutes: int | None = None
+    send_resolved: bool = True
 
 
 class InvalidPlatformAlertEdit(ValueError):

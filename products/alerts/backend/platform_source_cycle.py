@@ -249,6 +249,7 @@ def platform_upsert_of(alert: AlertConfiguration) -> PlatformAlertUpsert | None:
         schedule_restriction=alert.schedule_restriction,
         next_check_at=alert.next_check_at,
         snooze_until=alert.snoozed_until,
+        send_resolved=insight_alert_policy(alert.detector_config).notify_resolve,
         created_by_id=alert.created_by_id,
         created_at=alert.created_at,
     )

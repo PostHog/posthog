@@ -1,1 +1,1 @@
-0028_drop_destinations_owner
+0030_insight_alerts_skip_resolved

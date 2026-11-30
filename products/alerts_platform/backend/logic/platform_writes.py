@@ -65,6 +65,7 @@ def edit_of(configuration: PlatformAlertConfiguration) -> PlatformAlertConfigura
         evaluation_periods=configuration.evaluation_periods,
         datapoints_to_alarm=configuration.datapoints_to_alarm,
         cooldown_minutes=configuration.cooldown_minutes,
+        send_resolved=configuration.send_resolved,
         labels=configuration.labels,
         annotations=configuration.annotations,
     )

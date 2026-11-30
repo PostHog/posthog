@@ -595,6 +595,66 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
         # A notification behind the firing's start is what makes the next unmuted check announce it.
         assert (web.state, web.firing_started_at, web.last_notified_at) == ("firing", due, None)
 
+    @parameterized.expand(
+        [
+            ("unmuted", False, [("api", "check", "not_firing", ""), ("web", "firing", "firing", "")]),
+            ("muted", True, [("api", "check", "not_firing", ""), ("web", "check", "firing", "fire")]),
+        ]
+    )
+    def test_an_alert_that_sends_no_resolve_records_its_end_without_announcing_it(
+        self, _name: str, snoozed: bool, expected: list[tuple[str, str, str, str]]
+    ) -> None:
+        self._record(
+            groups=(
+                GroupOutcome(
+                    grouping_key="api",
+                    kind=AlertEventKind.FIRING,
+                    new_state="firing",
+                    notified=True,
+                    firing_episode=FiringEpisode(started_at=self.cutoff, ended=False),
+                ),
+            )
+        )
+        due = self._next_due()
+        with team_scope(self.team.id):
+            PlatformAlertConfiguration.objects.filter(id=self.configuration.id).update(
+                send_resolved=False, snooze_until=due + timedelta(hours=1) if snoozed else None
+            )
+
+        self._record(
+            at=due,
+            groups=(
+                GroupOutcome(
+                    grouping_key="api",
+                    kind=AlertEventKind.RESOLVED,
+                    new_state="not_firing",
+                    notified=True,
+                    firing_episode=FiringEpisode(started_at=self.cutoff, ended=True),
+                ),
+                GroupOutcome(
+                    grouping_key="web",
+                    kind=AlertEventKind.FIRING,
+                    new_state="firing",
+                    notified=True,
+                    firing_episode=FiringEpisode(started_at=due, ended=False),
+                ),
+            ),
+        )
+
+        recorded = sync_execute(
+            "SELECT grouping_key, kind, state, muted_notification FROM platform_alert_events "
+            "WHERE team_id = %(team_id)s AND configuration_id = %(configuration_id)s "
+            "AND evaluation_key = %(evaluation_key)s ORDER BY grouping_key",
+            {
+                "team_id": self.team.id,
+                "configuration_id": self.configuration.id,
+                "evaluation_key": f"window:{due.isoformat()}",
+            },
+        )
+        assert recorded == expected
+        api = self._alert("api")
+        assert (api.state, api.firing_started_at, api.last_notified_at) == ("not_firing", None, self.cutoff)
+
     def _group(self, key: str, *, state: str = "not_firing") -> GroupOutcome:
         return GroupOutcome(grouping_key=key, kind=AlertEventKind.CHECK, new_state=state, notified=False)
 

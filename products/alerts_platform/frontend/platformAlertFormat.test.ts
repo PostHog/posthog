@@ -45,6 +45,7 @@ function makeConfiguration(overrides: Partial<PlatformAlertConfigurationApi> = {
         evaluation_periods: 1,
         datapoints_to_alarm: 1,
         cooldown_minutes: 0,
+        send_resolved: true,
         schedule_restriction: null,
         next_check_at: null,
         consecutive_failures: 0,
