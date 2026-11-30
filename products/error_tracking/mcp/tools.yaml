@@ -356,8 +356,8 @@ tools:
         title: List error tracking releases
         description: >
             List error tracking releases for the current PostHog project, newest first. Filter by exact release name
-            (`project`), exact `version`, or both. Multiple releases can share the same name and version.
-            Git metadata, when uploaded, is in `metadata.git` (`commit_id`, `branch`, `repo_name`, `remote_url`).
+            (`project`), exact `version`, or both. Multiple releases can share the same name and version. Git metadata,
+            when uploaded, is in `metadata.git` (`commit_id`, `branch`, `repo_name`, `remote_url`).
         response:
             include:
                 - id
@@ -371,9 +371,9 @@ tools:
         enabled: true
         title: Get error tracking release
         description: >
-            Get an error tracking release by UUID, including its free-form `metadata`. Git metadata, when uploaded, is in
-            `metadata.git` (`commit_id`, `branch`, `repo_name`, `remote_url`). Use this to find the commit and branch a
-            release was built from.
+            Get an error tracking release by UUID, including its free-form `metadata`. Git metadata, when uploaded, is
+            in `metadata.git` (`commit_id`, `branch`, `repo_name`, `remote_url`). Use this to find the commit and branch
+            a release was built from.
         response:
             include:
                 - id
