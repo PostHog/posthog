@@ -257,7 +257,7 @@ RENDER_ENDPOINTS: dict[str, RenderEndpointConfig] = {
         inject_parent_key="serviceId",
         paginated=False,
         # Cron job services run as discrete job executions, not instances, and Render 400s this
-        # endpoint for them: skip that known case before the wasted request. Render's behaviour
+        # endpoint for them: skip that known case before the wasted request. Render's behavior
         # for any other instance-less type (e.g. static sites) is unconfirmed, so fall back to
         # skip_parent_on_bad_request rather than let one such service fail the whole table.
         exclude_parent_when=ParentExclusion(field="type", value="cron_job"),
