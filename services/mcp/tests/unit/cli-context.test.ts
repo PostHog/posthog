@@ -71,7 +71,7 @@ describe('CLI context', () => {
     ])('reports %s as the client in analytics', async (_name, identity, clientName, source) => {
         const context = await buildCliContext(
             { apiKey: 'phx_key', host: 'https://us.posthog.com', version: 2 },
-            identity
+            { identity }
         )
 
         await context.trackEvent(AnalyticsEvent.MCP_TOOL_CALL)
@@ -123,33 +123,36 @@ describe('CLI context', () => {
         expect(mocks.capture.mock.calls.map(([event]) => event.properties.suppress_analytics)).toEqual([true, false])
     })
 
+    const HOG = { clientName: 'hog', userAgent: 'hog/1.0.0', source: 'hog_cli' }
+    const CONFIG = { apiKey: 'phx_test-token', host: 'https://us.posthog.com', version: 2 } as const
+
     it.each([
-        ['an ordinary call', false, false, 1],
-        ['an impersonated key', true, false, 0],
-        ['a private response', false, true, 0],
-    ])('hands %s to the caller instead of the SDK', async (_name, impersonated, privateResponse, handed) => {
+        ['hands an ordinary call to the caller', false, true],
+        ['drops a call made with an impersonated key', true, false],
+    ])('%s instead of sending it', async (_name, impersonated, handed) => {
         mocks.getApiKey.mockResolvedValue({ scopes: [], is_impersonated: impersonated, suppress_analytics: false })
-        const capture = vi.fn()
-        const context = await buildCliContext(
-            { apiKey: 'phx_test-token', host: 'https://us.posthog.com', version: 2 },
-            { clientName: 'hog', userAgent: 'hog/1.0.0', source: 'hog_cli' },
-            capture
-        )
-        if (privateResponse) {
-            context.api.config.onPrivateResponse?.()
-        }
+        const onEvent = vi.fn()
+        const context = await buildCliContext(CONFIG, { identity: HOG, onEvent })
 
         await context.trackEvent(AnalyticsEvent.MCP_TOOL_CALL, { $mcp_tool_name: 'flag-list' })
 
-        expect(capture).toHaveBeenCalledTimes(handed)
-        if (handed) {
-            expect(capture).toHaveBeenCalledWith(
-                AnalyticsEvent.MCP_TOOL_CALL,
-                expect.objectContaining({ $mcp_tool_name: 'flag-list', $mcp_client_name: 'hog', $mcp_mode: 'cli' })
-            )
-        }
+        const call = [
+            AnalyticsEvent.MCP_TOOL_CALL,
+            expect.objectContaining({ $mcp_tool_name: 'flag-list', $mcp_client_name: 'hog', $mcp_mode: 'cli' }),
+        ]
+        expect(onEvent.mock.calls).toEqual(handed ? [call] : [])
         expect(mocks.capture).not.toHaveBeenCalled()
         expect(mocks.getDistinctId).not.toHaveBeenCalled()
+    })
+
+    it('drops a call that returned private content instead of handing it to the caller', async () => {
+        const onEvent = vi.fn()
+        const context = await buildCliContext(CONFIG, { identity: HOG, onEvent })
+        context.api.config.onPrivateResponse?.()
+
+        await context.trackEvent(AnalyticsEvent.MCP_TOOL_CALL)
+
+        expect(onEvent).not.toHaveBeenCalled()
     })
 
     it('uses an anonymous analytics distinct ID for feedback without an API key', async () => {

@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { ApiClient } from '@/api/client'
 import { MemoryCache } from '@/lib/cache/MemoryCache'
 import { getPostHogClient } from '@/lib/posthog'
-import { buildMCPAnalyticsGroups, buildMCPContextProperties } from '@/lib/posthog/analytics'
+import { buildMCPAnalyticsGroups, buildMCPContextProperties, isSuppressedEvent } from '@/lib/posthog/analytics'
 import type { AnalyticsEvent } from '@/lib/posthog/analytics'
 import { resolveScopePreset } from '@/lib/scope-preset'
 import { SessionManager } from '@/lib/SessionManager'
@@ -12,6 +12,7 @@ import { sanitizeHeaderValue } from '@/lib/utils'
 import type { Context, Env, PinnedActiveContext, State } from '@/tools/types'
 
 import type { CliConfig } from './config'
+import type { AnalyticsEventHandler } from './library-types'
 
 function cliIdentityKey(apiKey: string | undefined): string {
     if (!apiKey) {
@@ -52,12 +53,15 @@ const POSTHOG_CLI_IDENTITY: CliIdentity = {
     source: 'posthog_cli',
 }
 
-// With `onEvent`, events go to it instead of PostHog, and carry no distinct ID or groups: the caller
-// adds its own.
+interface CliContextOptions {
+    identity?: CliIdentity
+    // Takes each event instead of PostHog. The events carry no distinct ID or groups: the caller adds its own.
+    onEvent?: AnalyticsEventHandler
+}
+
 export async function buildCliContext(
     config: CliConfig,
-    identity: CliIdentity = POSTHOG_CLI_IDENTITY,
-    onEvent?: (event: string, properties: Record<string, unknown>) => void
+    { identity = POSTHOG_CLI_IDENTITY, onEvent }: CliContextOptions = {}
 ): Promise<Context> {
     const identityKey = cliIdentityKey(config.apiKey)
     const fallbackDistinctId = `${identity.clientName}:${identityKey}`
@@ -100,12 +104,13 @@ export async function buildCliContext(
         trackEvent: (event: AnalyticsEvent, properties: Record<string, unknown> = {}) => {
             const capture = (async (): Promise<void> => {
                 try {
-                    const [distinctId, analyticsContext, apiKey] = await Promise.all([
-                        onEvent ? undefined : stateManager.getDistinctId().catch(() => undefined),
+                    // Started now so it runs alongside the lookups below. A caller's handler adds its own.
+                    const distinctId = onEvent ? undefined : stateManager.getDistinctId().catch(() => undefined)
+                    const [analyticsContext, apiKey] = await Promise.all([
                         stateManager.getAnalyticsContext().catch(() => undefined),
                         stateManager.getApiKey().catch(() => undefined),
                     ])
-                    const groups = analyticsContext ? buildMCPAnalyticsGroups(analyticsContext) : {}
+
                     const eventProperties = {
                         $ai_product: 'mcp',
                         $mcp_source: identity.source,
@@ -123,14 +128,16 @@ export async function buildCliContext(
                     }
 
                     if (onEvent) {
-                        // The same rule as the PostHog client's beforeSend, which this path skips.
-                        if (!eventProperties.is_impersonated && !eventProperties.suppress_analytics) {
+                        // The PostHog client's beforeSend applies this rule, and this path skips the client.
+                        if (!isSuppressedEvent(eventProperties)) {
                             onEvent(event, eventProperties)
                         }
                         return
                     }
+
+                    const groups = analyticsContext ? buildMCPAnalyticsGroups(analyticsContext) : {}
                     getPostHogClient().capture({
-                        distinctId: distinctId ?? fallbackDistinctId,
+                        distinctId: (await distinctId) ?? fallbackDistinctId,
                         event,
                         ...(Object.keys(groups).length > 0 ? { groups } : {}),
                         properties: eventProperties,

@@ -358,7 +358,7 @@ A CI job that uses its OIDC token counts as its workload instead: events carry a
 Without a key, with a self-hosted PostHog, or with a key that can't read those, events belong to a random ID in `~/.posthog/hog-telemetry-id`.
 Usage events never carry argument or option values or API keys, except the setup answer above.
 A run that names no command records the word typed in its place and the command hog suggested, only when that word looks like a command name: lowercase letters, digits and dashes.
-`hog api call` adds the name of the tool it ran, and PostHog's error code when the call fails.
+`hog api call` adds the name of the tool it ran, also when the call fails.
 When you log in, hog ties the random ID's earlier events to your PostHog user, so what you did before logging in, such as the first `hog setup` answers, counts with your sign-up.
 `hog skills read` adds the names of the PostHog skills it served, how it read them, and whether each release came from the network or the saved copy. A name counts only once it matched a published skill, so the event never carries what you typed, such as a skill that doesn't exist. `hog skills search` adds only how many skills it found, never the keywords.
 

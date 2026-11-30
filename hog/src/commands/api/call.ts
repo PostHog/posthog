@@ -58,7 +58,8 @@ export default defineCommand({
     async run({ args, options, ctx }) {
         const library = await ctx.apiTools()
         const tool = findTool(library, args.tool)
-        ctx.usage.api_tool = tool.name
+        ctx.telemetry.describeRun({ tool: tool.name })
+
         const validation = library.validate(tool.name, parseInput(args.input))
         if (!validation.valid) {
             throw new HogError(
@@ -83,11 +84,9 @@ export default defineCommand({
         const result = await withApiConnection(ctx, options, tool.readOnly || tool.idempotent, (connection) =>
             library.call(tool.name, validation.input, connection, options.confirm === true)
         )
-        await library.flush()
         if (result.ok) {
             return result.value
         }
-        ctx.usage.api_error_code = result.error.code
         if (result.error.code !== 'permission_denied') {
             throw withStaleToolsHint(result.error, toHogError(result.error, tool.name))
         }
@@ -100,5 +99,5 @@ export default defineCommand({
             : toHogError(result.error, tool.name, credentials)
     },
 
-    telemetry: ({ args, options }) => ({ tool: args.tool, confirm: options.confirm === true }),
+    telemetry: ({ options }) => ({ confirm: options.confirm === true }),
 })

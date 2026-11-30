@@ -200,8 +200,6 @@ interface RunState {
     debug?: boolean
     options?: string[]
     command?: string
-    properties?: Record<string, unknown>
-    usage?: Record<string, unknown>
 }
 
 // commander reads `--no-fail` as turning off an option named `fail`, so `noFail` is set from it.
@@ -289,7 +287,6 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
             }
 
             ctx = new Context(commandRuntime, globals, mode, COMMANDS, config, telemetry)
-            state.usage = ctx.usage
             if (node.refusesCI && inCIWithoutAPerson(ctx)) {
                 throw new HogError(
                     'not_in_ci',
@@ -314,10 +311,10 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
                 out.json(globals.raw && node.raw ? node.raw(result) : result)
             }
             state.exitCode = node.exitCode?.(result) ?? EXIT_SUCCESS
-            state.properties = {
+            telemetry.describeRun({
                 dry_run: options.dryRun === true,
                 ...node.telemetry?.({ result, args, options } as never),
-            }
+            })
         })
     }
 
@@ -463,23 +460,6 @@ function feedbackCommand(route: ResolvedRoute, failure: HogError): string | unde
 
 // posthog-cli commands that hog groups under a new name, with the flags that changed. It helps people and
 // agents move off posthog-cli, so delete it when posthog-cli stops working on 2027-02-27.
-// A word typed in place of a command is kept only when it looks like a command name, so a pasted
-// value or a stray token never reaches telemetry.
-const COMMAND_WORD = /^[a-z][a-z0-9-]{0,39}$/
-
-// What a person tried and what hog pointed them to, for the usage event of a run that named no command.
-function unknownCommandProperties(caught: unknown, route: ResolvedRoute): Record<string, unknown> {
-    const name = caught instanceof CommanderError ? /unknown command '([^']+)'/.exec(caught.message)?.[1] : undefined
-    if (name === undefined || !COMMAND_WORD.test(name)) {
-        return { unknown_command: null, suggested_command: null }
-    }
-    const renamed = Object.hasOwn(RENAMED, name) ? RENAMED[name]?.to : undefined
-    return {
-        unknown_command: [...route.names, name].join(' '),
-        suggested_command: renamed ?? nestedMatches(COMMANDS, name)[0] ?? null,
-    }
-}
-
 const RENAMED: Readonly<Record<string, { to: string; hint: string }>> = {
     sourcemap: {
         to: 'error-tracking inject|upload|process',
@@ -516,6 +496,32 @@ const RENAMED: Readonly<Record<string, { to: string; hint: string }>> = {
     },
 }
 
+// The word commander couldn't find a command for.
+function unknownCommandName(caught: CommanderError): string {
+    return /unknown command '([^']+)'/.exec(caught.message)?.[1] ?? ''
+}
+
+// The word comes from the command line, so only RENAMED's own keys count, never `constructor`.
+function renamedFrom(name: string): { to: string; hint: string } | undefined {
+    return Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
+}
+
+// A word typed in place of a command is kept only when it looks like a command name, so a pasted
+// value or a stray token never reaches telemetry.
+const COMMAND_WORD = /^[a-z][a-z0-9-]{0,39}$/
+
+// What a person tried and what hog pointed them to, for the usage event of a run that named no command.
+function unknownCommandProperties(name: string, route: ResolvedRoute): Record<string, unknown> {
+    if (!COMMAND_WORD.test(name)) {
+        return { unknown_command: null, suggested_command: null }
+    }
+
+    return {
+        unknown_command: [...route.names, name].join(' '),
+        suggested_command: renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0] ?? null,
+    }
+}
+
 function toHogError(caught: unknown): HogError {
     if (caught instanceof HogError) {
         return caught
@@ -524,9 +530,8 @@ function toHogError(caught: unknown): HogError {
         const message = caught.message.replace(/^error: /, '')
         const sentence = message.charAt(0).toUpperCase() + message.slice(1)
         if (caught.code === 'commander.unknownCommand') {
-            const name = /unknown command '([^']+)'/.exec(caught.message)?.[1] ?? ''
-            // The name comes from the command line, so only RENAMED's own keys count, never `constructor`.
-            const renamed = Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
+            const name = unknownCommandName(caught)
+            const renamed = renamedFrom(name)
             if (renamed) {
                 return new HogError(
                     'unknown_command',
@@ -726,8 +731,8 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
             return EXIT_SUCCESS
         }
         failure = toHogError(caught)
-        if (failure.code === 'unknown_command') {
-            state.properties = unknownCommandProperties(caught, route)
+        if (caught instanceof CommanderError && caught.code === 'commander.unknownCommand') {
+            telemetry.describeRun(unknownCommandProperties(unknownCommandName(caught), route))
         }
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
         if (UNFINISHED_CODES.has(failure.exitCode)) {
@@ -753,8 +758,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         error_code: failure?.code ?? null,
         duration_ms: runtime.now() - started,
         options: state.options ?? [],
-        ...state.usage,
-        ...state.properties,
+        ...telemetry.runProperties,
     })
     // A run that failed before its command started has no state.debug, but --debug still applies.
     await telemetry.flush(state.debug ?? (debug || safeEnvFlag(runtime.env, GLOBAL_OPTIONS.debug.env)))

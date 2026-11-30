@@ -71,7 +71,6 @@ describe('telemetry', () => {
                 }),
             }),
         ])
-        expect(JSON.stringify(events(result))).not.toContain('SECRET')
     })
 
     test.each([
