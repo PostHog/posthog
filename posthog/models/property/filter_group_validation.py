@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import re2
 from pydantic import ValidationError as PydanticValidationError
 
 from posthog.schema import PropertyGroupFilter
@@ -145,6 +146,9 @@ def filter_group_error(filter_group: Any) -> str | None:
 # Keep aligned with `lookupRecordValue` in `nodejs/src/logs/sampling/filter-group-match.ts`
 # and `SupportedPropertyOperator` in `property-filter-match.ts`.
 LOG_RECORD_LEAF_TYPES = frozenset({"log", "log_attribute", "log_resource_attribute"})
+
+_RE2_QUIET = re2.Options()
+_RE2_QUIET.log_errors = False
 LOG_RECORD_OPERATORS = frozenset(
     {
         "exact",
@@ -185,4 +189,13 @@ def log_record_filter_group_error(node: Any) -> str | None:
     operator = node.get("operator")
     if operator is not None and operator not in LOG_RECORD_OPERATORS:
         return f"Operator '{operator}' is not supported on log records."
+    if operator in ("regex", "not_regex"):
+        # The ingestion matcher compiles with RE2 and treats a pattern it rejects as never matching.
+        pattern = node.get("value")
+        if not isinstance(pattern, str):
+            return "Regex filters need a single pattern string."
+        try:
+            re2.compile(pattern, options=_RE2_QUIET)
+        except re2.error:
+            return f"Invalid regular expression: '{pattern}'. Lookarounds and backreferences are not supported."
     return None

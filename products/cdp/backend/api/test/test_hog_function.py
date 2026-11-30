@@ -4550,6 +4550,50 @@ class TestLogTransformationAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTe
                 None,
             ),
             (
+                "re2_incompatible_regex_rejected",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "message", "operator": "regex", "value": "(?<=token=)\\S+", "type": "log"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_400_BAD_REQUEST,
+                None,
+            ),
+            (
+                "valid_regex_stored",
+                {
+                    "filter_group": {
+                        "type": "AND",
+                        "values": [
+                            {
+                                "type": "AND",
+                                "values": [
+                                    {"key": "message", "operator": "regex", "value": "token=\\S+", "type": "log"}
+                                ],
+                            }
+                        ],
+                    }
+                },
+                status.HTTP_201_CREATED,
+                {
+                    "type": "AND",
+                    "values": [
+                        {
+                            "type": "AND",
+                            "values": [{"key": "message", "operator": "regex", "value": "token=\\S+", "type": "log"}],
+                        }
+                    ],
+                },
+            ),
+            (
                 "nested_empty_group_rejected",
                 {
                     "filter_group": {
