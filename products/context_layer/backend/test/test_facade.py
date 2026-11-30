@@ -11,6 +11,7 @@ from posthog.storage.object_storage import UnavailableStorage
 
 from products.context_layer.backend import store
 from products.context_layer.backend.facade import api as facade
+from products.context_layer.backend.models import ContextLayerConfig
 from products.context_layer.backend.pages import SEARCH_MAX_TERMS, _page_cache_key, _tree_cache_key, rank_pages
 
 
@@ -46,13 +47,17 @@ class TestContextLayerFacade(BaseTest):
     def test_get_sandbox_mount_is_none_without_wiki(self) -> None:
         assert facade.get_sandbox_mount(self.organization.id) is None
 
-    def test_search_ranks_the_cached_pages_when_others_were_evicted(self) -> None:
-        head_sha = store.initialize_repo(self.organization.id).head_sha
-        cache.set(_tree_cache_key(self.organization.id, head_sha), ["areas/replay.md", "areas/billing.md"])
+    def test_search_ranks_the_cached_shared_pages_when_others_were_evicted(self) -> None:
+        head_sha = ContextLayerConfig.objects.create(organization=self.organization, head_sha="a" * 40).head_sha
+        project_page = f"projects/{self.team.id}/spaces/replay.md"
         cache.set(
-            _page_cache_key(self.organization.id, head_sha, "areas/replay.md"),
-            {"content": "# Session replay\nReplay owns recordings."},
+            _tree_cache_key(self.organization.id, head_sha), ["areas/replay.md", "areas/billing.md", project_page]
         )
+        for path in ("areas/replay.md", project_page):
+            cache.set(
+                _page_cache_key(self.organization.id, head_sha, path),
+                {"content": "# Session replay\nReplay owns recordings."},
+            )
 
         hits = facade.search_pages(self.organization.id, "replay recordings", limit=5)
 

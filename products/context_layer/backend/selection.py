@@ -40,7 +40,7 @@ MAX_PROMPT_CHARS = 20_000
 MAX_HISTORY_CHARS = 12_000
 MAX_CONTEXT_CHARS = 8_000
 MAX_SOURCE_TEXT = 2_800
-CONFIG_VERSION = "context-selection-v17"
+CONFIG_VERSION = "context-selection-v18"
 SELECTION_FLAG = "phai-context-selection"
 DEFAULT_DECISION_MODEL = settings.HOGQL_PROMPT_JEV_MODEL
 # The Slack app renders the thread in a tagged block before the request and puts the closing tag on a line of its
@@ -68,7 +68,7 @@ SOURCE_DESCRIPTIONS: dict[SourceKind, str] = {
         "Not evidence about how the organization's own code, data or systems are built, even when the topic matches."
     ),
     "wiki": (
-        "A page of the organization's context wiki: its decisions, owners, product areas, and team or channel notes. "
+        "A shared page of the organization's context wiki: its decisions, owners, and product areas. "
         "Useful when the request depends on why something was decided, who owns it, or how a team works. "
         "A page with status superseded or historical no longer applies. Current code and data outrank it."
     ),

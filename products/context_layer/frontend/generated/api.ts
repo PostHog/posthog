@@ -475,8 +475,8 @@ export const getContextLayerAgentSearchRetrieveUrl = (
 }
 
 /**
- * Pages ranked by how many of the search words they contain. Empty when the organization has no wiki.
- * @summary Search the wiki's content pages
+ * Pages under org/, areas/ and decisions/, ranked by how many of the search words they contain. Empty when the organization has no wiki.
+ * @summary Search the wiki's shared pages
  */
 export const contextLayerAgentSearchRetrieve = async (
     projectId: string,

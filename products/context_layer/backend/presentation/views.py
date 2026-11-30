@@ -654,8 +654,11 @@ class ContextLayerAgentViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
     @extend_schema(
         parameters=[WikiSearchQuerySerializer],
         responses={200: WikiSearchResultSerializer},
-        summary="Search the wiki's content pages",
-        description="Pages ranked by how many of the search words they contain. Empty when the organization has no wiki.",
+        summary="Search the wiki's shared pages",
+        description=(
+            "Pages under org/, areas/ and decisions/, ranked by how many of the search words they contain. "
+            "Empty when the organization has no wiki."
+        ),
     )
     @action(
         methods=["GET"],

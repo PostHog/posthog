@@ -336,7 +336,7 @@ export interface WikiSearchHitApi {
  * Response shape for a wiki search.
  */
 export interface WikiSearchResultApi {
-    /** Matching content pages, best match first. */
+    /** Matching shared pages, best match first. */
     results: WikiSearchHitApi[]
 }
 
@@ -409,7 +409,7 @@ export type ContextLayerAgentSearchRetrieveParams = {
      */
     limit?: number
     /**
-     * Words to look for in the wiki's content pages.
+     * Words to look for in the wiki's shared pages.
      * @maxLength 1000
      */
     search: string

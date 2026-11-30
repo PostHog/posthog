@@ -65,7 +65,7 @@ class WikiPageSerializer(serializers.Serializer):
 
 class WikiSearchQuerySerializer(serializers.Serializer):
     search = serializers.CharField(
-        max_length=1000, allow_blank=True, help_text="Words to look for in the wiki's content pages."
+        max_length=1000, allow_blank=True, help_text="Words to look for in the wiki's shared pages."
     )
     limit = serializers.IntegerField(
         required=False, default=5, min_value=1, max_value=20, help_text="Maximum number of pages to return."
@@ -93,7 +93,7 @@ class WikiSearchHitSerializer(serializers.Serializer):
 class WikiSearchResultSerializer(serializers.Serializer):
     """Response shape for a wiki search."""
 
-    results = WikiSearchHitSerializer(many=True, help_text="Matching content pages, best match first.")
+    results = WikiSearchHitSerializer(many=True, help_text="Matching shared pages, best match first.")
 
 
 class DreamRunSerializer(serializers.Serializer):
