@@ -345,7 +345,8 @@ class ExperimentExposuresQueryRunner(ExperimentResultsCacheMixin, QueryRunner):
     def _exposures_data_until(self) -> datetime:
         if self._precomputed_exposures is not None:
             return self._exposures_precompute.data_until(self._precomputed_exposures)
-        return ensure_utc(analysis_window_end(self.window_end_date, self.as_of))
+        # A query can end up to a day in the future, and the scan reads the events up to now.
+        return min(ensure_utc(analysis_window_end(self.window_end_date, self.as_of)), datetime.now(UTC))
 
     def _get_exposure_query(self, exposure_params: ExposureQueryParams) -> ast.SelectQuery:
         builder = self._query_builder(exposure_params)

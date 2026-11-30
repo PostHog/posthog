@@ -1784,12 +1784,18 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
 
     @parameterized.expand(
         [
-            ("direct", False, datetime(2024, 1, 7, 12, 20, tzinfo=UTC)),
-            ("precomputed", True, datetime(2024, 1, 7, 12, tzinfo=UTC)),
+            ("direct", False, None, datetime(2024, 1, 7, 12, 20, tzinfo=UTC)),
+            ("precomputed", True, None, datetime(2024, 1, 7, 12, tzinfo=UTC)),
+            (
+                "direct_with_a_future_end_date",
+                False,
+                "2024-01-07T20:00:00+00:00",
+                datetime(2024, 1, 7, 12, 20, tzinfo=UTC),
+            ),
         ]
     )
     def test_as_of_is_the_end_of_the_exposures_that_the_answer_counts(
-        self, _name: str, use_precomputation: bool, as_of: datetime
+        self, _name: str, use_precomputation: bool, end_date: str | None, as_of: datetime
     ) -> None:
         self._setup_precomputation_test(use_precomputation)
         for day, variant in [("2024-01-02", "control"), ("2024-01-07", "test")]:
@@ -1808,7 +1814,7 @@ class TestExperimentExposuresQueryRunner(ExperimentQueryRunnerBaseTest):
 
         with time_machine.travel("2024-01-07T12:00:00Z", tick=False):
             self._save_experiment_with_precomputation(self.experiment, use_precomputation)
-            query = self._running_exposure_query()
+            query = self._running_exposure_query().model_copy(update={"end_date": end_date})
             ExperimentExposuresQueryRunner(team=self.team, query=query).calculate()
         # Inside the TTL of today's precomputed window, so this read serves the build of the first read.
         with time_machine.travel("2024-01-07T12:20:00Z", tick=False):
