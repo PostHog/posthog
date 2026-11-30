@@ -43,8 +43,14 @@ function bucketEnd(start: number, interval: string | null | undefined): number |
             return start + DAY_MS
         case 'week':
             return start + 7 * DAY_MS
-        case 'month':
-            return date.setUTCMonth(date.getUTCMonth() + 1)
+        case 'month': {
+            // The same day next month, or that month's last day, so January 31 does not run over into March.
+            const day = date.getUTCDate()
+            date.setUTCDate(1)
+            date.setUTCMonth(date.getUTCMonth() + 1)
+            const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate()
+            return date.setUTCDate(Math.min(day, lastDay))
+        }
         default:
             return undefined
     }
@@ -68,7 +74,8 @@ export function zoomedTimeRange(
     const next = Date.parse(labels[endIndex + 1] ?? '')
     const previous = Date.parse(labels[endIndex - 1] ?? '')
     const lastBucketMs = Number.isNaN(previous) ? DAY_MS : lastStart - previous
-    const end = bucketEnd(lastStart, interval) ?? (Number.isNaN(next) ? lastStart + lastBucketMs : next)
+    // The next label is where the bucket ends in the project's timezone, which interval arithmetic in UTC can miss.
+    const end = Number.isNaN(next) ? (bucketEnd(lastStart, interval) ?? lastStart + lastBucketMs) : next
     // Date labels stay dates, so the range reads in the project's timezone rather than as UTC midnight.
     if (!labels[startIndex].includes('T')) {
         return { from: labels[startIndex], to: new Date(end - DAY_MS).toISOString().slice(0, 10) }
