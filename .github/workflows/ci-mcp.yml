@@ -34,6 +34,8 @@ permissions:
 env:
     # Keep SCHEMA_CACHE_EPOCH in sync with .depot/workflows/ci-backend.yml so schema cache keys match.
     SCHEMA_CACHE_EPOCH: v2
+    # Bump to abandon every cached ClickHouse schema snapshot (see .github/scripts/clickhouse_schema_cache.py).
+    CH_SCHEMA_CACHE_EPOCH: v1
     RUNS_ON_INTERNAL_PR: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork == false }}
     # Shared by the integration-tests build and warm-feature-flags-binary, and part of the binary's key.
     FEATURE_FLAGS_RUST_TOOLCHAIN: '1.91.1'
@@ -154,6 +156,9 @@ jobs:
                         # CI config
                         - '.github/workflows/ci-mcp.yml'
                         - '.github/actions/setup-uv/**'
+                        # The ClickHouse schema snapshot restored in the integration tests
+                        - '.github/scripts/clickhouse_schema_cache.py'
+                        - '.github/clickhouse-schema-cache/**'
                         - '.github/workflows/mcp-publish.yml'
                         # The integration tests drive a running Django server over HTTP and
                         # never import pytest modules, so exclude them. Narrow on purpose:
@@ -663,14 +668,16 @@ jobs:
             - name: Start Docker services
               shell: bash
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  # The last file adds the backup disk that the ClickHouse schema snapshot uses.
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   COMPOSE_PROFILES: temporal
               run: bin/ci-wait-for-docker launch --down
 
             - name: Wait for Docker services
               shell: bash
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml
+                  # The last file adds the backup disk that the ClickHouse schema snapshot uses.
+                  COMPOSE_FILE: docker-compose.dev.yml:docker-compose.profiles.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   COMPOSE_PROFILES: temporal
               run: bin/ci-wait-for-docker wait temporal
 
@@ -820,6 +827,82 @@ jobs:
                   DATABASE_URL="postgres://posthog:posthog@localhost:5432/posthog_persons" \
                     sqlx migrate run --source rust/persons_migrations/
 
+            # ClickHouse schema snapshot: restore the schema a full migrate built for the same
+            # migrations, and let migrate_clickhouse apply only what it lacks. The hourly master run
+            # migrates from scratch, proves a restore of the result reproduces it, and publishes it;
+            # PR runs only download it. Any miss or error falls back to the full migrate.
+            - name: Fingerprint ClickHouse migrations
+              id: ch-fingerprint
+              if: github.event_name == 'pull_request' || github.event_name == 'schedule'
+              continue-on-error: true
+              run: |
+                  mkdir -p .ci-clickhouse-schema
+                  image=$(docker compose -f docker-compose.dev.yml config --format json | jq -r '.services.clickhouse.image')
+                  # Django setup can print, so the digest is the last line.
+                  digest=$(python .github/scripts/clickhouse_schema_cache.py --database default fingerprint \
+                      --epoch "$CH_SCHEMA_CACHE_EPOCH" --image "$image" \
+                      --out .ci-clickhouse-schema/checkout.json | tail -n 1)
+                  if [[ ! "$digest" =~ ^[0-9a-f]{40}$ ]]; then
+                      echo "::warning::Could not fingerprint the ClickHouse migrations; migrating from scratch"
+                      exit 1
+                  fi
+                  echo "digest=$digest" >> "$GITHUB_OUTPUT"
+                  image_key=$(printf '%s' "$image" | sha1sum | cut -d ' ' -f 1)
+                  echo "artifact=clickhouse-schema-mcp-$CH_SCHEMA_CACHE_EPOCH-$image_key" >> "$GITHUB_OUTPUT"
+
+            - name: Restore ClickHouse schema snapshot
+              id: ch-cache
+              # A scheduled master run supplies the artifact; PR runs cannot publish into that run.
+              # The scheduled run itself migrates from scratch to refresh the snapshot.
+              if: steps.ch-fingerprint.outputs.digest != '' && github.event_name != 'schedule'
+              timeout-minutes: 4
+              continue-on-error: true
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  ARTIFACT: ${{ steps.ch-fingerprint.outputs.artifact }}
+              run: |
+                  run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci-mcp.yml \
+                      --branch master --event schedule --status success --limit 1 \
+                      --json databaseId --jq '.[0].databaseId // empty')
+                  if [ -z "$run_id" ]; then
+                      echo "::notice::No successful scheduled master run; migrating from scratch"
+                      exit 0
+                  fi
+                  if ! gh run download "$run_id" --repo "$GITHUB_REPOSITORY" \
+                      --name "$ARTIFACT" --dir clickhouse-schema-snapshot; then
+                      rm -rf clickhouse-schema-snapshot
+                      echo "::notice::Snapshot artifact unavailable; migrating from scratch"
+                  fi
+
+            - name: Load ClickHouse schema snapshot
+              id: ch-load
+              if: steps.ch-fingerprint.outputs.digest != ''
+              run: |
+                  echo "restored=false" >> "$GITHUB_OUTPUT"
+                  if [ ! -f clickhouse-schema-snapshot/fingerprint.json ]; then
+                      echo "::notice::ClickHouse schema cache miss; migrate_clickhouse will build the schema from scratch"
+                      exit 0
+                  fi
+                  status=0
+                  python .github/scripts/clickhouse_schema_cache.py --database default load \
+                      --snapshot clickhouse-schema-snapshot --checkout .ci-clickhouse-schema/checkout.json || status=$?
+                  rm -rf clickhouse-schema-snapshot
+                  if [ "$status" = 0 ]; then
+                      echo "restored=true" >> "$GITHUB_OUTPUT"
+                  elif [ "$status" != 1 ]; then
+                      # Exit 1 is a plain miss. Anything else left ClickHouse in an unknown state.
+                      echo "::error::Could not reset ClickHouse after a failed schema restore"
+                      exit 1
+                  fi
+
+            - name: Snapshot ClickHouse before migrations
+              id: ch-before
+              if: >-
+                  steps.ch-fingerprint.outputs.digest != ''
+                  && github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+              continue-on-error: true
+              run: python .github/scripts/clickhouse_schema_cache.py --database default snapshot --out .ci-clickhouse-schema/before.tsv
+
             # Three independent setups run together: the Rust build only produces the binary
             # that "Start Rust flags service" execs further down, and the migrations only need
             # the Docker services started above them.
@@ -846,8 +929,41 @@ jobs:
                   - name: Run Django migrations
                     run: python manage.py migrate --noinput --skip-checks
 
+                  # After a snapshot restore this applies only the migrations the snapshot lacks.
                   - name: Run ClickHouse migrations
-                    run: python manage.py migrate_clickhouse --skip-checks
+                    env:
+                        RESTORED: ${{ steps.ch-load.outputs.restored }}
+                    run: |
+                        if python manage.py migrate_clickhouse --skip-checks; then
+                            exit 0
+                        fi
+                        if [ "$RESTORED" != true ]; then
+                            exit 1
+                        fi
+                        echo "::warning::migrate_clickhouse failed on the restored snapshot; migrating from scratch"
+                        python .github/scripts/clickhouse_schema_cache.py --database default reset
+                        python manage.py migrate_clickhouse --skip-checks
+
+            - name: Build ClickHouse schema snapshot
+              # Fails only when the schema had to be rebuilt and that rebuild failed.
+              # Runs exactly when the before-snapshot ran and succeeded; that step carries the conditions.
+              if: steps.ch-before.outcome == 'success'
+              run: |
+                  python .github/scripts/clickhouse_schema_cache.py --database default save --checkout .ci-clickhouse-schema/checkout.json \
+                      --before .ci-clickhouse-schema/before.tsv --out clickhouse-schema-snapshot
+
+            - name: Publish ClickHouse schema snapshot
+              if: >-
+                  github.event_name == 'schedule' && github.ref == 'refs/heads/master'
+                  && hashFiles('clickhouse-schema-snapshot/fingerprint.json') != ''
+              continue-on-error: true
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+              with:
+                  name: ${{ steps.ch-fingerprint.outputs.artifact }}
+                  path: clickhouse-schema-snapshot
+                  retention-days: 2
+                  if-no-files-found: error
+                  include-hidden-files: true
 
             - name: Start Rust flags service
               working-directory: rust
@@ -888,7 +1004,8 @@ jobs:
             - name: Start personhog services
               shell: bash
               env:
-                  COMPOSE_FILE: docker-compose.dev.yml
+                  # Same ClickHouse definition as the launch step, so compose keeps its container.
+                  COMPOSE_FILE: docker-compose.dev.yml:.github/clickhouse-schema-cache/docker-compose.yml
                   COMPOSE_PROFILES: ingestion
               run: bin/ci-wait-for-docker launch personhog-replica personhog-router
 
