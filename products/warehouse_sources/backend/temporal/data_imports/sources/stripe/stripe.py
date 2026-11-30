@@ -1185,10 +1185,6 @@ def _lists_every_object(
     )
 
 
-def _settled() -> dict[str, int]:
-    return {"created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS}
-
-
 def _webhook_fallback(
     api_key: str,
     endpoint: str,
@@ -1464,10 +1460,7 @@ def get_rows(
             def _list_resource(params: dict[str, Any]) -> Any:
                 return _iter_cleaning_errors(_call_stripe(resource.method, params=params).auto_paging_iter())
 
-            # The first sync of an incremental table sets the watermark to the newest value it reads,
-            # so it stops before the seconds Stripe can still be writing, as the incremental read does.
-            base_params = {**default_params, **resource.params, **(_settled() if should_use_incremental_field else {})}
-            list_params = {**base_params, **resume_params}
+            list_params = {**default_params, **resource.params, **resume_params}
             cursor_restarted = False
             while True:
                 try:
@@ -1494,7 +1487,7 @@ def get_rows(
                     )
                     resume_params = {}
                     cursor_restarted = True
-                    list_params = base_params
+                    list_params = {**default_params, **resource.params}
 
         def trailing_state(py_table: pa.Table) -> StripeResumeConfig:
             if isinstance(resource, StripeNestedResource):
@@ -1530,7 +1523,11 @@ def get_rows(
     if db_incremental_field_last_value is not None:
         logger.debug(f"Stripe: iterating latest objects from resource: created[gt] = {db_incremental_field_last_value}")
 
-        settled_params = {**default_params, **resource.params, **_settled()}
+        settled_params = {
+            **default_params,
+            **resource.params,
+            "created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS,
+        }
         watermark = _coerce_incremental_cursor(db_incremental_field_last_value)
         if watermark is None:
             stripe_objects = _call_stripe(
