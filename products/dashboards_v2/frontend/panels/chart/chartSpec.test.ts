@@ -1,3 +1,6 @@
+import { z } from 'zod'
+
+import type { FilterSpec } from '../../filters/filterSpec'
 import { chartFilters } from './chartSpec'
 
 const dashboardCountry = { id: 'country', type: 'property', config: { key: 'country' }, value: 'US' }
@@ -18,5 +21,18 @@ describe('chartFilters', () => {
         const ownBreakdown = { type: 'breakdown', config: {}, value: 'os' }
         const filters = chartFilters([dashboardCountry, dashboardBreakdown], { values: [ownBreakdown] }, [])
         expect(filters.map((filter) => filter.value)).toEqual(['US', 'os'])
+    })
+
+    it('drops an override that no known filter kind accepts', () => {
+        const property: FilterSpec = {
+            type: 'property',
+            addFilterOptions: [],
+            configSchema: z.strictObject({ key: z.string() }),
+            valueSchema: z.string(),
+        }
+        const unknownKind = { type: 'mystery', config: {}, value: 'x' }
+        const badValue = { type: 'property', config: { key: 'service' }, value: 42 }
+        const filters = chartFilters([], { values: [ownService, unknownKind, badValue] }, [], [property])
+        expect(filters.map((filter) => filter.value)).toEqual(['checkout'])
     })
 })

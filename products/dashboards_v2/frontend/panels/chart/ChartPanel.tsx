@@ -77,13 +77,22 @@ function ChartData({
     backgroundColor?: ChartBackgroundColor
 }): JSX.Element {
     const { time: surroundingTime, filters: surroundingFilters } = useContext(FiltersContext)
+    const filterKinds = useContext(FilterControlsContext).filters?.types
     const filters = useMemo(
         () =>
-            chartFilters(surroundingFilters, panel.config.filterOverrides, [
-                ...(panel.config.ignoredFilterTypes ?? []),
-                ...(viz.ignoredFilterTypes ?? []),
-            ]),
-        [surroundingFilters, panel.config.filterOverrides, panel.config.ignoredFilterTypes, viz.ignoredFilterTypes]
+            chartFilters(
+                surroundingFilters,
+                panel.config.filterOverrides,
+                [...(panel.config.ignoredFilterTypes ?? []), ...(viz.ignoredFilterTypes ?? [])],
+                filterKinds
+            ),
+        [
+            surroundingFilters,
+            panel.config.filterOverrides,
+            panel.config.ignoredFilterTypes,
+            viz.ignoredFilterTypes,
+            filterKinds,
+        ]
     )
     const time = chartTimeOverride(panel.config) ?? surroundingTime
     const targets = chartTargets(panel.config)

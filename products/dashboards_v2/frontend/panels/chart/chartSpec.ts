@@ -2,6 +2,7 @@ import { z } from 'zod'
 
 import { BREAKDOWN_FILTER_TYPE } from '../../filters/breakdown/breakdownFilterSpec'
 import type { AppliedFilter } from '../../filters/filtersContext'
+import { type FilterSpec, findFilterType } from '../../filters/filterSpec'
 import { timeRangeSchema, type TimeRange } from '../../filters/time/timeRangeSchema'
 import { type PanelQuery, panelQuerySchema } from '../../query/querySchema'
 import { UNKNOWN_PANEL_SIZE, type PanelSpec } from '../core/panelSpec'
@@ -63,9 +64,22 @@ export function chartTimeOverride(config: ChartConfig): TimeRange | undefined {
 export function chartFilters(
     surrounding: AppliedFilter[],
     own: ChartFilterOverrides | undefined,
-    ignoredTypes: string[]
+    ignoredTypes: string[],
+    kinds?: FilterSpec[]
 ): AppliedFilter[] {
-    const owned = (own?.values ?? []).map(({ type, config, value }, index) => ({
+    // A saved board is not checked filter by filter when it loads, so an override no kind accepts is dropped here.
+    const accepted = (own?.values ?? []).filter((filter) => {
+        if (!kinds) {
+            return true
+        }
+        const kind = findFilterType(kinds, filter.type)
+        return (
+            !!kind &&
+            kind.configSchema.safeParse(filter.config).success &&
+            kind.valueSchema.safeParse(filter.value).success
+        )
+    })
+    const owned = accepted.map(({ type, config, value }, index) => ({
         id: `chart-${index}`,
         type,
         config,
