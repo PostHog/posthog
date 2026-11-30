@@ -90,7 +90,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "savings_plan_offering_rates": {
-        "description": "Rates that AWS offers for each Savings Plans offering by product, service, usage type, and operation.",
+        "description": "Current rates of the offerings behind your Savings Plans by product, service, usage type, and operation.",
         "docs_url": "https://docs.aws.amazon.com/savingsplans/latest/APIReference/API_SavingsPlanOfferingRate.html",
         "columns": {
             "offering_id": "Identifier of the offering. Matches offering_id on offerings and purchased Savings Plans.",

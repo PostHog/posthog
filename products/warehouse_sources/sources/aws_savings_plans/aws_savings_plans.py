@@ -30,6 +30,7 @@ from products.warehouse_sources.sources.sdk import (
     aws_redact_values,
     camel_to_snake,
     frozen,
+    lift_nested,
     make_tracked_session,
     sign_aws_request,
 )
@@ -176,8 +177,7 @@ def normalize_rows(endpoint: SavingsPlansEndpoint, body: dict[str, Any]) -> list
     rows = []
     for item in body.get(endpoint.result_key, []):
         if endpoint.operation == "DescribeSavingsPlansOfferingRates":
-            item = {**(item.get("savingsPlanOffering") or {}), **item}
-            item.pop("savingsPlanOffering", None)
+            item = lift_nested(item, "savingsPlanOffering")
         row = snake_case(item)
         if endpoint.service == "savingsplans":
             for field in ("start", "end", "returnable_until"):
@@ -229,6 +229,10 @@ def iter_pages(
         token = next_token
 
 
+def plan_parent_params(endpoint: SavingsPlansEndpoint, key: str) -> dict[str, Any]:
+    return {endpoint.parent_filter: [key] if endpoint.parent_filter_is_list else key}
+
+
 def list_parents(
     client: AwsSavingsPlansClient,
     endpoint: SavingsPlansEndpoint,
@@ -237,11 +241,12 @@ def list_parents(
     if endpoint.fan_out == "savings_plans":
         plans = ENDPOINTS["savings_plans"]
         ids = {
-            plan["savingsPlanId"]
+            plan[endpoint.parent_field]
             for body in iter_pages(client, plans, build_payload(plans), manager)
             for plan in body.get(plans.result_key, [])
+            if plan.get(endpoint.parent_field)
         }
-        return [(plan_id, {"savingsPlanId": plan_id}) for plan_id in sorted(ids)]
+        return [(key, plan_parent_params(endpoint, key)) for key in sorted(ids)]
     if endpoint.fan_out == "recommendation_options":
         return recommendation_options()
     recommendations = ENDPOINTS["purchase_recommendations"]
@@ -257,7 +262,8 @@ def list_parents(
 def first_parent(client: AwsSavingsPlansClient, endpoint: SavingsPlansEndpoint) -> dict[str, Any] | None:
     if endpoint.fan_out == "savings_plans":
         plans = client.request(ENDPOINTS["savings_plans"], {"maxResults": 1}).get("savingsPlans") or []
-        return {"savingsPlanId": plans[0]["savingsPlanId"]} if plans else None
+        key = plans[0].get(endpoint.parent_field) if plans else None
+        return plan_parent_params(endpoint, key) if key else None
     options = recommendation_options()[0][1]
     if endpoint.fan_out == "recommendation_options":
         return options

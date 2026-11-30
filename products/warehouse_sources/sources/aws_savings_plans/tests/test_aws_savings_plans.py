@@ -112,12 +112,30 @@ def fan_out_answer(request: RecordedRequest) -> ScriptedResponse:
     payload = request.json()
     match operation(request):
         case "DescribeSavingsPlans":
-            return ScriptedResponse(json={"savingsPlans": [{"savingsPlanId": "plan-b"}, {"savingsPlanId": "plan-a"}]})
+            plans = [
+                {"savingsPlanId": "plan-b", "offeringId": "offering-a"},
+                {"savingsPlanId": "plan-a", "offeringId": "offering-a"},
+                {"savingsPlanId": "plan-c", "offeringId": "offering-b"},
+            ]
+            return ScriptedResponse(json={"savingsPlans": plans[: payload.get("maxResults")]})
         case "DescribeSavingsPlanRates":
             rate = {"rate": "0.05", "usageType": "USE1-BoxUsage:c5.large", "operation": "RunInstances"}
             if "nextToken" in payload:
                 return ScriptedResponse(json={"searchResults": [{**rate, "usageType": "USE1-Fargate-vCPU-Hours"}]})
             return ScriptedResponse(json={"searchResults": [rate], "nextToken": "page-2"})
+        case "DescribeSavingsPlansOfferingRates":
+            (offering_id,) = payload["savingsPlanOfferingIds"]
+            offering_rate = {
+                "savingsPlanOffering": {"offeringId": offering_id, "planType": "Compute", "durationSeconds": 31536000},
+                "rate": "0.0612",
+                "productType": "EC2",
+                "serviceCode": "AmazonEC2",
+                "usageType": "USE1-BoxUsage:c5.large",
+                "operation": "RunInstances",
+            }
+            if "nextToken" in payload:
+                return ScriptedResponse(json={"searchResults": [{**offering_rate, "operation": "RunInstances:0002"}]})
+            return ScriptedResponse(json={"searchResults": [offering_rate], "nextToken": "page-2"})
         case "GetSavingsPlansPurchaseRecommendation":
             options = tuple(
                 payload[key] for key in ("SavingsPlansType", "TermInYears", "PaymentOption", "LookbackPeriodInDays")
@@ -169,6 +187,17 @@ def fan_out_answer(request: RecordedRequest) -> ScriptedResponse:
                 ("plan-a", "USE1-Fargate-vCPU-Hours", Decimal("0.05")),
                 ("plan-b", "USE1-BoxUsage:c5.large", Decimal("0.05")),
                 ("plan-b", "USE1-Fargate-vCPU-Hours", Decimal("0.05")),
+                ("plan-c", "USE1-BoxUsage:c5.large", Decimal("0.05")),
+                ("plan-c", "USE1-Fargate-vCPU-Hours", Decimal("0.05")),
+            ],
+        ),
+        (
+            "savings_plan_offering_rates",
+            [
+                ("offering-a", "Compute", 31536000, "RunInstances", Decimal("0.0612")),
+                ("offering-a", "Compute", 31536000, "RunInstances:0002", Decimal("0.0612")),
+                ("offering-b", "Compute", 31536000, "RunInstances", Decimal("0.0612")),
+                ("offering-b", "Compute", 31536000, "RunInstances:0002", Decimal("0.0612")),
             ],
         ),
         (
@@ -196,6 +225,12 @@ def test_fan_out_walks_every_parent_and_child_page(name: str, expected: list[tup
     actual: list[tuple[Any, ...]]
     if name == "savings_plan_rates":
         actual = [(row["savings_plan_id"], row["usage_type"], row["rate"]) for row in rows]
+    elif name == "savings_plan_offering_rates":
+        assert "savings_plan_offering" not in rows[0]
+        actual = [
+            (row["offering_id"], row["plan_type"], row["duration_seconds"], row["operation"], row["rate"])
+            for row in rows
+        ]
     elif name == "purchase_recommendations":
         assert rows[0]["generation_timestamp"] == dt.datetime(2025, 1, 11, tzinfo=dt.UTC)
         assert "savings_plans_purchase_recommendation_summary" not in rows[0]
@@ -228,8 +263,11 @@ def test_fan_out_walks_every_parent_and_child_page(name: str, expected: list[tup
 @pytest.mark.parametrize(
     "resume_token,expected",
     [
-        ("page-2", [("plan-a", "page-2"), ("plan-b", None), ("plan-b", "page-2")]),
-        (None, [("plan-b", None), ("plan-b", "page-2")]),
+        (
+            "page-2",
+            [("plan-a", "page-2"), ("plan-b", None), ("plan-b", "page-2"), ("plan-c", None), ("plan-c", "page-2")],
+        ),
+        (None, [("plan-b", None), ("plan-b", "page-2"), ("plan-c", None), ("plan-c", "page-2")]),
     ],
 )
 def test_fan_out_resumes_after_finished_parents(resume_token: str | None, expected: list[tuple[str, Any]]) -> None:
@@ -248,6 +286,7 @@ def test_fan_out_resumes_after_finished_parents(resume_token: str | None, expect
     [
         ("savings_plan_rates", fan_out_answer, ["DescribeSavingsPlans", "DescribeSavingsPlanRates"]),
         ("savings_plan_rates", lambda _: ScriptedResponse(json={}), ["DescribeSavingsPlans"]),
+        ("savings_plan_offering_rates", fan_out_answer, ["DescribeSavingsPlans", "DescribeSavingsPlansOfferingRates"]),
         ("purchase_recommendations", fan_out_answer, ["GetSavingsPlansPurchaseRecommendation"]),
         (
             "purchase_recommendation_details",
@@ -327,52 +366,6 @@ def test_pagination_continues_after_empty_page(name: str, key: str, token: str, 
     assert result.saved_states[-1].completed
     assert result.committed_states[-1].completed
     assert result.final_state == result.saved_states[-1]
-
-
-def test_offering_rates_walk_pages_and_lift_offering_columns() -> None:
-    offering = {
-        "offeringId": "offering-1",
-        "paymentOption": "No Upfront",
-        "planType": "Compute",
-        "durationSeconds": 31536000,
-        "currency": "USD",
-        "planDescription": "1 year No Upfront Compute Savings Plan",
-    }
-    rate = {
-        "savingsPlanOffering": offering,
-        "rate": "0.0612",
-        "unit": "Hrs",
-        "productType": "EC2",
-        "serviceCode": "AmazonEC2",
-        "usageType": "USE1-BoxUsage:c5.large",
-        "operation": "RunInstances",
-        "properties": [{"name": "region", "value": "us-east-1"}],
-    }
-    result = driver().run(
-        "savings_plan_offering_rates",
-        [
-            ScriptedResponse(json={"searchResults": [rate], "nextToken": "page-2"}),
-            ScriptedResponse(json={"searchResults": [{**rate, "usageType": "USE1-Fargate-vCPU-Hours:perCPU"}]}),
-        ],
-    )
-    assert result.raised is None
-    assert [request.json() for request in result.requests] == [
-        {"maxResults": 1000},
-        {"maxResults": 1000, "nextToken": "page-2"},
-    ]
-    first, second = result.rows
-    assert "savings_plan_offering" not in first
-    assert {key: first[key] for key in ENDPOINTS["savings_plan_offering_rates"].primary_keys} == {
-        "offering_id": "offering-1",
-        "product_type": "EC2",
-        "service_code": "AmazonEC2",
-        "usage_type": "USE1-BoxUsage:c5.large",
-        "operation": "RunInstances",
-    }
-    assert (first["plan_type"], first["duration_seconds"], first["rate"]) == ("Compute", 31536000, Decimal("0.0612"))
-    assert first["properties"] == [{"name": "region", "value": "us-east-1"}]
-    assert (second["offering_id"], second["usage_type"]) == ("offering-1", "USE1-Fargate-vCPU-Hours:perCPU")
-    assert result.committed_states[-1].completed
 
 
 @pytest.mark.parametrize(

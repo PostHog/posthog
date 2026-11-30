@@ -145,7 +145,7 @@ class AwsSavingsPlansSource(ResumableSource[AwsSavingsPlansSourceConfig, AwsSavi
                 "Daily utilization details require at least one request per day. "
                 "Purchase recommendations need one request for each of 57 plan type, term, payment, and lookback combinations. "
                 "Recommendation details also need one request for each recommendation. "
-                "Offering rates hold the full public rate catalog for every Region, so this table is off by default. "
+                "Offering rates cover the offerings of your Savings Plans, with a rate for every usage type in every Region, so this table is off by default. "
                 "This source uses the global endpoints in the standard AWS partition. "
                 "Metric imports cover up to 365 days and read the previous seven days again during incremental syncs."
             ),
