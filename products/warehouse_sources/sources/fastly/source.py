@@ -97,9 +97,10 @@ A read-only token with **global** scope is sufficient to sync every table.""",
         force_refresh: bool = False,
         api_version: str | None = None,
     ) -> list[SourceSchema]:
-        # Only the metrics endpoints take a server-side time filter. Every config endpoint is full
-        # refresh only, partitioned on the stable `created_at` each object carries. Append is never
-        # offered: Fastly revises a reported bucket after the fact, which append would duplicate.
+        # Only the metrics endpoints and the event log take a server-side time filter. Every config
+        # endpoint is full refresh only, partitioned on the stable `created_at` each object carries.
+        # Append is never offered: Fastly revises a reported bucket after the fact, which append
+        # would duplicate.
         def _build_schema(endpoint: str) -> SourceSchema:
             endpoint_config = FASTLY_ENDPOINTS[endpoint]
             return SourceSchema(
