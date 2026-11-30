@@ -20,10 +20,6 @@ import { LemonTableLink } from 'lib/lemon-ui/LemonTable/LemonTableLink'
 import { pluralize } from 'lib/utils/strings'
 import stringWithWBR from 'lib/utils/stringWithWBR'
 import { MetricTypeTag } from 'scenes/experiments/MetricsView/shared/MetricTypeTag'
-import { openDeleteSharedMetricDialog } from 'scenes/experiments/SharedMetrics/deleteSharedMetricDialog'
-import { InlineTagEditor } from 'scenes/experiments/SharedMetrics/InlineTagEditor'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
-import { PAGE_SIZE, sharedMetricsLogic } from 'scenes/experiments/SharedMetrics/sharedMetricsLogic'
 import { isLegacySharedMetric } from 'scenes/experiments/utils'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
@@ -31,13 +27,20 @@ import { urls } from 'scenes/urls'
 
 import type { ExperimentFunnelsQuery, ExperimentMetric, ExperimentTrendsQuery } from '~/queries/schema/schema-general'
 
+import { InlineTagEditor } from 'products/experiments/frontend/components/InlineTagEditor'
+import { openDeleteSharedMetricDialog } from 'products/experiments/frontend/scenes/deleteSharedMetricDialog'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import { PAGE_SIZE, sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
+
+import { SharedMetricsFilterBar } from '../components/SharedMetricsFilterBar'
+
 export const scene: SceneExport = {
     component: ExperimentsSharedMetricsScene,
     logic: sharedMetricsLogic,
 }
 
 export function ExperimentsSharedMetricsScene(): JSX.Element {
-    const { sharedMetrics, sharedMetricsLoading, searchTerm, savingTagsMetricId, count, page } =
+    const { sharedMetrics, sharedMetricsLoading, searchTerm, savingTagsMetricId, count, page, hasActiveFilters } =
         useValues(sharedMetricsLogic)
     const { setSearchTerm, setPage, updateSharedMetricTags, deleteSharedMetric } = useActions(sharedMetricsLogic)
     const { currentProjectId } = useValues(teamLogic)
@@ -178,14 +181,15 @@ export function ExperimentsSharedMetricsScene(): JSX.Element {
                 ideal for tracking key metrics like conversion rates or revenue across different experiments without
                 having to set them up each time.
             </LemonBanner>
-            <div className="flex justify-between items-center gap-2">
-                <div className="flex items-center gap-2">
+            <div className="flex justify-between items-center gap-2 flex-wrap">
+                <div className="flex items-center gap-2 flex-wrap">
                     <LemonInput
                         type="search"
                         placeholder="Search shared metrics..."
                         value={searchTerm}
                         onChange={setSearchTerm}
                     />
+                    <SharedMetricsFilterBar />
                     {count ? (
                         <span className="text-secondary whitespace-nowrap">
                             {`${startCount}${endCount > startCount ? '-' + endCount : ''} of ${pluralize(
@@ -203,7 +207,13 @@ export function ExperimentsSharedMetricsScene(): JSX.Element {
                 columns={columns}
                 dataSource={sharedMetrics}
                 loading={sharedMetricsLoading}
-                emptyState={<div>You haven't created any shared metrics yet.</div>}
+                emptyState={
+                    <div>
+                        {hasActiveFilters
+                            ? 'No shared metrics match these filters. Try changing or clearing them.'
+                            : "You haven't created any shared metrics yet."}
+                    </div>
+                }
             />
             {count > PAGE_SIZE ? (
                 <div className="flex items-center justify-end gap-1">

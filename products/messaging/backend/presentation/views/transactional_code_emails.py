@@ -57,7 +57,8 @@ class CodeEmailSerializer(serializers.Serializer):
     description = serializers.CharField(help_text="What the email is for. Empty when nobody added one.")
     tags = serializers.ListField(child=serializers.CharField(), help_text="Tags for organizing transactional emails.")
     sensitive = serializers.BooleanField(
-        help_text="True when PostHog keeps no copy of each sent email's body and records only the site address of a clicked link."
+        help_text="True when PostHog keeps no copy of each sent email's body, turns click tracking off by default, "
+        "and records only the site address of a clicked link when click tracking is on."
     )
     source_url = serializers.CharField(
         allow_null=True, help_text="A link to the file in your repository that sends this email. Null when unlinked."
@@ -141,6 +142,7 @@ class CodeEmailSourceSearchUnavailableError(exceptions.APIException):
     default_code = "source_search_unavailable"
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class TransactionalCodeEmailViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
     scope_object = "hog_flow"
     scope_object_read_actions = ["list", "retrieve"]

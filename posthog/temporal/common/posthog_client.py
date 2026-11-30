@@ -42,6 +42,8 @@ EXPECTED_CONTROL_FLOW_ERROR_TYPES = frozenset(
         "trace_not_settled",
         "session_not_settled",
         "TaskSpendPending",
+        "TaskRunDeletedError",
+        "TaskRunNotReadyError",
         "TransientRepartitionError",
         "EmbeddingServiceUnavailable",
         "AIFeaturesCloudOnly",
@@ -178,6 +180,8 @@ class _PostHogClientWorkflowInterceptor(WorkflowInboundInterceptor):
                 raise  # Already captured at the activity level
             if temporalio.exceptions.is_cancelled_exception(e):
                 raise  # Expected cancellation (worker drain, timeout, cancel), not a defect
+            if isinstance(e, NonReportableError):
+                raise
             try:
                 workflow_info = workflow.info()
                 capture_kwargs = {
