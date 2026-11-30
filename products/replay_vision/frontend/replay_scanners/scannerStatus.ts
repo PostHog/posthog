@@ -1,7 +1,6 @@
 import { Dayjs, dayjs } from 'lib/dayjs'
 
 import { type ReplayScannerApi, type ScannerStatusReasonEnumApi, type VisionQuotaApi } from '../generated/api.schemas'
-import type { RecordingsBlock } from '../logics/replayRecordingsLogic'
 import { freeCreditsAllowance } from '../utils/quotaProjection'
 import type { ScanDrought } from './scanDrought'
 import type { ReplayScanner } from './types'
@@ -28,7 +27,7 @@ export type ScannerStatus =
 
 export type ScannerStatusFields = Pick<
     ReplayScanner,
-    'status' | 'status_reason' | 'filter_error' | 'sweep_interval_minutes' | 'last_swept_at'
+    'status' | 'status_reason' | 'filter_error' | 'sweep_interval_minutes' | 'last_swept_at' | 'sampling_rate'
 >
 
 const OFF_REASONS = [
@@ -53,46 +52,20 @@ export function isOffByChoice(scanner: Pick<ReplayScannerApi, 'status' | 'status
 // A sweep tick runs every few minutes, so checking once a minute keeps a status close without a request storm.
 export const STATUS_POLL_MS = 60_000
 
+/** Whether a status ends without anyone editing the scanner, so the page has to poll to see it change. */
+export function statusEndsOnItsOwn(status: ScannerStatus | undefined): boolean {
+    // Starting and delayed end when a sweep tick finishes. No recordings ends when the first one arrives, which
+    // the server's cached check picks up within minutes.
+    return status?.kind === 'starting' || status?.kind === 'delayed' || status?.kind === 'no_recordings'
+}
+
 export function isOffForAReason(status: ScannerStatus | undefined): boolean {
     return status?.kind === 'off' && !!status.reason && status.reason !== 'manual'
 }
 
-/**
- * The one status the scanner page leads with. The backend works out the scanner's own status, and this adds the
- * project-wide causes and the no-matches check it can't see, each where it outranks the scanner's own.
- */
-export function scannerStatus(
-    scanner: ScannerStatusFields,
-    options: {
-        quotaExhausted: boolean
-        drought: ScanDrought | null
-        recordingsBlock?: RecordingsBlock | null
-        now?: Dayjs
-    }
-): ScannerStatus {
+/** The one status the scanner page leads with, from the backend's `status`, shaped for the banner and tooltip copy. */
+export function scannerStatus(scanner: ScannerStatusFields, options: { now?: Dayjs } = {}): ScannerStatus {
     const reason = scanner.status_reason ?? null
-    if (scanner.status === 'off') {
-        return {
-            kind: 'off',
-            reason: isOffReason(reason) ? reason : null,
-        }
-    }
-    if (scanner.status === 'no_sampling') {
-        return { kind: 'no_sampling' }
-    }
-    // With no recordings coming in, every status below would blame the scanner for a project-wide gap.
-    if (options.recordingsBlock === 'replay-off') {
-        return { kind: 'replay_off' }
-    }
-    if (options.recordingsBlock === 'no-recordings') {
-        return { kind: 'no_recordings' }
-    }
-    if (scanner.status === 'limit_reached') {
-        return { kind: 'limit_reached', freeCredits: reason === 'free_credits_used' }
-    }
-    if (options.quotaExhausted) {
-        return { kind: 'quota_exhausted' }
-    }
     const now = options.now ?? dayjs()
     // The watermark trails wall clock by the settle window, so that lag is normal and not a delay.
     // Capped at now, so clock skew can't make the last check read as in the future.
@@ -100,19 +73,32 @@ export function scannerStatus(
     const lastCheckedAt = settledAt.isAfter(now) ? now : settledAt
     const intervalMinutes = scanner.sweep_interval_minutes ?? SWEEP_INTERVAL_MINUTES
     switch (scanner.status) {
+        case 'off':
+            return { kind: 'off', reason: isOffReason(reason) ? reason : null }
+        case 'no_sampling':
+        case 'replay_off':
+        case 'no_recordings':
+        case 'quota_exhausted':
+        case 'starting':
+            return { kind: scanner.status }
+        case 'limit_reached':
+            return { kind: 'limit_reached', freeCredits: reason === 'free_credits_used' }
         case 'filter_error':
             return { kind: 'filter_error', message: scanner.filter_error ?? '' }
         case 'paused':
             return { kind: 'paused', reason }
-        case 'starting':
-            return { kind: 'starting' }
         case 'delayed':
             return { kind: 'delayed', lastCheckedAt }
+        case 'no_matches':
+            return {
+                kind: 'no_matches',
+                drought: { everScanned: reason === 'no_matches_since_change', samplingRate: scanner.sampling_rate },
+            }
+        case 'throttled':
+            return { kind: 'throttled', intervalMinutes, lastCheckedAt }
+        default:
+            return { kind: 'running', intervalMinutes, lastCheckedAt }
     }
-    if (options.drought) {
-        return { kind: 'no_matches', drought: options.drought }
-    }
-    return { kind: scanner.status === 'throttled' ? 'throttled' : 'running', intervalMinutes, lastCheckedAt }
 }
 
 export interface SpendAgainstLimit {

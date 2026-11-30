@@ -513,10 +513,77 @@ class TestScannerSpend(_VisionAPITestCase):
             {name: row["limit_from_free_credits"] for name, row in by_name.items()},
             {"capped": False, "uncapped": False, "free": True},
         )
+        # Replay is off for the test team, which outranks every scanner's own status.
+        self.assertEqual({row["status"] for row in by_name.values()}, {"replay_off"})
+
+        # A member who can't read recordings learns nothing about the project's replay setting from a scanner.
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        recordings_denied = AccessControl.objects.create(
+            team=self.team, resource="session_recording", resource_id=None, access_level="none"
+        )
+        denied = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+        self.assertNotIn("replay_off", {row["status"] for row in denied.values()})
+        recordings_denied.delete()
+
+        # Nor does a key whose scopes stop short of recordings, even though its owner can read them.
+        key = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            label="scanner-read-only", user=self.user, secure_value=hash_key_value(key), scopes=["replay_scanner:read"]
+        )
+        scoped = self.client.get(self.scanners_url, HTTP_AUTHORIZATION=f"Bearer {key}")
+        self.assertEqual(scoped.status_code, 200, scoped.json())
+        self.assertNotIn("replay_off", {row["status"] for row in scoped.json()["results"]})
+
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
         self.assertEqual(
             {name: (row["status"], row["status_reason"]) for name, row in by_name.items()},
             {"capped": ("limit_reached", "credit_limit"), "uncapped": ("starting", None), "free": ("starting", None)},
         )
+
+    @parameterized.expand(
+        [
+            ("never matched", False, False, "never_matched"),
+            ("matched before the last change", True, False, "no_matches_since_change"),
+            ("an old-version backfill still running after the edit", True, True, "no_matches_since_change"),
+        ]
+    )
+    def test_a_scanner_that_matched_nothing_for_a_day_reports_no_matches(
+        self, _name: str, matched_before: bool, old_version_after_edit: bool, reason: str
+    ) -> None:
+        self.team.session_recording_opt_in = True
+        self.team.save()
+        scanner = self._create_scanner(name="quiet")
+        quiet = self._create_scanner(name="matching")
+        edited = timezone.now() - timedelta(days=2)
+        if matched_before:
+            self._succeeded_observation(scanner, "before-edit", created_at=edited - timedelta(hours=1))
+        if old_version_after_edit:
+            self._succeeded_observation(scanner, "old-backfill", created_at=edited + timedelta(hours=1))
+        self._succeeded_observation(quiet, "after-edit", created_at=edited + timedelta(hours=1))
+        # Every observation so far snapshots version 1, so the edit to version 2 leaves the quiet scanner unmatched.
+        ReplayScanner.all_origins.filter(pk=scanner.pk).update(scanner_version=2)
+        ReplayScanner.all_origins.filter(pk__in=[scanner.pk, quiet.pk]).update(
+            created_at=edited - timedelta(days=1),
+            updated_at=edited,
+            version_changed_at=edited,
+            last_swept_at=timezone.now() - timedelta(hours=1),
+        )
+
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            by_name = {row["name"]: row for row in self.client.get(self.scanners_url).json()["results"]}
+
+        self.assertEqual((by_name["quiet"]["status"], by_name["quiet"]["status_reason"]), ("no_matches", reason))
+        self.assertEqual(by_name["matching"]["status"], "running")
 
     def test_limit_below_one_observation_reports_reached_before_any_spend(self) -> None:
         # `limit_reached` answers "can this scanner run again", not "has it spent its limit". A cap

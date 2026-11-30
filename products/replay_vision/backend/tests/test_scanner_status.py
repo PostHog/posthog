@@ -25,6 +25,12 @@ HEALTHY = ScannerStatusInputs(
     created_at=dt.datetime(2026, 5, 1, tzinfo=dt.UTC),
     last_swept_at=NOW - dt.timedelta(minutes=40),
     throttle_factor=1,
+    updated_at=dt.datetime(2026, 5, 1, tzinfo=dt.UTC),
+    replay_off=False,
+    has_recent_recordings=True,
+    quota_exhausted=False,
+    observed_current_version=True,
+    ever_observed=True,
 )
 
 
@@ -48,6 +54,37 @@ class TestScannerStatus:
             ),
             ("off with no recorded reason", {"enabled": False}, ScannerStatus.OFF, None),
             ("no sampling", {"sampling_rate": 0.0}, ScannerStatus.NO_SAMPLING, None),
+            (
+                "no sampling ahead of replay being off",
+                {"sampling_rate": 0.0, "replay_off": True},
+                ScannerStatus.NO_SAMPLING,
+                None,
+            ),
+            (
+                "replay off ahead of the limit it makes moot",
+                {"replay_off": True, "limit_reached": True},
+                ScannerStatus.REPLAY_OFF,
+                None,
+            ),
+            (
+                "no recordings instead of blaming the filters",
+                {"has_recent_recordings": False, "observed_current_version": False},
+                ScannerStatus.NO_RECORDINGS,
+                None,
+            ),
+            ("a failed recordings check blames nothing", {"has_recent_recordings": None}, ScannerStatus.RUNNING, None),
+            (
+                "the scanner's own limit ahead of the org quota",
+                {"limit_reached": True, "quota_exhausted": True},
+                ScannerStatus.LIMIT_REACHED,
+                ScannerStatusReason.CREDIT_LIMIT,
+            ),
+            (
+                "the org quota ahead of a filter error",
+                {"quota_exhausted": True, "has_filter_error": True},
+                ScannerStatus.QUOTA_EXHAUSTED,
+                None,
+            ),
             (
                 "an own credit limit",
                 {"limit_reached": True},
@@ -83,6 +120,30 @@ class TestScannerStatus:
                 "not delayed while a low-yield sweep waits out its hourly interval",
                 {"sweep_interval": dt.timedelta(minutes=60), "last_swept_at": NOW - dt.timedelta(hours=2)},
                 ScannerStatus.RUNNING,
+                None,
+            ),
+            (
+                "never matched",
+                {"observed_current_version": False, "ever_observed": False},
+                ScannerStatus.NO_MATCHES,
+                ScannerStatusReason.NEVER_MATCHED,
+            ),
+            (
+                "no matches since the last change, ahead of throttled",
+                {"observed_current_version": False, "throttle_factor": 3, "sweep_interval": dt.timedelta(minutes=15)},
+                ScannerStatus.NO_MATCHES,
+                ScannerStatusReason.NO_MATCHES_SINCE_CHANGE,
+            ),
+            (
+                "no matches waits a day after an edit",
+                {"observed_current_version": False, "updated_at": NOW - dt.timedelta(hours=2)},
+                ScannerStatus.RUNNING,
+                None,
+            ),
+            (
+                "delayed ahead of no matches, since no sweep ran to match anything",
+                {"observed_current_version": False, "last_swept_at": NOW - dt.timedelta(hours=3)},
+                ScannerStatus.DELAYED,
                 None,
             ),
             (

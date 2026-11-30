@@ -85527,11 +85527,15 @@ export namespace Schemas {
     export const ScannerStatusEnum = {
       Off: 'off',
       NoSampling: 'no_sampling',
+      ReplayOff: 'replay_off',
+      NoRecordings: 'no_recordings',
       LimitReached: 'limit_reached',
+      QuotaExhausted: 'quota_exhausted',
       FilterError: 'filter_error',
       Paused: 'paused',
       Starting: 'starting',
       Delayed: 'delayed',
+      NoMatches: 'no_matches',
       Throttled: 'throttled',
       Running: 'running',
     } as const;
@@ -85549,6 +85553,8 @@ export namespace Schemas {
       ExperimentNotRunning: 'experiment_not_running',
       FilterError: 'filter_error',
       NoPrincipal: 'no_principal',
+      NeverMatched: 'never_matched',
+      NoMatchesSinceChange: 'no_matches_since_change',
     } as const;
 
     /**
@@ -85680,9 +85686,9 @@ export namespace Schemas {
          * @nullable
          */
       readonly sweep_interval_minutes: number | null;
-      /** What the scanner is doing now, worked out from its own state. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `limit_reached`: a credit limit stopped it. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Project-wide causes, such as session replay being off or the organization's credits being used up, are not reflected here. */
+      /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day of sweeps found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. */
       readonly status: ScannerStatusEnum;
-      /** Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), `no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the creator can no longer view recordings, or an experiment scanner has no creator, so turning it on requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. */
+      /** Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), `no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the creator can no longer view recordings, or an experiment scanner has no creator, so turning it on requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
       readonly status_reason: ScannerStatusReasonEnum | null;
       /**
          * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.
@@ -100179,9 +100185,9 @@ export namespace Schemas {
          * @nullable
          */
       readonly sweep_interval_minutes?: number | null;
-      /** What the scanner is doing now, worked out from its own state. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `limit_reached`: a credit limit stopped it. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. Project-wide causes, such as session replay being off or the organization's credits being used up, are not reflected here. */
+      /** What the scanner is doing now. `off`: turned off, see `status_reason`. `no_sampling`: sampling is 0%, so nothing is scanned. `replay_off`: session replay is off for the project. `no_recordings`: the project has no recordings from the last 30 days. `limit_reached`: a credit limit stopped it. `quota_exhausted`: the organization's Replay Vision credits are used up. `filter_error`: its filters fail, see `filter_error`. `paused`: on, but its sweep is paused until it can scan again. `starting`: the first sweep has not finished. `delayed`: the sweep is behind schedule. `no_matches`: a day of sweeps found nothing to observe, see `status_reason`. `throttled`: its filters read a lot of data, so it is checked less often. `running`: scanning normally. */
       readonly status?: ScannerStatusEnum;
-      /** Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), `no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the creator can no longer view recordings, or an experiment scanner has no creator, so turning it on requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. */
+      /** Why the scanner has its `status`, or null when no reason applies. For `off`: `manual` (a person turned it off), `free_credits_used` (a `free_only` scanner stopped when the free credits ran out), `no_ai_consent` (the organization has not approved AI data processing), `creator_lost_access` (the creator can no longer view recordings, or an experiment scanner has no creator, so turning it on requires `take_over_as_creator`), or `experiment_deleted`; null when it was created off. For `limit_reached`: `free_credits_used` when the organization's free credits stopped a free-only scanner, otherwise `credit_limit`. For `paused`: `experiment_not_running` (its experiment is paused, ended, or archived), `credit_limit`, `filter_error`, or `no_principal`. For `no_matches`: `never_matched` when the scanner never produced an observation, otherwise `no_matches_since_change`. */
       readonly status_reason?: ScannerStatusReasonEnum | null;
       /**
          * Dashboard created for this scanner with the create_dashboard action. Null when none was created or the user deleted it.

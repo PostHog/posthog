@@ -70,6 +70,8 @@ export const ScannerScanDrought: StoryObj = {
                     sampling_rate: 0.1,
                     updated_at: '2026-05-10T00:00:00Z',
                     last_swept_at: '2026-05-12T00:00:00Z',
+                    status: 'no_matches',
+                    status_reason: 'no_matches_since_change',
                     created_by: alice,
                 }),
                 '/api/projects/:team_id/vision/scanners/:id/observations/stats/': {

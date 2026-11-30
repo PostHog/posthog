@@ -18,7 +18,6 @@ import { ProductKey } from '~/queries/schema/schema-general'
 import { IngestionLimitBanner } from '../components/IngestionLimitBanner'
 import { RecordingsBlockBanner } from '../components/RecordingsBlockBanner'
 import { ReplayVisionFeedbackButton } from '../components/ReplayVisionFeedbackButton'
-import { replayRecordingsLogic } from '../logics/replayRecordingsLogic'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { getReplayVisionEditDisabledReason } from '../utils/accessControl'
 import { formatCreditsRange } from '../utils/credits'
@@ -29,10 +28,9 @@ import { ScannerStatusLabel } from './components/ScannerStatusLabel'
 import { ScannerStatusNote } from './components/ScannerStatusNote'
 import { replayScannerLogic } from './replayScannerLogic'
 import { ReplayScannerTab, replayScannerSceneLogic } from './replayScannerSceneLogic'
-import { scanDrought } from './scanDrought'
 import { scannerEditUrl } from './scannerEditorSceneLogic'
 import { scannerObservationStatsLogic } from './scannerObservationStatsLogic'
-import { scannerStatus } from './scannerStatus'
+import { scannerStatus, statusEndsOnItsOwn } from './scannerStatus'
 import { scannerStatusDetail } from './scannerStatusDetail'
 import type { ReplayScanner } from './types'
 
@@ -65,10 +63,8 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     useAttachedLogic(scannerObservationStatsLogic({ id: scannerId }), replayScannerSceneLogic)
 
     const { scanner, scannerLoading, togglingEnabled } = useValues(scannerLogic)
-    const { observationStatsApi } = useValues(scannerObservationStatsLogic({ id: scannerId }))
     const { toggleEnabled, setStatusPolling, refreshScannerStatus } = useActions(scannerLogic)
     const { quota } = useValues(visionQuotaLogic)
-    const { recordingsBlock } = useValues(replayRecordingsLogic)
     const experimentScanners = useFeatureFlag('VISION_EXPERIMENT_SCANNER')
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
     const isExperimentScanner = experimentScanners && scanner?.scanner_type === 'experiment'
@@ -82,19 +78,12 @@ export function ReplayScannerSceneComponent(): JSX.Element {
     }, [loadedScannerId, isExperimentScanner, setDefaultTab])
 
     const quotaState = quotaBannerState(quota)
-    const status = scanner
-        ? scannerStatus(scanner, {
-              quotaExhausted: quotaState.kind === 'exhausted',
-              drought: scanDrought(scanner, observationStatsApi?.labels.version_markers ?? null, new Date()),
-              recordingsBlock,
-          })
-        : null
-    // Starting and delayed end when a sweep tick finishes, which the page only sees by refetching the scanner.
-    const waitingOnSweep = status?.kind === 'starting' || status?.kind === 'delayed'
+    const status = scanner ? scannerStatus(scanner) : null
+    const pollStatus = statusEndsOnItsOwn(status ?? undefined)
     useEffect(() => {
-        setStatusPolling(waitingOnSweep)
+        setStatusPolling(pollStatus)
         return () => setStatusPolling(false)
-    }, [waitingOnSweep, setStatusPolling])
+    }, [pollStatus, setStatusPolling])
 
     if (scannerLoading || !scanner || !status) {
         return (

@@ -1,6 +1,7 @@
 # Machine-written. A test asserts this covers `ReplayScanner._MACHINE_OWNED_FIELDS`, a narrower set.
 replay_scanner_machine_fields = [
     "scanner_version",
+    "version_changed_at",
     "origin",
     "inline_key",
     "primed_at",

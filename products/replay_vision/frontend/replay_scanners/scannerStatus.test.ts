@@ -11,64 +11,10 @@ const RUNNING: ScannerStatusFields = {
     sweep_interval_minutes: 5,
     last_swept_at: NOW.subtract(40, 'minute').toISOString(),
     filter_error: null,
+    sampling_rate: 1,
 }
 
-const DROUGHT = { everScanned: true, samplingRate: 1 }
-
 describe('scannerStatus', () => {
-    test.each([
-        ['running', {}, {}, 'running'],
-        [
-            'off wins over every project-wide cause',
-            { status: 'off' as const },
-            { quotaExhausted: true, recordingsBlock: 'replay-off' as const },
-            'off',
-        ],
-        [
-            'no sampling ahead of replay being off',
-            { status: 'no_sampling' as const },
-            { recordingsBlock: 'replay-off' as const },
-            'no_sampling',
-        ],
-        [
-            'replay off ahead of the limit it makes moot',
-            { status: 'limit_reached' as const },
-            { recordingsBlock: 'replay-off' as const },
-            'replay_off',
-        ],
-        [
-            'no recordings instead of blaming the filters',
-            {},
-            { drought: DROUGHT, recordingsBlock: 'no-recordings' as const },
-            'no_recordings',
-        ],
-        [
-            "the scanner's own limit ahead of the org quota",
-            { status: 'limit_reached' as const },
-            { quotaExhausted: true },
-            'limit_reached',
-        ],
-        [
-            'the org quota ahead of a filter error',
-            { status: 'filter_error' as const },
-            { quotaExhausted: true },
-            'quota_exhausted',
-        ],
-        [
-            'delayed ahead of no matches, since no sweep ran to match anything',
-            { status: 'delayed' as const },
-            { drought: DROUGHT },
-            'delayed',
-        ],
-        ['no matches ahead of throttled', { status: 'throttled' as const }, { drought: DROUGHT }, 'no_matches'],
-    ])('%s', (_name, scannerOverrides, options, expected) => {
-        const status = scannerStatus(
-            { ...RUNNING, ...scannerOverrides },
-            { quotaExhausted: false, drought: null, now: NOW, ...options }
-        )
-        expect(status.kind).toBe(expected)
-    })
-
     it.each([
         [
             { status: 'off' as const, status_reason: 'creator_lost_access' as const },
@@ -82,11 +28,18 @@ describe('scannerStatus', () => {
             { status: 'paused' as const, status_reason: 'experiment_not_running' as const },
             { kind: 'paused', reason: 'experiment_not_running' },
         ],
+        [
+            { status: 'no_matches' as const, status_reason: 'no_matches_since_change' as const, sampling_rate: 0.1 },
+            { kind: 'no_matches', drought: { everScanned: true, samplingRate: 0.1 } },
+        ],
+        [
+            { status: 'no_matches' as const, status_reason: 'never_matched' as const },
+            { kind: 'no_matches', drought: { everScanned: false, samplingRate: 1 } },
+        ],
+        [{ status: 'replay_off' as const }, { kind: 'replay_off' }],
         [{ sweep_interval_minutes: 60 }, { kind: 'running', intervalMinutes: 60 }],
     ])('carries what the copy needs from %o', (overrides, expected) => {
-        expect(
-            scannerStatus({ ...RUNNING, ...overrides }, { quotaExhausted: false, drought: null, now: NOW })
-        ).toMatchObject(expected)
+        expect(scannerStatus({ ...RUNNING, ...overrides }, { now: NOW })).toMatchObject(expected)
     })
 
     test.each([

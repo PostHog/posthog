@@ -320,18 +320,25 @@ class TestReplayScannerAccessControl(_AccessControlTestCase):
         self._set_resource_default("replay_scanner", "viewer")
         self._set_resource_default("experiment", "none")
         self._grant_object_access(self.other_user, "experiment", str(experiment.id), "none")
+        self.team.session_recording_opt_in = True
+        self.team.save()
 
-        self.client.force_login(self.other_user)
-        resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
-        self.assertEqual(resp.status_code, 200, resp.json())
-        self.assertIsNone(resp.json()["experiment_targeting"])
-        self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), (status, None))
+        with patch(
+            "products.replay_vision.backend.api.scanners.scanner_serializer.has_recent_recordings", return_value=True
+        ):
+            self.client.force_login(self.other_user)
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+            self.assertEqual(resp.status_code, 200, resp.json())
+            self.assertIsNone(resp.json()["experiment_targeting"])
+            self.assertEqual((resp.json()["status"], resp.json()["status_reason"]), (status, None))
 
-        # The creator, who can view the experiment, still sees it.
-        self.client.force_login(self.user)
-        resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
-        self.assertEqual(resp.json()["experiment_targeting"], targeting)
-        self.assertEqual(resp.json()["status_reason"], state.get("sweep_pause_reason", state.get("disabled_reason")))
+            # The creator, who can view the experiment, still sees it.
+            self.client.force_login(self.user)
+            resp = self.client.get(f"{self.scanners_url}{scanner.id}/")
+            self.assertEqual(resp.json()["experiment_targeting"], targeting)
+            self.assertEqual(
+                resp.json()["status_reason"], state.get("sweep_pause_reason", state.get("disabled_reason"))
+            )
 
     @parameterized.expand([("column",), ("config",)])
     def test_list_hides_only_the_experiments_the_viewer_cannot_access(self, location: str) -> None:

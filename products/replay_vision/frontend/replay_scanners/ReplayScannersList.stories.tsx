@@ -72,6 +72,16 @@ export const HomeScannerNeedsAiConsent: StoryObj = {
 
 export const HomeReplayOff: StoryObj = {
     decorators: [
+        mswDecorator({
+            get: {
+                '/api/projects/:team_id/vision/scanners/': {
+                    ...scanners,
+                    results: scanners.results.map((scanner) =>
+                        scanner.enabled ? { ...scanner, status: 'replay_off', status_reason: null } : scanner
+                    ),
+                },
+            },
+        }),
         (Story) => {
             const { loadCurrentTeamSuccess } = useActions(teamLogic)
             useDelayedOnMountEffect(() => {

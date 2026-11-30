@@ -8,6 +8,7 @@ import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import { ProductIntentContext, ProductKey } from '~/queries/schema/schema-general'
+import type { TeamPublicType, TeamType } from '~/types'
 
 import { visionScannersHighlightFeedRetrieve } from '../generated/api'
 import type { ReplayScannerApi } from '../generated/api.schemas'
@@ -16,10 +17,9 @@ import { replayRecordingsLogic } from '../logics/replayRecordingsLogic'
 import type { RecordingsBlock } from '../logics/replayRecordingsLogic'
 import { visionQuotaLogic } from '../logics/visionQuotaLogic'
 import { visionScannersListLogic } from '../logics/visionScannersListLogic'
-import { quotaBannerState } from '../utils/quotaProjection'
 import { DEFAULT_FEED_DATE_FROM, highlightFeedLogic } from './highlightFeedLogic'
 import { ReplayScannerTab } from './replayScannerSceneLogic'
-import { STATUS_POLL_MS, type ScannerStatus, scannerStatus } from './scannerStatus'
+import { STATUS_POLL_MS, type ScannerStatus, scannerStatus, statusEndsOnItsOwn } from './scannerStatus'
 import { type ReplayScanner, scannersFromApi } from './types'
 
 export const REPLAY_VISION_INTENT_DWELL_MS = 15000
@@ -98,6 +98,13 @@ export interface visionHomeLogicActions {
         searchInput: string | Record<string, any>
         url: string
     } // router
+    updateCurrentTeamSuccess: (
+        currentTeam: TeamPublicType | TeamType,
+        payload?: Partial<TeamType> | undefined
+    ) => {
+        currentTeam: TeamPublicType | TeamType
+        payload?: Partial<TeamType>
+    } // teamLogic
     loadScanners: () => {
         value: true
     } // visionScannersListLogic
@@ -143,11 +150,7 @@ export interface visionHomeLogicActions {
 export interface visionHomeLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         view: (urlView: string, scanners: ReplayScannerApi[], scannersLoading: boolean) => VisionHomeView
-        scannerStatuses: (
-            scanners: ReplayScannerApi[],
-            quota: VisionQuotaApi | null,
-            recordingsBlock: RecordingsBlock | null
-        ) => Record<string, ScannerStatus>
+        scannerStatuses: (scanners: ReplayScannerApi[]) => Record<string, ScannerStatus>
         homeScanners: (scanners: ReplayScannerApi[]) => ReplayScanner[]
         pickerScanners: (
             homeScanners: ReplayScanner[],
@@ -181,7 +184,7 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
             teamLogic,
             ['currentTeamId'],
         ],
-        actions: [router, ['push'], visionScannersListLogic, ['loadScanners']],
+        actions: [router, ['push'], visionScannersListLogic, ['loadScanners'], teamLogic, ['updateCurrentTeamSuccess']],
     })),
 
     actions({
@@ -242,20 +245,9 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
             },
         ],
         scannerStatuses: [
-            (s) => [s.scanners, s.quota, s.recordingsBlock],
-            (
-                scanners: visionHomeLogicValues['scanners'],
-                quota: visionHomeLogicValues['quota'],
-                recordingsBlock: visionHomeLogicValues['recordingsBlock']
-            ): Record<string, ScannerStatus> => {
-                const quotaExhausted = quotaBannerState(quota).kind === 'exhausted'
-                return Object.fromEntries(
-                    scannersFromApi(scanners).map((scanner) => [
-                        scanner.id,
-                        scannerStatus(scanner, { quotaExhausted, drought: null, recordingsBlock }),
-                    ])
-                )
-            },
+            (s) => [s.scanners],
+            (scanners: visionHomeLogicValues['scanners']): Record<string, ScannerStatus> =>
+                Object.fromEntries(scannersFromApi(scanners).map((scanner) => [scanner.id, scannerStatus(scanner)])),
         ],
         // Creation order keeps every scanner in the same place from one day to the next.
         homeScanners: [
@@ -284,6 +276,8 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
     }),
 
     listeners(({ values, actions }) => ({
+        // Turning session replay on or off changes every scanner's status, which the server works out.
+        updateCurrentTeamSuccess: () => actions.loadScanners(),
         // The default all-highlights feed already counts the same window, so its response saves a second query.
         // A filtered feed's counts cover only its filters, so the menu asks for its own once.
         [highlightFeedLogic({}).actionTypes.allFeedCountsLoaded]: ({ isDefault, total, byScanner }) => {
@@ -312,9 +306,8 @@ export const visionHomeLogic = kea<visionHomeLogicType>([
     })),
 
     subscriptions(({ actions, cache }) => ({
-        // Starting and delayed end when a sweep tick finishes, which the home only sees by reloading the scanners.
         scannerStatuses: (statuses: Record<string, ScannerStatus>) => {
-            if (Object.values(statuses).some((status) => status.kind === 'starting' || status.kind === 'delayed')) {
+            if (Object.values(statuses).some(statusEndsOnItsOwn)) {
                 cache.disposables.add(() => {
                     const timer = setInterval(() => {
                         actions.loadScanners()
