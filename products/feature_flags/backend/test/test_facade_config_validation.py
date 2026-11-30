@@ -157,11 +157,15 @@ VALID_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
     ("unicode_description_and_metadata", config(targeted(description="Préview 🦔", metadata={"label": "🦔"}))),
     ("empty_metadata", config(targeted(metadata={}))),
     (
-        "exact_finite_number_boundaries",
+        "number_comparison_finite_boundaries",
         config(
             targeted(
                 targeting={
-                    "properties": [person(value=[sys.float_info.max, -sys.float_info.max, int(sys.float_info.max)])]
+                    "properties": [
+                        person(operator="lt", value=sys.float_info.max),
+                        person(operator="gt", value=-sys.float_info.max),
+                        person(operator="lte", value=int(sys.float_info.max)),
+                    ]
                 }
             )
         ),
@@ -1103,6 +1107,142 @@ class TestValidateConfig:
             limits=LIMITS,
         )
         assert plain.rules[0].predicates == spelled.rules[0].predicates
+
+
+TEXT_OPERATORS = (
+    "exact",
+    "is_not",
+    "icontains",
+    "not_icontains",
+    "icontains_multi",
+    "not_icontains_multi",
+    "starts_with",
+    "not_starts_with",
+    "ends_with",
+    "not_ends_with",
+    "regex",
+    "not_regex",
+)
+VALUE_PATH = "filters.rules[0].targeting.properties[0].value"
+TEXT_NUMBER_DETAIL = 'This operator compares text, so send a number as a string, such as "7".'
+
+
+def _as_text(value: Any) -> Any:
+    """The value with each number replaced by the JSON text the flags service compares."""
+    if isinstance(value, list):
+        return [_as_text(item) for item in value]
+    return json.dumps(value) if isinstance(value, int | float) and not isinstance(value, bool) else value
+
+
+class TestTextFilterValues:
+    @parameterized.expand(
+        [
+            ("exact_integer", person(value=7), [""]),
+            ("exact_integral_float", person(value=7.0), [""]),
+            ("exact_without_operator", without(person(value=7), "operator"), [""]),
+            ("exact_null_operator", person(operator=None, value=7), [""]),
+            ("exact_list_items", person(value=["41", 42, True, 43.5]), ["[1]", "[3]"]),
+            ("is_not_number", person(operator="is_not", value=-1.5), [""]),
+            ("is_not_list_item", person(operator="is_not", value=[7]), ["[0]"]),
+            ("icontains_multi_item", person(operator="icontains_multi", value=["a", 7]), ["[1]"]),
+            ("not_icontains_multi_item", person(operator="not_icontains_multi", value=[0]), ["[0]"]),
+            *[
+                (f"{operator}_number", person(operator=operator, value=7), [""])
+                for operator in TEXT_OPERATORS
+                if operator not in ("exact", "is_not", "icontains_multi", "not_icontains_multi")
+            ],
+        ]
+    )
+    def test_a_number_is_rejected_and_its_text_is_accepted(
+        self, _name: str, prop: dict[str, Any], rejected: list[str]
+    ) -> None:
+        assert errors_of(config(targeted(targeting={"properties": [prop]}))) == [
+            ("invalid", f"{VALUE_PATH}{suffix}") for suffix in rejected
+        ]
+        validate_config(
+            config(targeted(targeting={"properties": [{**prop, "value": _as_text(prop["value"])}]})), limits=LIMITS
+        )
+
+    @parameterized.expand([("scalar", 7, VALUE_PATH), ("list_item", ["7", 7], f"{VALUE_PATH}[1]")])
+    def test_the_error_says_to_send_the_number_as_a_string(self, _name: str, value: Any, attr: str) -> None:
+        with pytest.raises(ConfigValidationError) as exc_info:
+            validate_config(config(targeted(targeting={"properties": [person(value=value)]})), limits=LIMITS)
+        assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(attr, TEXT_NUMBER_DETAIL)]
+
+    @parameterized.expand([(operator, value) for operator in ("gt", "gte", "lt", "lte") for value in (7, 7.0, -1.5)])
+    def test_number_comparison_operators_keep_numbers(self, operator: str, value: float) -> None:
+        validate_config(
+            config(targeted(targeting={"properties": [person(operator=operator, value=value)]})), limits=LIMITS
+        )
+
+    @parameterized.expand(
+        [
+            ("exact_boolean", person(value=True)),
+            ("exact_empty_string", person(value="")),
+            ("exact_strings_and_booleans", person(value=[True, "7"])),
+            ("is_not_boolean", person(operator="is_not", value=False)),
+            ("icontains_multi_empty", person(operator="icontains_multi", value=[])),
+            ("is_set_null", person(operator="is_set", value=None)),
+            ("is_not_set_absent", without(person(operator="is_not_set"), "value")),
+        ]
+    )
+    def test_strings_and_booleans_stay_valid(self, _name: str, prop: dict[str, Any]) -> None:
+        validate_config(config(targeted(targeting={"properties": [prop]})), limits=LIMITS)
+
+    @parameterized.expand(
+        [
+            ("exact_null", person(value=None), [""]),
+            ("exact_absent", without(person(), "value"), [""]),
+            ("exact_null_without_operator", {"key": "plan", "type": "person"}, [""]),
+            ("is_not_object", person(operator="is_not", value={"plan": "pro"}), [""]),
+            ("exact_empty_list", person(value=[]), [""]),
+            ("exact_nested_list_item", person(value=["pro", ["team"]]), ["[1]"]),
+            ("exact_object_item", person(value=[{"plan": "pro"}]), ["[0]"]),
+            ("exact_null_item", person(value=["pro", None]), ["[1]"]),
+            ("icontains_multi_boolean_item", person(operator="icontains_multi", value=["a", True]), ["[1]"]),
+            (
+                "not_icontains_multi_null_item",
+                person(operator="not_icontains_multi", value=[None, ["a"]]),
+                ["[0]", "[1]"],
+            ),
+            ("icontains_null", person(operator="icontains", value=None), [""]),
+            ("gt_null", person(operator="gt", value=None), [""]),
+            ("is_date_after_number", person(operator="is_date_after", value=20240101), [""]),
+            ("is_date_exact_null", person(operator="is_date_exact", value=None), [""]),
+        ]
+    )
+    def test_other_value_shapes_are_rejected(self, _name: str, prop: dict[str, Any], rejected: list[str]) -> None:
+        assert errors_of(config(targeted(targeting={"properties": [prop]}))) == [
+            ("invalid", f"{VALUE_PATH}{suffix}") for suffix in rejected
+        ]
+
+    @parameterized.expand(
+        [
+            ("exact", person(value=None), VALUE_PATH, "Must be a string, a boolean or a non-empty array of them."),
+            ("exact_item", person(value=["a", None]), f"{VALUE_PATH}[1]", "Must be a string or a boolean."),
+            ("multi_item", person(operator="icontains_multi", value=[False]), f"{VALUE_PATH}[0]", "Must be a string."),
+        ]
+    )
+    def test_shape_errors_name_the_accepted_types(
+        self, _name: str, prop: dict[str, Any], attr: str, detail: str
+    ) -> None:
+        with pytest.raises(ConfigValidationError) as exc_info:
+            validate_config(config(targeted(targeting={"properties": [prop]})), limits=LIMITS)
+        assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(attr, detail)]
+
+    def test_config_version_1_still_takes_numbers_on_text_operators(self) -> None:
+        properties = [
+            {"key": "app_build", "type": "person", "operator": operator, "value": value}
+            for operator, value in [
+                ("exact", 7),
+                ("is_not", [7, "8"]),
+                ("icontains_multi", [7, True]),
+                (None, 7.0),
+                ("exact", None),
+                ("is_date_after", 20240101),
+            ]
+        ]
+        assert filters_validation.collect_filters_violations({"groups": [{"properties": properties}]}) == []
 
 
 def _contract_path(instance_path: str, expected: dict[str, Any]) -> str:
