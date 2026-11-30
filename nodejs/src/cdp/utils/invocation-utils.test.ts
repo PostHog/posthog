@@ -271,6 +271,7 @@ describe('Invocation utils', () => {
             }
             const before = {
                 legacy: await inputsErrors('legacy'),
+                config: await inputsErrors('config'),
                 data: await inputsErrors('data'),
                 drift: await inputsErrors('drift'),
                 bug: await inputsErrors('bug'),
@@ -290,7 +291,7 @@ describe('Invocation utils', () => {
             const fns = [
                 // A template the compiler let through with a global the runtime does not have.
                 withInput({ value: '{distinct_id}', bytecode: ['_H', 1, 32, 'distinct_id', 1, 1] }),
-                // A liquid template the renderer refuses, unchecked at save time.
+                // A liquid template the renderer refuses fails on every event, so the function owner has to act.
                 withInput({ value: '{% if %}', templating: 'liquid' }),
                 // A value that does not fit the function it meets.
                 withInput({ value: 'x', bytecode: ['_H', 1, 32, 'bogus', 33, 1, 33, 1, 2, 'dateDiff', 3] }),
@@ -311,7 +312,8 @@ describe('Invocation utils', () => {
             const results = await buildHogFunctionInvocations(hogInputsService, fns, pageviewGlobals())
 
             expect(results.invocations).toHaveLength(0)
-            expect(await inputsErrors('legacy')).toBe(before.legacy + 2)
+            expect(await inputsErrors('legacy')).toBe(before.legacy + 1)
+            expect(await inputsErrors('config')).toBe(before.config + 1)
             expect(await inputsErrors('data')).toBe(before.data + 1)
             expect(await inputsErrors('drift')).toBe(before.drift + 1)
             expect(await inputsErrors('bug')).toBe(before.bug + 1)
