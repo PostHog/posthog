@@ -50,20 +50,32 @@ export const AI_TASK_BUILT_IN_RESULTS = [
     { key: 'pr_urls', result_path: 'pr_urls', label: 'PR links' },
 ]
 const BUILT_IN_RESULT_PATHS = new Set(AI_TASK_BUILT_IN_RESULTS.map((result) => result.result_path))
+// Fields the task result carries next to the agent's own, so a path into them reads a real value.
+const RESULT_FIELDS = new Set(['id', 'run_id', 'status', 'error_message', 'pr_urls', 'warnings'])
+// The tasks API refuses any other agent field name.
+const AGENT_FIELD_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/
+
+function readsRealResult(mapping: OutputMapping): boolean {
+    return (
+        !mapping.result_path ||
+        BUILT_IN_RESULT_PATHS.has(mapping.result_path) ||
+        RESULT_FIELDS.has(mapping.result_path.split(/[.[]/)[0])
+    )
+}
 
 function isAiTaskAction(action: HogFlowAction): boolean {
     return action.type === 'function' && action.config.template_id === 'template-posthog-create-task'
 }
 
-// One key per row: the agent returns a field named after the variable it fills. A row saved with any other
-// result path, such as `final_message.dates` from before agent fields existed, asks the agent for its key instead.
-function toKeyRows(mappings: OutputMapping[], otherStepsKeys: Set<string>): OutputMapping[] {
+// One key per row: the agent returns a field named after the variable it fills. A row whose path reads
+// nothing, such as `final_message.dates` from before agent fields existed, asks the agent for its key instead.
+function toKeyRows(mappings: OutputMapping[], takenKeys: Set<string>): OutputMapping[] {
     const seen = new Set<string>()
     const rows = mappings.flatMap((mapping) => {
         if (
             !mapping.key ||
-            !mapping.result_path ||
-            BUILT_IN_RESULT_PATHS.has(mapping.result_path) ||
+            readsRealResult(mapping) ||
+            !AGENT_FIELD_NAME.test(mapping.key) ||
             RESERVED_AGENT_FIELD_NAMES.has(mapping.key)
         ) {
             return [mapping]
@@ -73,9 +85,9 @@ function toKeyRows(mappings: OutputMapping[], otherStepsKeys: Set<string>): Outp
             return []
         }
         seen.add(mapping.key)
-        return [{ key: mapping.key, result_path: `output.${mapping.key}` }]
+        return [{ ...mapping, result_path: `output.${mapping.key}` }]
     })
-    const taken = new Set([...otherStepsKeys, ...rows.map((row) => row.key)])
+    const taken = new Set([...takenKeys, ...rows.map((row) => row.key)])
     for (const builtIn of AI_TASK_BUILT_IN_RESULTS) {
         if (!rows.some((row) => row.result_path === builtIn.result_path)) {
             let key = builtIn.key
@@ -94,6 +106,30 @@ function keysOtherStepsWrite(workflow: HogFlow, actionId: string | undefined): S
             .filter((action) => action.id !== actionId)
             .flatMap((action) => normalizeOutputVariable(action.output_variable))
             .map((mapping) => mapping.key)
+    )
+}
+
+function renameVariable(variables: NonNullable<HogFlow['variables']>, from: string, to: string): HogFlow['variables'] {
+    return variables.map((variable) =>
+        variable.key === from
+            ? { ...variable, key: to, label: variable.label === from ? to : variable.label }
+            : variable
+    )
+}
+
+function isRefusedKey(
+    name: string,
+    index: number,
+    rows: OutputMapping[],
+    variables: HogFlow['variables'],
+    otherStepsKeys: Set<string>
+): boolean {
+    const row = rows[index]
+    return (
+        rows.some((mapping, i) => i !== index && mapping.key === name) ||
+        (!!row.key && !!variables?.some((variable) => variable.key === name)) ||
+        otherStepsKeys.has(name) ||
+        (!BUILT_IN_RESULT_PATHS.has(row.result_path) && RESERVED_AGENT_FIELD_NAMES.has(name))
     )
 }
 
@@ -463,7 +499,13 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
                 if (selectedNode) {
                     const mappings = normalizeOutputVariable(selectedNode.data.output_variable)
                     if (isAiTaskAction(selectedNode.data) && !values.isViewOnly) {
-                        const rows = toKeyRows(mappings, keysOtherStepsWrite(values.workflow, selectedNode.data.id))
+                        const rows = toKeyRows(
+                            mappings,
+                            new Set([
+                                ...keysOtherStepsWrite(values.workflow, selectedNode.data.id),
+                                ...(values.workflow.variables ?? []).map((variable) => variable.key),
+                            ])
+                        )
                         actions.initMappings(rows)
                         if (!objectsEqual(rows, mappings)) {
                             rows.forEach((row) => row.key && ensureVariable(row.key, row.key))
@@ -490,31 +532,27 @@ export const hogFlowOutputMappingLogic = kea<hogFlowOutputMappingLogicType>([
             },
             setAgentField: ({ index, name }) => {
                 const row = values.mappings[index]
-                const isBuiltIn = BUILT_IN_RESULT_PATHS.has(row?.result_path)
                 const variables = values.workflow.variables ?? []
-                const refused =
+                const otherStepsKeys = keysOtherStepsWrite(values.workflow, values.selectedNode?.data.id)
+                if (
                     !row ||
                     !name ||
-                    values.mappings.some((mapping, i) => i !== index && mapping.key === name) ||
-                    (!!row.key && variables.some((variable) => variable.key === name)) ||
-                    keysOtherStepsWrite(values.workflow, values.selectedNode?.data.id).has(name) ||
-                    (!isBuiltIn && RESERVED_AGENT_FIELD_NAMES.has(name))
-                if (refused || name === row.key) {
+                    name === row.key ||
+                    isRefusedKey(name, index, values.mappings, variables, otherStepsKeys)
+                ) {
                     return
                 }
                 if (row.key && variables.some((variable) => variable.key === row.key)) {
                     workflowLogic(props).actions.setWorkflowInfo({
-                        variables: variables.map((variable) =>
-                            variable.key === row.key
-                                ? { ...variable, key: name, label: variable.label === row.key ? name : variable.label }
-                                : variable
-                        ),
+                        variables: renameVariable(variables, row.key, name),
                     })
                 } else {
                     ensureVariable(name, name)
                 }
                 const updated = [...values.mappings]
-                updated[index] = isBuiltIn ? { ...row, key: name } : { key: name, result_path: `output.${name}` }
+                updated[index] = BUILT_IN_RESULT_PATHS.has(row.result_path)
+                    ? { ...row, key: name }
+                    : { ...row, key: name, result_path: `output.${name}` }
                 actions.setMappings(updated)
             },
             setVariableType: ({ key, type }) => updateVariable(key, { type }),

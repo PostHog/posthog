@@ -557,7 +557,7 @@ describe('hogFlowOutputMappingLogic', () => {
             })
 
             it.each([
-                ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating' }],
+                ['an agent field', 'output.score', { key: 'rating', result_path: 'output.rating', spread: true }],
                 ['a built-in result', 'final_message', { key: 'rating', result_path: 'final_message', spread: true }],
             ])('renames the key of %s together with its variable', async (_case, path, renamed) => {
                 selectStep('action-rename', [
@@ -631,27 +631,38 @@ describe('hogFlowOutputMappingLogic', () => {
                             { key: 'report_dates', result_path: 'final_message.dates', spread: true },
                             { key: 'report_dates', result_path: 'final_message.date_range' },
                             { key: 'triage_summary', result_path: 'output.summary' },
+                            { key: 'task_run_id', result_path: 'run_id' },
                             { key: 'task_final_message', result_path: 'final_message' },
                         ]),
                     ],
-                    variables: ['pr_urls', 'report_dates', 'triage_summary', 'task_final_message'].map(variable) as any,
+                    variables: [
+                        'pr_urls',
+                        'pr_urls_2',
+                        'report_dates',
+                        'triage_summary',
+                        'task_final_message',
+                        'task_run_id',
+                    ].map(variable) as any,
                 })
                 editorLogic.actions.setSelectedNodeId('weekly-report')
 
                 logic.actions.setSelectedActionId('weekly-report')
 
                 expect(wfLogic.values.workflow.actions.find((a) => a.id === 'weekly-report')?.output_variable).toEqual([
-                    { key: 'report_dates', result_path: 'output.report_dates' },
+                    { key: 'report_dates', result_path: 'output.report_dates', spread: true },
                     { key: 'triage_summary', result_path: 'output.triage_summary' },
+                    { key: 'task_run_id', result_path: 'run_id' },
                     { key: 'task_final_message', result_path: 'final_message' },
-                    { key: 'pr_urls_2', result_path: 'pr_urls' },
+                    { key: 'pr_urls_3', result_path: 'pr_urls' },
                 ])
                 expect(wfLogic.values.workflow.variables?.map((v) => v.key)).toEqual([
                     'pr_urls',
+                    'pr_urls_2',
                     'report_dates',
                     'triage_summary',
                     'task_final_message',
-                    'pr_urls_2',
+                    'task_run_id',
+                    'pr_urls_3',
                 ])
             })
         })
