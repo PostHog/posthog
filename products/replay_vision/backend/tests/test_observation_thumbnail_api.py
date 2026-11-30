@@ -14,7 +14,7 @@ from products.replay_vision.backend.models.replay_observation import (
     ReplayObservation,
 )
 from products.replay_vision.backend.models.replay_observation_media import ReplayObservationMedia
-from products.replay_vision.backend.tests.test_api import _VisionAPITestCase
+from products.replay_vision.backend.tests.helpers import _VisionAPITestCase
 
 
 class TestObservationThumbnail(_VisionAPITestCase):
