@@ -79833,6 +79833,19 @@ export namespace Schemas {
       _create_in_folder?: string;
     }
 
+    export interface NotebookAppCellDependencies {
+      node_id: string;
+      dataframe: string;
+      upstream: string[];
+    }
+
+    export interface NotebookAppDraftQueryRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      layout: NotebookAppLayout;
+    }
+
     export interface NotebookAppRelease {
       revision: number;
       /** @nullable */
@@ -79847,16 +79860,29 @@ export namespace Schemas {
     }
 
     export interface NotebookAppReleaseReview {
+      dependencies?: NotebookAppCellDependencies[];
       has_previous: boolean;
       problems: string[];
       /** @nullable */
       results_as_of: string | null;
     }
 
+    export interface NotebookAppWidgetSlot {
+      /**
+         * Completed source run approved for this published widget slot.
+         * @nullable
+         */
+      run_id?: string | null;
+      node_id: string;
+      version_id: string;
+      slot: string;
+    }
+
     export interface NotebookAppViewerQuery {
       node_id: string;
       query: string;
       matches_defaults: boolean;
+      widget_slots?: NotebookAppWidgetSlot[];
     }
 
     export interface NotebookAppViewerRequest {
@@ -101571,6 +101597,20 @@ export namespace Schemas {
       Allow: 'allow',
     } as const;
 
+    /**
+     * * `off` - Apps off
+     * * `until_join` - Apps on until someone else joins
+     * * `always` - Apps always on
+     */
+    export type SlackChatGPTAppsModeEnum = typeof SlackChatGPTAppsModeEnum[keyof typeof SlackChatGPTAppsModeEnum];
+
+
+    export const SlackChatGPTAppsModeEnum = {
+      Off: 'off',
+      UntilJoin: 'until_join',
+      Always: 'always',
+    } as const;
+
     export interface PatchedSlackAppPersonalSettingsUpdate {
       /** Replaces this person's reaction choices. A reaction left out inherits the workspace choice. */
       reactions?: SlackAppReactionChoices;
@@ -101602,8 +101642,12 @@ export namespace Schemas {
       auto_model_choice?: boolean;
       /** Whether PostHog sends this person short tips about Slack app features. */
       feature_tips_enabled?: boolean;
-      /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Applies to tasks started after the change. */
-      chatgpt_apps_enabled?: boolean;
+      /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Applies to tasks started after the change.
+       *
+       * * `off` - Apps off
+       * * `until_join` - Apps on until someone else joins
+       * * `always` - Apps always on */
+      chatgpt_apps_mode?: SlackChatGPTAppsModeEnum;
     }
 
     /**
@@ -125370,11 +125414,12 @@ export namespace Schemas {
       auto_model_choice: boolean;
       /** Whether PostHog sends this person short tips about Slack app features. */
       feature_tips_enabled: boolean;
-      /**
-         * Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Null when this person has no ChatGPT plan that Slack tasks can use.
-         * @nullable
-         */
-      chatgpt_apps_enabled: boolean | null;
+      /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Null when this person has no ChatGPT plan that Slack tasks can use.
+       *
+       * * `off` - Apps off
+       * * `until_join` - Apps on until someone else joins
+       * * `always` - Apps always on */
+      chatgpt_apps_mode: SlackChatGPTAppsModeEnum | null;
     }
 
     export interface SlackAppRepositoryOptions {
@@ -135100,6 +135145,8 @@ export namespace Schemas {
     }
 
     export interface WidgetFrame {
+      /** Notebook cell authorized for this version and dataframe slot. */
+      sourceNodeId?: string;
       /** Logical dataframe name. */
       name: string;
       /** Completed notebook run used for every page in this iframe load. */
@@ -153970,9 +154017,24 @@ export namespace Schemas {
     };
 
     export type NotebooksWidgetFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
     limit?: number;
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
     offset?: number;
+    /**
+     * Completed run selected by the first page request.
+     */
     run_id?: string;
+    /**
+     * Version requesting the data.
+     */
     version_id?: string;
     };
 
