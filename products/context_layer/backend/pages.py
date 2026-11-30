@@ -175,7 +175,9 @@ def search_pages(organization_id: uuid.UUID | str, query: str, *, limit: int) ->
 
 
 def rank_pages(pages: dict[str, str], query: str, *, limit: int) -> list[WikiSearchHit]:
-    terms = list(dict.fromkeys(term for term in _SEARCH_TERM_RE.findall(query.lower()) if term not in _SEARCH_STOPWORDS))
+    terms = list(
+        dict.fromkeys(term for term in _SEARCH_TERM_RE.findall(query.lower()) if term not in _SEARCH_STOPWORDS)
+    )
     if not terms:
         return []
     scored: list[tuple[int, WikiSearchHit]] = []
