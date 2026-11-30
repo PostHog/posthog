@@ -630,6 +630,16 @@ export interface ImportStepProgressApi {
     warnings_omitted: number
     /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
     items_omitted: number
+    /**
+     * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+     * @nullable
+     */
+    total: number | null
+    /**
+     * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+     * @nullable
+     */
+    seconds_left: number | null
     /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
     skipped: boolean
 }
@@ -2142,6 +2152,10 @@ export type TransactionalEmailLogImpactSessionsRetrieveParams = {
      * Only sends queued before this time. Defaults to now.
      */
     date_to?: string
+    /**
+     * Only sessions whose first pageview from a link in the sends read came before this time. Applied before the 200-session limit.
+     */
+    landed_before?: string
     /**
      * The workflow behind the transactional email.
      */

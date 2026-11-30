@@ -1400,6 +1400,28 @@ describe('cloud controller', () => {
         expect(published()).toMatchObject({ status: 'passed', teardown_clean: true, teardown_leftovers: [] })
     })
 
+    it("publishes the runner's dead-tuple peaks and their flags from a breaking-point run that teardown marks invalid", async () => {
+        const peaks = {
+            m_step_dead_tuples_peak_10x: 500,
+            m_step_dead_tuples_peak_20x: 1100,
+            m_step_dead_tuples_peak_20x_incomplete: true,
+            m_step_dead_tuples_peak_40x: null,
+            m_step_dead_tuples_peak_40x_censored: true,
+            m_step_dead_tuples_peak_40x_unmeasured: 'no vacuum read landed in the step',
+        }
+        const { controller } = prepare({ cloud: { card: { eventFields: peaks } } })
+        cloud.hostVolumeSnapshots.push({ 'dlm:managed': 'true' })
+
+        await expect(main(['run', profilePath(), 'cyclotron-breaking-point'], controller)).resolves.toBe(2)
+
+        expect(published()).toMatchObject({
+            card_id: 'cyclotron-breaking-point',
+            status: 'invalid',
+            teardown_clean: false,
+            ...peaks,
+        })
+    })
+
     it('keeps the schedules while a snapshot with a tag anyone can set stays, and cleanup releases the run once it is gone', async () => {
         const { controller } = prepare({ env: api.credentials })
         cloud.hostVolumeSnapshots.push({ 'aws:backup:source-resource': 'vol-0' }, { 'dlm:managed': 'true' })

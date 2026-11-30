@@ -77,7 +77,7 @@ ENDPOINTS: dict[str, GlueEndpoint] = {
         operation="GetWorkflowRuns",
         result_key="Runs",
         primary_keys=("region", "name", "workflow_run_id"),
-        parent="workflows",
+        parent="workflow_names",
         timestamp_columns=("started_on", "completed_on"),
     ),
     "data_quality_results": GlueEndpoint(
@@ -149,15 +149,50 @@ ENDPOINTS: dict[str, GlueEndpoint] = {
         timestamp_columns=("creation_time", "last_updated_time", "last_connection_validation_time"),
         request_params=(("HidePassword", True),),
     ),
+    "data_quality_ruleset_evaluation_runs": GlueEndpoint(
+        operation="ListDataQualityRulesetEvaluationRuns",
+        result_key="Runs",
+        primary_keys=("region", "run_id"),
+        timestamp_columns=("started_on",),
+    ),
+    # BatchGetWorkflows accepts at most 25 names, the same as the ListWorkflows page size.
+    "workflows": GlueEndpoint(
+        operation="BatchGetWorkflows",
+        result_key="Workflows",
+        primary_keys=("region", "name"),
+        parent="workflow_names",
+        timestamp_columns=("created_on", "last_modified_on"),
+        paginated=False,
+        request_params=(("IncludeGraph", True),),
+    ),
+    "crawler_metrics": GlueEndpoint(
+        operation="GetCrawlerMetrics",
+        result_key="CrawlerMetricsList",
+        primary_keys=("region", "crawler_name"),
+    ),
+    "classifiers": GlueEndpoint(
+        operation="GetClassifiers",
+        result_key="Classifiers",
+        primary_keys=("region", "name"),
+        timestamp_columns=("creation_time", "last_updated"),
+    ),
 }
 
 # GetColumnStatisticsForTable accepts at most 100 column names per request.
 COLUMN_STATISTICS_BATCH_SIZE = 100
 TABLE_OPTIMIZER_TYPES = ("compaction", "retention", "orphan_file_deletion")
+# Workflow graphs hold job arguments and run properties, so their responses are not copied into HTTP samples.
+NO_CAPTURE_ENDPOINTS = frozenset({"workflows"})
+CLASSIFIER_TYPES = {
+    "GrokClassifier": "grok",
+    "XMLClassifier": "xml",
+    "JsonClassifier": "json",
+    "CsvClassifier": "csv",
+}
 
-# ListWorkflows returns only names, so it feeds workflow_runs without being a table of its own.
+# ListWorkflows returns only names, so it feeds the workflow tables without being a table of its own.
 PARENT_ENDPOINTS: dict[str, GlueEndpoint] = {
-    "workflows": GlueEndpoint(
+    "workflow_names": GlueEndpoint(
         operation="ListWorkflows",
         result_key="Workflows",
         primary_keys=("region", "name"),
@@ -187,6 +222,10 @@ ENDPOINT_DESCRIPTIONS = {
     "schemas": "Schemas in every schema registry, with their status.",
     "schema_versions": "Version history for each schema registry schema.",
     "connections": "Connections that jobs and crawlers use to reach data stores. Passwords and other secrets are not synced.",
+    "data_quality_ruleset_evaluation_runs": "Data quality ruleset evaluation runs, with status, start time, and the evaluated data source.",
+    "workflows": "Workflow definitions, with the graph of jobs, crawlers, and triggers in each workflow. Job arguments and run properties are not synced.",
+    "crawler_metrics": "Crawler metrics, such as tables created, updated, and deleted, and the last and median runtimes.",
+    "classifiers": "Custom classifiers that crawlers use to find the format of data.",
 }
 
 # Connection rows are readable by every project member, so only known non-secret values are kept.
@@ -263,8 +302,11 @@ BODY_RETRY_CODES = frozenset(
 
 # The IAM actions this source calls. A role session can use only these.
 AWS_SESSION_ACTIONS = (
+    "glue:BatchGetWorkflows",
+    "glue:GetClassifiers",
     "glue:GetColumnStatisticsForTable",
     "glue:GetConnections",
+    "glue:GetCrawlerMetrics",
     "glue:GetCrawlers",
     "glue:GetDatabases",
     "glue:GetJobRuns",
@@ -278,6 +320,7 @@ AWS_SESSION_ACTIONS = (
     "glue:ListCrawls",
     "glue:ListDataQualityResults",
     "glue:ListDataQualityResultsV2",
+    "glue:ListDataQualityRulesetEvaluationRuns",
     "glue:ListDataQualityRulesets",
     "glue:ListRegistries",
     "glue:ListSchemaVersions",

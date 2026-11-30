@@ -1,3 +1,4 @@
+import time
 import shutil
 import functools
 import threading
@@ -22,6 +23,13 @@ from parameterized import parameterized
 from stripe import ListObject
 from structlog.types import FilteringBoundLogger
 
+from posthog.integrations import IntegrationRecord
+from posthog.models.integration import Integration, OauthIntegration
+
+from products.warehouse_sources.backend.temporal.data_imports.external_data_job import (
+    Any_Source_Errors,
+    _non_retryable_error_message,
+)
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.core.arrow_utils import table_from_py_list
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.base import error_message_matches
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.fanout_telemetry import (
@@ -116,7 +124,12 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.set
     NON_PARTITIONED_ENDPOINTS,
     WEBHOOK_ONLY_ENDPOINTS,
 )
-from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import PERMISSIONS, StripeSource
+from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.source import (
+    PERMISSIONS,
+    STRIPE_OAUTH_RECONNECT_ERROR,
+    STRIPE_OAUTH_REFRESH_FAILED_ERROR,
+    StripeSource,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.stripe import (
     DEFAULT_LIMIT,
     SUBSCRIPTION_PAGE_LIMIT,
@@ -360,6 +373,48 @@ class TestStripeApiVersionDispatch:
         assert isinstance(result.raised, StripeUnsupportedVersionError)
         assert result.requests == []
 
+    def test_v2_list_scopes_a_connected_account_with_stripe_context_not_stripe_account(self):
+        # v1 lists (test_v1_list_sends_the_resolved_version) scope a connected account with
+        # Stripe-Account; v2's money-management lists reject that header and need Stripe-Context
+        # instead (see _stripe_v2_client). A request carrying the wrong one 401s every time.
+        driver = SourceDriver(
+            StripeSource(),
+            StripeSourceConfig(
+                auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test"),
+                stripe_account_id="acct_connected",
+            ),
+        )
+        pages: dict[str | None, dict[str, Any]] = {
+            None: {"data": [{"id": "obp_1"}], "next_page_url": None, "previous_page_url": None}
+        }
+
+        result = driver.run(OUTBOUND_PAYMENT_RESOURCE_NAME, _v2_list_api(pages), api_version=STRIPE_API_VERSION_ENDIVE)
+
+        assert result.raised is None
+        assert {request.headers.get("stripe-context") for request in result.requests} == {"acct_connected"}
+        assert all("stripe-account" not in request.headers for request in result.requests)
+
+    def test_v2_generic_401_is_recognised_as_non_retryable(self):
+        # The error-tracking issue this source's "does not have valid authentication credentials"
+        # entry guards against: Stripe's generic 401 body, carrying none of the "Invalid"/"Expired
+        # API Key provided" detail, raised on the v2 money-management list path.
+        unauthorized = ScriptedResponse(
+            status=401,
+            json={
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "The request does not have valid authentication credentials.",
+                }
+            },
+        )
+
+        result = self._driver().run(
+            OUTBOUND_PAYMENT_RESOURCE_NAME, [unauthorized], api_version=STRIPE_API_VERSION_ENDIVE
+        )
+
+        assert isinstance(result.raised, stripe_lib.AuthenticationError)
+        assert error_message_matches(str(result.raised), StripeSource().get_non_retryable_errors())
+
     @parameterized.expand(
         [
             ("acacia", STRIPE_API_VERSION_ACACIA, False),
@@ -563,55 +618,139 @@ class TestStripeSource:
         non_retryable_errors = self.source.get_non_retryable_errors()
         assert any(key in observed_error for key in non_retryable_errors)
 
-    def test_account_access_rejection_keeps_its_actionable_message(self):
-        # The finalization activity shows the first matching pattern's message, and matches against
-        # a message Temporal prefixes with the failing exception class. The generic "PermissionError"
-        # key therefore matches this failure too, and ordering it first left the customer Stripe's
-        # raw text — which echoes their key and account id back at them — instead of the guidance.
-        observed_error = (
-            "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
-            "'acct_example' (or that account does not exist). Application access may have been revoked."
+    @pytest.mark.parametrize(
+        "observed_error,expected_fragment",
+        [
+            # The finalization activity matches against a message Temporal prefixes with the failing
+            # exception class, so the generic "PermissionError" key matches this failure too. The
+            # customer must still get the guidance, not Stripe's raw text, which echoes their key and
+            # account id back at them.
+            (
+                "PermissionError: The provided key 'rk_live_***AAAA' does not have access to account "
+                "'acct_example' (or that account does not exist). Application access may have been revoked.",
+                "isn't authorized for the configured Stripe account",
+            ),
+            # Stripe's own text names no fix a customer can act on. The guidance has to say what will,
+            # which is removing the 'Account id' or switching to a platform key, since the rejection is
+            # about the key/account combination and surfaces on any endpoint the sync calls, not one table.
+            (
+                "Request req_abc123: You cannot access the connected accounts of your platform's connected accounts.",
+                "Account id",
+            ),
+            # Stripe's own text doesn't say which key type the customer should use instead, so the
+            # guidance has to name it. Every call with an Organization key fails identically, since
+            # it never carries the Stripe-Context header these keys require.
+            (
+                "Please include the Stripe-Context header with your target account when using an Organization API key.",
+                "secret or restricted API key",
+            ),
+            # Stripe's own text doesn't say that only the API v2 money management tables need a
+            # restricted key. The class prefix also makes the "PermissionError" catch-all match.
+            (
+                "PermissionError: Request req_abc123: Full access secret keys aren't allowed for this API. "
+                "Create a new key with limited access permissions instead.",
+                "OutboundPayment",
+            ),
+        ],
+    )
+    def test_rejection_shows_actionable_message(self, observed_error, expected_fragment):
+        message = _non_retryable_error_message(
+            {**Any_Source_Errors, **self.source.get_non_retryable_errors()}, observed_error
         )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "isn't authorized for the configured Stripe account" in messages[0]
+        assert message is not None
+        assert expected_fragment in message
 
-    def test_connect_account_topology_rejection_has_actionable_message(self):
-        # Stripe's own text names no fix a customer can act on — the guidance has to say what will,
-        # which is removing the 'Account id' or switching to a platform key, since the rejection is
-        # about the key/account combination and surfaces on any endpoint the sync calls, not one table.
-        observed_error = (
-            "Request req_abc123: You cannot access the connected accounts of your platform's connected accounts."
+    @staticmethod
+    def _oauth_integration(*, refreshed_seconds_ago: int, refresh_terminal: bool = False) -> Integration:
+        return Integration(
+            kind="stripe",
+            config={
+                "expires_in": 3600,
+                "refreshed_at": int(time.time()) - refreshed_seconds_ago,
+                "refresh_terminal": refresh_terminal,
+            },
+            sensitive_config={"access_token": "old-token", "refresh_token": "refresh-token"},
         )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "Account id" in messages[0]
 
-    def test_organization_api_key_rejection_has_actionable_message(self):
-        # Stripe's own text doesn't say which key type the customer should use instead, so the
-        # guidance has to name it — every call with an Organization key fails identically, since
-        # it never carries the Stripe-Context header these keys require.
-        observed_error = (
-            "Please include the Stripe-Context header with your target account when using an Organization API key."
+    def _get_oauth_api_key(self, integration: Integration, fake_refresh: Callable[..., IntegrationRecord]) -> str:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        with (
+            mock.patch.object(self.source, "get_oauth_integration", return_value=integration),
+            mock.patch.object(OauthIntegration, "refresh_access_token", fake_refresh),
+        ):
+            return self.source._get_api_key(config, team_id=1)
+
+    @pytest.mark.parametrize(
+        "refreshed_seconds_ago,refresh_terminal,terminal_after_refresh,expect_refresh,expected_error",
+        [
+            pytest.param(60, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_fresh_token"),
+            pytest.param(7200, True, False, False, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_with_expired_token"),
+            pytest.param(7200, False, True, True, STRIPE_OAUTH_RECONNECT_ERROR, id="terminal_after_failed_refresh"),
+            pytest.param(7200, False, False, True, STRIPE_OAUTH_REFRESH_FAILED_ERROR, id="failed_refresh_not_terminal"),
+        ],
+    )
+    def test_unusable_oauth_integration_raises(
+        self,
+        refreshed_seconds_ago: int,
+        refresh_terminal: bool,
+        terminal_after_refresh: bool,
+        expect_refresh: bool,
+        expected_error: str,
+    ) -> None:
+        integration = self._oauth_integration(
+            refreshed_seconds_ago=refreshed_seconds_ago, refresh_terminal=refresh_terminal
         )
-        messages = [
-            message
-            for pattern, message in self.source.get_non_retryable_errors().items()
-            if error_message_matches(observed_error, [pattern])
-        ]
-        assert messages
-        assert messages[0] is not None
-        assert "secret or restricted API key" in messages[0]
+        refreshes: list[bool] = []
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            refreshes.append(True)
+            if terminal_after_refresh:
+                oauth.integration.config["refresh_terminal"] = True
+            return oauth.integration
+
+        with pytest.raises(ValueError) as exc_info:
+            self._get_oauth_api_key(integration, fake_refresh)
+
+        assert str(exc_info.value) == expected_error
+        assert bool(refreshes) is expect_refresh
+
+    @pytest.mark.parametrize(
+        "refreshed_seconds_ago,expected_token",
+        [
+            pytest.param(60, "old-token", id="fresh_token"),
+            pytest.param(7200, "new-token", id="expired_token_refreshed"),
+        ],
+    )
+    def test_live_oauth_integration_returns_current_token(
+        self, refreshed_seconds_ago: int, expected_token: str
+    ) -> None:
+        integration = self._oauth_integration(refreshed_seconds_ago=refreshed_seconds_ago)
+
+        def fake_refresh(oauth: OauthIntegration) -> IntegrationRecord:
+            oauth.integration.sensitive_config["access_token"] = "new-token"
+            oauth.integration.config["refreshed_at"] = int(time.time())
+            return oauth.integration
+
+        assert self._get_oauth_api_key(integration, fake_refresh) == expected_token
+
+    @pytest.mark.parametrize(
+        "webhook_on", [pytest.param(True, id="webhook_run"), pytest.param(False, id="polling_run")]
+    )
+    def test_terminal_oauth_integration_stops_only_runs_that_call_stripe(self, webhook_on: bool) -> None:
+        config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=1))
+        integration = self._oauth_integration(refreshed_seconds_ago=60, refresh_terminal=True)
+        customer = {"id": "cus_1", "object": "customer", "created": 1700000000}
+        webhook_files = [[_event_row("evt_1", "customer.updated", 1700000100, customer)]] if webhook_on else None
+
+        with mock.patch.object(self.source, "get_oauth_integration", return_value=integration):
+            result = SourceDriver(self.source, config, webhook_files=webhook_files).run(CUSTOMER_RESOURCE_NAME, [])
+
+        assert result.requests == []
+        if webhook_on:
+            assert result.raised is None
+            assert [row["id"] for row in pa.concat_tables(result.items).to_pylist()] == ["cus_1"]
+        else:
+            assert str(result.raised) == STRIPE_OAUTH_RECONNECT_ERROR
 
     @pytest.mark.parametrize(
         "other_error",
@@ -674,7 +813,14 @@ class TestStripeSource:
         assert ok is False
         assert message == expected_message
 
-    def test_delete_webhook_skips_gracefully_when_integration_deleted(self):
+    @pytest.mark.parametrize(
+        "error,expected_reason",
+        [
+            pytest.param("Integration not found: 42", "no longer available", id="integration_deleted"),
+            pytest.param(STRIPE_OAUTH_REFRESH_FAILED_ERROR, "couldn't be refreshed", id="refresh_failed"),
+        ],
+    )
+    def test_delete_webhook_skips_gracefully_when_key_is_unavailable(self, error: str, expected_reason: str) -> None:
         # Webhook cleanup runs when a source is deleted, by which point the OAuth integration may
         # already be gone and `get_oauth_integration` raises "Integration not found". delete_webhook
         # must report the skip: raising leaves the caller's hog function enabled and captures noise
@@ -682,13 +828,12 @@ class TestStripeSource:
         # which reaches the API response.
         config = StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="oauth", stripe_integration_id=42))
 
-        with mock.patch.object(
-            self.source, "get_oauth_integration", side_effect=ValueError("Integration not found: 42")
-        ):
+        with mock.patch.object(self.source, "get_oauth_integration", side_effect=ValueError(error)):
             result = self.source.delete_webhook(config, "https://example.com/webhook", team_id=1)
 
         assert result.success is False
         assert "42" not in (result.error or "")
+        assert expected_reason in (result.error or "")
 
     def test_parse_config_reads_flat_oauth_auth_method(self):
         # The source API accepts a flat payload, so an OAuth connection arrives as

@@ -219,7 +219,7 @@ catalog:
     '@posthog/icons': ^0.40.0
     '@posthog/brand': 0.17.7
     '@posthog/react': ^1.11.3
-    posthog-js: ^1.455.4
+    posthog-js: ^1.456.0
     # Build tools
     '@parcel/packager-ts': 2.16.4
     '@parcel/transformer-typescript-types': 2.16.4
@@ -239,12 +239,12 @@ catalog:
     '@storybook/react-vite': ^10.6.1
     storybook: ^10.6.1
     # Common utilities
-    fast-equals: ^6.0.0
+    fast-equals: ^6.4.1
     fuse.js: ^7.1.0
     query-selector-shadow-dom: ^1.0.0
     '@types/query-selector-shadow-dom': ^1.0.4
     ts-pattern: '4.3'
-    use-debounce: ^9.0.4
+    use-debounce: ^10.1.1
     # React types
     '@types/react': ^18.3.31
     '@types/react-dom': ^18.3.7
