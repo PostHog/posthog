@@ -112,16 +112,3 @@ class CleanupChunksInput(BaseModel):
 
 class LoadRecordingError(Exception):
     pass
-
-
-class PurgeDeletedMetadataInput(BaseModel):
-    """Input for the nightly metadata purge workflow."""
-
-    grace_period_days: int = 10
-
-
-class PurgeDeletedMetadataResult(BaseModel):
-    """Result of the metadata purge operation."""
-
-    started_at: datetime
-    completed_at: datetime

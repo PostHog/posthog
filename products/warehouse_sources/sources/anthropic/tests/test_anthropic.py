@@ -11,6 +11,7 @@ from products.warehouse_sources.sources.anthropic.anthropic import (
     ANTHROPIC_VERSION_2023_06_01,
     ANTHROPIC_VERSION_2026_10_21,
     INVALID_ADMIN_KEY_MESSAGE,
+    PLUGIN_ACCESS_MISSING,
     SPEND_LIMIT_ACCESS_MISSING,
     STANDARD_KEY_MESSAGE,
     VALIDATION_UNREACHABLE_MESSAGE,
@@ -24,6 +25,7 @@ from products.warehouse_sources.sources.anthropic.anthropic import (
     _flatten_rbac_role_permission,
     check_analytics_access,
     check_analytics_usage_cost_access,
+    check_plugin_access,
     check_spend_limit_access,
     validate_credentials,
 )
@@ -35,8 +37,13 @@ from products.warehouse_sources.sources.anthropic.settings import (
     ANALYTICS_USAGE_PATH,
     ANTHROPIC_ENDPOINTS,
     COST_REPORT_PAGE_BUCKETS,
+    PLUGIN_MARKETPLACES_PATH,
+    PLUGINS_BETA,
+    PLUGINS_PAGE_SIZE,
+    PLUGINS_PATH,
     RBAC_GROUPS_PATH,
     RBAC_ROLES_PATH,
+    SPEND_LIMIT_INCREASE_REQUESTS_PATH,
     SPEND_LIMIT_READS_BETA,
     SPEND_LIMITS_PATH,
     USAGE_GROUP_BY_FALLBACKS,
@@ -764,6 +771,8 @@ class TestSpendLimitAndUsageCostAccessProbes:
             ("usage_cost_granted", check_analytics_usage_cost_access, 200, None),
             ("usage_cost_denied", check_analytics_usage_cost_access, 403, ANALYTICS_USAGE_COST_ACCESS_MISSING),
             ("usage_cost_throttled", check_analytics_usage_cost_access, 429, None),
+            ("plugins_scope_missing", check_plugin_access, 403, PLUGIN_ACCESS_MISSING),
+            ("plugins_console_org", check_plugin_access, 400, PLUGIN_ACCESS_MISSING),
         ]
     )
     def test_status_mapping(self, _name: str, probe: Any, status: int, expected: str | None) -> None:
@@ -772,6 +781,10 @@ class TestSpendLimitAndUsageCostAccessProbes:
         request = network.requests_log[0]
         if probe is check_spend_limit_access:
             assert request.path == f"{SPEND_LIMITS_PATH}/effective"
+        elif probe is check_plugin_access:
+            # Without the beta header every key gets a 404, which would read as denied.
+            assert request.path == PLUGIN_MARKETPLACES_PATH
+            assert request.headers.get("anthropic-beta") == PLUGINS_BETA
         else:
             # Without the beta header the report answers 400 for every key, which would read as granted.
             assert request.path == ANALYTICS_USAGE_PATH
@@ -831,6 +844,85 @@ class TestSpendLimitTables:
         assert (row["actor_user_id"], row["scope_type"], row["source_type"]) == ("user_1", "user", "organization")
         assert row["period_to_date_spend"] == "12050.5"
         assert result.requests[0].headers.get("anthropic-beta") is None
+
+    def test_increase_requests_flatten_actors_and_drop_the_summary_actor(self) -> None:
+        requester = {
+            "type": "user_actor",
+            "user_id": "user_1",
+            "email_address": "dev@example.com",
+            "name": "Dev",
+            "deleted": False,
+        }
+        pending = {
+            "id": "slir_1",
+            "type": "spend_limit_increase_request",
+            "actor": requester,
+            "created_at": "2026-10-01T00:00:00Z",
+            "period": "monthly",
+            "resolved_at": None,
+            "resolved_by": None,
+            "spend_summary": {
+                "actor": requester,
+                "amount": "50000",
+                "currency": "USD",
+                "period": "monthly",
+                "period_to_date_spend": "49000.25",
+                "scope": {"type": "user", "user_id": "user_1"},
+                "source": {"type": "seat_tier", "seat_tier": "premium"},
+                "spend_limit_id": "spl_1",
+            },
+            "status": "pending",
+        }
+        approved = {
+            **pending,
+            "id": "slir_2",
+            "resolved_at": "2026-10-02T00:00:00Z",
+            "resolved_by": {"type": "scoped_api_key_actor", "scoped_api_key_id": "key_1"},
+            "spend_summary": None,
+            "status": "approved",
+        }
+        result = _driver().run(
+            "spend_limit_increase_requests",
+            [
+                ScriptedResponse(json={"data": [pending], "next_page": "p2"}),
+                ScriptedResponse(json={"data": [approved], "next_page": None}),
+            ],
+        )
+        assert result.raised is None
+        assert result.params("page") == [None, "p2"]
+        assert {r.path for r in result.requests} == {SPEND_LIMIT_INCREASE_REQUESTS_PATH}
+        assert result.requests[0].headers.get("anthropic-beta") is None
+        pending_row, approved_row = result.rows
+        assert (pending_row["actor_user_id"], pending_row["spend_summary_period_to_date_spend"]) == (
+            "user_1",
+            "49000.25",
+        )
+        assert pending_row["spend_summary_source_seat_tier"] == "premium"
+        assert not any(key.startswith("spend_summary_actor") for key in pending_row)
+        assert approved_row["resolved_by_scoped_api_key_id"] == "key_1"
+        # A null nested object leaves no always-null column beside its prefixed ones.
+        assert "resolved_by" not in pending_row
+        assert "spend_summary" not in approved_row
+
+
+class TestPluginTables:
+    def test_plugins_page_at_their_own_limit_with_the_beta_header(self) -> None:
+        item = {"id": "plugin_1", "created_at": "2026-10-01T00:00:00Z", "content_scan": None}
+        # A plugin page may hold no rows while `next_page` is still set, and the list sends no `has_more`.
+        result = _driver().run(
+            "plugins",
+            [
+                ScriptedResponse(json={"data": [], "next_page": "p2"}),
+                ScriptedResponse(json={"data": [item], "next_page": None}),
+            ],
+        )
+        assert result.raised is None
+        assert result.params("page") == [None, "p2"]
+        assert {r.path for r in result.requests} == {PLUGINS_PATH}
+        # The plugin list rejects a limit above 100.
+        assert {r.param("limit") for r in result.requests} == {str(PLUGINS_PAGE_SIZE)}
+        assert {r.headers.get("anthropic-beta") for r in result.requests} == {PLUGINS_BETA}
+        assert [row["id"] for row in result.rows] == ["plugin_1"]
 
 
 class TestAnalyticsNonRetryableError:
@@ -1036,6 +1128,32 @@ class TestRbacNonRetryableErrors:
         observed = f"{status} Client Error: {reason} for url: https://api.anthropic.com{path}"
         matched = [message for pattern, message in errors.items() if error_message_matches(observed, [pattern])]
         assert matched, "a group or role denial must be non-retryable"
+        assert expected_scope in (matched[0] or "")
+
+
+class TestEnterpriseDenialsThroughTheTransport:
+    @parameterized.expand(
+        [
+            # The increase request path is not under the spend limits path, so it needs entries of its own.
+            ("increase_requests_console_org", "spend_limit_increase_requests", 400, "read:spend_limits"),
+            ("increase_requests_forbidden", "spend_limit_increase_requests", 403, "read:spend_limits"),
+            ("plugins_console_org", "plugins", 400, "read:plugins"),
+            ("plugins_forbidden", "plugins", 403, "read:plugins"),
+            ("marketplaces_absent", "plugin_marketplaces", 404, "read:plugins"),
+        ]
+    )
+    def test_denial_fails_at_once_and_names_the_scope(
+        self, _name: str, endpoint: str, status: int, expected_scope: str
+    ) -> None:
+        result = _driver().run(endpoint, [ScriptedResponse(status=status, json={"type": "error"})])
+        assert isinstance(result.raised, requests.HTTPError)
+        assert len(result.requests) == 1
+        # The generic api.anthropic.com 403 also matches, and the first matching entry supplies the message.
+        errors = AnthropicSource().get_non_retryable_errors()
+        matched = [
+            message for pattern, message in errors.items() if error_message_matches(str(result.raised), [pattern])
+        ]
+        assert matched, "an Enterprise scope denial must be non-retryable"
         assert expected_scope in (matched[0] or "")
 
 
