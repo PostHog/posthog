@@ -222,7 +222,12 @@ class TestReplayScanner(BaseTest):
         watermark = timezone.now() - timedelta(days=3)
         stamp = timezone.now() - timedelta(days=10)
         ReplayScanner.objects.filter(pk=scanner.pk).update(
-            last_swept_at=watermark, last_seen_session_id="sess-tie", limit_notified_period_start=stamp
+            last_swept_at=watermark,
+            last_seen_session_id="sess-tie",
+            limit_notified_period_start=stamp,
+            primed_at=stamp,
+            estimated_at=stamp,
+            estimated_monthly_observations=1234,
         )
         scanner.name = "renamed during a sweep"
         scanner.save()
@@ -231,6 +236,9 @@ class TestReplayScanner(BaseTest):
         self.assertEqual(scanner.last_swept_at, watermark)
         self.assertEqual(scanner.last_seen_session_id, "sess-tie")
         self.assertEqual(scanner.limit_notified_period_start, stamp)
+        self.assertEqual(scanner.primed_at, stamp)
+        self.assertEqual(scanner.estimated_at, stamp)
+        self.assertEqual(scanner.estimated_monthly_observations, 1234)
 
 
 class TestReplayObservation(BaseTest):

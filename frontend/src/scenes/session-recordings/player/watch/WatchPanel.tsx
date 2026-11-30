@@ -13,6 +13,7 @@ import { QuillSummarizeRecordingBar } from 'products/replay_vision/frontend/comp
 import { useVisionSurfaceShown } from 'products/replay_vision/frontend/utils/useVisionSurfaceShown'
 
 import { sessionRecordingPlayerLogic } from '../sessionRecordingPlayerLogic'
+import { OverviewHint } from './OverviewHint'
 import { QuillPlayerActions } from './QuillPlayerActions'
 import { RecordingCommentsList } from './RecordingCommentsList'
 import { RecordingTitleBlock } from './RecordingTitleBlock'
@@ -24,7 +25,8 @@ export const WATCH_PANEL_COLLAPSED_SIZE = '2.5rem'
 export function WatchPanel(): JSX.Element | null {
     const { sessionRecordingId, isFullScreen } = useValues(sessionRecordingPlayerLogic)
     const vision = useVisionSurfaceShown()
-    const { debugMode, watchDebugDock, watchPanelCollapsed, replayLayout } = useValues(playerSettingsLogic)
+    const { debugMode, watchDebugDock, watchPanelCollapsed, replayLayout, overviewHintShown } =
+        useValues(playerSettingsLogic)
     const { setWatchPanelCollapsed } = useActions(playerSettingsLogic)
     const { dataProcessingAccepted } = useValues(aiConsentLogic)
     const [collapseToggleEl, setCollapseToggleEl] = useState<HTMLElement | null>(null)
@@ -57,7 +59,12 @@ export function WatchPanel(): JSX.Element | null {
         collapseToggle
     )
     if (watchPanelCollapsed) {
-        return <RecordingTitleBlock compact hideProperties={feed} actions={actions} trailingActions={toggle} />
+        return (
+            <>
+                <RecordingTitleBlock compact hideProperties={feed} actions={actions} trailingActions={toggle} />
+                {overviewHintShown && <OverviewHint anchor={collapseToggleEl} />}
+            </>
+        )
     }
 
     return (

@@ -71,7 +71,7 @@ _CREDENTIALS_REJECTED_ERROR = (
 )
 _PROPERTY_ACCESS_ERROR = (
     "Your connected Google account can't read this Google Analytics property. Check the property ID, "
-    "or reconnect with an account that has access to it."
+    "or reconnect and choose the Google account that has access to it."
 )
 _MISSING_SCOPE_ERROR = (
     "Your Google connection doesn't include Google Analytics access. Reconnect your Google account "
