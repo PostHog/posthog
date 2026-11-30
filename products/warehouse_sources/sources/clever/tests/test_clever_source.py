@@ -140,3 +140,17 @@ class TestCleverSource:
         else:
             assert response.partition_keys == [expected_partition_key]
             assert response.partition_mode == "datetime"
+
+    @parameterized.expand(
+        [
+            ("top_level", "Districts", "asc"),
+            # A fan-out reads one series per parent, so its rows are not in one ascending order.
+            ("fan_out", "ResourceUsers", None),
+        ]
+    )
+    def test_source_for_pipeline_sort_mode(self, _name: str, endpoint: str, expected_sort_mode: str | None) -> None:
+        result = self._driver().run(endpoint, [ScriptedResponse(json={"data": [], "links": []})])
+
+        assert result.raised is None
+        assert result.response is not None
+        assert result.response.sort_mode == expected_sort_mode

@@ -417,6 +417,14 @@ class ExperimentHealthCheckResultSerializer(serializers.Serializer):
             "stores them, in before_filters and after_filters. Empty when the check reads no such list."
         ),
     )
+    as_of = serializers.DateTimeField(
+        help_text=(
+            "The end of the data that the check read, in UTC. For a check on the stored metric results, the end of "
+            "the data of the latest calculation or of the current result. For a check on the feature flag's calls, "
+            "the time of the scan, which is cached for up to a day. The time of the check for a check that reads "
+            "only settings. A check that reads several of these gives the earliest."
+        ),
+    )
 
 
 class ExperimentHealthReleaseConditionSerializer(serializers.Serializer):
@@ -617,6 +625,18 @@ class ExperimentHealthSerializer(serializers.Serializer):
             "has no flag."
         ),
     )
+    stale_before = serializers.DateTimeField(
+        required=False,
+        allow_null=True,
+        help_text=(
+            "A check whose `as_of` is earlier than this time is out of date: its data ends more than 36 hours before "
+            "the end of the experiment's window, which is now, or the end date of an ended experiment. That is the 12 "
+            "hours after which the results page refreshes results, plus a day, because the exposure counts and the "
+            "scan of the flag's calls are cached for up to a day. It applies to the checks here and to the exposure "
+            "query's `health_checks`. Null for a draft, which has no data yet, and for a paused experiment, whose "
+            "results don't refresh on their own while it's paused."
+        ),
+    )
 
 
 class _ObjectAccessLevelField(serializers.SerializerMethodField):
@@ -642,13 +662,6 @@ class _ExperimentHoldoutViewSerializer(ExperimentHoldoutSerializer):
     user_access_level = _ObjectAccessLevelField("experiment_holdout")
 
 
-class _FeatureFlagKeyField(serializers.CharField):
-    # The experiment service reads the key from the validated data under the source name, `get_feature_flag_key`.
-    # A read renders a contract, which holds the key as `feature_flag_key`.
-    def get_attribute(self, instance: ExperimentBasic) -> str:
-        return instance.feature_flag_key
-
-
 class ExperimentBaseSerializer(UserAccessControlSerializerMixin, serializers.Serializer):
     """Shared read-side fields for the full and list experiment serializers.
 
@@ -664,8 +677,7 @@ class ExperimentBaseSerializer(UserAccessControlSerializerMixin, serializers.Ser
     id = serializers.IntegerField(label="ID", read_only=True)
     start_date = serializers.DateTimeField(required=False, allow_null=True)
     end_date = serializers.DateTimeField(required=False, allow_null=True)
-    feature_flag_key = _FeatureFlagKeyField(
-        source="get_feature_flag_key",
+    feature_flag_key = serializers.CharField(
         help_text=(
             "Unique key for the experiment's feature flag. Letters, numbers, hyphens, and underscores only. "
             "Search existing flags with the feature-flag-get-all tool first — reuse an existing flag when possible."
@@ -801,14 +813,6 @@ class ExperimentBaseSerializer(UserAccessControlSerializerMixin, serializers.Ser
     @extend_schema_field(serializers.BooleanField())
     def get_is_legacy(self, experiment: ExperimentBasic) -> bool:
         return experiment.is_legacy
-
-
-# The validated data names these fields by the sources of the serializer fields, or by the key that `validate()` sets.
-_UPDATE_FIELD_NAMES = {
-    "get_feature_flag_key": "feature_flag_key",
-    "_create_in_folder": "create_in_folder",
-    "feature_flag": "feature_flag_config",
-}
 
 
 def _dedupe_metric_ordering(value: list[str] | None) -> list[str] | None:
@@ -988,7 +992,10 @@ class ExperimentSerializer(ExperimentBaseSerializer):
             "this object, any version mismatch — fail with HTTP 409."
         ),
     )
-    _create_in_folder = serializers.CharField(required=False, allow_blank=True, write_only=True)
+    # The request field has the name that the other PostHog APIs use. The contracts name it `create_in_folder`.
+    _create_in_folder = serializers.CharField(
+        source="create_in_folder", required=False, allow_blank=True, write_only=True
+    )
     feature_flag_rule_id = serializers.UUIDField(
         required=False,
         allow_null=True,
@@ -1106,7 +1113,7 @@ class ExperimentSerializer(ExperimentBaseSerializer):
         return self._normalize_feature_flag_input(data)
 
     def _normalize_feature_flag_input(self, data: dict) -> dict:
-        """Validate the ``feature_flag`` config object and stash it under ``data["feature_flag"]`` for
+        """Validate the ``feature_flag`` config object and stash it under ``data["feature_flag_config"]`` for
         the service to consume in the flag's own write shape (``{filters, ensure_experience_continuity}``).
 
         Read from ``initial_data`` because the serializer's ``feature_flag`` field is read-only output
@@ -1133,7 +1140,7 @@ class ExperimentSerializer(ExperimentBaseSerializer):
         if self.instance is None:
             # The service links an existing flag as-is (it may already serve traffic), so explicit
             # config here would be applied nowhere — reject instead of silently dropping it.
-            flag_key = data.get("get_feature_flag_key")
+            flag_key = data.get("feature_flag_key")
             if flag_key and FeatureFlag.objects.filter(key=flag_key, team_id=self.context["team_id"]).exists():
                 raise serializers.ValidationError(
                     {
@@ -1160,7 +1167,7 @@ class ExperimentSerializer(ExperimentBaseSerializer):
         config_serializer.is_valid(raise_exception=True)
         config = dict(config_serializer.validated_data)
         self._assert_flag_variants_valid(config)
-        data["feature_flag"] = config
+        data["feature_flag_config"] = config
         return data
 
     def validate_parameters(self, value):
@@ -1270,11 +1277,11 @@ class ExperimentSerializer(ExperimentBaseSerializer):
         ignored_fields = {"update_feature_flag_params", "tags", "version", "original_experiment"}
         expected_fields = {
             "name",
-            "get_feature_flag_key",
+            "feature_flag_key",
             "description",
             "type",
             "parameters",
-            "feature_flag",
+            "feature_flag_config",
             "running_time_calculation",
             "excluded_variants",
             "metrics",
@@ -1296,7 +1303,7 @@ class ExperimentSerializer(ExperimentBaseSerializer):
             "holdout_id",
             "filters",
             "scheduling_config",
-            "_create_in_folder",
+            "create_in_folder",
             "allow_unknown_events",
             "feature_flag_rule_id",
         }
@@ -1310,11 +1317,11 @@ class ExperimentSerializer(ExperimentBaseSerializer):
 
         return CreateExperimentInput(
             name=self.validated_data["name"],
-            feature_flag_key=self.validated_data["get_feature_flag_key"],
+            feature_flag_key=self.validated_data["feature_flag_key"],
             description=self.validated_data.get("description", ""),
             type=self.validated_data.get("type", "product"),
             parameters=self.validated_data.get("parameters"),
-            feature_flag_config=self.validated_data.get("feature_flag"),
+            feature_flag_config=self.validated_data.get("feature_flag_config"),
             running_time_calculation=self.validated_data.get("running_time_calculation"),
             excluded_variants=self.validated_data.get("excluded_variants"),
             metrics=self.validated_data.get("metrics"),
@@ -1336,7 +1343,7 @@ class ExperimentSerializer(ExperimentBaseSerializer):
             holdout_id=self.validated_data.get("holdout_id"),
             filters=self.validated_data.get("filters"),
             scheduling_config=self.validated_data.get("scheduling_config"),
-            create_in_folder=self.validated_data.get("_create_in_folder"),
+            create_in_folder=self.validated_data.get("create_in_folder"),
             allow_unknown_events=self.validated_data.get("allow_unknown_events", False),
             serializer_context=self.context,
             feature_flag_rule_id=self.validated_data.get("feature_flag_rule_id"),
@@ -1344,10 +1351,9 @@ class ExperimentSerializer(ExperimentBaseSerializer):
 
     def to_update(self) -> ExperimentUpdate:
         """The validated request data of an update, as the facade takes it."""
-        values = {_UPDATE_FIELD_NAMES.get(key, key): value for key, value in self.validated_data.items()}
         return ExperimentUpdate(
-            fields_set=frozenset(values),
-            **values,
+            fields_set=frozenset(self.validated_data),
+            **self.validated_data,
             deprecated_flag_config_changed=getattr(self, "_deprecated_flag_config_changed", False),
         )
 

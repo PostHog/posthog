@@ -92,7 +92,7 @@ const ERROR_FILTER_ALLOW_LIST = [
     'addToPlaylist', // The replay collection popover toasts its own add failure
     'removeFromPlaylist', // The replay collection popover toasts its own remove failure
     'onPinnedChange', // The collection scene toasts its own pin/unpin failure
-    'draftScannerFromGoal', // replayScannerLogic's failure listener toasts and routes back to the goal questions
+    'draftScannerFromGoal', // scannerWizardLogic's failure listener toasts and routes back to the goal questions
     'loadRunDiff', // The Wizard run drawer renders its own diff error banner with a retry
     'loadRunArtifacts', // The Wizard run drawer renders its own artifact error banner with a retry
     'loadRuns', // The Wizard runs table shows a persistent stale-data banner; a poll failure must not toast every 10s
@@ -142,7 +142,7 @@ const ERROR_FILTER_ALLOW_LIST_BY_LOGIC_PATH: Record<string, string> = {
     // The prompts view shows its own error
     loadAeoPrompts: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptsLogic',
     // The AI visibility filter bar shows a retry in place of the topic filter
-    loadPromptTopics: 'products.webAnalytics.contentAutopilot.contentAutopilotFilterBarLogic',
+    loadPromptTopics: 'products.webAnalytics.contentAutopilot.aiVisibilityTopicsLogic',
     // The prompt detail modal shows an error state for each section it loads
     loadAeoPrompt: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
     loadAeoPromptStats: 'products.webAnalytics.contentAutopilot.contentAutopilotPromptDetailLogic',
@@ -269,6 +269,7 @@ const VALIDATION_ERROR_SELF_HANDLED_BY_LOGIC_PATH: Record<string, string> = {
     // The evaluation preview shows why the server rejected the sampling, Hog code or judge setting
     loadSamples: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
     testRows: 'products.ai_observability.frontend.evaluations.evaluationPreviewLogic',
+    runValidate: 'products.autoresearch.autoresearchNewLogic', // Shows why the server refused the model definition
 }
 
 /*

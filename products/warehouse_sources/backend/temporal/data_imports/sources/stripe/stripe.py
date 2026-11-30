@@ -60,6 +60,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.con
     CHARGE_RESOURCE_NAME,
     CHECKOUT_SESSION_RESOURCE_NAME,
     COUPON_RESOURCE_NAME,
+    CREDIT_NOTE_LINE_ITEM_RESOURCE_NAME,
     CREDIT_NOTE_RESOURCE_NAME,
     CUSTOMER_BALANCE_TRANSACTION_RESOURCE_NAME,
     CUSTOMER_HAS_PAYMENT_METHOD_FIELD,
@@ -77,6 +78,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.stripe.con
     HISTORY_PREVIOUS_ATTRIBUTES_COLUMN,
     HISTORY_SNAPSHOT_EVENT_TYPE,
     INVOICE_ITEM_RESOURCE_NAME,
+    INVOICE_LINE_ITEM_RESOURCE_NAME,
     INVOICE_PAYMENT_RESOURCE_NAME,
     INVOICE_RESOURCE_NAME,
     PAYMENT_INTENT_RESOURCE_NAME,
@@ -497,6 +499,31 @@ class StripeNestedResource:
     # secret scrubbing). The history table uses it to stamp its observation-metadata columns onto
     # the seed sweep's rows.
     row_transform: Optional[Callable[[dict[str, Any]], dict[str, Any]]] = None
+    # Optional reader for nested rows the parent listing already carries. When set, the sweep takes
+    # the rows from each parent object and sends no per-parent request to `method`.
+    nested_from_parent: Optional[Callable[[dict[str, Any]], Iterable[Any]]] = None
+
+
+def _embedded_lines(parent: dict[str, Any]) -> list[Any]:
+    """The `lines` list of an invoice or credit note. The listings that feed the line item tables
+    fetch every line of an object above the 10 that Stripe embeds, so this is the complete list."""
+    lines = parent.get("lines")
+    return list(lines.get("data") or []) if lines else []
+
+
+def _objects_after(objects: Iterable[Any], starting_after: Optional[str]) -> Iterator[Any]:
+    """`objects` after the one with id `starting_after`, as a `starting_after` cursor pages a list.
+
+    When the cursor object is gone, every object is kept: reading a row twice is safer than dropping
+    the rows that followed it.
+    """
+    if starting_after is None:
+        yield from objects
+        return
+    objects = list(objects)
+    ids = [obj.get("id") for obj in objects]
+    start = ids.index(starting_after) + 1 if starting_after in ids else 0
+    yield from objects[start:]
 
 
 class _SingleObjectList:
@@ -901,6 +928,7 @@ def _build_resources(
     logger: Optional[FilteringBoundLogger] = None,
     client_factory: Optional[ClientFactory] = None,
     include_zero_balance_customers: bool = False,
+    v2_client: Optional[StripeClient] = None,
 ) -> dict[str, Union[StripeResource, StripeNestedResource]]:
     """Single source of truth for the resources we sync from Stripe and how they relate.
 
@@ -911,7 +939,25 @@ def _build_resources(
     `logger` and `client_factory` are only consumed by the invoice and credit note line expansion;
     pass None when the caller doesn't need it (e.g. validation, which just probes the list
     endpoint). The factory gives each of its worker threads a client of its own.
+
+    `v2_client` carries the Stripe-Context account scoping the v2 money-management lists need
+    (see `_stripe_v2_client`); callers that pass no account scoping at all (validation, the
+    shape-only lookups) can omit it and fall back to `client`.
     """
+    invoices = StripeResource(
+        method=(
+            (lambda params: InvoiceListWithAllLines(params, logger, client_factory=client_factory))  # type: ignore
+            if logger is not None and client_factory is not None
+            else client.invoices.list
+        )
+    )
+    credit_notes = StripeResource(
+        method=(
+            (lambda params: CreditNoteListWithAllLines(params, logger, client_factory=client_factory))  # type: ignore
+            if logger is not None and client_factory is not None
+            else client.credit_notes.list
+        )
+    )
     return {
         ACCOUNT_RESOURCE_NAME: StripeResource(method=client.accounts.list),
         BALANCE_TRANSACTION_RESOURCE_NAME: StripeResource(method=client.balance_transactions.list),
@@ -919,13 +965,7 @@ def _build_resources(
         CUSTOMER_RESOURCE_NAME: StripeResource(method=client.customers.list),
         DISPUTE_RESOURCE_NAME: StripeResource(method=client.disputes.list),
         INVOICE_ITEM_RESOURCE_NAME: StripeResource(method=client.invoice_items.list),
-        INVOICE_RESOURCE_NAME: StripeResource(
-            method=(
-                (lambda params: InvoiceListWithAllLines(params, logger, client_factory=client_factory))  # type: ignore
-                if logger is not None and client_factory is not None
-                else client.invoices.list
-            )
-        ),
+        INVOICE_RESOURCE_NAME: invoices,
         PAYOUT_RESOURCE_NAME: StripeResource(method=client.payouts.list),
         PRICE_RESOURCE_NAME: StripeResource(method=client.prices.list, params={"expand[]": "data.tiers"}),
         PRODUCT_RESOURCE_NAME: StripeResource(method=client.products.list),
@@ -945,13 +985,7 @@ def _build_resources(
                 "expand": ["data.discounts", "data.items.data.discounts"],
             },
         ),
-        CREDIT_NOTE_RESOURCE_NAME: StripeResource(
-            method=(
-                (lambda params: CreditNoteListWithAllLines(params, logger, client_factory=client_factory))  # type: ignore
-                if logger is not None and client_factory is not None
-                else client.credit_notes.list
-            )
-        ),
+        CREDIT_NOTE_RESOURCE_NAME: credit_notes,
         COUPON_RESOURCE_NAME: StripeResource(method=client.coupons.list),
         # The one nested resource that reads its parent from the warehouse. Its skip predicate
         # answers from the parent row itself, so a run is dominated by paging the customer
@@ -1065,7 +1099,25 @@ def _build_resources(
             parent=StripeResource(method=client.setup_intents.list),
             parent_name=SETUP_INTENT_RESOURCE_NAME,
         ),
-        **{name: StripeResource(method=_v2_lister(client, path)) for name, path in V2_LIST_PATHS.items()},
+        # The invoice and credit note listings already fetch every line, so the line item tables read
+        # the lines off each parent and spend no request per parent. A parent without lines costs nothing.
+        INVOICE_LINE_ITEM_RESOURCE_NAME: StripeNestedResource(
+            method=client.invoices.line_items.list,
+            nested_parent_param="invoice",
+            parent_id="id",
+            parent=invoices,
+            parent_name=INVOICE_RESOURCE_NAME,
+            nested_from_parent=_embedded_lines,
+        ),
+        CREDIT_NOTE_LINE_ITEM_RESOURCE_NAME: StripeNestedResource(
+            method=client.credit_notes.line_items.list,
+            nested_parent_param="credit_note",
+            parent_id="id",
+            parent=credit_notes,
+            parent_name=CREDIT_NOTE_RESOURCE_NAME,
+            nested_from_parent=_embedded_lines,
+        ),
+        **{name: StripeResource(method=_v2_lister(v2_client or client, path)) for name, path in V2_LIST_PATHS.items()},
     }
 
 
@@ -1092,6 +1144,21 @@ def _stripe_client(
     return StripeClient(
         api_key,
         stripe_account=account_id,
+        stripe_version=api_version,
+        max_network_retries=2,
+        base_addresses=_stripe_base_addresses(),
+        http_client=http_client,
+    )
+
+
+def _stripe_v2_client(
+    api_key: str, account_id: Optional[str], api_version: str, http_client: RequestsClient
+) -> StripeClient:
+    # Stripe's v2 APIs scope a request to a connected account with the Stripe-Context header, a
+    # separate mechanism from v1's Stripe-Account that v2 does not recognize.
+    return StripeClient(
+        api_key,
+        stripe_context=account_id,
         stripe_version=api_version,
         max_network_retries=2,
         base_addresses=_stripe_base_addresses(),
@@ -1154,15 +1221,17 @@ def get_rows(
     include_zero_balance_customers: bool = False,
     warehouse_table_id: Optional[str] = None,
     use_parent_gated_expand: bool = False,
-):
+) -> Iterator[pa.Table]:
     new_client = _client_factory(api_key, account_id, api_version)
     client = new_client(None)
+    v2_client = _stripe_v2_client(api_key, account_id, api_version, _tracked_stripe_http_client())
     default_params = {"limit": DEFAULT_LIMIT}
     resources = _build_resources(
         client,
         logger=logger,
         client_factory=new_client,
         include_zero_balance_customers=include_zero_balance_customers,
+        v2_client=v2_client,
     )
 
     batcher = Batcher(logger=logger, chunk_size=STRIPE_CHUNK_SIZE)
@@ -1330,12 +1399,18 @@ def get_rows(
                 else:
                     nested_params[resource.nested_parent_param] = parent_obj_id
                 try:
-                    stripe_nested_objects = _call_stripe(
-                        resource.method,
-                        params=nested_params,
-                        **nested_kwargs,
-                    )
-                    for nested_obj in stripe_nested_objects.auto_paging_iter():
+                    nested_objects: Iterable[Any]
+                    if resource.nested_from_parent is not None:
+                        nested_objects = _objects_after(
+                            resource.nested_from_parent(obj), nested_params.get("starting_after")
+                        )
+                    else:
+                        nested_objects = _call_stripe(
+                            resource.method,
+                            params=nested_params,
+                            **nested_kwargs,
+                        ).auto_paging_iter()
+                    for nested_obj in nested_objects:
                         row = {
                             **nested_obj,
                             **{resource.nested_parent_param: parent_obj_id},
@@ -1825,7 +1900,7 @@ def _reconcile_warehouse_resume(
 
 
 def stripe_source(
-    api_key: str,
+    api_key: str | Callable[[], str],
     account_id: Optional[str],
     endpoint: str,
     db_incremental_field_last_value: Optional[Any],
@@ -1860,14 +1935,22 @@ def stripe_source(
     webhook_enabled = async_to_sync(webhook_source_manager.webhook_enabled)(webhook_only=webhook_only)
     warehouse_parent = _resolve_warehouse_parent(endpoint, team_id, source_id, use_warehouse_parent)
     warehouse_table_id: Optional[str] = None
+
+    # A callable key is resolved only when the run calls the Stripe API. A webhook run that reads
+    # stored events keeps going while the OAuth connection needs a reconnect.
+    def resolve_api_key() -> str:
+        return api_key if isinstance(api_key, str) else api_key()
+
+    polling_api_key = ""
     if not webhook_enabled:
+        polling_api_key = resolve_api_key()
         warehouse_parent, warehouse_table_id = _reconcile_warehouse_resume(
             endpoint, warehouse_parent, resumable_source_manager, logger
         )
         # A webhook-only endpoint has no list to poll, so its run reads nothing and has no fallback.
         if webhook_source_manager.webhook_missing and not webhook_only:
             fallback = _webhook_fallback(
-                api_key,
+                polling_api_key,
                 endpoint,
                 should_use_incremental_field,
                 db_incremental_field_last_value,
@@ -1881,7 +1964,7 @@ def stripe_source(
     use_parent_gated_expand = (
         not webhook_enabled
         and parent_gated_expand_enabled is not None
-        and _parent_gated_expand_field(api_key, endpoint) is not None
+        and _parent_gated_expand_field(polling_api_key, endpoint) is not None
         and parent_gated_expand_enabled()
     )
 
@@ -1899,7 +1982,9 @@ def stripe_source(
                     refetch,
                     logger,
                     client_factory_provider=lambda: _refetch_client_factory(
-                        api_key_provider() if api_key_provider is not None else api_key, account_id, api_version
+                        api_key_provider() if api_key_provider is not None else resolve_api_key(),
+                        account_id,
+                        api_version,
                     ),
                 )
                 table_transformer = _refetching_webhook_table_transformer(refetcher)
@@ -1918,7 +2003,7 @@ def stripe_source(
             )
 
         return get_rows(
-            api_key=api_key,
+            api_key=polling_api_key,
             account_id=account_id,
             endpoint=endpoint,
             db_incremental_field_last_value=db_incremental_field_last_value,
