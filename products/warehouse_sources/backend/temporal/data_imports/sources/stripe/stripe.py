@@ -164,6 +164,11 @@ NESTED_SWEEP_CHECKPOINT_SECONDS = 60.0
 # finishes less often. A read that is not behind ends long before this.
 INCREMENTAL_RUN_SECONDS = 15 * 60
 
+# Stripe can list an object some seconds after the second in its `created`, and the next run reads
+# only seconds after the watermark. A run that tracks the watermark reads only seconds at least this
+# old, so a late object lands in a second that no run has read yet.
+INCREMENTAL_SETTLE_SECONDS = 60
+
 _JSON_WHITESPACE = frozenset(b" \t\n\r\f\v")
 _OPEN_BRACE = ord("{")
 _CLOSE_BRACE = ord("}")
@@ -1267,6 +1272,12 @@ def get_rows(
 
     incremental_field_config = APPEND_ONLY_INCREMENTAL_FIELDS.get(endpoint, [])
     incremental_field_name = incremental_field_config[0]["field"] if incremental_field_config else "created"
+    # Other list endpoints reject a `created` filter.
+    settled_params: dict[str, Any] = (
+        {"created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS}
+        if should_use_incremental_field and incremental_field_config
+        else {}
+    )
 
     resume_config = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
 
@@ -1455,7 +1466,7 @@ def get_rows(
             def _list_resource(params: dict[str, Any]) -> Any:
                 return _iter_cleaning_errors(_call_stripe(resource.method, params=params).auto_paging_iter())
 
-            list_params = {**default_params, **resource.params, **resume_params}
+            list_params = {**default_params, **resource.params, **settled_params, **resume_params}
             cursor_restarted = False
             while True:
                 try:
@@ -1482,7 +1493,7 @@ def get_rows(
                     )
                     resume_params = {}
                     cursor_restarted = True
-                    list_params = {**default_params, **resource.params}
+                    list_params = {**default_params, **resource.params, **settled_params}
 
         def trailing_state(py_table: pa.Table) -> StripeResumeConfig:
             if isinstance(resource, StripeNestedResource):
@@ -1522,14 +1533,20 @@ def get_rows(
         if watermark is None:
             stripe_objects = _call_stripe(
                 resource.method,
-                params={**default_params, **resource.params, f"created[gt]": db_incremental_field_last_value},
+                params={
+                    **default_params,
+                    **resource.params,
+                    **settled_params,
+                    f"created[gt]": db_incremental_field_last_value,
+                },
             )
             yield from _batch_and_yield(_iter_cleaning_errors(stripe_objects.auto_paging_iter()), batcher)
             return
 
         latest_objects = _latest_objects_oldest_first(
             resource,
-            {**default_params, **resource.params},
+            # The anchor lookup replaces this `created[lte]` with the watermark.
+            {**default_params, **resource.params, **settled_params},
             watermark,
             incremental_field_name,
             logger,

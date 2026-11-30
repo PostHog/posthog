@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any, Optional, cast
 
 import pytest
+import time_machine
 from unittest import mock
 from unittest.mock import MagicMock, patch
 
@@ -431,7 +432,12 @@ class TestStripeApiVersionDispatch:
 
 
 class TestStripeLatestObjectsOldestFirst:
-    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int) -> DriveResult:
+    @pytest.fixture(autouse=True)
+    def _clock_past_every_object(self):
+        with time_machine.travel(NOW + 3600, tick=False):
+            yield
+
+    def _sync(self, resource: str, objects: list[dict[str, Any]], field: str, watermark: int | None) -> DriveResult:
         result = SourceDriver(
             StripeSource(),
             StripeSourceConfig(auth_method=StripeAuthMethodConfig(selection="api_key", stripe_secret_key="sk_test")),
@@ -483,6 +489,21 @@ class TestStripeLatestObjectsOldestFirst:
 
         assert sorted(loaded) == sorted(obj["id"] for obj in objects[2:])
         assert (runs > 1) is several_runs
+
+    @pytest.mark.parametrize("watermark", [None, NOW - 86_400], ids=["first_sync", "from_watermark"])
+    def test_an_object_listed_late_in_its_second_loads_once(self, watermark: int | None) -> None:
+        earlier = {"id": "ch_0", "object": "charge", "created": NOW - 3600}
+        listed = {"id": "ch_1", "object": "charge", "created": NOW}
+        late = {"id": "ch_2", "object": "charge", "created": NOW}
+        loaded: list[str] = []
+        for clock, charges in ((NOW + 5, [earlier, listed]), (NOW + 300, [earlier, listed, late])):
+            with time_machine.travel(clock, tick=False):
+                result = self._sync(CHARGE_RESOURCE_NAME, charges, "created", watermark)
+            rows = [row for table in result.items for row in table.to_pylist()]
+            loaded.extend(row["id"] for row in rows)
+            watermark = max((row["created"] for row in rows), default=watermark)
+
+        assert sorted(loaded) == ["ch_0", "ch_1", "ch_2"]
 
     def test_a_backlog_with_nothing_at_or_before_the_watermark_loads_in_one_run(self) -> None:
         charges: list[dict[str, Any]] = [
