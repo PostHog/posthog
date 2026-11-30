@@ -54,6 +54,7 @@ from products.marketing_analytics.backend.hogql_queries.marketing_analytics_tabl
     MarketingAnalyticsTableQueryRunner,
 )
 from products.marketing_analytics.backend.hogql_queries.marketing_recommendations import (
+    BELOW_AVERAGE,
     DISAPPROVED,
     GOOGLE_ADS_ACCOUNT_LABEL,
     LIMITED_APPROVALS,
@@ -1056,6 +1057,7 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 stats_table,
             )
         }
+        ratings = self._below_average_keywords(source)
         return [
             AdGroupAds(
                 campaign_id=row[0],
@@ -1064,6 +1066,8 @@ class MarketingAnalyticsRecommendationsQueryRunner(
                 cost=spend[row[1]][0],
                 impressions=spend[row[1]][1],
                 ad_strengths=strengths.get(row[1], ()),
+                below_average_ctr_keywords=ratings.get(row[1], ((), ()))[0],
+                below_average_relevance_keywords=ratings.get(row[1], ((), ()))[1],
             )
             for row in self._select(
                 """
@@ -1076,6 +1080,29 @@ class MarketingAnalyticsRecommendationsQueryRunner(
             )
             if row[1] in spend and spend[row[1]][0]
         ]
+
+    def _below_average_keywords(
+        self, source: MarketingAnalyticsRecommendationsSource
+    ) -> dict[str, tuple[tuple[str, ...], tuple[str, ...]]]:
+        table = source.keywordTable
+        if not table or not self._readable(table):
+            return {}
+        rows = self._select(
+            """
+            SELECT toString(ad_group_id),
+                arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({ctr}) = {below_average})),
+                arraySort(groupUniqArrayIf(lower(trim(ad_group_criterion_keyword_text)), toString({relevance}) = {below_average}))
+            FROM {table}
+            WHERE toString(ad_group_criterion_status) = 'ENABLED' AND trim(ad_group_criterion_keyword_text) != ''
+            GROUP BY ad_group_id
+            HAVING countIf(toString({ctr}) = {below_average} OR toString({relevance}) = {below_average}) > 0
+            """,
+            table,
+            ctr=self._field(table, "ad_group_criterion_quality_info_search_predicted_ctr"),
+            relevance=self._field(table, "ad_group_criterion_quality_info_creative_quality_score"),
+            below_average=ast.Constant(value=BELOW_AVERAGE),
+        )
+        return {row[0]: (tuple(row[1]), tuple(row[2])) for row in rows}
 
     def _policy_ads(self, source: MarketingAnalyticsRecommendationsSource) -> list[PolicyAds]:
         if not source.adTable or not self._readable(source.adTable):

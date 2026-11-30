@@ -346,6 +346,26 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
             },
         ],
     }),
+    recommendation({
+        rule: 'ad_copy',
+        level: 'ad_group',
+        subject: 'Features',
+        campaign: 'Search - Generic',
+        action: 'Write headlines for its low-CTR keywords',
+        reason: 'It spent $900 in the selected dates. Google rates the expected click-through rate below average for 5 keywords, such as "crm for startups", "crm software" and "sales crm". Below average ratings raise what each click costs and lower how often the ads show.',
+        impactDirection: 'gain',
+        steps: [
+            {
+                text: 'Open Ads in Google Ads and filter by Ad group for this ad group.',
+                copyValue: 'Features',
+                url: 'https://ads.google.com/aw/ads',
+                linkText: 'Ads',
+            },
+            {
+                text: 'Edit the headlines so they repeat the searches behind 5 keywords, such as "crm for startups", "crm software" and "sales crm". Add a reason to click, such as a price, a free trial or the feature the search names, and save.',
+            },
+        ],
+    }),
 ]
 
 const QUERY_URL = '/api/environments/:team_id/query/MarketingAnalyticsRecommendationsQuery/'

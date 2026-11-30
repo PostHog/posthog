@@ -171,6 +171,8 @@ PRESENCE_OR_INTEREST = "PRESENCE_OR_INTEREST"
 AD_STRENGTH_ORDER = {"POOR": 0, "AVERAGE": 1, "GOOD": 2, "EXCELLENT": 3}
 RESPONSIVE_SEARCH_ADS_TO_TEST = 2
 MIN_AD_TEST_MONTHLY_IMPRESSIONS = 1000
+BELOW_AVERAGE = "BELOW_AVERAGE"
+QUALITY_KEYWORDS_SHOWN = 3
 CAMPAIGN_PARAMETERS = frozenset(CAMPAIGN_PROPERTIES)
 BENCHMARK_LABELS = {
     BenchmarkSource.TARGET_CPA: "the campaign's target CPA",
@@ -307,6 +309,8 @@ class AdGroupAds:
     impressions: float
     # Ad strength of each enabled responsive search ad. PENDING while Google has not rated an ad yet.
     ad_strengths: tuple[str, ...]
+    below_average_ctr_keywords: tuple[str, ...] = ()
+    below_average_relevance_keywords: tuple[str, ...] = ()
 
 
 @frozen
@@ -724,9 +728,7 @@ class _Recommender:
             findings.append("It has no enabled responsive search ad.")
             steps.append(Step(text="Add a responsive search ad and save."))
         # Two ads split the impressions, so a test needs volume before either ad learns anything.
-        elif ad_group.impressions * self.per_month < MIN_AD_TEST_MONTHLY_IMPRESSIONS:
-            return None
-        else:
+        elif ad_group.impressions * self.per_month >= MIN_AD_TEST_MONTHLY_IMPRESSIONS:
             if len(ad_group.ad_strengths) < RESPONSIVE_SEARCH_ADS_TO_TEST:
                 actions.append("add a second responsive search ad")
                 findings.append(
@@ -743,16 +745,52 @@ class _Recommender:
                 steps.append(
                     Step(text="Open each ad rated Poor or Average, follow its ad strength suggestions, and save.")
                 )
-            if not actions:
-                return None
-        action = " and ".join(actions)
+        if actions:
+            findings.append(
+                "Google recommends at least two responsive search ads rated Good or Excellent in each ad group."
+            )
+        if ctr_keywords := ad_group.below_average_ctr_keywords:
+            keywords = _keywords_phrase(ctr_keywords)
+            actions.append("write headlines for its low-CTR keywords")
+            findings.append(f"Google rates the expected click-through rate below average for {keywords}.")
+            steps.append(
+                Step(
+                    text=f"Edit the headlines so they repeat the searches behind {keywords}. Add a reason to click, "
+                    "such as a price, a free trial or the feature the search names, and save."
+                )
+            )
+        if relevance_keywords := ad_group.below_average_relevance_keywords:
+            keywords = _keywords_phrase(relevance_keywords)
+            actions.append("match its ads to its low-relevance keywords")
+            findings.append(f"Google rates the ad relevance below average for {keywords}.")
+            them = "it" if len(relevance_keywords) == 1 else "them"
+            if len(relevance_keywords) > QUALITY_KEYWORDS_SHOWN:
+                check = (
+                    "Check whether the keywords rated below average for ad relevance fit its theme, such as "
+                    f"{_quoted_examples(relevance_keywords)}."
+                )
+            else:
+                check = f"Check whether {keywords} {'fits' if them == 'it' else 'fit'} its theme."
+            steps.append(
+                Step(
+                    text=f"Open Keywords in Google Ads and filter by Ad group for this ad group. {check} If so, mention "
+                    f"{them} in the ads. If not, move {them} to a new ad group with ads written for {them}.",
+                    copyValue=ad_group.name,
+                    url=ADS_KEYWORDS_URL,
+                    linkText="Keywords",
+                )
+            )
+        if not actions:
+            return None
+        if ctr_keywords or relevance_keywords:
+            findings.append("Below average ratings raise what each click costs and lower how often the ads show.")
+        action = _join(actions)
         return self._recommendation(
             MarketingAnalyticsRecommendationRule.AD_COPY,
             "ad_group",
             ad_group.name,
             action[0].upper() + action[1:],
-            f"It spent {self._money(ad_group.cost)} in the selected dates. {' '.join(findings)} Google recommends "
-            "at least two responsive search ads rated Good or Excellent in each ad group.",
+            f"It spent {self._money(ad_group.cost)} in the selected dates. {' '.join(findings)}",
             None,
             "gain",
             "measured",
@@ -2385,6 +2423,19 @@ def _serves_search(channel_type: str | None, primary_status: str | None) -> bool
 
 def _passes_keyword(url_option: str | None) -> bool:
     return url_option is not None and KEYWORD_PARAMETER in url_option.lower()
+
+
+def _join(items: Sequence[str]) -> str:
+    return items[0] if len(items) == 1 else ", ".join(items[:-1]) + " and " + items[-1]
+
+
+def _quoted_examples(texts: tuple[str, ...]) -> str:
+    return _join([f'"{text}"' for text in texts[:QUALITY_KEYWORDS_SHOWN]])
+
+
+def _keywords_phrase(texts: tuple[str, ...]) -> str:
+    quoted = _quoted_examples(texts)
+    return quoted if len(texts) <= QUALITY_KEYWORDS_SHOWN else f"{len(texts)} keywords, such as {quoted}"
 
 
 def _round_money(amount: float | None) -> float | None:

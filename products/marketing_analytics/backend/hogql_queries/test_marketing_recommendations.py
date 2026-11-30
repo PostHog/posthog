@@ -1682,25 +1682,66 @@ class TestMarketingRecommendations(SimpleTestCase):
 
     @parameterized.expand(
         [
-            ("no_ads", (), 200.0, 0.0, {}, ("Add a responsive search ad", 2)),
-            ("one_strong_ad", ("GOOD",), 200.0, 1500.0, {}, ("Add a second responsive search ad", 2)),
+            ("no_ads", (), 200.0, 0.0, {}, {}, ("Add a responsive search ad", 2)),
+            ("one_strong_ad", ("GOOD",), 200.0, 1500.0, {}, {}, ("Add a second responsive search ad", 2)),
             (
                 "one_weak_ad",
                 ("AVERAGE",),
                 200.0,
                 1500.0,
                 {},
+                {},
                 ("Add a second responsive search ad and improve ad strength", 3),
             ),
-            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 1500.0, {}, ("Improve ad strength", 2)),
-            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 1500.0, {}, None),
-            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 1500.0, {}, None),
-            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 1500.0, {}, None),
-            ("too_few_impressions_to_test", ("AVERAGE",), 200.0, 900.0, {}, None),
-            ("no_ads_with_few_impressions", (), 200.0, 900.0, {}, ("Add a responsive search ad", 2)),
-            ("under_one_percent_of_spend", (), 9.0, 1500.0, {}, None),
-            ("paused_campaign", (), 200.0, 1500.0, {"primary_status": "PAUSED"}, None),
-            ("not_search", (), 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, None),
+            ("two_weak_ads", ("POOR", "AVERAGE"), 200.0, 1500.0, {}, {}, ("Improve ad strength", 2)),
+            ("two_ads_one_strong", ("POOR", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
+            ("two_strong_ads", ("GOOD", "EXCELLENT"), 200.0, 1500.0, {}, {}, None),
+            ("two_ads_not_rated_yet", ("PENDING", "PENDING"), 200.0, 1500.0, {}, {}, None),
+            ("too_few_impressions_to_test", ("AVERAGE",), 200.0, 900.0, {}, {}, None),
+            ("no_ads_with_few_impressions", (), 200.0, 900.0, {}, {}, ("Add a responsive search ad", 2)),
+            ("under_one_percent_of_spend", (), 9.0, 1500.0, {}, {}, None),
+            ("paused_campaign", (), 200.0, 1500.0, {"primary_status": "PAUSED"}, {}, None),
+            ("not_search", (), 200.0, 1500.0, {"channel_type": "PERFORMANCE_MAX"}, {}, None),
+            (
+                "strong_ads_with_low_expected_ctr",
+                ("GOOD", "EXCELLENT"),
+                200.0,
+                1500.0,
+                {},
+                {"below_average_ctr_keywords": ("crm", "crm software")},
+                ("Write headlines for its low-CTR keywords", 2),
+            ),
+            (
+                "low_ad_relevance_with_too_few_impressions_to_test",
+                ("AVERAGE",),
+                200.0,
+                900.0,
+                {},
+                {"below_average_relevance_keywords": ("free crm",)},
+                ("Match its ads to its low-relevance keywords", 2),
+            ),
+            (
+                "second_ad_and_both_ratings",
+                ("GOOD",),
+                200.0,
+                1500.0,
+                {},
+                {"below_average_ctr_keywords": ("crm",), "below_average_relevance_keywords": ("free crm",)},
+                (
+                    "Add a second responsive search ad, write headlines for its low-CTR keywords and match its ads to "
+                    "its low-relevance keywords",
+                    4,
+                ),
+            ),
+            (
+                "low_expected_ctr_under_one_percent_of_spend",
+                ("GOOD", "GOOD"),
+                9.0,
+                1500.0,
+                {},
+                {"below_average_ctr_keywords": ("crm",)},
+                None,
+            ),
         ]
     )
     def test_ad_copy_asks_for_two_responsive_search_ads_rated_good_or_better(
@@ -1710,6 +1751,7 @@ class TestMarketingRecommendations(SimpleTestCase):
         cost: float,
         impressions: float,
         campaign: dict[str, object],
+        ratings: dict[str, tuple[str, ...]],
         expected: tuple[str, int] | None,
     ) -> None:
         ad_group = AdGroupAds(
@@ -1719,6 +1761,8 @@ class TestMarketingRecommendations(SimpleTestCase):
             cost=cost,
             impressions=impressions,
             ad_strengths=strengths,
+            below_average_ctr_keywords=ratings.get("below_average_ctr_keywords", ()),
+            below_average_relevance_keywords=ratings.get("below_average_relevance_keywords", ()),
         )
         inputs = replace(_inputs((_campaign(**campaign),)), ad_groups=(ad_group,))
 

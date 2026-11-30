@@ -780,6 +780,22 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
             # Spend after the selected dates does not count.
             "11,2026-02-05,900000000,5000\n",
         )
+        keyword_columns = {
+            "ad_group_id": "Int64",
+            "ad_group_criterion_keyword_text": "String",
+            "ad_group_criterion_status": "String",
+            "ad_group_criterion_quality_info_search_predicted_ctr": "String",
+            "ad_group_criterion_quality_info_creative_quality_score": "String",
+        }
+        keywords = self._table(
+            "keyword",
+            keyword_columns,
+            ",".join(keyword_columns) + "\n"
+            "12,CRM Software ,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,crm software,ENABLED,BELOW_AVERAGE,ABOVE_AVERAGE\n"
+            "12,free crm,PAUSED,BELOW_AVERAGE,BELOW_AVERAGE\n"
+            "12,crm,ENABLED,AVERAGE,BELOW_AVERAGE\n",
+        )
 
         response = MarketingAnalyticsRecommendationsQueryRunner(
             query=MarketingAnalyticsRecommendationsQuery(
@@ -792,6 +808,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                         adTable=ads,
                         adGroupTable=ad_groups,
                         adGroupStatsTable=ad_group_stats,
+                        keywordTable=keywords,
                     )
                 ],
             ),
@@ -800,7 +817,7 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
         ).calculate()
 
         assert [
-            (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[0])
+            (rec.subject, rec.campaign, rec.action, rec.reason.split(". ")[:2])
             for rec in response.results
             if rec.rule == "ad_copy"
         ] == [
@@ -808,8 +825,17 @@ class TestMarketingAnalyticsRecommendationsQueryRunner(ClickhouseTestMixin, Base
                 "Pricing",
                 "Search",
                 "Add a second responsive search ad and improve ad strength",
-                "It spent $300 in the selected dates",
-            )
+                ["It spent $300 in the selected dates", "It has 1 enabled responsive search ad"],
+            ),
+            (
+                "Features",
+                "Search",
+                "Write headlines for its low-CTR keywords and match its ads to its low-relevance keywords",
+                [
+                    "It spent $300 in the selected dates",
+                    'Google rates the expected click-through rate below average for "crm software"',
+                ],
+            ),
         ]
 
     def _signups(self, utm_campaign: str, count: int, utm_source: str = "google") -> None:
