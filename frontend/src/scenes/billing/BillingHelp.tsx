@@ -1,5 +1,5 @@
 import { useActions, useValues } from 'kea'
-import { Suspense, useEffect } from 'react'
+import { Suspense, useEffect, useState } from 'react'
 
 import { IconArrowLeft, IconExternal } from '@posthog/icons'
 import { LemonButton, Link, Spinner } from '@posthog/lemon-ui'
@@ -48,7 +48,8 @@ const COST_GUIDES: { key: string; label: string; url: string }[] = [
 ]
 
 export function BillingHelp(): JSX.Element {
-    const { accountOwner, billing, billingError, billingPlan, minimumBillingAccessLevel } = useValues(billingLogic)
+    const { accountOwner, billing, billingLoading, billingPlan, minimumBillingAccessLevel } = useValues(billingLogic)
+    const { loadBilling } = useActions(billingLogic)
     const { openSupportForm } = useActions(supportLogic)
     const { reportBillingHelpViewed, reportBillingHelpLinkClicked, reportBillingHelpContactClicked } =
         useActions(billingHelpLogic)
@@ -60,8 +61,17 @@ export function BillingHelp(): JSX.Element {
     const contactName = accountOwner?.name?.trim() || null
     const contactEmail = accountOwner?.email?.trim() || null
     const hasAccountContact = !!(contactName || contactEmail)
-    // Billing loads lazily on first read, so the contact is unknown until it answers or fails.
-    const billingResolved = billing !== null || billingError !== null
+    // A failed billing request keeps the last state quietly, so the request itself is tracked: the
+    // contact is unknown until one request has started and finished.
+    const [billingRequested, setBillingRequested] = useState(false)
+    useEffect(() => {
+        if (billingLoading) {
+            setBillingRequested(true)
+        } else if (billing === null && !billingRequested) {
+            loadBilling()
+        }
+    }, [billingLoading]) // oxlint-disable-line react-hooks/exhaustive-deps
+    const billingResolved = billing !== null || (billingRequested && !billingLoading)
 
     useEffect(() => {
         if (billingResolved) {

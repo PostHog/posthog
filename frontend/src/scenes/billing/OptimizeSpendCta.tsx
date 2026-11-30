@@ -40,9 +40,10 @@ export function OptimizeSpendCta(): JSX.Element | null {
     const { user } = useValues(userLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     const { preflight } = useValues(preflightLogic)
-    const { searchParams } = useValues(router)
     const [openRequests, setOpenRequests] = useState(0)
-    const returningFromGitHub = !!searchParams[WIZARD_SPEND_AUDIT_URL_PARAM]
+    // Read once: the logic strips the parameter as soon as it mounts, and the modal has to stay
+    // mounted through the setup that follows.
+    const [returningFromGitHub] = useState(() => !!router.values.searchParams[WIZARD_SPEND_AUDIT_URL_PARAM])
 
     if (!currentProjectId || !user || !wizardSpendAuditEnabled(featureFlags, preflight)) {
         return null
