@@ -209,7 +209,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/API_GetSavingsPlansPurchaseRecommendation.html",
         "columns": {
             "recommendation_key": "Hash of the Savings Plans type, term, payment option, account and plan details that identifies the recommendation.",
-            "savings_plans_type": "Savings Plans type the recommendation is for: COMPUTE_SP, EC2_INSTANCE_SP or SAGEMAKER_SP.",
+            "savings_plans_type": "Savings Plans type the recommendation is for: COMPUTE_SP, EC2_INSTANCE_SP, SAGEMAKER_SP or DATABASE_SP.",
             "account_scope": "Whether the recommendation covers the whole organization (PAYER) or one member account (LINKED).",
             "term_in_years": "Savings Plans term of the recommendation.",
             "payment_option": "Payment option of the recommendation.",

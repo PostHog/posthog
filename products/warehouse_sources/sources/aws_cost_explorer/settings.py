@@ -101,7 +101,8 @@ RESERVATION_SERVICES = (
     "Amazon Redshift",
 )
 
-SAVINGS_PLANS_TYPES = ("COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP")
+# DATABASE_SP is newer than the pinned botocore model; the requests here are not validated against it.
+SAVINGS_PLANS_TYPES = ("COMPUTE_SP", "EC2_INSTANCE_SP", "SAGEMAKER_SP", "DATABASE_SP")
 
 FORECAST_METRICS = (
     "AMORTIZED_COST",
@@ -339,7 +340,7 @@ ENDPOINT_DESCRIPTIONS: dict[str, str] = {
     "cost_forecast_daily": "Forecast spend for each of the next 89 days, per cost metric, with an 80% prediction interval.",
     "rightsizing_recommendations": "Current recommendations to downsize or terminate idle and underused EC2 instances. Requires rightsizing recommendations to be turned on in Cost Explorer preferences.",
     "reservation_purchase_recommendations": "Current Reserved Instance purchase recommendations for EC2, RDS, ElastiCache and Redshift, for a 1-year No Upfront term based on the last 30 days of usage.",
-    "savings_plans_purchase_recommendations": "Current Compute, EC2 Instance and SageMaker Savings Plans purchase recommendations, for a 1-year No Upfront term based on the last 30 days of usage.",
+    "savings_plans_purchase_recommendations": "Current Compute, EC2 Instance, SageMaker and Database Savings Plans purchase recommendations, for a 1-year No Upfront term based on the last 30 days of usage.",
 }
 
 

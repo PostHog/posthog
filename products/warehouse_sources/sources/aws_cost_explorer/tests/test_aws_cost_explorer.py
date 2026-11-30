@@ -765,7 +765,7 @@ class TestGetRows:
         # A plan type with no recommendation comes back with an empty recommendation object.
         empty: dict[str, Any] = {"Metadata": {}, "SavingsPlansPurchaseRecommendation": {}}
         batches, send = self._run(
-            [recommendation("offering-a", "12.5"), empty, empty],
+            [recommendation("offering-a", "12.5"), empty, empty, empty],
             FakeResumeManager(),
             endpoint="savings_plans_purchase_recommendations",
         )
@@ -791,7 +791,7 @@ class TestGetRows:
 
         # New estimates for the same plan on the next sync must keep the same key.
         later, _ = self._run(
-            [recommendation("offering-a", "40"), empty, empty],
+            [recommendation("offering-a", "40"), empty, empty, empty],
             FakeResumeManager(),
             endpoint="savings_plans_purchase_recommendations",
         )
