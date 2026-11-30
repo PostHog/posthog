@@ -9,6 +9,7 @@ import { ReliabilityCard } from './cards/ReliabilityCard'
 import { RushHourCard } from './cards/RushHourCard'
 import { ShareCard } from './cards/ShareCard'
 import { SharesCard } from './cards/SharesCard'
+import { ShareSquare } from './cards/ShareSquare'
 import { SpeedCard } from './cards/SpeedCard'
 import { ToolCallsCard } from './cards/ToolCallsCard'
 import { TopToolsCard } from './cards/TopToolsCard'
@@ -139,3 +140,11 @@ export default meta
 type Story = StoryObj<typeof AllCards>
 
 export const Cards: Story = {}
+
+export const SquareDownload: Story = {
+    render: () => (
+        <div className="p-4">
+            <ShareSquare cards={CARDS} projectName="Weather Co" year={2026} />
+        </div>
+    ),
+}

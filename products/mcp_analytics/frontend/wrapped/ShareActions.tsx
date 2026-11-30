@@ -1,28 +1,35 @@
 import { useActions, useValues } from 'kea'
-import { type RefObject, useState } from 'react'
+import { useRef, useState } from 'react'
 
 import { IconDownload } from '@posthog/icons'
 import { LemonButton, lemonToast } from '@posthog/lemon-ui'
 
 import { downloadBlob } from 'lib/components/ExportButton/exporter'
+import { teamLogic } from 'scenes/teamLogic'
 
+import { ShareSquare } from './cards/ShareSquare'
 import { mcpWrappedLogic } from './mcpWrappedLogic'
 import { captureShareCard } from './shareImage'
 
-/** Downloads the share card as an image. It sits under the card, so it is never part of the picture. */
-export function ShareActions({ cardRef }: { cardRef: RefObject<HTMLDivElement> }): JSX.Element {
+/** Downloads the poster as a square image. It sits under the poster, so it is never part of the picture. */
+export function ShareActions(): JSX.Element | null {
     const { wrapped } = useValues(mcpWrappedLogic)
+    const { currentTeam } = useValues(teamLogic)
     const { shareCaptured } = useActions(mcpWrappedLogic)
     const [busy, setBusy] = useState(false)
-    const year = wrapped?.year ?? new Date().getFullYear()
+    const squareRef = useRef<HTMLDivElement>(null)
+
+    if (!wrapped) {
+        return null
+    }
 
     const download = async (): Promise<void> => {
-        if (!cardRef.current) {
+        if (!squareRef.current) {
             return
         }
         setBusy(true)
         try {
-            downloadBlob(await captureShareCard(cardRef.current), `mcp-wrapped-${year}.png`)
+            downloadBlob(await captureShareCard(squareRef.current), `mcp-wrapped-${wrapped.year}.png`)
             shareCaptured('download')
         } catch {
             lemonToast.error('Couldn’t create the image. Try again.')
@@ -33,6 +40,15 @@ export function ShareActions({ cardRef }: { cardRef: RefObject<HTMLDivElement> }
 
     return (
         <div className="mt-3 flex justify-center">
+            {/* The square is laid out off screen: the capture needs it rendered, and people only see the story. */}
+            <div className="fixed left-[-10000px] top-0" aria-hidden>
+                <ShareSquare
+                    ref={squareRef}
+                    cards={wrapped.cards}
+                    projectName={currentTeam?.name ?? 'Your project'}
+                    year={wrapped.year}
+                />
+            </div>
             <LemonButton
                 type="primary"
                 className="MCPWrapped__download"
