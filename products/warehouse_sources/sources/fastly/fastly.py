@@ -13,8 +13,10 @@ from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
     flatten_jsonapi,
+    format_datetime,
     frozen,
     make_tracked_session,
+    parse_datetime_or_epoch,
     retry_with_deadline,
 )
 
@@ -468,26 +470,32 @@ def _get_events_rows(
     resumable_source_manager: ResumableSourceManager[FastlyResumeConfig],
     incremental_start: int | None,
 ) -> Iterator[list[dict[str, Any]]]:
-    """Read the account event log oldest first. The next page URL is built here rather than taken
-    from `links.next`, so every page keeps the `created_at` filter and the sort."""
-    params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
-    if incremental_start is not None:
-        params["filter[created_at][gte]"] = datetime.fromtimestamp(incremental_start, tz=UTC).strftime(
-            "%Y-%m-%dT%H:%M:%SZ"
-        )
+    """Read the account event log oldest first, as a keyset walk on `created_at`.
 
-    def page_url(number: int) -> str:
-        return _build_url(f"{FASTLY_BASE_URL}{config.path}", {**params, "page[number]": number}, safe="[]")
-
+    `created_at` has second precision and one action can log several events in the same second, so
+    paging by number over that sort could skip a tied event at a page boundary. Each next request
+    instead starts at the newest `created_at` of the page before, with `gte`, and re-reads the tied
+    events (merge dedupes on `id`). `links.next` only says whether more events exist."""
+    since = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
     page = 1
+
+    def page_url() -> str:
+        params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
+        if since is not None:
+            params["filter[created_at][gte]"] = since
+        params["page[number]"] = page
+        return _build_url(f"{FASTLY_BASE_URL}{config.path}", params, safe="[]")
+
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and resume.next_url:
         url = _require_fastly_host(resume.next_url) or ""
-        page_param = parse_qs(urlsplit(url).query).get("page[number]", [""])[0]
+        query = parse_qs(urlsplit(url).query)
+        since = next(iter(query.get("filter[created_at][gte]", [])), None)
+        page_param = query.get("page[number]", [""])[0]
         page = int(page_param) if page_param.isdigit() else 1
         logger.debug(f"Fastly: resuming {config.name} from URL: {url}")
     else:
-        url = page_url(page)
+        url = page_url()
 
     while True:
         response = _fetch(session, url, headers, logger)
@@ -502,8 +510,19 @@ def _get_events_rows(
                 yield rows
             return
 
-        page += 1
-        url = page_url(page)
+        newest = max(
+            (moment for moment in (parse_datetime_or_epoch(row.get("created_at")) for row in rows) if moment),
+            default=None,
+        )
+        bound = parse_datetime_or_epoch(since) if since is not None else None
+        if newest is not None and (bound is None or newest > bound):
+            since = format_datetime(newest, "iso_z")
+            page = 1
+        else:
+            # A whole page of events in the same second cannot move the keyset forward, so step
+            # through that second by page number.
+            page += 1
+        url = page_url()
         resumable_source_manager.save_state(FastlyResumeConfig(next_url=url))
         yield rows
 

@@ -560,12 +560,16 @@ class TestGetRowsJsonApiList:
 
 
 class TestGetRowsEvents:
-    def _url(self, page: int, since: str | None = None) -> str:
+    def _url(self, page: int = 1, since: str | None = None) -> str:
         params: dict[str, Any] = {"sort": "created_at", "page[size]": 100}
         if since is not None:
             params["filter[created_at][gte]"] = since
         params["page[number]"] = page
         return unquote(_build_url(f"{FASTLY_BASE_URL}/events", params))
+
+    @staticmethod
+    def _event(event_id: str, created_at: str) -> dict[str, Any]:
+        return {"id": event_id, "type": "event", "attributes": {"created_at": created_at}}
 
     @parameterized.expand(
         [
@@ -573,22 +577,18 @@ class TestGetRowsEvents:
             ("incremental", True, "2023-11-14T22:13:20Z"),
         ]
     )
-    def test_walks_pages_keeping_the_filter_and_sort(self, _name: str, incremental: bool, since: str | None) -> None:
-        # `links.next` is only read as a "more pages" signal; the next URL keeps the filter and sort
-        # even when the link Fastly returns does not.
+    def test_next_page_starts_at_the_newest_event_of_the_page_before(
+        self, _name: str, incremental: bool, since: str | None
+    ) -> None:
+        # E2 and E3 share a second. Starting the next page at that second with `gte` reads E3 even
+        # when the API orders the tied events differently between requests.
         pages = {
-            self._url(1, since): {
-                "data": [
-                    {
-                        "id": "E1",
-                        "type": "event",
-                        "attributes": {"event_type": "version.activate", "created_at": "2026-09-01T10:00:00Z"},
-                    }
-                ],
+            self._url(since=since): {
+                "data": [self._event("E1", "2026-09-01T10:00:00Z"), self._event("E2", "2026-09-01T10:00:05Z")],
                 "links": {"next": "/events?page[number]=2"},
             },
-            self._url(2, since): {
-                "data": [{"id": "E2", "type": "event", "attributes": {"event_type": "user.login"}}],
+            self._url(since="2026-09-01T10:00:05Z"): {
+                "data": [self._event("E3", "2026-09-01T10:00:05Z"), self._event("E2", "2026-09-01T10:00:05Z")],
                 "links": {},
             },
         }
@@ -600,23 +600,30 @@ class TestGetRowsEvents:
             db_incremental_field_last_value=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
         )
         assert result.raised is None
-        assert [(row["id"], row["event_type"]) for row in result.rows] == [
-            ("E1", "version.activate"),
-            ("E2", "user.login"),
-        ]
-        assert result.params("filter[created_at][gte]") == [since, since]
+        assert [row["id"] for row in result.rows] == ["E1", "E2", "E3", "E2"]
+        assert result.params("filter[created_at][gte]") == [since, "2026-09-01T10:00:05Z"]
         assert result.params("sort") == ["created_at", "created_at"]
-        assert [unquote(state.next_url or "") for state in result.saved_states] == [self._url(2, since)]
+        assert [unquote(state.next_url or "") for state in result.committed_states] == [
+            self._url(since="2026-09-01T10:00:05Z")
+        ]
 
-    def test_resumes_from_the_saved_page_and_counts_on_from_it(self) -> None:
+    def test_a_page_tied_on_one_second_steps_on_by_page_number(self) -> None:
+        tied = "2026-09-01T10:00:05Z"
         pages = {
-            self._url(3): {"data": [{"id": "E3", "type": "event"}], "links": {"next": "/events?page[number]=4"}},
-            self._url(4): {"data": [], "links": {"next": "/events?page[number]=5"}},
+            self._url(3, since=tied): {
+                "data": [self._event("E7", tied)],
+                "links": {"next": "/events?page[number]=4"},
+            },
+            self._url(4, since=tied): {
+                "data": [self._event("E8", tied), self._event("E9", "2026-09-01T10:00:06Z")],
+                "links": {"next": "/events?page[number]=5"},
+            },
+            self._url(1, since="2026-09-01T10:00:06Z"): {"data": [], "links": {}},
         }
-        result = _drive("events", pages, resume_state=FastlyResumeConfig(next_url=self._url(3)))
+        result = _drive("events", pages, resume_state=FastlyResumeConfig(next_url=self._url(3, since=tied)))
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["E3"]
-        assert result.params("page[number]") == ["3", "4"]
+        assert [row["id"] for row in result.rows] == ["E7", "E8", "E9"]
+        assert result.params("page[number]") == ["3", "4", "1"]
 
 
 class TestGetRowsCustomerUsers:
