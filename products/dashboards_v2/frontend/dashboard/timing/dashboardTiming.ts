@@ -1,4 +1,4 @@
-import type { QueryOutcome, QueryTiming } from '../../widgets/core/widgetHostContext'
+import type { QueryOutcome, QueryTiming } from '../../panels/core/panelHostContext'
 
 /** What started a load: opening the dashboard, a refresh, a filter or time range change, or another tab. */
 export type DashboardLoadTrigger = 'load' | 'refresh' | 'filters' | 'tab'
@@ -178,9 +178,10 @@ export function createDashboardTiming({
                 const endedAt = now()
                 current.pending--
                 current.lastEndedAt = endedAt
-                current.firstResultAt ??= endedAt
                 current.slowestQueryMs = Math.max(current.slowestQueryMs ?? 0, endedAt - startedAt)
-                if (outcome === 'error') {
+                if (outcome === 'success') {
+                    current.firstResultAt ??= endedAt
+                } else if (outcome === 'error') {
                     current.failedQueryCount++
                 }
                 if (current.pending === 0) {

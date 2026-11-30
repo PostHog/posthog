@@ -19,6 +19,7 @@ const impact: TransactionalEmailImpactApi = {
     clicks_untracked: 0,
     window_days: 7,
     sessions: null,
+    sessions_capped_at: null,
     link_tagging_enabled: true,
     after_click: { sends: 16, converted: 4 },
     without_click: { sends: 50, converted: 1 },
@@ -127,6 +128,54 @@ describe('impactSteps', () => {
     })
 
     it.each([
+        ['counts the sessions', { ...impact, sessions: 7 }, 'on', 7, undefined, 'From sends with link tracking on'],
+        [
+            'shows no sessions as zero',
+            { ...impact, sessions: 0 },
+            'on',
+            0,
+            undefined,
+            'From sends with link tracking on',
+        ],
+        [
+            'names the limit when the count is capped',
+            { ...impact, sessions: 7, sessions_capped_at: 10000 },
+            'on',
+            7,
+            undefined,
+            'From the latest 10,000 clicked sends',
+        ],
+        [
+            'reads an answer without the cap field as uncapped',
+            { ...impact, sessions: 7, sessions_capped_at: undefined } as unknown as TransactionalEmailImpactApi,
+            'on',
+            7,
+            undefined,
+            'From sends with link tracking on',
+        ],
+        [
+            'says why when the count is missing',
+            impact,
+            'on',
+            null,
+            "Couldn't count",
+            'Reload to try again. Counting sessions also needs access to query events.',
+        ],
+        [
+            'leaves a sensitive email unmeasured',
+            { ...impact, sessions: 7 },
+            'sensitive-email',
+            null,
+            'Not measured',
+            undefined,
+        ],
+    ] as const)('shows the session step: %s', (_, data, linkTagging, value, missing, note) => {
+        const sessionStep = impactSteps(data, null, linkTagging)[4]
+
+        expect([sessionStep.value, sessionStep.missing, sessionStep.note]).toEqual([value, missing, note])
+    })
+
+    it.each([
         [
             'every send went out untracked',
             untracked,
@@ -144,7 +193,7 @@ describe('impactSteps', () => {
             { ...impact, clicked: 0, after_click: { sends: 0, converted: 0 } },
             [60, undefined],
             [0, undefined],
-            ['Needs link tagging', true, expect.stringContaining('Connecting email clicks to sessions is off')],
+            [undefined, true, undefined],
             [null, 'No clicks', 'This counts conversions after a click, and no clicks were recorded in this period.'],
         ],
         [
@@ -152,7 +201,7 @@ describe('impactSteps', () => {
             { ...impact, after_click: { sends: 0, converted: 0 } },
             [60, undefined],
             [20, undefined],
-            ['Needs link tagging', true, expect.stringContaining('Connecting email clicks to sessions is off')],
+            [undefined, true, undefined],
             [null, 'None followed', "PostHog couldn't tie any of the 20 clicked sends"],
         ],
         [
@@ -160,7 +209,7 @@ describe('impactSteps', () => {
             { ...impact, clicked: 1, after_click: { sends: 0, converted: 0 } },
             [60, undefined],
             [1, undefined],
-            ['Needs link tagging', true, expect.stringContaining('Connecting email clicks to sessions is off')],
+            [undefined, true, undefined],
             [null, 'None followed', "PostHog couldn't tie the clicked send in this period to a person."],
         ],
         [
@@ -229,7 +278,7 @@ describe('impactSteps', () => {
             { ...impact, clicked: 0, not_clicked: 50, clicks_untracked: 40, after_click: { sends: 0, converted: 0 } },
             [60, undefined],
             [0, undefined],
-            ['Needs link tagging', true, expect.stringContaining('Connecting email clicks to sessions is off')],
+            [undefined, true, undefined],
             [null, 'No clicks', 'This counts conversions after a click, and no clicks were recorded'],
         ],
         [
@@ -237,7 +286,7 @@ describe('impactSteps', () => {
             { ...untracked, clicked: 3 },
             [0, undefined],
             [3, undefined],
-            ['Needs link tagging', true, expect.stringContaining('Connecting email clicks to sessions is off')],
+            [undefined, true, undefined],
             [null, 'None followed', "PostHog couldn't tie any of the 3 clicked sends"],
         ],
         [
@@ -245,7 +294,7 @@ describe('impactSteps', () => {
             { ...untracked, not_clicked: 50, untracked: 40, without_click: impact.without_click },
             [0, undefined],
             [0, undefined],
-            ['Needs link tagging', true, expect.stringContaining('Connecting email clicks to sessions is off')],
+            [undefined, true, undefined],
             [null, 'No clicks', 'This counts conversions after a click, and no clicks were recorded'],
         ],
     ] as const)('says why a step has no data when %s', (_, data, opened, clicked, session, converted) => {

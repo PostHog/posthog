@@ -34,7 +34,7 @@ def rehost_images(
 ) -> RehostedWorkflow:
     """The workflow with every Customer.io-hosted email image pointing at a copy in the media library."""
     urls_by_step = {
-        action["id"]: list(dict.fromkeys(_asset_urls(body)))
+        action["id"]: list(dict.fromkeys(asset_urls(body)))
         for action in workflow["actions"]
         if (body := _html(action)) is not None
     }
@@ -132,7 +132,7 @@ def _copy_images(team: Team, user: User, urls: list[str], budget: ImageBudget) -
     return {url: copies[source] for url, source in sources.items() if source in copies}
 
 
-def _asset_urls(body: str) -> list[str]:
+def asset_urls(body: str) -> list[str]:
     return [
         url
         for match in _ASSET_URL.finditer(body)
