@@ -26,6 +26,7 @@ from posthog.dataclasses import frozen
 
 from products.warehouse_sources_queue.backend.core.jobs_db import (
     BATCH_TABLE,
+    LEASE_CLAIM_CONFLICT_SQL,
     LEASE_TABLE,
     LEASE_TTL_SECONDS,
     PARTITION_PRUNING_INTERVAL,
@@ -70,17 +71,7 @@ async def claim_group_leases(
             SELECT g.team_id, g.schema_id, %(owner)s, now() + make_interval(secs => %(ttl)s), now(), now()
             FROM unnest(%(team_ids)s::bigint[], %(schema_ids)s::varchar[]) AS g(team_id, schema_id)
             ORDER BY g.team_id, g.schema_id
-            ON CONFLICT (team_id, schema_id) DO UPDATE
-                SET owner_token = excluded.owner_token,
-                    expires_at = excluded.expires_at,
-                    acquired_at = CASE
-                        WHEN {LEASE_TABLE}.owner_token = excluded.owner_token THEN {LEASE_TABLE}.acquired_at
-                        ELSE now()
-                    END,
-                    updated_at = now()
-                WHERE {LEASE_TABLE}.expires_at < now()
-                   OR {LEASE_TABLE}.owner_token = excluded.owner_token
-            RETURNING team_id, schema_id
+            {LEASE_CLAIM_CONFLICT_SQL}
             """,
             {"team_ids": team_ids, "schema_ids": schema_ids, "owner": owner_token, "ttl": lease_ttl_seconds},
         )
@@ -97,25 +88,7 @@ async def release_group_leases(
 
     A lease row that another statement has locked stays and expires after its TTL.
     """
-    team_ids, schema_ids = _group_arrays(groups)
-    if not team_ids:
-        return
-    await conn.execute(
-        f"""
-        DELETE FROM {LEASE_TABLE}
-        WHERE id IN (
-            SELECT l.id
-            FROM {LEASE_TABLE} l
-            WHERE l.owner_token = %(owner)s
-              AND (l.team_id, l.schema_id) IN (
-                  SELECT * FROM unnest(%(team_ids)s::bigint[], %(schema_ids)s::varchar[])
-              )
-            ORDER BY l.team_id, l.schema_id
-            FOR UPDATE SKIP LOCKED
-        )
-        """,
-        {"owner": owner_token, "team_ids": team_ids, "schema_ids": schema_ids},
-    )
+    await BatchQueue.unlock_groups(conn, groups=groups, owner_token=owner_token, skip_locked=True)
 
 
 async def groups_with_live_batches(
