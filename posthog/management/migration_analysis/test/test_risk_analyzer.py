@@ -1,9 +1,13 @@
+import uuid
+
 import pytest
 from unittest.mock import MagicMock, patch
 
 from django.conf import settings
+from django.contrib.postgres.functions import RandomUUID
 from django.db import migrations, models
 from django.db.migrations.state import ModelState, ProjectState
+from django.utils import timezone
 
 from parameterized import parameterized
 
@@ -31,6 +35,10 @@ from posthog.migration_helpers import (
     SafeRemoveIndexConcurrently,
     ValidateConstraint,
 )
+
+
+def _custom_default():
+    return {"version": 1}
 
 
 def create_mock_operation(op_class, **kwargs):
@@ -149,6 +157,31 @@ class TestAddFieldOperations:
         assert risk.score == 5
         assert "locks table" in risk.reason.lower()
         assert risk.level == RiskLevel.BLOCKED
+
+    @parameterized.expand(
+        [
+            ("list_default", models.JSONField(default=list), 1),
+            ("dict_default", models.JSONField(default=dict), 1),
+            ("custom_callable_default", models.JSONField(default=_custom_default), 2),
+            ("volatile_uuid_default", models.UUIDField(default=uuid.uuid4), 2),
+            ("volatile_now_default", models.DateTimeField(default=timezone.now), 2),
+            ("unique_volatile_default", models.UUIDField(default=uuid.uuid4, unique=True), 5),
+            ("unique_dict_default", models.JSONField(default=dict, unique=True), 5),
+            ("constant_db_default", models.BooleanField(db_default=False), 1),
+            ("function_db_default", models.UUIDField(db_default=RandomUUID()), 5),
+            (
+                "function_db_default_beside_python_default",
+                models.UUIDField(default=uuid.uuid4, db_default=RandomUUID()),
+                5,
+            ),
+        ]
+    )
+    def test_add_not_null_with_computed_default(self, _name, field, expected_score):
+        op = migrations.AddField(model_name="testmodel", name="test_field", field=field)
+
+        risk = self.analyzer.analyze_operation(op)
+
+        assert risk.score == expected_score
 
     def test_add_many_to_many_field(self):
         """ManyToMany fields create junction tables, not columns - always safe."""

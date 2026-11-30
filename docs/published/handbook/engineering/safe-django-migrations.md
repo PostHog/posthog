@@ -398,7 +398,9 @@ This gives you a clean Python API without the risk of renaming the database colu
 
 ## Adding NOT NULL Columns
 
-**Problem:** Adding a `NOT NULL` column without a default (or with a volatile default like `uuid4()` or `now()`) requires rewriting the entire table. This locks the table and can cause deployment timeouts.
+**Problem:** Adding a `NOT NULL` column without a default requires rewriting the entire table. This locks the table and can cause deployment timeouts.
+
+A Python `default=` does not rewrite the table, even a callable one. Django calls the callable once, adds the column with that value as a constant `DEFAULT`, and then drops the default. Postgres 11 and later store a constant default without touching the rows. The cost is that every existing row gets the same value: one `uuid4()`, or the time the migration ran for `timezone.now`. With `unique=True` the migration fails on any table with two or more rows. A `db_default=` that is a volatile database function such as `RandomUUID()` is different: Postgres evaluates it for each row and rewrites the table.
 
 ### Why This Is Dangerous
 

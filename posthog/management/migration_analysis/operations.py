@@ -22,6 +22,9 @@ _LONE_DROP_COLUMN_IF_EXISTS = re.compile(
     r'ALTER\s+TABLE\s+"?\w+"?\s+DROP\s+COLUMN\s+IF\s+EXISTS\s+"?\w+"?\s*;?', re.IGNORECASE
 )
 
+# Callables that return an empty or zero value, so one call stands for every row.
+_CONSTANT_CALLABLE_DEFAULTS = (list, dict, set, tuple, frozenset, str, int, float, bool)
+
 
 def is_unmanaged_model(op, migration, unapplied_migrations=None) -> bool:
     """Check if operation should be skipped due to managed=False.
@@ -94,6 +97,10 @@ class AddFieldAnalyzer(OperationAnalyzer):
         if field.null:
             return self._analyze_nullable_field(op)
 
+        # Django puts db_default in the ADD COLUMN and leaves the Python default out of the SQL.
+        if field.has_db_default():
+            return self._analyze_db_default(op, field)
+
         has_default = field.default != models.NOT_PROVIDED
         if not has_default:
             return self._risk_not_null_no_default(op)
@@ -129,6 +136,23 @@ While the lock request waits behind running queries, every new query on the tabl
 [See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
         )
 
+    def _analyze_db_default(self, op, field) -> OperationRisk:
+        if isinstance(field._db_default_expression, models.Value):
+            return self._risk_constant_default(op)
+
+        return OperationRisk(
+            type=self.operation_type,
+            score=5,
+            reason="Adding NOT NULL field with a database function as db_default: Postgres evaluates it per row if it is volatile",
+            details={"model": op.model_name, "field": op.name, "db_default": str(field.db_default)},
+            guidance=f"""Postgres keeps the table as it is only for a non-volatile default. A volatile function (`gen_random_uuid()`, `random()`, `clock_timestamp()`) rewrites the whole table under an ACCESS EXCLUSIVE lock. A stable one such as `now()` does not. If the function is volatile, deploy in 3 phases:
+1. Add column as nullable, deploy
+2. Backfill data for all rows
+3. Add NOT NULL constraint, deploy
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
+        )
+
     def _analyze_not_null_with_default(self, op, field) -> OperationRisk:
         """Analyze NOT NULL field with default value."""
         if not callable(field.default):
@@ -146,19 +170,41 @@ While the lock request waits behind running queries, every new query on the tabl
         )
 
     def _analyze_callable_default(self, op, field) -> OperationRisk:
-        """Analyze callable defaults (functions)."""
+        """Analyze callable defaults (functions).
+
+        Django calls the function once (effective_default), adds the column with that value as a
+        constant DEFAULT, and then drops the default. Postgres 11+ stores the constant without a
+        rewrite, so the risk is not the lock: it is that every existing row gets the same value.
+        """
         default_name = getattr(field.default, "__name__", str(field.default))
+        details = {"model": op.model_name, "field": op.name, "default": default_name}
+
+        if field.unique or field.primary_key:
+            return OperationRisk(
+                type=self.operation_type,
+                score=5,
+                reason=f"Adding unique NOT NULL field with callable default ({default_name}) fails on a table with 2+ rows",
+                details=details,
+                guidance=f"""Django calls `{default_name}()` once and gives every existing row that value, so the unique index fails as soon as the table has two rows. Deploy in 3 phases:
+1. Add column as nullable, deploy
+2. Backfill a distinct value for every row
+3. Add the NOT NULL and unique constraints, deploy
+
+[See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
+            )
+
+        if field.default in _CONSTANT_CALLABLE_DEFAULTS:
+            return self._risk_constant_default(op)
 
         if VolatileFunctionDetector.is_volatile(default_name):
             return OperationRisk(
                 type=self.operation_type,
-                score=5,
-                reason=f"Adding NOT NULL field with volatile default ({default_name}) rewrites entire table",
-                details={"model": op.model_name, "field": op.name, "default": default_name},
-                guidance=f"""Volatile defaults (like `uuid4()`, `now()`, `random()`) require a table rewrite. Deploy in 3 phases:
-1. Add column as nullable, deploy
-2. Backfill data for all rows
-3. Add NOT NULL constraint, deploy
+                score=2,
+                reason=f"Adding NOT NULL field with volatile default ({default_name}): every existing row gets the same value",
+                details=details,
+                guidance=f"""Django calls `{default_name}()` once, so every existing row gets the same value (one uuid, or the time the migration ran). New rows get their own value. The table is not rewritten.
+
+If existing rows need their own values, add the column as nullable, backfill it, then add NOT NULL.
 
 [See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#adding-not-null-columns)""",
             )
@@ -166,8 +212,8 @@ While the lock request waits behind running queries, every new query on the tabl
         return OperationRisk(
             type=self.operation_type,
             score=2,
-            reason=f"Adding NOT NULL field with callable default ({default_name}) - verify it's stable",
-            details={"model": op.model_name, "field": op.name, "default": default_name},
+            reason=f"Adding NOT NULL field with callable default ({default_name}): every existing row gets the value of one call",
+            details=details,
         )
 
 
