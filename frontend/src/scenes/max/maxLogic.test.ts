@@ -5,9 +5,11 @@ import { expectLogic, partial } from 'kea-test-utils'
 
 import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { getCurrentTeamId, getCurrentUserIdOrNone } from 'lib/utils/getAppContext'
 import { urls } from 'scenes/urls'
 
 import { REPORT_AI_PANEL, SCOUT_AI_PANEL, SIDE_PANEL_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
 import { runnerPanelLogic } from '~/layout/ai/runnerPanelLogic'
 import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { useMocks } from '~/mocks/jest'
@@ -19,14 +21,9 @@ import { composerSeedLogic } from 'products/posthog_ai/frontend/api/logics'
 
 import { maxContextLogic } from './maxContextLogic'
 import { maxGlobalLogic } from './maxGlobalLogic'
-import {
-    PENDING_MAX_CONTEXT_KEY,
-    QUESTION_SUGGESTIONS_DATA,
-    maxLogic,
-    mergeConversationHistory,
-    mergeConversations,
-} from './maxLogic'
+import { QUESTION_SUGGESTIONS_DATA, maxLogic, mergeConversationHistory, mergeConversations } from './maxLogic'
 import { maxThreadLogic } from './maxThreadLogic'
+import { MaxContextType, MaxEventContext } from './maxTypes'
 import { MOCK_CONVERSATION, MOCK_CONVERSATION_ID, maxMocks } from './testUtils'
 
 describe('maxLogic', () => {
@@ -173,23 +170,26 @@ describe('maxLogic', () => {
         expect(logic.values.question).toBe('Existing draft')
     })
 
-    it('sets autoRun and question when URL has hash param #panel=max:!Foo', async () => {
-        // Set up sidePanelStateLogic with the options before mounting maxLogic
-        sidePanelStateLogic.mount()
-        await expectLogic(sidePanelStateLogic, () => {
-            sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max, '!Foo')
-        }).toDispatchActions(['openSidePanel'])
+    it.each(['Foo', 'Fo\u202Eo\u{E0020}\u{E0041}\u{E0042}\u{E0101}'])(
+        'prefills the question without autoRun for a panel URL with %j',
+        async (question) => {
+            // Set up sidePanelStateLogic with the options before mounting maxLogic
+            sidePanelStateLogic.mount()
+            await expectLogic(sidePanelStateLogic, () => {
+                sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max, `!${question}`)
+            }).toDispatchActions(['openSidePanel'])
 
-        // Must create the logic first to spy on its actions
-        logic = maxLogic({ panelId: SIDE_PANEL_PANEL_ID })
-        logic.mount()
+            // Must create the logic first to spy on its actions
+            logic = maxLogic({ panelId: SIDE_PANEL_PANEL_ID })
+            logic.mount()
 
-        // Only mount maxLogic after setting up the router and sidePanelStateLogic
-        await expectLogic(logic).toMatchValues({
-            autoRun: true,
-            question: 'Foo',
-        })
-    })
+            // Only mount maxLogic after setting up the router and sidePanelStateLogic
+            await expectLogic(logic).toMatchValues({
+                autoRun: false,
+                question: 'Foo',
+            })
+        }
+    )
 
     it('does not set autoRun for #panel=max:!Foo when the new panel view is active', async () => {
         // In the new view the prompt is consumed by phaiSidePanelComposerSeedLogic; autoRun here too
@@ -247,65 +247,67 @@ describe('maxLogic', () => {
         expect(router.values.searchParams).toEqual({ task: 'task-1' })
     })
 
-    // The /ai?ask= deep link (e.g. "Start with AI") must not silently vanish when the org hasn't
-    // granted AI data-processing consent: askMax no-ops in that case, so the handler has to fall back
-    // to prefilling the composer. With consent it auto-sends via askMax instead.
+    it.each([true, false])('keeps in-app auto-submit gated on consent %s', async (consent) => {
+        initKeaTests(true, undefined, undefined, {
+            ...MOCK_DEFAULT_ORGANIZATION,
+            is_ai_data_processing_approved: consent,
+        })
+        useMocks(maxMocks)
+        router.actions.push(urls.ai())
+        const event: MaxEventContext = { type: MaxContextType.EVENT, id: 'event-1', name: '$pageview' }
+        const handoff = aiPromptLogic()
+        handoff.mount()
+        handoff.actions.requestPrompt('scene', {
+            id: 'in-app-request',
+            createdAt: Date.now(),
+            projectId: getCurrentTeamId(),
+            userId: getCurrentUserIdOrNone(),
+            prompt: 'Explain the demo chart',
+            autoSubmit: true,
+            mode: AgentMode.SQL,
+            uiContext: { events: [event] },
+        })
+        logic = maxLogic({ panelId: 'test' })
+        logic.mount()
+        logic.actions.applyInAppPrompt()
+        expect(logic.values.question).toBe('Explain the demo chart')
+        expect(logic.values.autoRun).toBe(consent)
+        expect(logic.values.inAppPromptMode).toEqual({ mode: AgentMode.SQL })
+        expect(maxContextLogic.values.compiledContext).toEqual({ events: [event] })
+        maxContextLogic.actions.removeContextEvent(event.id)
+        expect(maxContextLogic.values.compiledContext).toBeNull()
+        expect(handoff.values.pendingPrompts.scene).toBeNull()
+        logic.actions.applyInAppPrompt()
+        expect(logic.values.question).toBe('Explain the demo chart')
+        logic.actions.openConversation(MOCK_CONVERSATION_ID)
+        expect(logic.values.inAppPromptMode).toBeNull()
+        handoff.unmount()
+    })
+
     describe('ask URL parameter', () => {
-        it('prefills the composer without auto-sending when AI consent is not granted', async () => {
-            initKeaTests(true, undefined, undefined, {
-                ...MOCK_DEFAULT_ORGANIZATION,
-                is_ai_data_processing_approved: false,
-            })
-            useMocks(maxMocks)
-            router.actions.push(urls.ai(undefined, 'Explore my traces'))
+        it.each(['Explore my traces', 'Explore\u{E0041} my\u202E traces\u2066'])(
+            'prefills the composer without auto-sending when AI consent is not granted for %j',
+            async (ask) => {
+                initKeaTests(true, undefined, undefined, {
+                    ...MOCK_DEFAULT_ORGANIZATION,
+                    is_ai_data_processing_approved: false,
+                })
+                useMocks(maxMocks)
+                router.actions.push(urls.ai(undefined, ask))
 
-            logic = maxLogic({ panelId: 'test' })
-            logic.mount()
+                logic = maxLogic({ panelId: 'test' })
+                logic.mount()
 
-            await expectLogic(logic).toMatchValues({ question: 'Explore my traces' })
-        })
-
-        it('clears any pending deep-link context even when consent is not granted', async () => {
-            initKeaTests(true, undefined, undefined, {
-                ...MOCK_DEFAULT_ORGANIZATION,
-                is_ai_data_processing_approved: false,
-            })
-            useMocks(maxMocks)
-            sessionStorage.setItem(
-                PENDING_MAX_CONTEXT_KEY,
-                JSON.stringify({ context: { dashboards: [] }, timestamp: Date.now() })
-            )
-            router.actions.push(urls.ai(undefined, 'Explore my traces'))
-
-            logic = maxLogic({ panelId: 'test' })
-            logic.mount()
-
-            await expectLogic(logic).toMatchValues({ question: 'Explore my traces' })
-            expect(sessionStorage.getItem(PENDING_MAX_CONTEXT_KEY)).toBeNull()
-        })
-
-        it('auto-sends via askMax without prefilling when AI consent is granted', async () => {
-            initKeaTests(true, undefined, undefined, {
-                ...MOCK_DEFAULT_ORGANIZATION,
-                is_ai_data_processing_approved: true,
-            })
-            useMocks(maxMocks)
-            router.actions.push(urls.ai(undefined, 'Explore my traces'))
-
-            logic = maxLogic({ panelId: 'test' })
-            logic.mount()
-
-            await expectLogic(logic).toDispatchActions([
-                logic.actionCreators.askMax('Explore my traces', true, undefined),
-            ])
-            expect(logic.values.question).toBe('')
-        })
+                await expectLogic(logic).toMatchValues({ question: 'Explore my traces' })
+            }
+        )
 
         it.each([
+            [undefined, null],
             ['sql', AgentMode.SQL],
             ['sandbox', null],
             ['not-a-mode', null],
-        ])('sends the prompt in the mode that the link names (%s)', async (mode, expectedMode) => {
+        ])('keeps the prompt as a draft with consent and mode %s', async (mode, expectedMode) => {
             initKeaTests(true, undefined, undefined, {
                 ...MOCK_DEFAULT_ORGANIZATION,
                 is_ai_data_processing_approved: true,
@@ -314,11 +316,23 @@ describe('maxLogic', () => {
             router.actions.push(urls.ai(undefined, 'Explore my traces', mode))
 
             logic = maxLogic({ panelId: 'test' })
-            logic.mount()
+            await expectLogic(logic, () => {
+                logic.mount()
+            }).toNotHaveDispatchedActions(['askMax'])
+            expect(logic.values.question).toBe('Explore my traces')
+            expect(logic.values.autoRun).toBe(false)
 
-            await expectLogic(logic).toDispatchActions([
-                logic.actionCreators.askMax('Explore my traces', true, undefined, expectedMode),
-            ])
+            threadLogic = maxThreadLogic({
+                panelId: 'test',
+                conversationId: logic.values.frontendConversationId,
+                conversation: null,
+            })
+            await expectLogic(threadLogic, () => {
+                threadLogic!.mount()
+            }).toNotHaveDispatchedActions(['askMax'])
+            expect(threadLogic.values.agentMode).toBe(expectedMode)
+            threadLogic.actions.setAgentMode(AgentMode.ProductAnalytics)
+            expect(threadLogic.values.agentMode).toBe(AgentMode.ProductAnalytics)
         })
     })
 
@@ -528,7 +542,7 @@ describe('maxLogic', () => {
             logic.mount()
 
             await expectLogic(logic).toMatchValues({
-                autoRun: true,
+                autoRun: false,
                 question: 'Question',
             })
 
@@ -580,7 +594,7 @@ describe('maxLogic', () => {
             logic.mount()
 
             await expectLogic(logic).toMatchValues({
-                autoRun: true,
+                autoRun: false,
                 question: 'Write a query',
             })
 
@@ -609,7 +623,7 @@ describe('maxLogic', () => {
             await expectLogic(logic, () => {
                 sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max, 'mode=auto:!Question')
             }).toMatchValues({
-                autoRun: true,
+                autoRun: false,
                 question: 'Question',
             })
 
@@ -664,7 +678,7 @@ describe('maxLogic', () => {
             logic.mount()
 
             await expectLogic(logic).toMatchValues({
-                autoRun: true,
+                autoRun: false,
                 question: 'Question',
             })
 
@@ -693,7 +707,7 @@ describe('maxLogic', () => {
             await expectLogic(logic, () => {
                 sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max, '!My question')
             }).toMatchValues({
-                autoRun: true,
+                autoRun: false,
                 question: 'My question',
             })
 

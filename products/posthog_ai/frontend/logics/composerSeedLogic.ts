@@ -7,6 +7,7 @@ export interface ComposerSeed {
     autoSubmit: boolean
     contextItems?: AttachedContextItem[]
     files?: File[]
+    handoffRequestId?: string
 }
 
 // `panelId` keys the seed to a specific embedded composer (e.g. Max's side panel runner), matching the

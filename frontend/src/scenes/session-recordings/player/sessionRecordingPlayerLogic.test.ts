@@ -1,5 +1,6 @@
 import { MOCK_DEFAULT_ORGANIZATION, MOCK_DEFAULT_USER } from 'lib/api.mock'
 
+import { waitFor } from '@testing-library/react'
 import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import { HttpResponse } from 'msw'
@@ -8,8 +9,10 @@ import { EventType, IncrementalSource, eventWithTime } from 'posthog-js/rrweb-ty
 
 import { lemonToast } from '@posthog/lemon-ui'
 
+import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import * as domUtils from 'lib/utils/dom'
+import * as retryImportModule from 'lib/utils/retryImport'
 import { playerSettingsLogic } from 'scenes/session-recordings/player/playerSettingsLogic'
 import { sessionRecordingDataCoordinatorLogic } from 'scenes/session-recordings/player/sessionRecordingDataCoordinatorLogic'
 import * as sessionRecordingDataCoordinatorLogicModule from 'scenes/session-recordings/player/sessionRecordingDataCoordinatorLogic'
@@ -22,8 +25,13 @@ import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
 import { resumeKeaLoadersErrors, silenceKeaLoadersErrors } from '~/initKea'
+import { MAX_SIDE_PANEL_ID } from '~/layout/ai/aiPanelIds'
+import { aiPromptLogic } from '~/layout/ai/aiPromptLogic'
+import { attachedContextLogic } from '~/layout/ai/attachedContextLogic'
+import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { AvailableFeature, ExporterFormat, RecordingSegment, RecordingSnapshot, SessionPlayerState } from '~/types'
 
+import { composerAttachmentsLogic } from 'products/posthog_ai/frontend/api/logics'
 import { isUsableHeatmapUrl } from 'products/web_analytics/frontend/heatmaps/replayIframeData'
 
 import { deletedRecordingsLogic } from '../deletedRecordingsLogic'
@@ -35,6 +43,7 @@ import {
     setupSessionRecordingTest,
     snapshotsAsJSONLines,
 } from './__mocks__/test-setup'
+import { debugReplayChatLogic } from './player-meta/debugReplayChatLogic'
 import {
     findNewEvents,
     findSegmentForTimestamp,
@@ -344,6 +353,57 @@ describe('sessionRecordingPlayerLogic', () => {
                 isSkippingInactivity: true,
             })
         })
+    })
+
+    describe('debug with PostHog AI', () => {
+        it.each([false, true])(
+            'unstages only its own data when the handoff is cancelled, retried %s',
+            async (retried) => {
+                featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.PHAI_SANDBOX_MODE], {
+                    [FEATURE_FLAGS.PHAI_SANDBOX_MODE]: true,
+                })
+                const attachments = composerAttachmentsLogic({ attachmentsKey: MAX_SIDE_PANEL_ID })
+                attachments.mount()
+                attachedContextLogic.mount()
+                debugReplayChatLogic.mount()
+                aiPromptLogic.mount()
+                sidePanelStateLogic.mount()
+                router.actions.push(urls.replaySingle('2'))
+                const realRetryImport = retryImportModule.retryImport
+                let releaseChunk = (): void => {}
+                const chunkLoaded = new Promise<void>((resolve) => {
+                    releaseChunk = resolve
+                })
+                const loadChunk = jest.spyOn(retryImportModule, 'retryImport').mockImplementation(async (factory) => {
+                    await chunkLoaded
+                    return realRetryImport(factory)
+                })
+                ;(document as any).exitFullscreen = async (): Promise<void> => {}
+
+                try {
+                    logic.actions.debugRecordingWithAI('Debug this recording', false)
+                    await waitFor(() => expect(attachments.values.attachments).toHaveLength(1), { timeout: 5000 })
+                    expect(Object.keys(attachedContextLogic.values.providers)).toContain('replay-debug-test-2')
+
+                    const retryItems = [{ type: 'text', value: 'retry' }]
+                    if (retried) {
+                        attachedContextLogic.actions.registerContext('replay-debug-test-2', retryItems)
+                    }
+                    router.actions.push(urls.replay())
+                    releaseChunk()
+
+                    await waitFor(() => expect(attachments.values.attachments).toHaveLength(0))
+                    expect(attachedContextLogic.values.providers['replay-debug-test-2']).toEqual(
+                        retried ? retryItems : undefined
+                    )
+                    expect(debugReplayChatLogic.values.pendingDebugChat).toBeNull()
+                    expect(aiPromptLogic.values.pendingPrompts.sidepanel).toBeNull()
+                } finally {
+                    loadChunk.mockRestore()
+                    delete (document as any).exitFullscreen
+                }
+            }
+        )
     })
 
     describe('fullscreen across recordings', () => {

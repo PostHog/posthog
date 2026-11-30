@@ -24,6 +24,7 @@ export interface PendingDebugChat {
     sessionRecordingId: string
     /** The panel's client key for the optimistic run. It is null until the panel opens that run. */
     streamKey: string | null
+    requestId?: string
 }
 
 /** What the remembered chat found, read from the task's latest run. */
@@ -67,7 +68,14 @@ export interface debugReplayChatLogicActions {
         options: string | undefined
         tab: SidePanelTab
     } // sidePanelStateLogic
-    debugChatRequested: (sessionRecordingId: string) => {
+    debugChatRequestFailed: (requestId: string) => {
+        requestId: string
+    }
+    debugChatRequested: (
+        sessionRecordingId: string,
+        requestId?: string
+    ) => {
+        requestId: string | undefined
         sessionRecordingId: string
     }
     forgetDebugChat: (sessionRecordingId: string) => {
@@ -119,7 +127,8 @@ export const debugReplayChatLogic = kea<debugReplayChatLogicType>([
         ],
     })),
     actions({
-        debugChatRequested: (sessionRecordingId: string) => ({ sessionRecordingId }),
+        debugChatRequested: (sessionRecordingId: string, requestId?: string) => ({ sessionRecordingId, requestId }),
+        debugChatRequestFailed: (requestId: string) => ({ requestId }),
         rememberDebugChat: (sessionRecordingId: string, taskId: string) => ({ sessionRecordingId, taskId }),
         forgetDebugChat: (sessionRecordingId: string) => ({ sessionRecordingId }),
         openDebugChat: (sessionRecordingId: string) => ({ sessionRecordingId }),
@@ -150,7 +159,13 @@ export const debugReplayChatLogic = kea<debugReplayChatLogicType>([
         pendingDebugChat: [
             null as PendingDebugChat | null,
             {
-                debugChatRequested: (_, { sessionRecordingId }) => ({ sessionRecordingId, streamKey: null }),
+                debugChatRequested: (_, { sessionRecordingId, requestId }) => ({
+                    sessionRecordingId,
+                    requestId,
+                    streamKey: null,
+                }),
+                debugChatRequestFailed: (state, { requestId }) =>
+                    state?.requestId === requestId && state.streamKey === null ? null : state,
                 setActiveCreation: (state, { creation }) => {
                     if (!state) {
                         return state
