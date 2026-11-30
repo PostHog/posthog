@@ -87,6 +87,7 @@ from products.messaging.backend.facade.templates import (
 from products.messaging.backend.facade.transactional_email import (
     SENDER_ADDRESS_MAX_LENGTH,
     SENDER_ADDRESS_PATTERN,
+    TRANSACTIONAL_EMAIL_API_FLAG,
     AttachmentNotUploaded,
     AttachmentsRefused,
     CodeEmail,
@@ -609,7 +610,6 @@ IDEMPOTENCY_KEY_PARAMETER = OpenApiParameter(
 )
 
 
-TRANSACTIONAL_EMAIL_API_FLAG = "workflows-transactional-email-api"
 TRANSACTIONAL_PUSH_API_FLAG = "workflows-transactional-push-api"
 EMAIL_SCHEDULED_SENDS_FLAG = "workflows-email-scheduled-sends"
 SCHEDULED_SEND_MAX_LEAD = timedelta(days=7)
@@ -1509,6 +1509,7 @@ class TransactionalEmailSendMixin(RequestBodyCapMixin):
             logger.warning("Failed to capture transactional email usage event", error=str(e))
 
 
+@extend_schema(extensions={"x-swagger-tag": "email_templates"})
 @extend_schema_view(
     retrieve=extend_schema(parameters=[TEMPLATE_ID_PARAMETER]),
     update=extend_schema(parameters=[TEMPLATE_ID_PARAMETER]),
@@ -1850,6 +1851,7 @@ class MessageTemplatesViewSet(
         return Response(data)
 
 
+@extend_schema(extensions={"x-swagger-tag": "transactional_email"})
 class MessagingSendViewSet(TransactionalEmailSendMixin, TeamAndOrgViewSetMixin, viewsets.ViewSet):
     schema_docs_order = MessagingDocsOrder.SEND
     scope_object = "hog_flow"
