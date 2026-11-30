@@ -23,7 +23,14 @@ import structlog
 from posthog.admin.console.bridge import QueuedMessages
 from posthog.admin.console.confirm import ConfirmationToken
 from posthog.admin.console.panels import Fact, Gate, Operation, Owner, Panel, Tone
-from posthog.admin.console.records import RECORD_TYPES, RELATED_SEGMENT, SUPPORT_TICKET_PARAM, RecordLink, RecordType
+from posthog.admin.console.records import (
+    RECORD_TYPES,
+    RELATED_SEGMENT,
+    SUPPORT_TICKET_PARAM,
+    TOOLS_SEGMENT,
+    RecordLink,
+    RecordType,
+)
 from posthog.admin.console.registry import console
 from posthog.admin.console.related import RelatedRecords
 from posthog.admin.console.results import OperationResult, OperationResults, ResultState
@@ -399,7 +406,7 @@ def record_section(request: HttpRequest, record: str, pk: object, section: str) 
     obj = get_object_or_404(record_type.queryset(), pk=pk)
     # The query rides along, so a support ticket still fills in the reason on the record page.
     record_url = _with_query(record_type.url(obj), request)
-    if section == RELATED_SEGMENT:
+    if section in (RELATED_SEGMENT, TOOLS_SEGMENT):
         return redirect(record_url)
     if console.get_panel(record_type.key, section) is None:
         raise Http404("Unknown console panel")
@@ -698,11 +705,31 @@ def run_operation(request: HttpRequest, record: str, pk: object, panel_key: str,
     return response
 
 
-def _get_tool(tool_key: str) -> ConsoleTool:
+def _get_tool(request: HttpRequest, tool_key: str, record: str | None) -> ConsoleTool:
+    """The tool at this URL. Under a record's URL, only a tool about that record type, and only for a record that
+    exists."""
     tool = console.get_tool(tool_key)
     if tool is None:
         raise Http404("Unknown console tool")
+    if record is not None and (tool.subject != record or tool.subject_of(request) is None):
+        raise Http404("Unknown console tool for this record")
     return tool
+
+
+def _moved_under_record(request: HttpRequest, tool: ConsoleTool, record: str | None) -> HttpResponse | None:
+    """A redirect from a tool URL that names its record in the query, such as ?team=7, to the same page under that
+    record. Staff keep bookmarks to these URLs, so they keep working. The redirect keeps the method and the body, so a
+    form opened before the move still posts."""
+    if record is not None or tool.subject is None:
+        return None
+    obj = RECORD_TYPES[tool.subject].find(request.GET.get(tool.subject, ""))
+    if obj is None:
+        return None
+    query = request.GET.copy()
+    del query[tool.subject]
+    part = request.path.removeprefix(reverse("admin_console_tool", kwargs={"tool_key": tool.key}))
+    url = tool.url_for(obj) + part + (f"?{query.urlencode()}" if query else "")
+    return redirect(url, preserve_request=True)
 
 
 def _query_suffix(request: HttpRequest) -> str:
@@ -736,8 +763,11 @@ def _place_crumbs(
 
 
 @require_safe
-def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
-    tool = _get_tool(tool_key)
+def tool_page(request: HttpRequest, tool_key: str, record: str | None = None, pk: object = None) -> HttpResponse:
+    tool = _get_tool(request, tool_key, record)
+    moved = _moved_under_record(request, tool, record)
+    if moved is not None:
+        return moved
     RecentTools.remember(request, tool)
     app_response = tool.app_page(request)
     if app_response is not None:
@@ -748,10 +778,7 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
             request,
             operation,
             tool.owner,
-            _with_query(
-                reverse("admin_console_tool_operation", kwargs={"tool_key": tool.key, "operation_key": operation.key}),
-                request,
-            ),
+            _with_query(f"{tool.path(request)}{operation.key}/", request),
         )
         for operation in offered
         if operation.listed
@@ -762,6 +789,7 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
         {
             **ConsoleEnvironment.context(),
             "tool": tool,
+            "tool_path": tool.path(request),
             "place_crumbs": _place_crumbs(tool, request),
             "page": tool.page(request).refuse_secrets("tool page").check_operations(offered),
             "operations": operations,
@@ -771,16 +799,24 @@ def tool_page(request: HttpRequest, tool_key: str) -> HttpResponse:
 
 
 @require_safe
-def tool_live(request: HttpRequest, tool_key: str, live_key: str) -> HttpResponse:
+def tool_live(
+    request: HttpRequest, tool_key: str, live_key: str, record: str | None = None, pk: object = None
+) -> HttpResponse:
     """One live block of a tool page, for console.js to swap in. It reads only, like the page itself."""
-    tool = _get_tool(tool_key)
+    tool = _get_tool(request, tool_key, record)
+    moved = _moved_under_record(request, tool, record)
+    if moved is not None:
+        return moved
     live = tool.live(request, live_key)
     if live is None:
         raise Http404("Unknown live block")
-    live_url = _with_query(
-        reverse("admin_console_tool_live", kwargs={"tool_key": tool.key, "live_key": live.key}), request
+    tool_path = tool.path(request)
+    live_url = _with_query(f"{tool_path}live/{live.key}/", request)
+    response = render(
+        request,
+        "admin_console/_live.html",
+        {"tool": tool, "tool_path": tool_path, "live": live, "live_url": live_url},
     )
-    response = render(request, "admin_console/_live.html", {"tool": tool, "live": live, "live_url": live_url})
     # console.js swaps in only a response that carries this header, never a login page or an error page.
     response["X-Console-Live"] = "1"
     response["Cache-Control"] = "no-store"
@@ -788,9 +824,15 @@ def tool_live(request: HttpRequest, tool_key: str, live_key: str) -> HttpRespons
 
 
 @require_safe
-def tool_download(request: HttpRequest, tool_key: str, download_key: str) -> HttpResponse:
+def tool_download(
+    request: HttpRequest, tool_key: str, download_key: str, record: str | None = None, pk: object = None
+) -> HttpResponse:
     """A file a tool hands staff. It reads only, like the tool page that links to it."""
-    download = _get_tool(tool_key).download(request, download_key)
+    tool = _get_tool(request, tool_key, record)
+    moved = _moved_under_record(request, tool, record)
+    if moved is not None:
+        return moved
+    download = tool.download(request, download_key)
     if download is None:
         raise Http404("Unknown download")
     response = HttpResponse(download.content, content_type=download.content_type)
@@ -799,12 +841,17 @@ def tool_download(request: HttpRequest, tool_key: str, download_key: str) -> Htt
     return response
 
 
-def run_tool_operation(request: HttpRequest, tool_key: str, operation_key: str) -> HttpResponse:
-    tool = _get_tool(tool_key)
+def run_tool_operation(
+    request: HttpRequest, tool_key: str, operation_key: str, record: str | None = None, pk: object = None
+) -> HttpResponse:
+    tool = _get_tool(request, tool_key, record)
+    moved = _moved_under_record(request, tool, record)
+    if moved is not None:
+        return moved
     operation = next((op for op in tool.operations(request) if op.key == operation_key), None)
     if operation is None:
         raise Http404("This operation is not available right now")
-    tool_url = _with_query(reverse("admin_console_tool", kwargs={"tool_key": tool.key}), request)
+    tool_url = _with_query(tool.path(request), request)
 
     if request.method not in ("GET", "POST"):
         return HttpResponseNotAllowed(["GET", "POST"])

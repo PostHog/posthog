@@ -20,6 +20,8 @@ from posthog.models.user import User
 # Support tools link to staff pages with `?ticket=<ticket url>`, and Log in as user prefills its reason from it.
 SUPPORT_TICKET_PARAM = "ticket"
 RELATED_SEGMENT = "related"
+# A tool about one record sits under that record, at <record>/<pk>/tools/<tool>/.
+TOOLS_SEGMENT = "tools"
 
 
 @frozen
@@ -113,6 +115,10 @@ class RecordType:
     @property
     def related_url_name(self) -> str:
         return f"admin_console_{self.key}_related"
+
+    @property
+    def tool_url_name(self) -> str:
+        return f"admin_console_{self.key}_tool"
 
     def url(self, obj: Model) -> str:
         return reverse(self.url_name, kwargs={"pk": obj.pk})

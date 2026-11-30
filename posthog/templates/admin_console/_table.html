@@ -2,7 +2,7 @@
 {# A table with a select sits in a GET form that opens the tool operation with the ticked rows; only a tool page has `tool`. #}
 {% if table.select and tool %}
     <form method="get"
-          action="{% url 'admin_console_tool_operation' tool_key=tool.key operation_key=table.select.operation_key %}"
+          action="{{ tool_path }}{{ table.select.operation_key }}/"
           data-console-select>
         {% for name, value in table.select.values.items %}
             <input type="hidden" name="{{ name }}" value="{{ value }}" />

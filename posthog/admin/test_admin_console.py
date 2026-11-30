@@ -132,7 +132,6 @@ from ee.hogai.django_checkpoint.compaction import CompactionResult
 _PATH_PARAMETER = re.compile(r"<(?:(\w+):)?(\w+)>")
 _SAMPLE_VALUES = {"int": "7", "uuid": "0d7b8a52-4f0e-4b8e-9a43-6f1c2e5d9b10", "str": "example", "path": "example"}
 CONSOLE_HOME = "/admin/console/"
-TOOLS_PREFIX = "/admin/console/tools/"
 # Old URLs that take over a Django admin view on purpose, because the console adds a reason and cleanup the raw
 # view skips. Each ModelAdmin also refuses its raw view by permission, so the view stays closed when the moved
 # routes are missing.
@@ -357,7 +356,12 @@ class TestAdminConsoleContract(SimpleTestCase):
             (
                 "panel_key_that_would_shadow_related_lists",
                 lambda: ConsoleRegistry().register_panel(type("P", (_DuplicatePanel,), {"key": "related"})),
-                "URL segment of related lists",
+                "URL segment of the record page",
+            ),
+            (
+                "panel_key_that_would_shadow_record_tools",
+                lambda: ConsoleRegistry().register_panel(type("P", (_DuplicatePanel,), {"key": "tools"})),
+                "URL segment of the record page",
             ),
             (
                 "tool_group_outside_the_navigation",
@@ -762,8 +766,8 @@ class TestAdminConsoleMovedUrls(SimpleTestCase):
         assert response["Location"] == target + ("&" if "?" in target else "?") + "from=ticket"
         if target == CONSOLE_HOME:
             return
-        tool_key = target.removeprefix(TOOLS_PREFIX).split("/")[0]
-        assert target.startswith(TOOLS_PREFIX) and console.get_tool(tool_key) is not None, f"No tool for {target}"
+        tool_key = resolve(urlsplit(target).path).kwargs.get("tool_key", "")
+        assert console.get_tool(tool_key) is not None, f"No tool for {target}"
 
 
 class TestAdminConsoleOverriddenAdminViews(BaseTest):
@@ -1146,6 +1150,7 @@ class TestAdminConsoleViews(BaseTest):
             ("record_type_without_a_list", "/admin/console/teams/?q=hedgebox", "/admin/console/?q=hedgebox"),
             ("record_type_with_a_list", "/admin/console/deletion-requests/", "/admin/console/tools/deletion-requests/"),
             ("related_lists", "/admin/console/teams/{team}/related/", "/admin/console/teams/{team}/"),
+            ("record_tools", "/admin/console/teams/{team}/tools/", "/admin/console/teams/{team}/"),
             (
                 "panel_with_a_ticket",
                 "/admin/console/teams/{team}/{panel}/?ticket=t-1",
@@ -1164,6 +1169,66 @@ class TestAdminConsoleViews(BaseTest):
 
     def test_a_url_cut_after_an_unknown_panel_stays_missing(self) -> None:
         assert self.client.get(f"/admin/console/teams/{self.team.pk}/no-such-panel/").status_code == 404
+
+    @parameterized.expand(
+        [
+            (
+                "team_tool",
+                "get",
+                "/admin/console/tools/remote-config-cache/?team={team}",
+                "/admin/console/teams/{team}/tools/remote-config-cache/",
+            ),
+            (
+                "organization_tool",
+                "get",
+                "/admin/console/tools/organization-data/?organization={organization}",
+                "/admin/console/organizations/{organization}/tools/organization-data/",
+            ),
+            (
+                "live_block_keeps_the_rest_of_the_query",
+                "get",
+                "/admin/console/tools/recording-deletions/live/runs/?team={team}&started=w-1",
+                "/admin/console/teams/{team}/tools/recording-deletions/live/runs/?started=w-1",
+            ),
+            (
+                "download",
+                "get",
+                "/admin/console/tools/recording-deletions/download/certificate/?certificate=w-1&team={team}",
+                "/admin/console/teams/{team}/tools/recording-deletions/download/certificate/?certificate=w-1",
+            ),
+            (
+                "operation_form_posted_before_the_move",
+                "post",
+                "/admin/console/tools/ai-gateway-wallet/an-operation/?team={team}",
+                "/admin/console/teams/{team}/tools/ai-gateway-wallet/an-operation/",
+            ),
+        ]
+    )
+    def test_an_old_tool_url_with_its_record_in_the_query_moves_under_the_record(
+        self, _name: str, method: str, path: str, expected: str
+    ) -> None:
+        names = {"team": self.team.pk, "organization": self.organization.pk}
+
+        response = getattr(self.client, method)(path.format(**names))
+
+        # 307 keeps the method and the body, so a form opened before the move still posts.
+        assert response.status_code == 307
+        assert response["Location"] == expected.format(**names)
+
+    @parameterized.expand(
+        [
+            (
+                "tool_about_another_record_type",
+                "/admin/console/organizations/{organization}/tools/remote-config-cache/",
+            ),
+            ("tool_about_no_record", "/admin/console/teams/{team}/tools/events-retention/"),
+            ("record_that_does_not_exist", "/admin/console/teams/999999999/tools/remote-config-cache/"),
+        ]
+    )
+    def test_a_tool_url_under_a_record_it_is_not_about_stays_missing(self, _name: str, path: str) -> None:
+        names = {"team": self.team.pk, "organization": self.organization.pk}
+
+        assert self.client.get(path.format(**names)).status_code == 404
 
     @parameterized.expand(
         [
@@ -1292,6 +1357,7 @@ class TestAdminConsoleViews(BaseTest):
     def test_a_tool_looks_its_record_up_once_per_request(self) -> None:
         tool = type("TeamReport", (_Tool,), {"subject": "team"})()
         request = RequestFactory().get(tool.url_for(self.team))
+        request.resolver_match = resolve(request.path)
 
         with CaptureQueriesContext(connection) as queries:
             first, second = tool.subject_of(request), tool.subject_of(request)
@@ -1436,7 +1502,7 @@ class TestAdminConsoleViews(BaseTest):
             preview_content = preview.content.decode()
             assert self.team.name in preview_content
             # The preview links to the counts instead of running them before the confirm.
-            assert f"/admin/console/tools/organization-data/?organization={self.organization.pk}" in preview_content
+            assert f"/admin/console/organizations/{self.organization.pk}/tools/organization-data/" in preview_content
             assert "Early access features" not in preview_content
         assert start.called == (
             in_group and not bulk_deletes_paused and not report_error and not pending_before_confirm
@@ -1455,7 +1521,7 @@ class TestAdminConsoleViews(BaseTest):
 
         response = self.client.get(f"/admin/posthog/organization/{self.organization.pk}/model-counts/", follow=True)
 
-        tool_url = f"/admin/console/tools/organization-data/?organization={self.organization.pk}"
+        tool_url = f"/admin/console/organizations/{self.organization.pk}/tools/organization-data/"
         assert response.redirect_chain == [(tool_url, 302)]
         content = response.content.decode()
         for text in ("Early access features", "Error tracking fingerprints", "Batch exports", "persons database"):
@@ -1764,7 +1830,7 @@ class TestAdminConsoleViews(BaseTest):
 
         response = self.client.get(f"/admin/posthog/team/{self.team.pk}/view-cache/", follow=True)
 
-        assert response.redirect_chain == [(f"/admin/console/tools/remote-config-cache/?team={self.team.pk}", 302)]
+        assert response.redirect_chain == [(f"/admin/console/teams/{self.team.pk}/tools/remote-config-cache/", 302)]
         content = response.content.decode()
         assert "The cached config view moved to PostHog Admin" in content
         assert "cache/team_tokens/config.json" in content
@@ -2402,7 +2468,7 @@ class TestAdminConsoleApiKeys(BaseTest):
                 PersonalAPIKey.objects.filter(pk=narrowed.pk).update(scoped_organizations=[str(other.pk)])
 
         tool = self.client.get(
-            f"/admin/console/tools/organization-personal-api-keys/?organization={self.organization.pk}"
+            f"/admin/console/organizations/{self.organization.pk}/tools/organization-personal-api-keys/"
         )
         preview = self.client.post(url, {"exposed_at": "https://example.com/leak", "reason": "Keys leaked"})
         assert preview.status_code == 200
