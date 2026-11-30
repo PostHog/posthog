@@ -53,7 +53,6 @@ class TestRemoveAccoilDestinations(BaseTest):
             "already retired": self._destination("template-accoil", deleted=True, enabled=False),
             "other template": self._destination("template-unrelated"),
         }
-        # Creating a live function files it, so the migration has entries to remove.
         assert (
             FileSystem.objects.filter(
                 team=self.team, ref__in=[str(rows["native"].id), str(rows["other template"].id)]
@@ -73,10 +72,8 @@ class TestRemoveAccoilDestinations(BaseTest):
 
         with patch("posthog.plugins.plugin_server_api.publish_message") as publish:
             with self.captureOnCommitCallbacks(execute=True):
-                # Twice, because bin/migrate retries a migration that failed part of the way.
                 MIGRATION.remove_accoil_destinations(historical_apps, schema_editor)
                 MIGRATION.remove_accoil_destinations(historical_apps, schema_editor)
-                # A worker told before the commit would read and cache the old state.
                 publish.assert_not_called()
 
         state = {

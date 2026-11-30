@@ -18,9 +18,8 @@ def remove_accoil_destinations(apps, schema_editor):
     db_alias = schema_editor.connection.alias
 
     accoil = HogFunction.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS)
-    accoil_rows = list(accoil.values_list("pk", "team_id", "type", "deleted", "enabled"))
+    accoil_rows = list(accoil.select_for_update().values_list("pk", "team_id", "type", "deleted", "enabled"))
 
-    # Disabled too, so a restored row does not start sending to the retired endpoint again.
     retired_by_team: dict[int, list[str]] = defaultdict(list)
     for pk, team_id, _, deleted, enabled in accoil_rows:
         if not deleted or enabled:
@@ -29,11 +28,8 @@ def remove_accoil_destinations(apps, schema_editor):
         deleted=True, enabled=False
     )
 
-    # Deprecated rather than deleted: the catalog hides deprecated templates, and workflow steps that
-    # name the template still read its inputs_schema to mask the API key.
     HogFunctionTemplate.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS).update(status="deprecated")
 
-    # QuerySet.update skips the save signal that removes a deleted function's folder entry and shortcuts.
     if accoil_rows:
         entries = {
             "team_id__in": {team_id for _, team_id, _, _, _ in accoil_rows},
@@ -58,10 +54,8 @@ def remove_accoil_destinations(apps, schema_editor):
             try:
                 reload_hog_functions_on_workers(team_id=team_id, hog_function_ids=hog_function_ids)
             except Exception:
-                # The workers also refresh on their own schedule, so a missed reload only delays the stop.
                 logger.exception("accoil_destination_reload_failed", team_id=team_id)
 
-    # A worker that reloads before the migration commits reads the old state and caches it.
     transaction.on_commit(reload_retired, using=db_alias)
 
 
