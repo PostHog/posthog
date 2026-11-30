@@ -1,0 +1,142 @@
+import time
+import threading
+
+from django.test import SimpleTestCase
+
+from parameterized import parameterized
+
+from posthog import redis
+
+from products.alerts_platform.backend.facade.fair_share_pool import FairSharePool, release_token, take_token
+from products.alerts_platform.backend.facade.parallel_queries import run_queries
+
+_KEY = "test:alerts:platform:fair-share"
+TEAM_A = 1
+TEAM_B = 2
+
+
+def _pool(limit: int, lease_seconds: float = 60) -> FairSharePool:
+    return FairSharePool(key=_KEY, limit=limit, lease_seconds=lease_seconds)
+
+
+class TestFairSharePool(SimpleTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        pool = _pool(limit=1)
+        redis.get_client().delete(pool.inflight_key, pool.teams_key, pool.wanting_key)
+
+    def test_a_team_alone_takes_every_token_and_a_waiting_team_gets_the_next_free_one(self) -> None:
+        pool = _pool(limit=4)
+        held = [take_token(pool, TEAM_A) for _ in range(4)]
+
+        assert all(token is not None for token in held)
+        assert take_token(pool, TEAM_A) is None
+        assert take_token(pool, TEAM_B) is None
+
+        first = held[0]
+        assert first is not None
+        release_token(pool, first)
+
+        assert take_token(pool, TEAM_A) is None
+        assert take_token(pool, TEAM_B) is not None
+
+    def test_a_team_at_its_share_takes_free_tokens_no_other_team_wants(self) -> None:
+        pool = _pool(limit=4)
+        assert take_token(pool, TEAM_B) is not None
+
+        assert [take_token(pool, TEAM_A) is not None for _ in range(4)] == [True, True, True, False]
+
+    def test_a_lapsed_token_frees_its_place(self) -> None:
+        assert take_token(_pool(limit=1, lease_seconds=-1), TEAM_A) is not None
+
+        assert take_token(_pool(limit=1), TEAM_B) is not None
+
+    def test_releasing_a_lapsed_token_leaves_its_team_count_alone(self) -> None:
+        pool = _pool(limit=2)
+        lapsed = take_token(_pool(limit=2, lease_seconds=-1), TEAM_A)
+        assert lapsed is not None
+        assert take_token(pool, TEAM_A) is not None
+        team_b = take_token(pool, TEAM_B)
+        assert team_b is not None
+        release_token(pool, lapsed)
+        assert take_token(pool, TEAM_B) is None
+        release_token(pool, team_b)
+
+        # Team A still holds one token, its whole share, while team B waits with none.
+        assert take_token(pool, TEAM_A) is None
+
+
+class TestRunQueries(SimpleTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        pool = _pool(limit=1)
+        redis.get_client().delete(pool.inflight_key, pool.teams_key, pool.wanting_key)
+
+    def test_runs_up_to_the_concurrency_at_once_and_returns_each_result_or_error(self) -> None:
+        pool = _pool(limit=10)
+        running = 0
+        peak = 0
+        lock = threading.Lock()
+        # Each query waits for two others, so the run fails unless three run at once.
+        together = threading.Barrier(3, timeout=5)
+
+        def query(item: int, timeout_seconds: float) -> int:
+            nonlocal running, peak
+            with lock:
+                running += 1
+                peak = max(peak, running)
+            try:
+                together.wait()
+                if item == 4:
+                    raise ValueError("bad query")
+                return item * 10
+            finally:
+                with lock:
+                    running -= 1
+
+        now = time.monotonic()
+        run = run_queries(
+            list(range(6)),
+            query,
+            pool=pool,
+            team_id=TEAM_A,
+            concurrency=3,
+            deadline=now + 20,
+            first_token_by=now + 20,
+            max_query_seconds=10,
+            min_query_seconds=1,
+        )
+
+        assert [(started.item, started.result, type(started.error)) for started in run.started] == [
+            (0, 0, type(None)),
+            (1, 10, type(None)),
+            (2, 20, type(None)),
+            (3, 30, type(None)),
+            (4, None, ValueError),
+            (5, 50, type(None)),
+        ]
+        assert (run.unstarted, peak) == (0, 3)
+        assert [take_token(pool, TEAM_B) is not None for _ in range(10)] == [True] * 10
+
+    @parameterized.expand([("pool_full", 20, True), ("budget_spent", 0.5, False)])
+    def test_items_without_a_token_or_time_stay_unstarted(
+        self, _name: str, budget_seconds: float, other_team_holds_the_pool: bool
+    ) -> None:
+        pool = _pool(limit=1)
+        if other_team_holds_the_pool:
+            assert take_token(pool, TEAM_B) is not None
+
+        now = time.monotonic()
+        run = run_queries(
+            [1, 2],
+            lambda item, timeout_seconds: item,
+            pool=pool,
+            team_id=TEAM_A,
+            concurrency=2,
+            deadline=now + budget_seconds,
+            first_token_by=now,
+            max_query_seconds=10,
+            min_query_seconds=1,
+        )
+
+        assert (run.started, run.unstarted) == ((), 2)
