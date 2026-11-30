@@ -57,6 +57,8 @@ export type ParityScenario = {
     /** Defaults depend on the environment, so the fixture stores the complete config. */
     config: Record<string, string | number | boolean>
     teams: ParityTeam[]
+    /** The team id of each secret key digest that has the logs:write scope. */
+    secret_key_teams?: Record<string, number>
     quota_limited_tokens: string[]
     sampling_rules: Record<string, unknown[]>
     retention_rules: Record<string, Record<string, unknown[]>>

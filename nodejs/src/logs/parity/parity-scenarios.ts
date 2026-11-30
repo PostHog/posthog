@@ -484,6 +484,22 @@ export async function buildParityScenarios(): Promise<ParityScenario[]> {
         scenarios.push(finish(s))
     }
     {
+        const f = new MessageFactory(new Rng(12))
+        const s = baseScenario(
+            'secret-key',
+            'A secret key digest as the token: with a team, with no team, and a public token with an auth-type header.'
+        )
+        s.secret_key_teams = { sha256$parity_key: plain.id }
+        s.batches = [
+            [
+                await f.logs('sha256$parity_key', 1),
+                await f.logs('sha256$parity_no_such_key', 1),
+                await f.logs(plain, 1, { headers: { 'auth-type': 'secret_key' } }),
+            ],
+        ]
+        scenarios.push(finish(s))
+    }
+    {
         const rng = new Rng(4)
         const f = new MessageFactory(rng)
         const s = baseScenario(

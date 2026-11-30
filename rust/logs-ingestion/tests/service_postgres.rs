@@ -80,6 +80,7 @@ impl SeededTeam {
             "tracing_tracesretentionrule",
             "logs_logsmetricrule",
             "logs_teamlogsconfig",
+            "posthog_projectsecretapikey",
             "tracing_teamtracingconfig",
         ] {
             sqlx::query(&format!("DELETE FROM {table} WHERE team_id = $1"))
@@ -178,6 +179,45 @@ async fn team_manager_reads_teams_and_writes_ingested_event_once() {
             .await
             .unwrap();
     assert!(ingested);
+    team.cleanup().await;
+}
+
+#[tokio::test]
+async fn a_secret_key_resolves_its_team_only_with_the_logs_write_scope() {
+    let Some(pool) = pool().await else { return };
+    let team = SeededTeam::create(pool.clone(), "null").await;
+    let with_scope = format!("sha256$rust_logs_write_{}", team.id);
+    let without_scope = format!("sha256$rust_logs_read_{}", team.id);
+    for (digest, scope) in [(&with_scope, "logs:write"), (&without_scope, "logs:read")] {
+        sqlx::query(
+            "INSERT INTO posthog_projectsecretapikey (id, team_id, label, secure_value, created_at, scopes) \
+             VALUES ($1, $2, $1, $3, now(), ARRAY[$4])",
+        )
+        .bind(digest)
+        .bind(team.id)
+        .bind(digest)
+        .bind(scope)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let manager = PgTeamManager::new(pool.clone(), None);
+    let token_of = |digest: String| {
+        let manager = &manager;
+        async move {
+            let team = manager.get_team_by_secret_key(&digest).await.unwrap();
+            team.map(|t| t.api_token)
+        }
+    };
+
+    assert_eq!(token_of(with_scope.clone()).await, Some(team.token.clone()));
+    assert_eq!(token_of(without_scope).await, None);
+    assert_eq!(
+        token_of("sha256$rust_logs_no_such_key".to_string()).await,
+        None
+    );
+    assert_eq!(manager.get_team_by_token(&with_scope).await.unwrap(), None);
+
     team.cleanup().await;
 }
 

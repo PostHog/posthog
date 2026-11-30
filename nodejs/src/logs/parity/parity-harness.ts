@@ -459,6 +459,12 @@ export function buildParityConsumer(
             getRetentionDays: (teamId: number) => Promise.resolve(scenario.traces_retention_days[teamId] ?? 30),
         } as unknown as TracesIngestionConsumerDeps['tracingConfigCache'],
     }
+    const secretKeyTeams = scenario.secret_key_teams
+    if (secretKeyTeams && scenario.consumer === 'logs') {
+        deps.secretKeyTeams = {
+            getTeam: (digest: string) => Promise.resolve(teamsById.get(secretKeyTeams[digest]) ?? null),
+        } as LogsIngestionConsumerDeps['secretKeyTeams']
+    }
     for (const dep of scenario.omit_deps) {
         delete deps[dep]
     }

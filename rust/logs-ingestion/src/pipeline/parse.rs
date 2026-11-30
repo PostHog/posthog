@@ -4,8 +4,9 @@ use ingestion_framework::{drop, ok, KafkaMessage, Outcome, PipelineResult, Proce
 use metrics::counter;
 
 use crate::internal_logs::INTERNAL_LOGS_HEADER;
+use crate::secret_key::{is_secret_key_digest, AUTH_TYPE_SECRET_KEY};
 
-use super::context::{kafka_header, quarantine_log_message, LogsPipelineContext};
+use super::context::{kafka_header, quarantine_log_message, AppSource, LogsPipelineContext};
 use super::deps::Team;
 use super::errors::NamedError;
 use super::types::{parse_min_timestamp_header, parse_size_header, LogsIngestionMessage};
@@ -34,10 +35,20 @@ async fn parse(
         }
     };
 
+    let sent_secret_key = is_secret_key_digest(&token);
     // A Postgres blip is retried in place with bounded backoff: dropping it would lose good data for
     // every team whose token is not cached yet. Only an outage past the backoff drops.
     let team: Option<Team> = match context
-        .retry(|| context.deps.team_manager.get_team_by_token(&token))
+        .retry(|| async {
+            let teams = &context.deps.team_manager;
+            if !sent_secret_key {
+                teams.get_team_by_token(&token).await
+            } else if context.identity.app_source == AppSource::Logs {
+                teams.get_team_by_secret_key(&token).await
+            } else {
+                Ok(None)
+            }
+        })
         .await
     {
         Ok(team) => team,
@@ -51,6 +62,11 @@ async fn parse(
         tracing::warn!("team_not_found");
         count_dropped("team_not_found");
         return Ok(drop("team_not_found"));
+    };
+    let token = if sent_secret_key {
+        team.api_token.clone()
+    } else {
+        token
     };
 
     let bytes_uncompressed = parse_size_header(header("bytes_uncompressed").as_deref());
@@ -92,6 +108,7 @@ async fn parse(
     );
     Ok(ok(LogsIngestionMessage {
         token,
+        auth_type: sent_secret_key.then_some(AUTH_TYPE_SECRET_KEY),
         message: message.clone(),
         team_id: team.id,
         bytes_uncompressed,
