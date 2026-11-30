@@ -404,6 +404,34 @@ class TestAlterOperations:
 
         assert migration_risk.max_score == expected_score
 
+    @parameterized.expand(
+        [
+            ("raw_index_in_an_unapplied_migration", {}, 3),
+            ("raw_index_in_an_applied_migration", {("posthog", "0001_raw_index"): MagicMock()}, 1),
+            ("loader_cannot_list_applied_migrations", None, 3),
+        ]
+    )
+    @pytest.mark.django_db
+    def test_type_change_checks_raw_sql_in_unapplied_migrations(self, _name, applied_migrations, expected_score):
+        _create_widget_table()
+        raw_index_sql = 'CREATE INDEX widget_lower_name ON "posthog_widget" ((lower(name)))'
+        raw_index = type("Migration", (migrations.Migration,), {"operations": [migrations.RunSQL(raw_index_sql)]})(
+            "0001_raw_index", "posthog"
+        )
+        widen = migrations.AlterField("widget", "name", models.CharField(max_length=200))
+        widening = type("Migration", (migrations.Migration,), {"operations": [widen]})("0002_widen_name", "posthog")
+        loader = MagicMock()
+        loader.applied_migrations = applied_migrations
+        loader.graph.nodes = {("posthog", "0001_raw_index"): raw_index, ("posthog", "0002_widen_name"): widening}
+        state = self._state()
+
+        with patch.object(AlterFieldAnalyzer, "_state_before", lambda _self, _migration: state):
+            migration_risk = self.analyzer.analyze_migration_with_context(
+                widening, "posthog/migrations/0002_widen_name.py", loader
+            )
+
+        assert migration_risk.max_score == expected_score
+
     def test_type_change_without_database_access_needs_review(self):
         migration_risk = self._analyze([migrations.AlterField("widget", "name", models.CharField(max_length=200))])
 

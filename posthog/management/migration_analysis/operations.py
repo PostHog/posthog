@@ -3,7 +3,7 @@
 import re
 from typing import Any, Optional
 
-from django.db import models
+from django.db import migrations, models
 from django.db.migrations.state import ProjectState
 
 from posthog.management.migration_analysis.alter_field_sql import AlterFieldSql
@@ -305,7 +305,7 @@ class AlterFieldAnalyzer(OperationAnalyzer):
     operation_type = "AlterField"
     default_score = 3
 
-    def analyze(self, op, migration=None) -> OperationRisk:
+    def analyze(self, op, migration=None, loader=None) -> OperationRisk:
         details = {"model": op.model_name, "field": op.name, "field_type": op.field.__class__.__name__}
         sql = self._emitted_sql(op, migration)
         if sql is None:
@@ -333,6 +333,14 @@ class AlterFieldAnalyzer(OperationAnalyzer):
                 details={**details, "sql": sql.statements},
             )
 
+        if sql.changes_column_type() and self._unapplied_sql_names_table(sql.table, migration, loader):
+            return OperationRisk(
+                type=self.operation_type,
+                score=3,
+                reason=f"Column type change ({sql.old_type} to {sql.new_type}) needs no rewrite, but raw SQL in a migration that is not applied yet names {sql.table}, or the analyzer could not list those migrations. An index, constraint or view it creates is in neither the model state nor the live database",
+                details={**details, "sql": sql.statements},
+            )
+
         # Model state misses indexes that raw SQL created, so a type change also checks the live catalog.
         if sql.changes_column_type() and LiveColumnDependents.may_exist(migration.app_label, sql.table, sql.column):
             return OperationRisk(
@@ -353,6 +361,28 @@ While the lock request waits behind running queries, every new query on the tabl
 
 [See the migration safety guide]({SAFE_MIGRATIONS_DOCS_URL}#altering-hot-tables)""",
         )
+
+    def _unapplied_sql_names_table(self, table: str, migration, loader) -> bool:
+        """True when a RunSQL in this migration, or in another migration of the run that is not applied yet, names the table.
+
+        The live catalog only has the base branch's schema, so raw SQL earlier in the same PR is invisible
+        to it. Without a loader only this migration is checked. A loader that cannot list its applied
+        migrations returns True.
+        """
+        pending = [migration]
+        if loader is not None:
+            applied = getattr(loader, "applied_migrations", None)
+            if not isinstance(applied, dict):
+                return True
+            pending.extend(loader.graph.nodes[key] for key in loader.graph.nodes if key not in applied)
+        table = table.lower()
+        operations = [op for pending_migration in pending for op in pending_migration.operations]
+        while operations:
+            op = operations.pop()
+            operations.extend(getattr(op, "database_operations", None) or [])
+            if isinstance(op, migrations.RunSQL) and table in str(op.sql).lower():
+                return True
+        return False
 
     def _emitted_sql(self, op, migration) -> Optional[AlterFieldSql]:
         """The SQL this AlterField runs, rebuilt from the state the migration leaves it in."""
