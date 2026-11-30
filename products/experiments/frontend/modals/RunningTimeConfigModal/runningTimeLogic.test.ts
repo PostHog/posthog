@@ -386,6 +386,47 @@ describe('runningTimeLogic', () => {
         })
     })
 
+    describe('numberOfVariants', () => {
+        const experimentRule = (id: string, keys: string[]): Record<string, unknown> => ({
+            id,
+            rule_type: 'experiment',
+            targeting: { properties: [] },
+            rollout_percentage: 100,
+            on_rollout_miss: 'continue',
+            assignment_algorithm: 'sha1_60_v1',
+            seed: `seed-${id}`,
+            paused: false,
+            variants: keys.map((key, index) => ({ key, weight: 100 / keys.length, value: index })),
+        })
+
+        it('counts the variants of the rule the experiment runs on', () => {
+            runningTimeTargetMock.mockResolvedValue({ recommended_sample_size: 2000, minimum_detectable_effect: 30 })
+            experimentLogicInstance.actions.setExperiment({
+                ...experiment,
+                feature_flag: {
+                    id: 7,
+                    team_id: 1,
+                    key: 'autosave-race',
+                    filters: {
+                        version: 2,
+                        return_type: 'number',
+                        default_value: 0,
+                        rules: [
+                            experimentRule('rule-a', ['control', 'test']),
+                            experimentRule('rule-b', ['a', 'b', 'c']),
+                        ],
+                    },
+                },
+                feature_flag_rule_id: 'rule-b',
+            } as unknown as Experiment)
+
+            logic = runningTimeLogic({ experiment })
+            logic.mount()
+
+            expect(logic.values.numberOfVariants).toEqual(3)
+        })
+    })
+
     describe('isCalculating', () => {
         it.each([
             ['an automatic experiment', {}, null],
