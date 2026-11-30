@@ -2513,7 +2513,6 @@ no-new-package-cycles	product_analytics	marketing_analytics	1
 no-new-package-cycles	product_analytics	subscriptions	1
 no-new-package-cycles	product_analytics	warehouse_sources	1
 no-new-package-cycles	product_analytics	web_analytics	1
-no-new-package-cycles	product_tours	approvals	1
 no-new-package-cycles	product_tours	feature_flags	1
 no-new-package-cycles	product_tours	surveys	1
 no-new-package-cycles	release	feature_flags	1
@@ -2963,7 +2962,6 @@ presentation-uses-facade	products.posthog_ai.backend.routes	products.posthog_ai.
 presentation-uses-facade	products.product_analytics.backend.presentation.insight	products.alerts.backend.presentation.views.insight_alerts	1
 presentation-uses-facade	products.product_analytics.backend.presentation.insight	products.dashboards.backend.presentation.serializers	1
 presentation-uses-facade	products.product_analytics.backend.routes	products.alerts.backend.presentation.views.alert	1
-presentation-uses-facade	products.product_tours.backend.routes	products.product_tours.backend.api	1
 presentation-uses-facade	products.pulse.backend.routes	products.pulse.backend.api.brief	1
 presentation-uses-facade	products.reminders.backend.routes	products.reminders.backend.api.reminder	1
 presentation-uses-facade	products.replay_vision.backend.routes	products.replay_vision.backend.api	1
@@ -3190,7 +3188,6 @@ receiver-direction	products.error_tracking.backend.models.ErrorTrackingSuppressi
 receiver-direction	products.feature_flags.backend.models.feature_flag.FeatureFlag	core	ee.vercel.receivers	2
 receiver-direction	products.feature_flags.backend.models.feature_flag.FeatureFlag	core	posthog.models.remote_config	1
 receiver-direction	products.feature_flags.backend.models.team_feature_flag_policy_config.TeamFeatureFlagPolicyConfig	core	posthog.storage.team_metadata_signal_handlers	1
-receiver-direction	products.product_tours.backend.models.ProductTour	core	posthog.models.remote_config	2
 receiver-direction	products.surveys.backend.models.Survey	core	posthog.models.remote_config	1
 receiver-direction	products.tasks.backend.models.TaskRun	autoresearch	products.autoresearch.backend.apps	1
 receiver-direction	products.warehouse_sources.backend.models.external_data_source.ExternalDataSource	data_warehouse	products.data_warehouse.backend.models.revenue_analytics_config	1

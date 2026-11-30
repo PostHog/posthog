@@ -129,7 +129,6 @@ export const ResolvedAccessSourceSubjectEnumApi = {
  * * `person` - person
  * * `plugin` - plugin
  * * `product_enablement` - product_enablement
- * * `product_tour` - product_tour
  * * `project` - project
  * * `property_definition` - property_definition
  * * `query` - query
@@ -255,7 +254,6 @@ export const ScopeObjectEnumApi = {
     Person: 'person',
     Plugin: 'plugin',
     ProductEnablement: 'product_enablement',
-    ProductTour: 'product_tour',
     Project: 'project',
     PropertyDefinition: 'property_definition',
     Query: 'query',
@@ -404,7 +402,6 @@ export interface ProjectAccessSourceApi {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -573,7 +570,6 @@ export interface AccessControlObjectRuleApi {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -973,7 +969,6 @@ export interface AccessControlObjectRuleResourceApi {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query
@@ -1266,7 +1261,6 @@ export interface ResolvedAccessApi {
      * * `person` - person
      * * `plugin` - plugin
      * * `product_enablement` - product_enablement
-     * * `product_tour` - product_tour
      * * `project` - project
      * * `property_definition` - property_definition
      * * `query` - query

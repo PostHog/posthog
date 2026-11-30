@@ -59,7 +59,7 @@ from products.notebooks.backend.facade.sql_v2 import (
     notebook_sql_v2_data_plane,
     notebook_sql_v2_data_plane_status,
 )
-from products.product_tours.backend.api import product_tours
+from products.product_tours.backend.sdk_api import product_tours
 from products.security.backend.presentation.hub_api import urlpatterns as security_hub_urlpatterns
 from products.signals.backend.facade.urls import (
     internal_urlpatterns as signals_internal_urlpatterns,
