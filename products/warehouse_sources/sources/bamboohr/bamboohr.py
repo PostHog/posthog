@@ -5,6 +5,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional, cast
 from urllib.parse import parse_qs, quote, urlsplit
 
+import structlog
 from requests import Request, Response
 from requests.exceptions import HTTPError
 
@@ -59,6 +60,8 @@ EMPLOYEE_TABLE_HISTORY_START = datetime(2000, 1, 1, tzinfo=UTC)
 FIRST_PAGE_NUMBER = 0
 # Endpoint whose rows the goal-comment iterator walks to reach each goal.
 GOAL_COMMENTS_PARENT = "employee_goals"
+logger = structlog.get_logger(__name__)
+
 # The employee benefits endpoint reads its filter from a GET body, and BambooHR warns that a
 # gateway can strip that body. The endpoint then refuses the request with a 400.
 EMPLOYEE_BENEFITS_FILTER_REJECTED = "BambooHR refused the plan filter of the employee benefits request"
@@ -199,6 +202,10 @@ class BambooHRPageLinksPaginator(BasePaginator):
             # forward rather than truncating the table. The step is always +1 on the page we
             # last asked for, so the walk cannot revisit a page it already fetched.
             next_page = (self.page or 0) + 1
+        elif self.page is not None and next_page <= self.page:
+            # A link that does not move forward would fetch the same pages again with no end.
+            self._has_next_page = False
+            return
         self.page = next_page
         self._has_next_page = True
 
@@ -224,8 +231,8 @@ class BambooHRApplicationsPaginator(BambooHRPageLinksPaginator):
 class BambooHRNextPagePaginator(BambooHRPageLinksPaginator):
     """Walks the ``pagination.next_page`` URL of the custom reports endpoint.
 
-    These endpoints clamp an out-of-range page to the last page instead of answering empty, so
-    only a null ``next_page`` can end the walk.
+    The endpoint clamps an out-of-range page to the last page instead of answering empty, so only
+    a null ``next_page`` or one that does not move forward can end the walk.
     """
 
     def _next_page_url(self, payload: dict[str, Any]) -> Any:
@@ -485,6 +492,7 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
     The endpoint refuses a request with no filter, and filters only by employee, plan or effective
     date. There are far fewer plans than employees, so one request per plan is the cheapest walk.
     """
+    filter_accepted = False
     for benefit in _rows_for(client, BAMBOOHR_ENDPOINTS[COMPANY_BENEFITS]):
         try:
             company_benefit_id = int(benefit.get("id"))
@@ -503,9 +511,17 @@ def _employee_benefit_pages(client: RESTClient, config: BambooHREndpointConfig) 
                 for group in page:
                     rows.extend(_employee_benefit_rows(group))
         except HTTPError as err:
-            if err.response is not None and err.response.status_code == 400:
+            if err.response is None or err.response.status_code != 400:
+                raise
+            # After one plan's filter got through, a 400 is about that plan and not the filter.
+            if not filter_accepted:
                 raise ValueError(f"{EMPLOYEE_BENEFITS_FILTER_REJECTED}: {err}") from err
-            raise
+            logger.warning(
+                "BambooHR refused the enrollments of one benefit plan", company_benefit_id=company_benefit_id
+            )
+            reach_safe_point()
+            continue
+        filter_accepted = True
         if rows:
             yield rows
         else:

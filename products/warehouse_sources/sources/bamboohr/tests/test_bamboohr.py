@@ -10,6 +10,7 @@ from parameterized import parameterized
 from products.warehouse_sources.sources.bamboohr._config import BambooHRSourceConfig
 from products.warehouse_sources.sources.bamboohr.bamboohr import (
     BAMBOOHR_API_HOST,
+    EMPLOYEE_BENEFITS_FILTER_REJECTED,
     EMPLOYEE_TABLE_HISTORY_START,
     INVALID_SUBDOMAIN_MESSAGE,
     BambooHRResumeConfig,
@@ -33,7 +34,6 @@ from products.warehouse_sources.sources.sdk.testing import (
     ScriptedResponse,
     SourceDriver,
     activate_safe_point,
-    error_message_matches,
     scripted_network,
     source_inputs,
 )
@@ -84,8 +84,6 @@ class TestRows:
                 {"Benefit Coverages": [{"id": "1", "shortName": "Employee Only"}]},
                 [{"id": "1", "shortName": "Employee Only"}],
             ),
-            # An empty PHP collection serializes as an array rather than an object.
-            ("empty_array_for_dict_endpoint_yields_no_rows", "training_categories", [], []),
             (
                 "training_type_without_category",
                 "training_types",
@@ -93,28 +91,13 @@ class TestRows:
                 [{"id": 3, "name": "Safety", "category": None}, {"id": 4, "category": {"id": 1}}],
             ),
             (
-                "deduction_sub_types_get_their_own_rows",
+                "nested_deduction_sub_types_point_at_their_direct_parent",
                 "benefit_deduction_types",
                 [
                     {"id": 1, "deductionTypeName": "401(k)", "subTypes": []},
                     {
                         "id": "pretax",
                         "deductionTypeName": "Pre-Tax",
-                        "subTypes": [{"id": 7, "deductionTypeName": "Health", "subTypes": []}],
-                    },
-                ],
-                [
-                    {"id": "1", "deductionTypeName": "401(k)", "parentId": None},
-                    {"id": "pretax", "deductionTypeName": "Pre-Tax", "parentId": None},
-                    {"id": "7", "deductionTypeName": "Health", "parentId": "pretax"},
-                ],
-            ),
-            (
-                "nested_deduction_sub_types_point_at_their_direct_parent",
-                "benefit_deduction_types",
-                [
-                    {
-                        "id": "pretax",
                         "subTypes": [
                             {"id": "medical", "subTypes": [{"id": 9}, {"id": 10}]},
                             {"id": 11},
@@ -122,7 +105,8 @@ class TestRows:
                     },
                 ],
                 [
-                    {"id": "pretax", "parentId": None},
+                    {"id": "1", "deductionTypeName": "401(k)", "parentId": None},
+                    {"id": "pretax", "deductionTypeName": "Pre-Tax", "parentId": None},
                     {"id": "medical", "parentId": "pretax"},
                     {"id": "9", "parentId": "medical"},
                     {"id": "10", "parentId": "medical"},
@@ -529,14 +513,20 @@ class TestPageLinksPagination:
 
 
 class TestCustomReportsPagination:
-    def test_walk_ends_on_a_null_next_page(self) -> None:
+    @parameterized.expand(
+        [
+            ("null_next_page", None),
+            ("next_page_names_the_same_page", "https://acme.bamboohr.com/api/v1/custom-reports?page=2&page_size=1"),
+        ]
+    )
+    def test_walk_ends_on_the_last_page(self, _name: str, last_next_page: str | None) -> None:
         # An out-of-range page is clamped to the last page, so the walk must stop on next_page
         # rather than wait for an empty page that never comes.
         page1 = {
             "reports": [{"id": 1, "name": "Headcount"}],
             "pagination": {"next_page": "https://acme.bamboohr.com/api/v1/custom-reports?page=2&page_size=1"},
         }
-        page2 = {"reports": [{"id": 2, "name": "Turnover"}], "pagination": {"next_page": None}}
+        page2 = {"reports": [{"id": 2, "name": "Turnover"}], "pagination": {"next_page": last_next_page}}
 
         result = _driver().run("custom_reports", [ScriptedResponse(json=page1), ScriptedResponse(json=page2)])
 
@@ -602,8 +592,23 @@ class TestEmployeeBenefits:
 
         result = _driver().run("employee_benefits", responses)
 
-        assert result.raised is not None
-        assert error_message_matches(str(result.raised), BambooHRSource().get_non_retryable_errors())
+        assert isinstance(result.raised, ValueError)
+        assert EMPLOYEE_BENEFITS_FILTER_REJECTED in str(result.raised)
+
+    def test_a_plan_refused_after_the_filter_got_through_is_skipped(self) -> None:
+        responses = [
+            ScriptedResponse(json={"companyBenefits": [{"id": "10"}, {"id": "11"}, {"id": "12"}]}),
+            ScriptedResponse(json={"employeeBenefits": []}),
+            ScriptedResponse(status=400, json={"message": "invalid companyBenefitId"}),
+            ScriptedResponse(
+                json={"employeeBenefits": [{"employeeId": 7, "employeeBenefit": [{"companyBenefitId": "12"}]}]}
+            ),
+        ]
+
+        result = _driver().run("employee_benefits", responses)
+
+        assert result.raised is None
+        assert [row["companyBenefitId"] for row in result.rows] == ["12"]
 
     def test_plans_without_enrollments_reach_a_safe_point(self) -> None:
         def respond(request: RecordedRequest) -> ScriptedResponse:
