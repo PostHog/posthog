@@ -937,37 +937,23 @@ jobs:
               with:
                   enable-cache: false
               continue-on-error: true
-            # Hoglint's fact database from a recent master push (repo-checks saves it), so
-            # `hoglint watched --map` extracts only the files that changed since. turbo-discover.js
-            # runs Hoglint only on a diff without a legacy change. Pull requests only: the merge
-            # queue run stays cold, so nothing a pull request writes to the shared Depot Cache can
-            # change what lands. .github/scripts/hoglint_fact_cache.py explains the rest.
-            - name: Name the Hoglint fact cache
-              id: hoglint-facts-key
+            # Hoglint's fact database from a recent master push, so `hoglint watched --map` extracts
+            # only the files that changed since. turbo-discover.js runs Hoglint only on a diff without
+            # a legacy change. Only .github/workflows/ci-backend-hoglint-facts-mirror.yml writes the
+            # GitHub artifact read here: it runs only on master and takes facts only from repo-checks
+            # of a master push run, so no pull request can write or pre-create what this job installs.
+            # .github/scripts/hoglint_fact_cache.py checks the zip before anything reaches Hoglint's
+            # root. Pull requests only: the merge queue run stays cold. Any failure starts Hoglint cold.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
               if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/') && needs.changes.outputs.legacy != 'true'
+              timeout-minutes: 4
+              continue-on-error: true
               env:
-                  # The engine pin and the extract config. Another engine names another database
-                  # file, so a restore across a pin bump would be all misses.
-                  HOGLINT_POLICY_HASH: ${{ hashFiles('.github/scripts/hoglint_run.py', 'hoglint.toml', 'tools/hoglint/**') }}
-              run: echo "prefix=hoglint-facts-v1-${RUNNER_OS}-${RUNNER_ARCH}-${HOGLINT_POLICY_HASH}-" >> "$GITHUB_OUTPUT"
-            - name: Restore the Hoglint fact cache
-              id: hoglint-facts-restore
-              if: steps.hoglint-facts-key.outcome == 'success'
-              timeout-minutes: 2
-              continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-              with:
-                  # A staging directory, never Hoglint's root: a restore that stops halfway must not
-                  # reach a run. The install step below checks each database before it moves it.
-                  path: ${{ runner.temp }}/hoglint-facts
-                  key: ${{ steps.hoglint-facts-key.outputs.prefix }}${{ github.run_id }}
-                  restore-keys: ${{ steps.hoglint-facts-key.outputs.prefix }}
-            - name: Install the Hoglint fact cache
-              id: hoglint-facts-install
-              if: steps.hoglint-facts-restore.outcome == 'success' && steps.hoglint-facts-restore.outputs.cache-matched-key != ''
-              timeout-minutes: 2
-              continue-on-error: true
-              run: python3 .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts"
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python3 .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python3 .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
             - name: Restore test durations from cache
               timeout-minutes: 2
               continue-on-error: true
@@ -1834,6 +1820,7 @@ jobs:
         permissions:
             contents: read
             pull-requests: read # list PR files for the deleted-migration check
+            actions: read # download the mirrored Hoglint fact database
         name: Repo checks (depot-ubuntu-24.04)
         runs-on: depot-ubuntu-24.04
         steps:
@@ -1860,30 +1847,18 @@ jobs:
               timeout-minutes: 5
               retry: 1
               run: UV_PROJECT_ENVIRONMENT=$pythonLocation timeout --kill-after=10s "$PY_DEPS_SYNC_TIMEOUT" uv sync --frozen --dev
-            # The same restore as in turbo-discover, for `hoglint compare`, which scans the base
-            # and the head. Above the setup boundary, so a failure here never cancels the run.
-            - name: Name the Hoglint fact cache
-              id: hoglint-facts-key
+            # The same install as in turbo-discover, for `hoglint compare`, which scans the base and
+            # the head. Above the setup boundary, so a failure here never cancels the run.
+            - name: Install the Hoglint fact database
+              id: hoglint-facts
               if: github.event_name == 'pull_request' && !startsWith(github.head_ref, 'trunk-merge/')
+              timeout-minutes: 4
+              continue-on-error: true
               env:
-                  HOGLINT_POLICY_HASH: ${{ hashFiles('.github/scripts/hoglint_run.py', 'hoglint.toml', 'tools/hoglint/**') }}
-              run: echo "prefix=hoglint-facts-v1-${RUNNER_OS}-${RUNNER_ARCH}-${HOGLINT_POLICY_HASH}-" >> "$GITHUB_OUTPUT"
-            - name: Restore the Hoglint fact cache
-              id: hoglint-facts-restore
-              if: steps.hoglint-facts-key.outcome == 'success'
-              timeout-minutes: 2
-              continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-              with:
-                  path: ${{ runner.temp }}/hoglint-facts
-                  key: ${{ steps.hoglint-facts-key.outputs.prefix }}${{ github.run_id }}
-                  restore-keys: ${{ steps.hoglint-facts-key.outputs.prefix }}
-            - name: Install the Hoglint fact cache
-              id: hoglint-facts-install
-              if: steps.hoglint-facts-restore.outcome == 'success' && steps.hoglint-facts-restore.outputs.cache-matched-key != ''
-              timeout-minutes: 2
-              continue-on-error: true
-              run: python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts"
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  python .github/scripts/hoglint_fact_cache.py download "$RUNNER_TEMP/hoglint-facts.zip"
+                  python .github/scripts/hoglint_fact_cache.py install "$RUNNER_TEMP/hoglint-facts.zip" "$RUNNER_TEMP/hoglint-facts"
             # Block deleting historical migration files (see safe-django-migrations.md).
             # Two steps, so a failed PR-files read fails the job instead of handing the
             # check an empty list. The read uses the ambient token, which only reads here.
@@ -1948,48 +1923,32 @@ jobs:
                   esac
                   if [ "$transient" = true ]; then echo "transient=true" >> "$GITHUB_OUTPUT"; fi
                   exit "$status"
-            # The only writer of the Hoglint fact cache: a master push whose check passed. This job
-            # restored nothing, so the database holds only what this master tree's check extracted.
-            # `event_name == 'push'` also leaves out `depot ci run` (event `api`), which has the
-            # master ref but runs an unreviewed patch. One entry per three-hour bucket keeps the
-            # cache to a few entries a day: a slightly older tree only costs the files that changed
-            # since. Before the scaffold bootstrap, which edits tracked files. Every step here
-            # continues on error, because none of them may fail the job or flag a deterministic
-            # failure.
-            - name: Name the Hoglint fact cache entry
-              id: hoglint-facts-entry
-              if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.hoglint.outcome == 'success'
-              continue-on-error: true
-              env:
-                  HOGLINT_POLICY_HASH: ${{ hashFiles('.github/scripts/hoglint_run.py', 'hoglint.toml', 'tools/hoglint/**') }}
-              run: |
-                  prefix="hoglint-facts-v1-${RUNNER_OS}-${RUNNER_ARCH}-${HOGLINT_POLICY_HASH}-"
-                  echo "key=${prefix}$(date -u +%Y%m%d)-$(( 10#$(date -u +%H) / 3 ))" >> "$GITHUB_OUTPUT"
-            - name: Look up the Hoglint fact cache entry
-              id: hoglint-facts-lookup
-              if: steps.hoglint-facts-entry.outcome == 'success'
-              timeout-minutes: 2
-              continue-on-error: true
-              uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
-              with:
-                  path: ${{ runner.temp }}/hoglint-facts
-                  key: ${{ steps.hoglint-facts-entry.outputs.key }}
-                  lookup-only: true
+            # The only source of the Hoglint fact database that pull requests install: a master push
+            # whose check passed. This job installed nothing, so the database holds only what this
+            # master tree's check extracted. .github/workflows/ci-backend-hoglint-facts-mirror.yml
+            # copies the newest of these Depot artifacts into the GitHub artifact that pull request
+            # jobs read. `event_name == 'push'` also leaves out `depot ci run` (event `api`), which
+            # has the master ref but runs an unreviewed patch. Before the scaffold bootstrap, which
+            # edits tracked files. Both steps continue on error, because neither may fail the job or
+            # flag a deterministic failure.
             - name: Stage the Hoglint fact database
               id: hoglint-facts-stage
-              if: steps.hoglint-facts-entry.outcome == 'success' && steps.hoglint-facts-lookup.outputs.cache-hit != 'true'
+              if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.hoglint.outcome == 'success'
               timeout-minutes: 2
               continue-on-error: true
               run: python .github/scripts/hoglint_fact_cache.py stage "$RUNNER_TEMP/hoglint-facts"
-            - name: Save the Hoglint fact cache
-              id: hoglint-facts-save
+            - name: Upload the Hoglint fact database
+              id: hoglint-facts-upload
               if: github.event_name == 'push' && github.ref == 'refs/heads/master' && steps.hoglint-facts-stage.outcome == 'success'
-              timeout-minutes: 3
+              timeout-minutes: 5
               continue-on-error: true
-              uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+              uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
               with:
+                  name: hoglint-facts
                   path: ${{ runner.temp }}/hoglint-facts
-                  key: ${{ steps.hoglint-facts-entry.outputs.key }}
+                  # The mirror copies the newest one every few hours and never reads an older one.
+                  retention-days: 1
+                  if-no-files-found: error
             - name: Bootstrap scaffold product
               run: ./bin/hogli product:bootstrap spline_reticulator --non-interactive
             # A bootstrapped product must pass Hoglint from its first commit, its Isolated level

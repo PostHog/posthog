@@ -629,17 +629,19 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         },
         runs,
     })),
-    // The merge queue never reads the cache, so an entry a pull request forged cannot change what lands.
+    // Pull requests only: the merge queue run stays cold, and a schedule, dispatch or `depot ci run`
+    // installs nothing.
     ...[
         { name: 'ready product-only PR', legacy: false, github: pullRequest(), runs: true },
         { name: 'draft product-only PR', legacy: false, github: pullRequest({ draft: true }), runs: true },
         { name: 'ready legacy PR', legacy: true, github: pullRequest(), runs: false },
         { name: 'merge queue product-only PR', legacy: false, github: mergeQueue(), runs: false },
         { name: 'hourly schedule', legacy: false, github: schedule(), runs: false },
+        { name: 'manual dispatch', legacy: false, github: workflowDispatch(), runs: false },
     ].map(({ name, legacy, github, runs }) => ({
         file: DEPOT_BACKEND,
         job: 'turbo-discover',
-        step: 'hoglint-facts-key',
+        step: 'hoglint-facts',
         scenario: { name, github, steps: { changes: { filter: pathsFilter({ backend: true, legacy }) } } },
         runs,
     })),
@@ -648,43 +650,21 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
         { name: 'draft PR', github: pullRequest({ draft: true }), runs: true },
         { name: 'merge queue', github: mergeQueue(), runs: false },
         { name: 'master push', github: push(), runs: false },
+        { name: 'manual dispatch on master', github: workflowDispatch(), runs: false },
     ].map(({ name, github, runs }) => ({
         file: DEPOT_BACKEND,
         job: 'repo-checks',
-        step: 'hoglint-facts-key',
+        step: 'hoglint-facts',
         scenario: { name, github, steps: allFiltersChanged(workflow(DEPOT_BACKEND)) },
         runs,
     })),
-    ...[
-        { name: 'restored entry', restore: { outputs: { 'cache-matched-key': 'hoglint-facts-v1-x-1' } }, runs: true },
-        { name: 'cache miss', restore: { outputs: { 'cache-matched-key': '' } }, runs: false },
-        {
-            name: 'restore timed out',
-            restore: { outcome: 'failure' as const, outputs: { 'cache-matched-key': 'hoglint-facts-v1-x-1' } },
-            runs: false,
-        },
-    ].flatMap(({ name, restore, runs }) =>
-        ['turbo-discover', 'repo-checks'].map((job) => ({
-            file: DEPOT_BACKEND,
-            job,
-            step: 'hoglint-facts-install',
-            scenario: {
-                name,
-                github: pullRequest(),
-                steps: {
-                    changes: { filter: pathsFilter({ backend: true, legacy: false }) },
-                    [job]: { 'hoglint-facts-restore': restore },
-                },
-            },
-            runs,
-        }))
-    ),
+    // Only a master push whose check passed uploads the fact database the mirror copies.
     ...[
         { name: 'master push', github: push(), stubs: {}, runs: true },
         {
-            name: 'master push, bucket already saved',
+            name: 'master push, check failed',
             github: push(),
-            stubs: { 'hoglint-facts-lookup': { outputs: { 'cache-hit': 'true' } } },
+            stubs: { hoglint: { outcome: 'failure' as const } },
             runs: false,
         },
         {
@@ -699,7 +679,7 @@ const STEP_EXPECTATIONS: StepExpectation[] = [
     ].map(({ name, github, stubs, runs }) => ({
         file: DEPOT_BACKEND,
         job: 'repo-checks',
-        step: 'hoglint-facts-save',
+        step: 'hoglint-facts-upload',
         scenario: {
             name,
             github,

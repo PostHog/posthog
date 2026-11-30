@@ -1,13 +1,15 @@
 import os
+import stat
 import errno
 import shutil
 import sqlite3
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from hoglint_fact_cache import FactCache
+from hoglint_fact_cache import MIRROR_WORKFLOW_PATH, ArtifactMirror, FactCache, FactCacheError
 
 DATABASE = "bd7a09dcc21953c4-l6.sqlite"
 
@@ -34,19 +36,59 @@ def files_in(directory: Path) -> list[str]:
 
 
 def test_master_store_reaches_a_fresh_root_with_the_rows_still_in_its_wal(tmp_path: Path) -> None:
-    master_root, staging, pr_root = tmp_path / "master", tmp_path / "staging", tmp_path / "pr"
+    master_root, master_staging = tmp_path / "master", tmp_path / "master-staging"
+    pr_root, pr_staging = tmp_path / "pr", tmp_path / "pr-staging"
     with closing(fill_fact_database(master_root / "facts" / DATABASE, rows=200)):
         (master_root / "facts" / f"{DATABASE}.corrupt-1700000000").write_bytes(b"moved aside")
         (master_root / "facts" / f"{DATABASE}.opened").touch()
         assert (master_root / "facts" / f"{DATABASE}-wal").stat().st_size > 0
 
-        FactCache(master_root, staging).stage()
+        FactCache(master_root, master_staging).stage()
 
-    assert sorted(path.name for path in (staging / "facts").iterdir()) == [DATABASE]
-    installed = FactCache(pr_root, staging).install()
+    archive = Path(shutil.make_archive(str(tmp_path / "artifact"), "zip", root_dir=master_staging))
+    pr_cache = FactCache(pr_root, pr_staging)
+    pr_cache.unpack(archive)
+    installed = pr_cache.install()
 
     assert installed == [pr_root / "facts" / DATABASE]
     assert row_count(pr_root / "facts" / DATABASE) == 200
+
+
+def member(name: str, *, mode: int = stat.S_IFREG | 0o644) -> zipfile.ZipInfo:
+    info = zipfile.ZipInfo(name)
+    info.external_attr = mode << 16
+    return info
+
+
+@pytest.mark.parametrize(
+    "members",
+    [
+        pytest.param([(member(f"../{DATABASE}"), b"facts")], id="parent directory"),
+        pytest.param([(member(f"facts/../../{DATABASE}"), b"facts")], id="traversal inside facts"),
+        pytest.param([(member("{outside}/" + DATABASE), b"facts")], id="absolute path"),
+        pytest.param([(member(f"facts/{DATABASE}", mode=stat.S_IFLNK | 0o777), "{outside}/" + DATABASE)], id="symlink"),
+        pytest.param(
+            [(member(f"facts/{DATABASE}"), b"facts"), (member(".github/scripts/hoglint_fact_cache.py"), b"run me")],
+            id="script next to a database",
+        ),
+        pytest.param([(member(f"facts/{DATABASE}"), b"x" * 2048)], id="over the size cap"),
+    ],
+)
+def test_archive_with_a_member_stage_never_writes_is_rejected_whole(tmp_path: Path, members) -> None:
+    outside = tmp_path / "outside"
+    archive = tmp_path / "artifact.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        for info, data in members:
+            info.filename = info.filename.replace("{outside}", str(outside))
+            bundle.writestr(info, data.replace("{outside}", str(outside)) if isinstance(data, str) else data)
+    cache = FactCache(tmp_path / "pr", tmp_path / "pr-staging")
+
+    with pytest.raises(FactCacheError):
+        cache.unpack(archive, max_bytes=1024)
+
+    assert files_in(tmp_path / "pr-staging" / "facts") == []
+    assert not outside.exists()
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["artifact.zip"]
 
 
 @pytest.mark.parametrize(
@@ -102,3 +144,56 @@ def test_install_never_replaces_a_database_the_job_already_has(tmp_path: Path, e
 
     assert installed == []
     assert (pr_root / "facts" / existing).read_bytes() == b"the job's own"
+
+
+def mirror_run(run_id: int, **overrides: object) -> dict[str, object]:
+    run: dict[str, object] = {
+        "id": run_id,
+        "path": MIRROR_WORKFLOW_PATH,
+        "head_branch": "master",
+        "event": "schedule",
+        "conclusion": "success",
+        "head_repository": {"id": 1},
+        "repository": {"id": 1},
+    }
+    return run | overrides
+
+
+@pytest.mark.parametrize(
+    "newest_run,expected",
+    [
+        pytest.param(mirror_run(2), 20, id="mirror run on master"),
+        pytest.param(mirror_run(2, event="workflow_dispatch"), 20, id="dispatched on master"),
+        pytest.param(mirror_run(2, head_branch="feature"), 10, id="branch run"),
+        pytest.param(mirror_run(2, event="pull_request"), 10, id="pull request run"),
+        pytest.param(mirror_run(2, head_repository={"id": 2}), 10, id="fork named master"),
+        pytest.param(mirror_run(2, path=".github/workflows/other.yml"), 10, id="other workflow"),
+        pytest.param(mirror_run(2, conclusion="failure"), 10, id="failed mirror run"),
+    ],
+)
+def test_pull_requests_read_only_the_artifact_a_master_mirror_run_wrote(newest_run, expected: int) -> None:
+    artifacts = [
+        {
+            "id": 20,
+            "name": "hoglint-facts",
+            "expired": False,
+            "created_at": "2026-11-30T12:00:00Z",
+            "workflow_run": {"id": 2},
+        },
+        {
+            "id": 10,
+            "name": "hoglint-facts",
+            "expired": False,
+            "created_at": "2026-11-30T09:00:00Z",
+            "workflow_run": {"id": 1},
+        },
+        {
+            "id": 5,
+            "name": "hoglint-facts",
+            "expired": True,
+            "created_at": "2026-11-30T15:00:00Z",
+            "workflow_run": {"id": 1},
+        },
+    ]
+
+    assert ArtifactMirror.newest_artifact_id([newest_run, mirror_run(1)], artifacts) == expected
