@@ -109,9 +109,10 @@ Size ceiling (hard gate)
     inflate diffs without adding review surface. All files still count toward tier
     classification and still appear in the diff the LLM reads.
   - Only the repository's root `.gitattributes` counts, never a nested one. A PR
-    cannot mark its own files: a hosted review reads the default branch's copy,
-    which the server places in the checkout over the PR head's copy, and a CLI run
-    reads the merge base's copy. git evaluates the text in a scratch repository. A
+    cannot mark its own files: both runtimes read the default branch's copy. The
+    server places it in a hosted checkout over the PR head's copy, and a CLI run
+    reads `origin/<default branch>`, never the merge base, which for a stacked PR can
+    be an unmerged layer its author controls. git evaluates the text in a scratch repository. A
     CLI run that cannot read it exempts nothing; a hosted run that cannot evaluate
     it fails, which takes the safe path (full review, no approval, or escalation).
   - A hosted review also deletes every nested `.gitattributes` in the checkout, so

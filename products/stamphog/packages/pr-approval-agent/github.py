@@ -56,7 +56,7 @@ class PRData:
     # metadata, never PR text. Empty for the Action, which has no such source.
     review_evidence: list[dict] = field(default_factory=list)
     # Changed paths a trusted root .gitattributes marks linguist-generated, which the size ceiling
-    # skips: the merge base's copy in a CLI run, the server's default-branch copy in a hosted run.
+    # skips. Both runtimes read the default branch's copy: a CLI run from origin, a hosted run from the server.
     generated_paths: frozenset[str] = frozenset()
 
     def pending_review_evidence(self) -> list[dict]:
@@ -652,8 +652,11 @@ def linguist_generated_paths(paths: list[str], gitattributes: str) -> frozenset[
     return frozenset(generated)
 
 
-def _merge_base_gitattributes(base_sha: str, head_sha: str, repo_root: Path) -> str:
-    """The root .gitattributes at the merge base, or "" when it has none or git cannot read it."""
+def _default_branch_gitattributes(default_branch: str, repo_root: Path) -> str:
+    """The root .gitattributes on ``origin/<default_branch>``, or "" when it has none or git cannot read it.
+
+    Not the merge base: a stacked PR's merge base can be an unmerged lower layer its author controls.
+    """
 
     def git(*args: str) -> subprocess.CompletedProcess[str]:
         # A lazy fetch of a missing blob carries no credential, so on a private repository it can
@@ -661,27 +664,26 @@ def _merge_base_gitattributes(base_sha: str, head_sha: str, repo_root: Path) -> 
         env = {**os.environ, "GIT_NO_LAZY_FETCH": "1"}
         return subprocess.run(["git", *args], capture_output=True, text=True, timeout=30, cwd=repo_root, env=env)
 
-    merge_base = git("merge-base", base_sha, head_sha)
-    if merge_base.returncode != 0:
-        print("warning: no merge base to read .gitattributes at; no file counts as generated", file=sys.stderr)  # noqa: T201
+    ref = f"origin/{default_branch}"
+    listed = git("ls-tree", "--name-only", ref, "--", GITATTRIBUTES_PATH)
+    if listed.returncode != 0:
+        print(f"warning: cannot read {ref}; no file counts as generated", file=sys.stderr)  # noqa: T201
         return ""
-    commit = merge_base.stdout.strip()
-    listed = git("ls-tree", "--name-only", commit, "--", GITATTRIBUTES_PATH)
-    if listed.returncode == 0 and not listed.stdout.strip():
+    if not listed.stdout.strip():
         return ""
-    shown = git("show", f"{commit}:{GITATTRIBUTES_PATH}")
+    shown = git("show", f"{ref}:{GITATTRIBUTES_PATH}")
     if shown.returncode != 0:
-        print(f"warning: cannot read .gitattributes at {commit}; no file counts as generated", file=sys.stderr)  # noqa: T201
+        print(f"warning: cannot read .gitattributes on {ref}; no file counts as generated", file=sys.stderr)  # noqa: T201
         return ""
     return shown.stdout
 
 
-def merge_base_generated_paths(paths: list[str], base_sha: str, head_sha: str, repo_root: Path) -> frozenset[str]:
-    """The CLI's generated paths: the merge base's root .gitattributes, so a PR cannot mark its own files.
+def default_branch_generated_paths(paths: list[str], default_branch: str, repo_root: Path) -> frozenset[str]:
+    """The CLI's generated paths: the default branch's root .gitattributes, the copy a hosted run reads.
 
-    Fails closed: when git cannot answer, no path counts as generated.
+    A PR cannot mark its own files. Fails closed: when git cannot answer, no path counts as generated.
     """
-    gitattributes = _merge_base_gitattributes(base_sha, head_sha, repo_root)
+    gitattributes = _default_branch_gitattributes(default_branch, repo_root)
     try:
         return linguist_generated_paths(paths, gitattributes)
     except RuntimeError as exc:
@@ -875,7 +877,7 @@ def fetch_pr(pr_number: int, repo: str, repo_root: Path | None = None) -> PRData
     ensure_commits(pr_number, head_sha, base_ref, base_sha, git_root)
     files = _git_diff_files(base_sha, head_sha, git_root)
     touched_paths = git_touched_paths(base_sha, head_sha, git_root)
-    generated_paths = merge_base_generated_paths([f["filename"] for f in files], base_sha, head_sha, git_root)
+    generated_paths = default_branch_generated_paths([f["filename"] for f in files], default_branch, git_root)
 
     review_comments, pr_reactions = _fetch_threads_and_reactions(repo, pr_number, pr["user"]["login"])
 

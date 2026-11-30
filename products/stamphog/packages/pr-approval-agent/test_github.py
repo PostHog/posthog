@@ -15,11 +15,11 @@ from github import (
     _normalize_reviews_for_prompt,
     _reaction_emoji,
     _trusted_reactor_predicate,
+    default_branch_generated_paths,
     ensure_commits,
     git_touched_paths,
     is_bot_author,
     linguist_generated_paths,
-    merge_base_generated_paths,
     parse_provenance_trailers,
     write_pr_diff,
 )
@@ -264,31 +264,29 @@ def test_linguist_generated_paths_ignore_the_callers_git_config(
     assert linguist_generated_paths(["src/app.py"], "gen/** linguist-generated\n") == frozenset()
 
 
-def test_cli_generated_paths_come_from_the_merge_base_gitattributes(tmp_path: Path) -> None:
-    origin = tmp_path / "origin"
-    _git(tmp_path, "init", "--quiet", "-b", "main", str(origin))
-    _git(origin, "config", "user.name", "t")
-    _git(origin, "config", "user.email", "t@example.com")
-    (origin / ".gitattributes").write_text("gen.ts linguist-generated\n")
-    (origin / "gen.ts").write_text("old\n")
-    _git(origin, "add", ".")
-    _git(origin, "commit", "--quiet", "-m", "root")
-    _git(origin, "checkout", "--quiet", "-b", "feature")
-    (origin / ".gitattributes").write_text("gen.ts linguist-generated\nown.ts linguist-generated=true\n")
-    (origin / "gen.ts").write_text("new\n")
-    (origin / "own.ts").write_text("hand-written\n")
-    _git(origin, "add", "--all")
-    _git(origin, "commit", "--quiet", "-m", "feature marks its own file generated")
-    head = _git(origin, "rev-parse", "HEAD")
-    _git(origin, "checkout", "--quiet", "main")
-    (origin / ".gitattributes").write_text("gen.ts linguist-generated\nlate.ts linguist-generated\n")
-    _git(origin, "add", ".")
-    _git(origin, "commit", "--quiet", "-m", "base drift")
-    base_tip = _git(origin, "rev-parse", "HEAD")
-    paths = ["gen.ts", "own.ts", "late.ts"]
+def test_cli_generated_paths_come_from_the_default_branch_gitattributes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _git(tmp_path, "init", "--quiet", "-b", "main", str(repo))
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "user.email", "t@example.com")
+    (repo / ".gitattributes").write_text("gen.ts linguist-generated\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "root")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # An unmerged lower layer of a stack is the upper layer's merge base, and its author controls it.
+    _git(repo, "checkout", "--quiet", "-b", "parent")
+    (repo / ".gitattributes").write_text("gen.ts linguist-generated\nown.ts linguist-generated\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "parent marks the upper layer's file generated")
+    _git(repo, "checkout", "--quiet", "-b", "upper")
+    (repo / "own.ts").write_text("hand-written\n")
+    (repo / "gen.ts").write_text("regenerated\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "--quiet", "-m", "upper layer")
+    paths = ["gen.ts", "own.ts"]
 
-    assert merge_base_generated_paths(paths, base_tip, head, origin) == {"gen.ts"}
-    assert merge_base_generated_paths(paths, base_tip, "0" * 40, origin) == frozenset()
+    assert default_branch_generated_paths(paths, "main", repo) == {"gen.ts"}
+    assert default_branch_generated_paths(paths, "missing", repo) == frozenset()
 
 
 @pytest.mark.parametrize(
