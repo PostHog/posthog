@@ -88,8 +88,11 @@ func CopyInstanceSettingsToEnv() ([]string, error) {
 		}
 		if envHasKey(key) {
 			assigned := envAssignment(key)
-			literal := len(assigned) >= 2 && strings.HasPrefix(assigned, "'") && strings.HasSuffix(assigned, "'")
-			if ReadEnvValue(key) != value || (strings.ContainsAny(value, "$\\") && !literal) {
+			current, quote := assigned, byte(0)
+			if len(assigned) >= 2 && (assigned[0] == '\'' || assigned[0] == '"') && assigned[len(assigned)-1] == assigned[0] {
+				current, quote = assigned[1:len(assigned)-1], assigned[0]
+			}
+			if current != value || (strings.ContainsAny(value, "$\\") && quote != '\'') {
 				unmoved = append(unmoved, key)
 			}
 			continue

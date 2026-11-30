@@ -261,8 +261,10 @@ else
         fi
         if grep -qE "^$KEY=" .env; then
             ASSIGNED=$(grep -E "^$KEY=" .env | tail -1 | cut -d= -f2-)
-            CURRENT="${ASSIGNED#[\"\']}"
-            CURRENT="${CURRENT%[\"\']}"
+            CURRENT="$ASSIGNED"
+            if [[ ${#ASSIGNED} -ge 2 && ( "$ASSIGNED" == \"*\" || "$ASSIGNED" == \'*\' ) ]]; then
+                CURRENT="${ASSIGNED:1:${#ASSIGNED}-2}"
+            fi
             if [[ "$CURRENT" != "$VALUE" || ( "$VALUE" =~ [\$\\] && "$ASSIGNED" != \'*\' ) ]]; then
                 UNMOVED="$UNMOVED $KEY"
             fi
