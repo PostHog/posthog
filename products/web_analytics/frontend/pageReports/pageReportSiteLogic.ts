@@ -81,32 +81,10 @@ export interface pageReportSiteLogicActions {
         errorObject?: any
     }
     loadSiteTotalsSuccess: (
-        siteTotals: {
-            aiCrawlerNames?: string[] | null
-            aiCrawlers?: null | import('~/queries/schema/type-utils').integer
-            aiCrawls?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            aiReferrals?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            bounceRate: number | null | undefined
-            conversions?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            googleSearch?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            serverLogs?: import('~/queries/schema/type-utils').integer
-            timeOnPageP90: number | null | undefined
-            visitors?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-        },
+        siteTotals: WebPageDirectorySiteTotals,
         payload?: any
     ) => {
-        siteTotals: {
-            aiCrawlerNames?: string[] | null
-            aiCrawlers?: null | import('~/queries/schema/type-utils').integer
-            aiCrawls?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            aiReferrals?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            bounceRate: number | null | undefined
-            conversions?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            googleSearch?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-            serverLogs?: import('~/queries/schema/type-utils').integer
-            timeOnPageP90: number | null | undefined
-            visitors?: import('~/queries/schema/schema-general').WebPageDirectoryValue
-        }
+        siteTotals: WebPageDirectorySiteTotals
         payload?: any
     }
 }
@@ -171,7 +149,7 @@ export const pageReportSiteLogic = kea<pageReportSiteLogicType>([
             siteTotals: [
                 null as WebPageDirectorySiteTotals | null,
                 {
-                    loadSiteTotals: async (_, breakpoint) => {
+                    loadSiteTotals: async (_, breakpoint): Promise<WebPageDirectorySiteTotals> => {
                         await breakpoint(100)
                         const filters = values.siteFilters
                         const [totals, rates] = await Promise.all([
