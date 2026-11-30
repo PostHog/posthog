@@ -269,6 +269,17 @@ class _DecidingTool(_Tool):
         return Page(blocks=(replace(DECISION, operation_key=request.GET.get("runs", "judge")),))
 
 
+class _TeamTool(_Tool):
+    key = "team-report"
+    subject = "team"
+
+    def page(self, request: HttpRequest) -> Page:
+        return Page(blocks=())
+
+    def operations(self, request: HttpRequest) -> list[ToolOperation]:
+        return [ToolOperation(key="refresh", label="Refresh", handler=lambda request, form: None)]
+
+
 class _SecretTool(_Tool):
     key = "issue-password"
     runs = 0
@@ -1353,6 +1364,17 @@ class TestAdminConsoleViews(BaseTest):
             f"/admin/console/teams/{self.team.pk}/",
             *([step.href] if scope == "place" else []),
         ]
+
+    def test_a_tool_operation_under_a_record_names_that_record_in_the_audit_log(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="Other")
+        url = f"/admin/console/teams/{self.team.pk}/tools/team-report/refresh/?team={other_team.pk}"
+
+        with patch.object(console, "get_tool", return_value=_TeamTool()), capture_logs() as logs:
+            response = self.client.post(url)
+
+        assert response.status_code == 302
+        started = next(log for log in logs if log["event"] == "admin_console_operation_started")
+        assert (started["record"], started["record_id"]) == ("team", str(self.team.pk))
 
     def test_a_tool_looks_its_record_up_once_per_request(self) -> None:
         tool = type("TeamReport", (_Tool,), {"subject": "team"})()

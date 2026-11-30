@@ -855,9 +855,14 @@ def run_tool_operation(
 
     if request.method not in ("GET", "POST"):
         return HttpResponseNotAllowed(["GET", "POST"])
+    # Under a record's URL the record comes from the path, so the audit log and the confirm token name it from there,
+    # never from a query value that the tool ignores.
+    subject = tool.subject_of(request)
     audit = logger.bind(
         tool=tool.key,
         operation=operation.key,
+        record=tool.subject if subject is not None else None,
+        record_id=str(subject.pk) if subject is not None else None,
         query=_audit_query(request),
         triggered_by=cast(User, request.user).email,
     )
@@ -874,7 +879,8 @@ def run_tool_operation(
         breadcrumbs=_place_crumbs(tool, request, RecordLink(label=tool.title, href=tool_url)),
         is_record=False,
     )
-    step = ConfirmStep(request, ConfirmationToken(request, f"tool:{tool.key}", operation.key))
+    target_key = f"tool:{tool.key}:{tool.subject}:{subject.pk}" if subject is not None else f"tool:{tool.key}"
+    step = ConfirmStep(request, ConfirmationToken(request, target_key, operation.key))
     if step.expired:
         return step.render_expired(request)
 
