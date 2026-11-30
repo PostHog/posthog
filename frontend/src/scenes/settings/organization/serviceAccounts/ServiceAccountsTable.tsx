@@ -60,7 +60,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                         {
                             title: 'Name',
                             key: 'name',
-                            render: (_, account) => <span className="truncate max-w-60">{account.name}</span>,
+                            render: (_, account) => <span className="block truncate max-w-60">{account.name}</span>,
                         },
                         {
                             title: 'Status',

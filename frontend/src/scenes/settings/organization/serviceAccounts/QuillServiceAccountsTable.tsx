@@ -21,7 +21,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
             {
                 accessorKey: 'name',
                 header: 'Name',
-                cell: ({ row }) => <span className="truncate max-w-60">{row.original.name}</span>,
+                cell: ({ row }) => <span className="block truncate max-w-60">{row.original.name}</span>,
             },
             {
                 accessorKey: 'is_active',
