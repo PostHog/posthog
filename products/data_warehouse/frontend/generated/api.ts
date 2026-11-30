@@ -12,6 +12,7 @@ import type {
     CheckDatabaseNameResponseApi,
     CheckIncrementalApi,
     CheckSchemaNameResponseApi,
+    CreateTableFromFileApi,
     CreateTableFromUploadApi,
     DataHealthIssuesResponseApi,
     DataModelingJobApi,
@@ -42,6 +43,7 @@ import type {
     HoglakeCredentialListResponseApi,
     HoglakeCredentialRevokedApi,
     IncrementalEligibilityApi,
+    InlineUploadApi,
     InsightVariableApi,
     InsightVariablesListParams,
     ManagedWarehouseDataStatusResponseApi,
@@ -89,6 +91,9 @@ import type {
     SavedQueryDescendantsApi,
     SavedQueryLineageRequestApi,
     SavedQueryMaterializeApi,
+    SavedQueryRenamePlanApi,
+    SavedQueryRenamePlanRequestApi,
+    SavedQueryRenameRequestApi,
     SavedQueryResumeApi,
     SavedQueryResumeRequestApi,
     SavedQueryResumeSchedulesRequestApi,
@@ -107,6 +112,7 @@ import type {
     WarehouseSavedQueryDraftsListParams,
     WarehouseStatusResponseApi,
     WarehouseTablesListParams,
+    WarehouseTablesRetrieveParams,
     WarehouseTablesUploadFileCreateBody,
     WarehouseViewLinkListParams,
     WarehouseViewLinksListParams,
@@ -907,7 +913,7 @@ export const getDataWarehouseTotalRowsStatsRetrieveUrl = (projectId: string) => 
 }
 
 /**
- * Returns aggregated statistics for the data warehouse total rows processed within the current billing period.
+ * Returns this team's data warehouse rows processed within the organization's current billing period.
  * Used by the frontend data warehouse scene to display usage information.
  */
 export const dataWarehouseTotalRowsStatsRetrieve = async (
@@ -2033,6 +2039,54 @@ export const warehouseSavedQueriesMaterializeCreate = async (
     })
 }
 
+export const getWarehouseSavedQueriesRenameCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/rename/`
+}
+
+/**
+ * Rename this model and update the models that read it and the joins that name it, in one change.
+ *
+ * Every reference to the old name becomes the new name, and keeps its `models.` prefix if it had one.
+ * The update does not change what those models compute, so none of them is rebuilt. Nothing is renamed
+ * when any of them is blocked.
+ */
+export const warehouseSavedQueriesRenameCreate = async (
+    projectId: string,
+    id: string,
+    savedQueryRenameRequestApi: SavedQueryRenameRequestApi,
+    options?: RequestInit
+): Promise<DataWarehouseSavedQueryApi> => {
+    return apiMutator<DataWarehouseSavedQueryApi>(getWarehouseSavedQueriesRenameCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(savedQueryRenameRequestApi),
+    })
+}
+
+export const getWarehouseSavedQueriesRenamePlanCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_saved_queries/${id}/rename_plan/`
+}
+
+/**
+ * Show what renaming this model changes in the models that read it and the joins that name it.
+ *
+ * Changes nothing.
+ */
+export const warehouseSavedQueriesRenamePlanCreate = async (
+    projectId: string,
+    id: string,
+    savedQueryRenamePlanRequestApi: SavedQueryRenamePlanRequestApi,
+    options?: RequestInit
+): Promise<SavedQueryRenamePlanApi> => {
+    return apiMutator<SavedQueryRenamePlanApi>(getWarehouseSavedQueriesRenamePlanCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(savedQueryRenamePlanRequestApi),
+    })
+}
+
 export const getWarehouseSavedQueriesResumeCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/warehouse_saved_queries/${id}/resume/`
 }
@@ -2412,8 +2466,24 @@ export const warehouseTablesCreate = async (
     })
 }
 
-export const getWarehouseTablesRetrieveUrl = (projectId: string, id: string) => {
-    return `/api/projects/${projectId}/warehouse_tables/${id}/`
+export const getWarehouseTablesRetrieveUrl = (
+    projectId: string,
+    id: string,
+    params?: WarehouseTablesRetrieveParams
+) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/warehouse_tables/${id}/?${stringifiedParams}`
+        : `/api/projects/${projectId}/warehouse_tables/${id}/`
 }
 
 /**
@@ -2422,9 +2492,10 @@ export const getWarehouseTablesRetrieveUrl = (projectId: string, id: string) => 
 export const warehouseTablesRetrieve = async (
     projectId: string,
     id: string,
+    params?: WarehouseTablesRetrieveParams,
     options?: RequestInit
 ): Promise<TableApi> => {
-    return apiMutator<TableApi>(getWarehouseTablesRetrieveUrl(projectId, id), {
+    return apiMutator<TableApi>(getWarehouseTablesRetrieveUrl(projectId, id, params), {
         ...options,
         method: 'GET',
     })
@@ -2565,6 +2636,33 @@ export const warehouseTablesReplaceFileCreate = async (
     })
 }
 
+export const getWarehouseTablesReplaceWithFileCreateUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/warehouse_tables/${id}/replace_with_file/`
+}
+
+/**
+ * Replace the rows of a file-upload table with the file in this request.
+ */
+export const warehouseTablesReplaceWithFileCreate = async (
+    projectId: string,
+    id: string,
+    inlineUploadApi: InlineUploadApi,
+    options?: RequestInit
+): Promise<TableApi> => {
+    const formData = new FormData()
+    if (inlineUploadApi.notebook_cell !== undefined) {
+        formData.append(`notebook_cell`, inlineUploadApi.notebook_cell)
+    }
+    formData.append(`file_format`, inlineUploadApi.file_format)
+    formData.append(`file`, inlineUploadApi.file)
+
+    return apiMutator<TableApi>(getWarehouseTablesReplaceWithFileCreateUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        body: formData,
+    })
+}
+
 export const getWarehouseTablesUpdateSchemaCreateUrl = (projectId: string, id: string) => {
     return `/api/projects/${projectId}/warehouse_tables/${id}/update_schema/`
 }
@@ -2583,6 +2681,33 @@ export const warehouseTablesUpdateSchemaCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(tableApi),
+    })
+}
+
+export const getWarehouseTablesCreateFromFileCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/warehouse_tables/create_from_file/`
+}
+
+/**
+ * Create a warehouse table from the file in this request.
+ */
+export const warehouseTablesCreateFromFileCreate = async (
+    projectId: string,
+    createTableFromFileApi: CreateTableFromFileApi,
+    options?: RequestInit
+): Promise<TableApi> => {
+    const formData = new FormData()
+    if (createTableFromFileApi.notebook_cell !== undefined) {
+        formData.append(`notebook_cell`, createTableFromFileApi.notebook_cell)
+    }
+    formData.append(`file_format`, createTableFromFileApi.file_format)
+    formData.append(`file`, createTableFromFileApi.file)
+    formData.append(`table_name`, createTableFromFileApi.table_name)
+
+    return apiMutator<TableApi>(getWarehouseTablesCreateFromFileCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        body: formData,
     })
 }
 
@@ -2654,9 +2779,7 @@ export const getWarehouseTablesUploadFileCreateUrl = (projectId: string) => {
 /**
  * Store an uploaded file for a new warehouse table and FileUpload source.
  *
- * Uploading is a separate first step from `create_from_upload` so the create call stays JSON-only:
- * this returns an `upload_id` the caller passes back to build the table. The file is written under
- * a team-scoped prefix, so a table can only ever read back its own team's uploads.
+ * Returns an upload ID for a subsequent create or replacement.
  * @summary Upload a file for a new warehouse table and FileUpload source
  */
 export const warehouseTablesUploadFileCreate = async (
