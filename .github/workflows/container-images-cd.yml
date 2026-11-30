@@ -203,8 +203,8 @@ jobs:
               timeout-minutes: 5
               uses: PostHog/resolve-release@8901b767fc6ff923b326c27ad4ed9d919a02c186 # v2.0.0
               with:
-                  hog-version: 0.3.0
-                  hog-sha256: 9dff37a41ec5bf947c190fc4760e95a051be9ea7744eb3d0f4a4e7be695674bc
+                  hog-version: 1.0.0
+                  hog-sha256: e31e92bb57fcc0b1fc748c360e797b03e5f1fc1c15a2279f27fb5bb104cea232
                   release-name: posthog
                   release-version: ${{ github.sha }}
 
