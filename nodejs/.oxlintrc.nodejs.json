@@ -25,7 +25,6 @@
         "**/dev/**",
         // Match ESLint's default file extensions and hidden-file exclusions.
         "**/.*",
-        "!.eslintrc.js",
         "**/*.mjs",
         "**/*.cjs",
         "**/*.jsx"
