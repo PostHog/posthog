@@ -57,6 +57,7 @@ After scoring, the harness prepares the completed results in memory and queues d
 Set `send_to_posthog=False` to suppress this upload.
 
 The [PostHog AI catalog](../../products/posthog_ai/evals/offline_config.py) and each product's `evals/offline_config.py` pin destination project `2`, scorer kinds, immutable version UUIDs, and component tags.
+A catalog can temporarily use placeholder UUIDs only if it sets `upload_blocked_reason`, as the AI visibility catalog does until its scorers are registered.
 Suites select their own metrics from the catalog; sandboxed suites also include the harness-provided `exit_code_zero` metric.
 The SQL suite retains its seven existing scorer versions.
 The discovery-wide enrollment test checks every enrolled suite's publishing flag, stable key, scorer coverage, pinned UUIDs and ownership tags without executing agents or judges.
@@ -202,6 +203,7 @@ Score definitions and experiment runs use the same team and component tags:
 | Dashboards           | `team:product-analytics`, `component:dashboards`                                            |
 | Signals grouping     | `team:self-driving`, `component:signals/grouping`                                           |
 | Signals scout safety | `team:self-driving`, `component:signals/scout-safety`                                       |
+| AI visibility        | `team:analytics`, `component:ai-visibility`                                                 |
 
 `OfflineEvalSuite.tags` supplies the experiment tags. Delivery records the successful upload and results link once the experiment has completed, then calls the publisher's `tag()` method to update tags through the Python SDK's `experiment.set_tags(...)`. Tagging has its own five-second deadline outside the upload deadline. Tags are mutable metadata, separate from the immutable creation declaration and scorer versions.
 
@@ -286,6 +288,9 @@ Each suite declares its destination `project_id`, selects at least one metric in
 These fields belong to `OfflineEvalSuite` in code. Scorer version UUIDs must be distinct for the suite's enrolled metrics.
 Catalog helpers add `exit_code_zero` for sandboxed suites. One-shot suites pass `suite_kind=SUITE_KIND` to enroll only their declared metrics.
 Numeric scores can use the domain of their configured scorer version. The API validates bounds and steps; the harness does not restrict every numeric metric to `[0, 1]`.
+While a suite's scorer version UUIDs are not yet registered in project `2`, set the optional `upload_blocked_reason`, which `OfflineEvalSuite.from_scorers(...)` also accepts.
+With an upload API key set, the harness skips the hosted upload and reports the destination as `disabled: <reason>`; the suite still runs and scores locally.
+Runs without `POSTHOG_OFFLINE_EVAL_API_KEY`, or with `POSTHOG_OFFLINE_EVAL_LOCAL_CONFIG`, are unaffected. Remove the field once real version UUIDs are pinned.
 
 `OfflineEvalSuite.experiment_options` accepts the SDK's `ExperimentOptions` for external dataset identifiers, `prompt_version`, model/application versions, and `run_source`.
 The harness owns the experiment ID, start time, suite key, and expected counts.
