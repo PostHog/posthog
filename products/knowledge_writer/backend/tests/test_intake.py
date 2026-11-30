@@ -9,6 +9,7 @@ import contextlib
 import subprocess
 import dataclasses
 from collections.abc import Mapping
+from datetime import timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -17,6 +18,12 @@ from unittest.mock import MagicMock, patch
 
 from django.db import connection
 from django.utils import timezone
+
+from temporalio import activity
+from temporalio.client import WorkflowFailureError
+from temporalio.exceptions import ApplicationError
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import UnsandboxedWorkflowRunner, Worker
 
 from posthog.egress.github.transport import GitHubRateLimitError
 from posthog.models.instance_setting import override_instance_config
@@ -49,7 +56,9 @@ from products.knowledge_writer.backend.logic.pull_requests import (
     AUTHOR_NOT_OPTED_IN,
     DRAFT_EVENT,
     LINK_BACK_START,
+    MAX_FAILURE_CHARACTERS,
     OPEN_PULL_REQUESTS_OFF,
+    WriterPullRequestFailed,
     open_pull_request_for_run,
     settle_publication,
     source_github,
@@ -66,6 +75,7 @@ from products.knowledge_writer.backend.logic.records import (
 from products.knowledge_writer.backend.logic.writer_change import MAX_WRITER_CHANGE_BYTES, WRITER_CHANGE_ARTIFACT_NAME
 from products.knowledge_writer.backend.task_profiles import WRITER
 from products.knowledge_writer.backend.temporal.merge_workflow import MergeCheckInputs, check_merge
+from products.knowledge_writer.backend.temporal.publish_workflow import PublishInputs, PublishWorkflow, SettleInputs
 from products.tasks.backend.facade import api as tasks_facade
 from products.tasks.backend.models import Task, TaskRun
 
@@ -265,6 +275,7 @@ class DocsGitHub:
         review_interruptions: int = 0,
         is_review_response_lost: bool = False,
         listing_status_code: int = 200,
+        is_signing_refused: bool = False,
     ) -> None:
         self.listed: list[dict] = [
             {
@@ -291,6 +302,7 @@ class DocsGitHub:
         self.is_review_response_lost = is_review_response_lost
         self.requested_reviewers: list[str] = []
         self.listing_status_code = listing_status_code
+        self.is_signing_refused = is_signing_refused
         self.trees: list[dict] = []
         self.commits: list[dict] = []
         self.commit_shas: list[str] = []
@@ -332,7 +344,8 @@ class DocsGitHub:
         if path.endswith("/git/refs"):
             if self.branch_tip is not None:
                 return MagicMock(status_code=422, text=BRANCH_EXISTS_REFUSAL)
-            if self.created_commit(kwargs["json_body"]["sha"]).keys() & {"author", "committer"}:
+            created_commit = self.created_commit(kwargs["json_body"]["sha"])
+            if self.is_signing_refused or created_commit.keys() & {"author", "committer"}:
                 return MagicMock(status_code=422, text=UNSIGNED_COMMIT_REFUSAL)
             self.created_branches.append(kwargs["json_body"])
             self.branch_tip = kwargs["json_body"]["sha"]
@@ -556,10 +569,15 @@ SOURCE_DIFF_BACKING_RETENTION = "+DEFAULT_RETENTION = 90  # Retention lasts 90 d
 def _run_publish_workflow_inline(task_run_id, *, team_id: int) -> None:
     try:
         open_pull_request_for_run(task_run_id, team_id=team_id)
-    except Exception:
-        settle_publication(task_run_id, team_id=team_id, has_failed=True)
+    except Exception as error:
+        settle_publication(task_run_id, team_id=team_id, has_failed=True, failure=str(error)[:MAX_FAILURE_CHARACTERS])
         return
     settle_publication(task_run_id, team_id=team_id, has_failed=False)
+
+
+def _run_publish_attempt_that_is_retried(task_run_id, *, team_id: int) -> None:
+    with contextlib.suppress(WriterPullRequestFailed):
+        open_pull_request_for_run(task_run_id, team_id=team_id, is_final_attempt=False)
 
 
 def _issued_branch(task_id) -> str:
@@ -973,9 +991,10 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
         assert tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY) == refusal
     published_base_files = {**BASE_FILES, SHARING_PAGE_PATH: "Share a recording.\n"}
     docs_github = DocsGitHub(graphql_text_limit=40, base_files=published_base_files, **docs_github_state)
+    monkeypatch.setattr(START_PUBLISH, _run_publish_attempt_that_is_retried)
     with (
         patch(CREATE_PULL_REQUEST, return_value={"success": False, "status_code": 502}) as create_for_new_page,
-        patch(CAPTURE_DRAFT) as failed_capture,
+        patch(CAPTURE_DRAFT) as retried_attempt_capture,
     ):
         _finish_run(
             started.task_id,
@@ -983,9 +1002,9 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
             change=_change(published_files, base_files=published_base_files, enforcer_entry=published_enforcer),
             github=docs_github,
         )
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
     create_for_new_page.assert_called_once()
-    [failed_draft] = failed_capture.return_value.__enter__.return_value.call_args_list
-    assert failed_draft.kwargs["properties"]["outcome"] == "failed"
+    assert retried_attempt_capture.return_value.__enter__.return_value.call_args_list == []
     issued_branch = _issued_branch(started.task_id)
     if create_reply is ALREADY_EXISTS:
         docs_github.listed.append(
@@ -1044,7 +1063,6 @@ def test_a_finished_writer_run_commits_only_a_gated_change_and_opens_one_linked_
     ]
     draft_properties = opened_draft.kwargs["properties"]
     assert draft_properties["outcome"] == "opened"
-    assert opened_draft.kwargs["uuid"] != failed_draft.kwargs["uuid"]
     assert (
         draft_properties["grounding_ran"],
         draft_properties["unsupported_lines"],
@@ -1094,6 +1112,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     with (
         patch(START_PUBLISH, side_effect=TimeoutError("Temporal unreachable")),
         patch(CREATE_PULL_REQUEST) as create_pull_request,
+        patch(CAPTURE_DRAFT) as scoped_capture,
     ):
         docs_github = _finish_run(started.task_id, django_capture_on_commit_callbacks)
 
@@ -1101,6 +1120,16 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     create_pull_request.assert_not_called()
     failure = tasks_facade.read_task_state_entry(started.task_id, team.id, PULL_REQUEST_FAILURE_STATE_KEY)
     assert failure == "publish_not_started"
+    [not_started_draft] = [
+        captured.kwargs["properties"]
+        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
+        if captured.args[0] == DRAFT_EVENT
+    ]
+    assert (not_started_draft["outcome"], not_started_draft["refusal"], not_started_draft["failure"]) == (
+        "failed",
+        "publish_not_started",
+        "Temporal unreachable",
+    )
 
 
 @pytest.mark.django_db
@@ -1108,7 +1137,7 @@ def test_a_finished_writer_run_that_cannot_start_its_publish_workflow_records_wh
     "open_pull_requests_reply, author_login, author_reply, expected_outcomes, expected_failure",
     [
         pytest.param(False, "octo-person", True, ["logged"], OPEN_PULL_REQUESTS_OFF, id="pull_requests_off"),
-        pytest.param(None, "octo-person", True, [], None, id="pull_requests_flag_unreadable"),
+        pytest.param(None, "octo-person", True, ["failed"], None, id="pull_requests_flag_unreadable"),
         pytest.param(True, "octo-person", False, ["logged"], AUTHOR_NOT_OPTED_IN, id="author_not_opted_in"),
         pytest.param(True, None, True, ["logged"], AUTHOR_NOT_OPTED_IN, id="no_human_author"),
         pytest.param(
@@ -1402,22 +1431,77 @@ def test_a_request_whose_every_page_is_sourced_from_its_own_repository_starts_no
 
 @pytest.mark.django_db
 def test_a_failed_docs_base_read_raises_for_a_retry_and_a_missing_docs_integration_is_unconfigured(
-    team, writer_env
+    team, writer_env, django_capture_on_commit_callbacks, monkeypatch
 ) -> None:
+    monkeypatch.setattr(START_PUBLISH, _run_publish_workflow_inline)
+    monkeypatch.setenv("KNOWLEDGE_WRITER_DOCS_PATHS", "contents/docs")
     with (
         patch(FLAG_CHECK, return_value=True),
         patch(START_WORKFLOW) as start_workflow,
         patch(CAPTURE_ALERT) as capture_alert,
+        patch(CAPTURE_DRAFT) as scoped_capture,
     ):
         for failing_github in (DocsGitHub(graphql_status_code=502), DocsGitHub(default_branch_head=None)):
             with patch(GITHUB_REQUEST, side_effect=failing_github), pytest.raises(intake.WriterLaunchDeferred):
                 intake.submit(_verdict(), team_id=team.id)
+        with patch(START_WORKFLOW):
+            refused_branch_task, missing_change_task, missing_integration_task = (
+                intake.submit(
+                    _verdict(pull_request_number, (RETENTION_PAGE,), author_login="octo-person"), team_id=team.id
+                ).task_id
+                for pull_request_number in (201, 202, 203)
+            )
+        _finish_run(refused_branch_task, django_capture_on_commit_callbacks, github=DocsGitHub(is_signing_refused=True))
+        _finish_run(missing_change_task, django_capture_on_commit_callbacks, change=None)
         Integration.objects.filter(team=team, kind="github").delete()
+        _finish_run(missing_integration_task, django_capture_on_commit_callbacks)
         without_integration = intake.submit(_verdict(), team_id=team.id)
 
     assert without_integration.status == "unconfigured"
     start_workflow.assert_not_called()
     capture_alert.assert_not_called()
+    drafts = [
+        captured.kwargs["properties"]
+        for captured in scoped_capture.return_value.__enter__.return_value.call_args_list
+        if captured.args[0] == DRAFT_EVENT
+    ]
+    assert [(draft["task_id"], draft["outcome"], draft["refusal"]) for draft in drafts] == [
+        (str(refused_branch_task), "failed", "publish_failed"),
+        (str(missing_change_task), "failed", "no_writer_change"),
+        (str(missing_integration_task), "failed", "no_github_integration"),
+    ]
+    assert "Commits must have verified signatures." in drafts[0]["failure"]
+
+
+async def test_a_publish_that_runs_out_of_attempts_hands_settle_its_failure() -> None:
+    settled: list[SettleInputs] = []
+
+    @activity.defn(name="publish_docs_pull_request_activity")
+    async def refused_publish(inputs: PublishInputs) -> None:
+        raise ApplicationError(UNSIGNED_COMMIT_REFUSAL, non_retryable=True)
+
+    @activity.defn(name="settle_publication_activity")
+    async def recorded_settle(inputs: SettleInputs) -> None:
+        settled.append(inputs)
+
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue="knowledge-writer-publish-test",
+            workflows=[PublishWorkflow],
+            activities=[refused_publish, recorded_settle],
+            workflow_runner=UnsandboxedWorkflowRunner(),
+        ):
+            with pytest.raises(WorkflowFailureError):
+                await env.client.execute_workflow(
+                    PublishWorkflow.run,
+                    PublishInputs(task_run_id=str(uuid.uuid4()), team_id=1),
+                    id=f"knowledge-writer-publish-{uuid.uuid4()}",
+                    task_queue="knowledge-writer-publish-test",
+                    execution_timeout=timedelta(minutes=30),
+                )
+
+    assert [(inputs.has_failed, inputs.failure) for inputs in settled] == [(True, UNSIGNED_COMMIT_REFUSAL)]
 
 
 RECORDED_PULL_REQUEST = (PULL_REQUEST_STATE_KEY, {"number": 1})

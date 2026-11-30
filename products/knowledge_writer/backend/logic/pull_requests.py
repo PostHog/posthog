@@ -9,6 +9,7 @@ from uuid import UUID
 
 import requests
 import structlog
+from pydantic import ValidationError
 
 from posthog.egress.github.transport import GitHubEgressBudgetExhausted, GitHubRateLimitError
 from posthog.egress.limiter.policies import Priority
@@ -86,6 +87,7 @@ SECONDS_PER_HOUR = 3600
 DRAFT_FILE_PATCH_CHARACTERS = 4_000
 DRAFT_PATCH_BUDGET_CHARACTERS = 60_000
 MAX_DRAFTED_FILES = 200
+MAX_FAILURE_CHARACTERS = 500
 OPEN_PULL_REQUESTS_OFF = "open_pull_requests_off"
 AUTHOR_NOT_OPTED_IN = "author_not_opted_in"
 AUTHOR_FLAG_UNREADABLE = "author_flag_unreadable"
@@ -308,12 +310,21 @@ def log_skipped_publication(task_run_id: UUID, team_id: int, reason: str) -> Non
     logger.info("knowledge_writer_publish_skipped", task_run_id=str(task_run_id), team_id=team_id, reason=reason)
 
 
-def settle_publication(task_run_id: UUID, *, team_id: int, has_failed: bool) -> None:
+def settle_publication(task_run_id: UUID, *, team_id: int, has_failed: bool, failure: str | None = None) -> None:
+    if not has_failed:
+        return
+    fail_publication(task_run_id, team_id=team_id, reason="publish_failed", failure=failure)
+
+
+def fail_publication(task_run_id: UUID, *, team_id: int, reason: str, failure: str | None = None) -> None:
     run = tasks_facade.get_task_run(task_run_id, team_id)
     if run is None:
         return
-    if has_failed:
-        record_pull_request_failure(run.task_id, team_id, "publish_failed")
+    draft = settled_draft(run, team_id)
+    if draft is None:
+        record_pull_request_failure(run.task_id, team_id, reason)
+        return
+    fail_draft(draft, reason, failure=failure)
 
 
 @dataclass(frozen=True)
@@ -324,6 +335,15 @@ class DraftAttempt:
     team_id: int
     changed_files: list[dict] = field(default_factory=list)
     flags: DraftFlags | None = None
+
+
+def settled_draft(run: TaskRunDTO, team_id: int) -> DraftAttempt | None:
+    try:
+        request = stored_request(tasks_facade.read_task_state_entry(run.task_id, team_id, REQUEST_STATE_KEY))
+    except ValidationError:
+        logger.warning("knowledge_writer_settled_request_unreadable", task_run_id=str(run.id), team_id=team_id)
+        return None
+    return DraftAttempt(request=request, task_id=run.task_id, task_run_id=run.id, team_id=team_id)
 
 
 def finish_published_pull_request(
@@ -385,14 +405,14 @@ def publish_change(
 ) -> PublishedPullRequest | None:
     task_id, task_run_id = run.task_id, run.id
     request = stored_request(tasks_facade.read_task_state_entry(task_id, team_id, REQUEST_STATE_KEY))
+    draft = DraftAttempt(request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id)
     docs_owner = writer.docs_repository.split("/", 1)[0]
     github = docs_github(team_id, docs_owner, priority=Priority.CRITICAL)
     if github is None:
         logger.warning("knowledge_writer_no_docs_github_integration", team_id=team_id, task_run_id=str(task_run_id))
-        record_pull_request_failure(task_id, team_id, "no_github_integration")
+        fail_draft(draft, "no_github_integration")
         return None
     source_change = stored_source_change(tasks_facade.read_task_state_entry(task_id, team_id, SOURCE_CHANGE_STATE_KEY))
-    draft = DraftAttempt(request=request, task_id=task_id, task_run_id=task_run_id, team_id=team_id)
     base_sha = tasks_facade.read_task_state_entry(task_id, team_id, BASE_SHA_STATE_KEY)
     head_branch = tasks_facade.read_task_state_entry(task_id, team_id, HEAD_BRANCH_STATE_KEY)
     if not isinstance(base_sha, str) or not isinstance(head_branch, str):
@@ -404,7 +424,7 @@ def publish_change(
         refuse_draft(draft, refused.reason)
         return None
     if change is None:
-        record_pull_request_failure(task_id, team_id, "no_writer_change")
+        fail_draft(draft, "no_writer_change")
         return None
     if not change.paths:
         refuse_draft(draft, "no_changes")
@@ -464,7 +484,6 @@ def publish_change(
         return None
     pull_request = open_pull_request(github, writer.docs_repository, request, head_branch, flags)
     if isinstance(pull_request, GitHubStepFailed):
-        capture_draft(draft, outcome="failed", refusal=pull_request.step)
         raise reported_step_failure(pull_request, team_id, task_run_id)
     store_pull_request(task_id, team_id, replace(pull_request, is_review_pending=True))
     tasks_facade.update_task_state_entry(task_id, team_id, PULL_REQUEST_FAILURE_STATE_KEY, replace_entry_with(None))
@@ -583,11 +602,17 @@ def refuse_draft(draft: DraftAttempt, refusal: str) -> None:
     refuse_publication(draft.task_id, draft.team_id, draft.task_run_id, refusal)
 
 
+def fail_draft(draft: DraftAttempt, reason: str, *, failure: str | None = None) -> None:
+    capture_draft(draft, outcome="failed", refusal=reason, failure=failure)
+    record_pull_request_failure(draft.task_id, draft.team_id, reason)
+
+
 def capture_draft(
     draft: DraftAttempt,
     *,
     outcome: DraftOutcome,
     refusal: str | None = None,
+    failure: str | None = None,
     pull_request_url: str | None = None,
     review: AuthorReview | None = None,
 ) -> None:
@@ -606,6 +631,7 @@ def capture_draft(
             "task_run_id": str(draft.task_run_id),
             "outcome": outcome,
             "refusal": refusal,
+            "failure": failure,
             "pull_request_url": pull_request_url,
             "review_requested": review.requested_login if review is not None else None,
             "review_request_skipped": review.skip_reason if review is not None else None,
@@ -707,7 +733,9 @@ def reported_step_failure(step_failed: GitHubStepFailed, team_id: int, task_run_
         step=step_failed.step,
         status_code=step_failed.status_code,
     )
-    failure = WriterPullRequestFailed("knowledge writer docs pull request failed")
+    failure = WriterPullRequestFailed(
+        f"knowledge writer docs pull request failed: {step_failed.step} {step_failed.status_code}"
+    )
     capture_exception(
         failure,
         {

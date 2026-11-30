@@ -36,11 +36,11 @@ def schedule_docs_pull_request(instance: Any, *, created: bool, update_fields: A
         return
     if update_fields is not None and "status" not in update_fields and "output" not in update_fields:
         return
-    task_run_id, task_id, team_id = instance.id, instance.task_id, instance.team_id
-    transaction.on_commit(lambda: start_publish_or_record_failure(task_run_id, task_id, team_id), robust=True)
+    task_run_id, team_id = instance.id, instance.team_id
+    transaction.on_commit(lambda: start_publish_or_record_failure(task_run_id, team_id), robust=True)
 
 
-def start_publish_or_record_failure(task_run_id: UUID, task_id: UUID, team_id: int) -> None:
+def start_publish_or_record_failure(task_run_id: UUID, team_id: int) -> None:
     from .logic import pull_requests  # noqa: PLC0415 — keeps the GitHub client off the setup import path
     from .temporal import client as temporal_client  # noqa: PLC0415 — keeps temporalio off the setup import path
 
@@ -54,4 +54,9 @@ def start_publish_or_record_failure(task_run_id: UUID, task_id: UUID, team_id: i
             error_type=type(error).__name__,
         )
         capture_exception(error, {"team_id": team_id, "task_run_id": str(task_run_id)})
-        pull_requests.record_pull_request_failure(task_id, team_id, "publish_not_started")
+        pull_requests.fail_publication(
+            task_run_id,
+            team_id=team_id,
+            reason="publish_not_started",
+            failure=str(error)[: pull_requests.MAX_FAILURE_CHARACTERS],
+        )
