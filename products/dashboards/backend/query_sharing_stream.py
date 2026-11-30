@@ -102,7 +102,8 @@ class DashboardQuerySharingStream:
         self._query_id = query_id
         self._debug_tile_ids = debug_tile_ids
         self._context = copy_context()
-        self._sharing = DashboardQuerySharing()
+        self._workers = WORKERS_PER_STREAM
+        self._sharing = DashboardQuerySharing(jobs=len(jobs), workers=self._workers)
         self._queue: Queue[_StreamEvent] = Queue()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._async_queue: asyncio.Queue[_StreamEvent] | None = None
@@ -159,6 +160,7 @@ class DashboardQuerySharingStream:
         finally:
             with self._lock:
                 self._active.discard(query_id)
+            self._sharing.job_finished()
             hogql_execution_override.reset(token)
             sharing_debug.reset(debug_token)
             connections.close_all()
@@ -188,7 +190,7 @@ class DashboardQuerySharingStream:
         if not self._admitted:
             return False
         try:
-            self._pool = ThreadPoolExecutor(max_workers=WORKERS_PER_STREAM, thread_name_prefix="dashboard-sharing")
+            self._pool = ThreadPoolExecutor(max_workers=self._workers, thread_name_prefix="dashboard-sharing")
             for index, job in enumerate(self._jobs):
                 future = self._pool.submit(
                     self._context.copy().run,

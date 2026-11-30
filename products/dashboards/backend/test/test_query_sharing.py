@@ -2,6 +2,7 @@ import json
 import asyncio
 from concurrent.futures import CancelledError, ThreadPoolExecutor
 from contextlib import nullcontext
+from functools import partial
 from threading import Barrier, BoundedSemaphore, Event
 from typing import Literal
 
@@ -20,6 +21,8 @@ from posthog.hogql.parser import parse_select
 from posthog.hogql.query import HogQLQueryExecutor
 from posthog.hogql.query_stats import notify_query_started, query_stats_scope, record
 
+from posthog.test.waiting import wait_until
+
 from products.dashboards.backend.constants import MAX_CACHED_TILES_BATCH_SIZE
 from products.dashboards.backend.facade.contracts import DashboardQuerySharingTileEvent
 from products.dashboards.backend.presentation.query_sharing import DashboardQuerySharingParamsSerializer
@@ -30,7 +33,7 @@ from products.dashboards.backend.query_sharing_stream import DashboardQueryShari
 
 class TestDashboardQuerySharing(SimpleTestCase):
     @staticmethod
-    def executor(sql: str, barrier: Barrier | None = None) -> Mock:
+    def executor(sql: str, barrier: Barrier | Event | None = None) -> Mock:
         executor = Mock(spec=HogQLQueryExecutor)
         executor.query = sql
         executor.team = Mock()
@@ -56,7 +59,7 @@ class TestDashboardQuerySharing(SimpleTestCase):
 
     @parameterized.expand([("success", False), ("shared_failure", True)])
     def test_compatible_queries_share_and_fall_back_independently(self, _name: str, fail: bool) -> None:
-        sharing = DashboardQuerySharing(match_window_seconds=30)
+        sharing = DashboardQuerySharing(jobs=2, workers=2, match_window_seconds=30)
         barrier = Barrier(2)
         executors = [self.executor("SELECT count() AS n FROM events", barrier) for _ in range(2)]
         diagnostics = [DashboardQuerySharingDebug(tile_id) for tile_id in (11, 22)]
@@ -109,12 +112,86 @@ class TestDashboardQuerySharing(SimpleTestCase):
         self.assertEqual(sum(entry["outcome"] == "separate" for entry in decisions), 2 if fail else 0)
         self.assertNotIn("bad", json.dumps(decisions))
 
+    @parameterized.expand(
+        [
+            ("every_worker_holds_a_query", 4, 4, 4, False),
+            ("finished_job_closes_arrivals", 3, 4, 4, True),
+            ("queued_tiles_wait_for_workers", 3, 6, 3, False),
+        ]
+    )
+    def test_plans_over_every_held_query_once_no_partner_can_arrive(
+        self, _name: str, counts: int, jobs: int, workers: int, finish_other_job: bool
+    ) -> None:
+        sharing = DashboardQuerySharing(jobs=jobs, workers=workers, match_window_seconds=30)
+        held = Event()
+        executors = [
+            self.executor(
+                f"SELECT count() AS n FROM events WHERE event = 'event_{index}'", held if index == counts - 1 else None
+            )
+            for index in range(counts)
+        ]
+        shared = Mock()
+        shared.execute.return_value = HogQLQueryResponse(
+            results=[tuple(range(counts))],
+            columns=[f"__batch_count_{index}" for index in range(counts)],
+            types=[(f"__batch_count_{index}", "UInt64") for index in range(counts)],
+        )
+        with (
+            patch("posthog.hogql.multi_query_execution._CancellableExecutor", return_value=shared),
+            ThreadPoolExecutor(max_workers=counts) as pool,
+        ):
+            futures = [pool.submit(sharing.execute, executor) for executor in executors]
+            try:
+                wait_until(lambda: len(sharing._pending) == counts - 1)
+                held.set()
+                if finish_other_job:
+                    sharing.job_finished()
+                results = [future.result(timeout=10).results for future in futures]
+            finally:
+                held.set()
+                sharing.cancel()
+        self.assertEqual(sorted(results), [[(index,)] for index in range(counts)])
+        self.assertEqual(shared.execute.call_count, 1)
+        self.assertEqual([executor.execute.call_count for executor in executors], [0] * counts)
+
     def test_unsupported_query_does_not_wait_or_retry_its_error(self) -> None:
         executor = self.executor("SELECT * FROM events")
         executor.execute.side_effect = ValueError("bad tile")
         with self.assertRaisesRegex(ValueError, "bad tile"):
-            DashboardQuerySharing(match_window_seconds=30).execute(executor)
+            DashboardQuerySharing(jobs=1, workers=1, match_window_seconds=30).execute(executor)
         executor.execute.assert_called_once()
+
+    def test_stream_tile_without_a_query_releases_held_queries(self) -> None:
+        executors = [self.executor(f"SELECT count() AS n FROM events WHERE event = 'event_{n}'") for n in range(3)]
+
+        def count(index: int) -> DashboardQuerySharingTileEvent:
+            return DashboardQuerySharingTileEvent(
+                tile={"id": index, "result": stream._sharing.execute(executors[index]).results}
+            )
+
+        def cached() -> DashboardQuerySharingTileEvent:
+            return DashboardQuerySharingTileEvent(tile={"id": 3})
+
+        shared = Mock()
+        shared.execute.return_value = HogQLQueryResponse(
+            results=[(0, 1, 2)], columns=["a", "b", "c"], types=[(column, "UInt64") for column in "abc"]
+        )
+        with (
+            patch("products.dashboards.backend.query_sharing.MATCH_WINDOW_SECONDS", 30),
+            patch("posthog.hogql.multi_query_execution._CancellableExecutor", return_value=shared),
+            ThreadPoolExecutor(max_workers=1) as reader,
+        ):
+            stream = DashboardQuerySharingStream(
+                jobs=[*(partial(count, index) for index in range(3)), cached], team_id=1, query_id="test"
+            )
+            chunks = reader.submit(lambda: list(stream.stream()))
+            try:
+                events = [json.loads(chunk.removeprefix(b"data: ")) for chunk in chunks.result(timeout=10)]
+            finally:
+                stream._sharing.cancel()
+        tiles = {event["tile"]["id"]: event["tile"].get("result") for event in events if event["type"] == "tile"}
+        self.assertEqual(tiles, {0: [[0]], 1: [[1]], 2: [[2]], 3: None})
+        self.assertEqual(shared.execute.call_count, 1)
 
     @parameterized.expand([("normal", False), ("debug", True)])
     def test_stream_delivers_fast_tile_before_slow_tile(self, _name: str, debug: bool) -> None:

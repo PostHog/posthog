@@ -28,6 +28,7 @@ class TestMultiQueryHarness(ClickhouseTestMixin, BaseTest):
                 "daily_alias",
                 "weekly_and_monthly",
                 "mixed_spellings",
+                "count_tiles",
                 "unsupported_buckets",
                 "trends_series",
             )

@@ -383,6 +383,23 @@ class TestMultiQueryPlanner(SimpleTestCase):
         self.assertEqual([g.query_ids for g in plan.groups], [("calls", "people"), ("total", "filtered"), ("single",)])
         self.assertEqual(len(planner.plan(inputs, combine=False).groups), 5)
 
+    @parameterized.expand([("default", None, [8, 1]), ("explicit", 3, [3, 3, 3])])
+    def test_count_fusion_groups_up_to_its_maximum(
+        self, _name: str, max_group_size: int | None, expected_sizes: list[int]
+    ) -> None:
+        inputs = [
+            SharingQuery(
+                query_id=str(index),
+                query=parse_select(f"SELECT count() FROM events WHERE event = 'event_{index}'"),
+                context_key="same-request",
+                sharing_enabled=True,
+            )
+            for index in range(9)
+        ]
+        rule = CountFusionRule() if max_group_size is None else CountFusionRule(max_group_size=max_group_size)
+        plan = MultiQueryPlanner([rule]).plan(inputs)
+        self.assertEqual([len(group.query_ids) for group in plan.groups], expected_sizes)
+
     @parameterized.expand([(False, False), (True, False), (False, True), (True, True)])
     def test_only_enabled_inputs_can_share(self, first_enabled: bool, second_enabled: bool) -> None:
         inputs = [

@@ -224,6 +224,41 @@ def build_corpus(window: DateWindow = DEFAULT_WINDOW) -> tuple[CorpusBatch, ...]
             ),
         ),
         CorpusBatch(
+            name="count_tiles",
+            description="Six totals over the same window, one fused query for the whole dashboard",
+            sources=(
+                HogQLSource(query_id="all_events", hogql=f"SELECT count() AS n FROM events WHERE {window.where()}"),
+                HogQLSource(query_id="pageviews", hogql=pageviews),
+                HogQLSource(query_id="chrome_pageviews", hogql=f"{pageviews} AND properties.$browser = 'Chrome'"),
+                HogQLSource(
+                    query_id="signups",
+                    hogql=f"SELECT count() AS n FROM events WHERE event = 'signup' AND {window.where()}",
+                ),
+                HogQLSource(
+                    query_id="purchases_with_browser",
+                    hogql=f"SELECT count(properties.$browser) AS n FROM events WHERE event = 'purchase' "
+                    f"AND {window.where()}",
+                ),
+                HogQLSource(
+                    query_id="recent_pageviews",
+                    hogql=f"SELECT count() AS pageviews FROM events WHERE event = '$pageview' AND {window.where(late_start)}",
+                ),
+            ),
+            expected_groups=(
+                ExpectedGroup(
+                    rule="count_fusion",
+                    query_ids=(
+                        "all_events",
+                        "pageviews",
+                        "chrome_pageviews",
+                        "signups",
+                        "purchases_with_browser",
+                        "recent_pageviews",
+                    ),
+                ),
+            ),
+        ),
+        CorpusBatch(
             name="unsupported_buckets",
             description="Hourly buckets and weeks with an explicit week mode, which count fusion refuses",
             sources=(
