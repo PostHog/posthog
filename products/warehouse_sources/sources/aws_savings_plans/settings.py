@@ -22,6 +22,10 @@ class SavingsPlansEndpoint:
     page_size: int = 100
     fan_out: Literal["savings_plans", "recommendation_options", "purchase_recommendations"] | None = None
     parent_column: str | None = None
+    # The field of a Savings Plan that a savings_plans fan-out uses as its parent key, and the request filter it sets.
+    parent_field: str = "savingsPlanId"
+    parent_filter: str = "savingsPlanId"
+    parent_filter_is_list: bool = False
 
     @property
     def windowed(self) -> bool:
@@ -77,6 +81,21 @@ ENDPOINTS: dict[str, SavingsPlansEndpoint] = {
         page_size=1000,
         fan_out="savings_plans",
         parent_column="savings_plan_id",
+    ),
+    "savings_plan_offering_rates": SavingsPlansEndpoint(
+        operation="DescribeSavingsPlansOfferingRates",
+        result_key="searchResults",
+        primary_keys=("offering_id", "product_type", "service_code", "usage_type", "operation"),
+        service="savingsplans",
+        token_key="nextToken",
+        granularity=None,
+        page_size_key="maxResults",
+        page_size=1000,
+        fan_out="savings_plans",
+        parent_column="offering_id",
+        parent_field="offeringId",
+        parent_filter="savingsPlanOfferingIds",
+        parent_filter_is_list=True,
     ),
     "purchase_recommendations": SavingsPlansEndpoint(
         operation="GetSavingsPlansPurchaseRecommendation",
@@ -146,6 +165,7 @@ ENDPOINT_DESCRIPTIONS = {
     "coverage_daily": "Daily spend covered by Savings Plans and remaining on-demand spend.",
     "savings_plan_offerings": "Savings Plans offerings with their plan type, term, payment option, and properties.",
     "savings_plan_rates": "Contracted rates of each Savings Plan by service, usage type, and operation.",
+    "savings_plan_offering_rates": "Current rates of the offerings behind your Savings Plans by service, usage type, and operation.",
     "purchase_recommendations": "Recommended Savings Plans purchases with their expected cost and savings.",
     "purchase_recommendation_details": "Estimated cost, coverage, and utilization behind each purchase recommendation.",
 }
@@ -175,5 +195,9 @@ AWS_SESSION_ACTIONS = (
     "ce:GetSavingsPlansUtilizationDetails",
     "savingsplans:DescribeSavingsPlanRates",
     "savingsplans:DescribeSavingsPlans",
+    "savingsplans:DescribeSavingsPlansOfferingRates",
     "savingsplans:DescribeSavingsPlansOfferings",
 )
+
+# Each offering holds a rate for every usage type in every Region, so offering rates sync only when selected.
+SHOULD_SYNC_DEFAULT = {"savings_plan_offering_rates": False}
