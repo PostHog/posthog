@@ -24,6 +24,7 @@ pub struct RequestContext {
     pub request_id: Uuid,
     pub client_timestamp: DateTime<Utc>,
     pub client_ip: IpAddr,
+    pub forwarded_for: String,
     /// Raw, un-parsed request query string. Each capture mode refines this into
     /// its own typed query when wrapping into a product context.
     pub raw_query: Option<String>,
@@ -192,6 +193,7 @@ impl RequestContext {
             request_id,
             client_timestamp,
             client_ip: ip.0,
+            forwarded_for: crate::utils::forwarded_for_for_logs(headers).to_string(),
             raw_query,
             method,
             path,
