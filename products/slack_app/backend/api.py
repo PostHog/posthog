@@ -104,6 +104,7 @@ from products.slack_app.backend.logic.shared_channels import (
     shared_channel_access,
     shared_channel_refusal_message,
 )
+from products.slack_app.backend.logic.uninstall_context import uninstall_properties
 from products.slack_app.backend.logic.untagged_question import is_untagged_question_candidate
 from products.slack_app.backend.models import (
     ChannelWelcomeMode,
@@ -2598,6 +2599,7 @@ def _handle_app_uninstalled(request: HttpRequest, slack_team_id: str) -> str:
             "slack app uninstalled",
             was_proxied=was_proxied(request),
             linked_project_count=len(linked_integrations),
+            **uninstall_properties(slack_team_id, linked_integrations),
         )
     if not was_proxied(request) and cross_region_routing_enabled():
         _proxy_event_to_region(request, other_region_domain(request.get_host()))

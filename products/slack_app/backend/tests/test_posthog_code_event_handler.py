@@ -343,6 +343,7 @@ class TestRoutePostHogCodeEventToRelevantRegion(TestCase):
         mock_capture.assert_called_once()
         assert mock_capture.call_args.args[1] == "slack app uninstalled"
         assert mock_capture.call_args.kwargs["linked_project_count"] == 2
+        assert mock_capture.call_args.kwargs["mention_thread_count"] == 0
 
     @patch("products.slack_app.backend.api._proxy_event_to_region")
     @patch("products.slack_app.backend.services.slack_user_info.SlackUserProfileCache.objects.filter")
