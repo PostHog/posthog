@@ -190,7 +190,9 @@ rules:
       owners: team-devex
     - match: '/posthog/management/commands/find_enum_collisions.py'
       owners: team-devex
-    - match: '/posthog/settings/data_warehouse.py'
+    - match:
+          - '/posthog/settings/data_warehouse.py'
+          - '/posthog/settings/test_data_warehouse.py'
       owners: team-data-stack
     - match: '/posthog/settings/email.py'
       owners: team-platform-features

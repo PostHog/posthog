@@ -614,6 +614,12 @@ class Command(BaseCommand):
                 zombie_exit_grace_seconds=settings.TEMPORAL_WORKER_ZOMBIE_EXIT_GRACE_SECONDS,
             )
             logger.info("Starting Temporal Worker")
+            logger.info(
+                "warehouse_sources_reader_database_url",
+                separate_reader_configured=(
+                    settings.WAREHOUSE_SOURCES_READER_DATABASE_URL != settings.WAREHOUSE_SOURCES_DATABASE_URL
+                ),
+            )
 
             worker = runner.run(
                 create_worker(
