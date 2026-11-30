@@ -6,7 +6,7 @@ from unittest import mock
 
 import requests
 
-from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always
+from products.warehouse_sources.sources.sdk.testing import ScriptedResponse, SourceDriver, always, error_message_matches
 from products.warehouse_sources.sources.wix._config import WixSourceConfig
 from products.warehouse_sources.sources.wix.source import WixSource
 from products.warehouse_sources.sources.wix.wix import (
@@ -250,6 +250,33 @@ class TestWixTransport:
         assert "cursor" not in retried_body["cursorPaging"]
 
     @pytest.mark.parametrize(
+        "endpoint,status_code",
+        [
+            ("products", 428),
+            ("events", 428),
+            ("pricing_plans", 428),
+            ("blog_posts", 401),
+            ("orders", 401),
+        ],
+    )
+    def test_an_app_missing_from_the_site_does_not_blame_the_site_or_key(self, endpoint: str, status_code: int) -> None:
+        source = WixSource()
+        result = SourceDriver(source, WixSourceConfig(api_key="key", site_id="site")).run(
+            endpoint, always(ScriptedResponse(status=status_code, json={"message": "", "details": {}}))
+        )
+
+        assert result.raised is not None
+        messages = [
+            message
+            for pattern, message in source.get_non_retryable_errors().items()
+            if error_message_matches(str(result.raised), [pattern])
+        ]
+        assert len(messages) == 1
+        assert messages[0] is not None and "installed on the site" in messages[0]
+        assert "could not find this site" not in messages[0]
+        assert "Create a new key" not in messages[0]
+
+    @pytest.mark.parametrize(
         "endpoint,resume_state,error_body,max_codes,expected_codes",
         [
             (
@@ -471,15 +498,27 @@ class TestWixCredentials:
             assert message is not None and message.startswith(expected_message_start)
             assert str(status_code) not in message
 
-    def test_permission_probe_names_the_missing_wix_permission(self) -> None:
+    @pytest.mark.parametrize(
+        "status_code,expected_reason",
+        [
+            (200, None),
+            (403, "This API key is missing the 'Read eCommerce Orders' permission in Wix."),
+            (404, "This app is not installed on the site."),
+            (428, "This app is not installed on the site."),
+            (401, "Wix refused this API key for this table. Check that the app is installed on the site."),
+            (500, None),
+        ],
+    )
+    def test_permission_probe_flags_tables_the_key_cannot_read(
+        self, status_code: int, expected_reason: str | None
+    ) -> None:
         session = mock.MagicMock()
-        session.post.side_effect = [_response(status_code=403), _response(status_code=200)]
+        session.post.return_value = _response(status_code=status_code)
 
         with mock.patch(f"{_MODULE}._get_session", return_value=session):
-            results = check_endpoint_permissions("key", "site", ["orders", "contacts"])
+            results = check_endpoint_permissions("key", "site", ["orders"])
 
-        assert results["orders"] == "This API key is missing the 'Read eCommerce Orders' permission in Wix."
-        assert results["contacts"] is None
+        assert results == {"orders": expected_reason}
 
     def test_permission_probe_keeps_a_table_selectable_when_the_request_fails(self) -> None:
         session = mock.MagicMock()
