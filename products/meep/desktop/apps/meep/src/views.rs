@@ -532,31 +532,27 @@ impl Desktop {
                     "This page is no longer in your workspace.",
                 ));
         };
-        let head = ui::row()
-            // The same toolbar height and rule as the conversation panel's
-            // session header, so both bottom borders share one line.
-            .h(px(meep_ui::design::current().toolbar))
-            .flex_none()
-            .pl(px(self.header_inset(12.)))
-            .pr(px(12.))
+        let crumbs = ui::row()
+            .min_w_0()
             .gap(px(8.))
-            .border_b_1()
-            .border_color(rgb(ui::theme::color(ui::RULE)))
             .child(super::topic_icon::view_tile(
                 "view-toolbar-icon",
                 &v.icon,
                 &v.color,
-                24.,
+                20.,
             ))
             .child(
                 div()
-                    .flex_1()
+                    .min_w_0()
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(v.title.clone()),
-            )
-            .children(self.current_link_button())
-            .child(
+            );
+        let tools: Vec<AnyElement> = self
+            .current_link_button()
+            .map(IntoElement::into_any_element)
+            .into_iter()
+            .chain([
                 header_toggle(
                     ui::icon_button("view-settings", Glyph::Settings2, "View settings"),
                     Glyph::Settings2,
@@ -569,9 +565,8 @@ impl Desktop {
                         s.open_view_settings(id, w, cx)
                     }
                     cx.notify()
-                })),
-            )
-            .child(
+                }))
+                .into_any_element(),
                 header_toggle(
                     ui::icon_button("view-agent", Glyph::MessageCircle, "Conversation"),
                     Glyph::MessageCircle,
@@ -584,8 +579,11 @@ impl Desktop {
                         s.views.prompt.focus_handle(cx).focus(w, cx)
                     }
                     cx.notify()
-                })),
-            );
+                }))
+                .into_any_element(),
+            ])
+            .collect();
+        let head = self.crumb_bar(crumbs, None, tools);
         let body = if self.views.settings {
             self.view_settings(&v, cx).into_any_element()
         } else if let Some(rev) = v.revisions.last() {

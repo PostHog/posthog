@@ -63,6 +63,7 @@ impl BuildInputs {
             region_key: _,
             // Follows from where the region sits in the tree.
             control: _,
+            ambient: _,
         } = build;
         let mut editors: Vec<_> = inputs
             .iter()

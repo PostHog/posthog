@@ -14,6 +14,9 @@ pub use images::{forget_file_images, forget_remote_images};
 mod inputs;
 #[path = "script_view/layers.rs"]
 mod layers;
+#[path = "script_view/look.rs"]
+mod look;
+pub(crate) use look::register_fonts;
 #[path = "script_view/props.rs"]
 mod props;
 use crate::script_contract::COMPONENTS;
@@ -47,15 +50,14 @@ use crate::sdk::ui;
 use crate::sdk::{self, MountedView, NativeView, ViewContext};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
-    checkbox::Checkbox,
+    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
+    time_field::{TimeField, TimeFieldEvent, TimeFieldState, TimePrecision},
+};
+use gpui_kit::component::{
     input::{InputEvent, InputState, TextareaState},
     menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     switch::Switch,
     *,
-};
-use gpui_kit::component::{
-    date_picker::{DatePicker, DatePickerEvent, DatePickerState, DateTime as PickerDateTime},
-    time_field::{TimeField, TimeFieldEvent, TimeFieldState, TimePrecision},
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -541,6 +543,7 @@ impl Render for ScriptView {
             region_root: None,
             region_key: None,
             control: false,
+            ambient: look::Ambient::default(),
         };
         self.shared
             .regions

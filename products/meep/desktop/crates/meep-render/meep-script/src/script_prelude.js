@@ -193,7 +193,8 @@ var Page = __el('page'),
     Row = __el('row'),
     Box = __el('box'),
     Scroll = __el('scroll'),
-    Card = __el('card')
+    Card = __el('card'),
+    Report = __el('report')
 var Form = __el('form'),
     Reading = __el('reading')
 // Motion: `Reveal({ open }, ...children)` opens and closes its height smoothly.
@@ -238,6 +239,7 @@ var Text = __leaf('text', 'text'),
     Mono = __leaf('mono', 'text'),
     Label = __leaf('label', 'text'),
     Badge = __leaf('badge', 'text')
+var Stat = __props('stat')
 var Icon = __leaf('icon', 'name'),
     Logo = __leaf('logo', 'service'),
     Link = __leaf('link', 'text')
@@ -283,14 +285,15 @@ function Spacer() {
 function Empty(title, detail) {
     return { __t: 'empty', props: { title: String(title || ''), detail: String(detail || '') }, children: [] }
 }
-function Loading() {
-    return { __t: 'loading', props: {}, children: [] }
+function Loading(props) {
+    return { __t: 'loading', props: props || {}, children: [] }
 }
 function ErrorMessage(text) {
     return { __t: 'error', props: { text: String(text || '') }, children: [] }
 }
-function Notice(title, detail) {
-    return { __t: 'notice', props: { title: String(title || ''), detail: String(detail || '') }, children: [] }
+function Notice(title, detail, props) {
+    const base = { title: String(title || ''), detail: String(detail || '') }
+    return { __t: 'notice', props: Object.assign({}, props || {}, base), children: [] }
 }
 var List = __props('list'),
     Table = __props('table')

@@ -95,19 +95,34 @@ impl Build {
         let generation = table.generation;
         drop(table);
         let columns = p["columns"].as_array().cloned().unwrap_or_default();
+        let bleed = !self.ambient.scroll;
         let mut header = ui::row()
             .gap(px(0.))
+            .when(!bleed, |header| header.px(px(12.)))
             .h(px(32.))
             .flex_shrink_0()
+            .mb(px(4.))
             .border_b_1()
-            .border_color(rgb(ui::theme::color(ui::RULE)));
+            .border_color(look::c(look::RULE));
+        let sort = p["query"]["sort"].as_array().and_then(|s| s.first());
         for column in &columns {
             let field = text(column, "field");
+            let sorted = sort.filter(|s| s["field"] == field.as_str());
+            let arrow = sorted.map(|s| if s["dir"] == "desc" { " ↓" } else { " ↑" });
             let mut cell = column_box(column)
                 .id(ElementId::Name(format!("{key}-sort-{field}").into()))
-                .text_size(px(ui::SMALL))
-                .text_color(rgb(ui::theme::color(ui::SECONDARY)))
-                .child(div().min_w_0().truncate().child(text(column, "title")));
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if sorted.is_some() {
+                    look::c(look::INK)
+                } else {
+                    look::c(look::TERTIARY)
+                })
+                .child(div().min_w_0().truncate().child(format!(
+                    "{}{}",
+                    text(column, "title"),
+                    arrow.unwrap_or("")
+                )));
             if let Some(h) = handler(p, "onSort") {
                 let current = p["query"]["sort"].as_array().and_then(|s| s.first());
                 let desc = current.is_some_and(|s| s["field"] == field && s["dir"] == "asc");
@@ -129,7 +144,10 @@ impl Build {
             .child(header);
         if items.is_empty() {
             return outer
-                .child(ui::empty(p["empty"].as_str().unwrap_or("No rows"), ""))
+                .child(look::empty(
+                    p["empty"].as_str().unwrap_or("No rows").to_owned(),
+                    String::new(),
+                ))
                 .into_any_element();
         }
         let scroll = self
@@ -179,7 +197,13 @@ impl Build {
                 },
             )
             .track_scroll(&scroll)
-            .w_full()
+            .map(|list| {
+                if bleed {
+                    list.mx(px(-12.))
+                } else {
+                    list.w_full()
+                }
+            })
             .flex_1()
             .min_h_0(),
         );
@@ -196,14 +220,14 @@ impl Build {
     ) -> AnyElement {
         let (columns, p, base) = (&spec.columns[..], &spec.props, spec.base.as_str());
         self.shared.perf.borrow_mut().native_rows_built += 1;
-        let height = p["rowHeight"].as_f64().unwrap_or(28.).clamp(20., 200.) as f32;
+        let height = p["rowHeight"].as_f64().unwrap_or(36.).clamp(20., 200.) as f32;
         let row = ui::row()
             .gap(px(0.))
             .h(px(height))
             .w_full()
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(rgb(ui::theme::color(ui::RULE)));
+            .px(px(12.))
+            .rounded(px(10.))
+            .overflow_hidden();
         let i = match item {
             Item::Group(value, count) => {
                 let collapsed = p["collapsed"].as_array().is_some_and(|v| v.contains(value));
@@ -211,14 +235,27 @@ impl Build {
                     .id(ElementId::Name(
                         format!("{base}-group-{}", display(value)).into(),
                     ))
-                    .bg(rgb(ui::theme::color(ui::INSET)))
-                    .px(px(8.))
-                    .text_size(px(ui::SMALL))
-                    .child(format!(
-                        "{} {} · {count}",
-                        if collapsed { "›" } else { "⌄" },
-                        display(value)
-                    ));
+                    .gap(px(6.))
+                    .items_end()
+                    .pb(px(6.))
+                    .child(
+                        Icon::new(icon_name(if collapsed {
+                            "chevron-right"
+                        } else {
+                            "chevron-down"
+                        }))
+                        .size(px(11.))
+                        .text_color(look::c(look::TERTIARY)),
+                    )
+                    .child(look::overline(&display(value), None))
+                    .child(
+                        div()
+                            .text_size(px(10.5))
+                            .line_height(px(14.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(look::c(look::TERTIARY))
+                            .child(count.to_string()),
+                    );
                 if let Some(h) = handler(p, "onToggleGroup") {
                     let send = self.send(h, value.clone());
                     row = row.cursor_pointer().on_click(move |_, _, cx| send(cx));
@@ -232,14 +269,15 @@ impl Build {
         let mut row = row.id(ElementId::Name(
             format!("{base}-row-{}", display(key)).into(),
         ));
-        if key == &p["selected"] {
-            row = row.bg(rgb(ui::theme::color(ui::INSET)));
+        let selected = key == &p["selected"];
+        if selected {
+            row = row.bg(look::c(look::SELECTED));
         }
         if let Some(h) = handler(p, "onRowClick") {
             let send = self.send(h, key.clone());
             row = row
                 .cursor_pointer()
-                .hover(|s| s.bg(rgb(ui::theme::color(ui::INSET))))
+                .when(!selected, |row| row.hover(|s| s.bg(look::wash())))
                 .on_click(move |_, _, cx| send(cx));
         }
         for (c, column) in columns.iter().enumerate() {
@@ -293,17 +331,57 @@ impl Build {
             let cell = div().min_w_0().truncate().child(label);
             return if kind == "mono" {
                 cell.font_family(ui::mono_font())
-                    .text_size(px(11.5))
+                    .text_size(px(12.))
                     .into_any_element()
             } else {
                 cell.into_any_element()
             };
         }
+        if kind == "progress" {
+            let fraction = value.as_f64().unwrap_or(0.).clamp(0., 1.);
+            let fill = color(&column["color"]).unwrap_or(look::c(look::ACCENT));
+            return ui::row()
+                .w_full()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(look::progress(fraction as f32, fill)),
+                )
+                .child(
+                    look::mono_style()
+                        .w(px(32.))
+                        .flex_none()
+                        .text_right()
+                        .child(format!("{}%", (fraction * 100.).round())),
+                )
+                .into_any_element();
+        }
+        if kind == "checks" {
+            let count = |k: &str| display(&row[column[k].as_str().unwrap_or(k)]);
+            let mark = |fill: Hsla, n: String| {
+                ui::row()
+                    .gap(px(4.))
+                    .child(div().flex_none().size(px(8.)).rounded(px(2.)).bg(fill))
+                    .child(look::mono_style().child(n))
+            };
+            return ui::row()
+                .gap(px(10.))
+                .child(mark(look::c(look::POSITIVE), count("ok")))
+                .child(mark(look::c(look::DANGER), count("fail")))
+                .child(mark(look::track(), count("pending")))
+                .into_any_element();
+        }
         let mut props = json!({"text":label,"truncate":true});
         let element = match kind {
             "mono" => "mono",
             "badge" => {
-                props["color"] = column["colors"][&label].clone();
+                let named = column["colors"][&label].clone();
+                let tone = named
+                    .as_str()
+                    .is_some_and(|n| n == "solid" || look::tone(n).is_some());
+                props[if tone { "tone" } else { "color" }] = named;
                 "badge"
             }
             "tag" => {
@@ -320,7 +398,7 @@ impl Build {
                     };
                 }
                 props["text"] = json!(label);
-                "text"
+                "mono"
             }
             "date" => {
                 if let Ok(d) = chrono::DateTime::parse_from_rfc3339(&label) {
@@ -351,6 +429,7 @@ impl Build {
                     };
                 }
                 props["text"] = json!(label);
+                props["color"] = json!("secondary");
                 "text"
             }
             "link" => {
@@ -359,21 +438,6 @@ impl Build {
                     .map(|f| row[f].clone())
                     .unwrap_or_else(|| value.clone());
                 "link"
-            }
-            "progress" => {
-                props["value"] = value.clone();
-                props["color"] = column["color"].clone();
-                "progress"
-            }
-            "checks" => {
-                let n = |k: &str| display(&row[column[k].as_str().unwrap_or(k)]);
-                props["text"] = json!(format!(
-                    "✓ {}  × {}  ◷ {}",
-                    n("ok"),
-                    n("fail"),
-                    n("pending")
-                ));
-                "mono"
             }
             _ => "text",
         };
@@ -403,7 +467,9 @@ fn column_box(column: &Value) -> Div {
             .flex_shrink(1.)
             .min_w(px(width.min(64.)));
     }
-    match column["align"].as_str() {
+    let numeric = column["kind"] == "number";
+    let align = column["align"].as_str().or(numeric.then_some("right"));
+    match align {
         Some("right" | "end") => cell.justify_end(),
         Some("center") => cell.justify_center(),
         _ => cell,

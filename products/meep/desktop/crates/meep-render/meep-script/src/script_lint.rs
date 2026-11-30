@@ -28,7 +28,7 @@ pub struct Finding {
 const SPACING: [f64; 14] = [
     0., 2., 4., 6., 8., 12., 16., 18., 20., 24., 32., 40., 48., 64.,
 ];
-const RADII: [f64; 7] = [0., 2., 4., 6., 8., 12., 999.];
+const RADII: [f64; 9] = [0., 2., 4., 6., 8., 10., 12., 16., 999.];
 const TEXT: [&str; 7] = [
     "text", "heading", "caption", "mono", "label", "badge", "link",
 ];
@@ -227,7 +227,7 @@ impl Walk<'_> {
                 Severity::Warning,
                 node,
                 format!(
-                    "radius {r}: use 6 (controls), 8 (surfaces), 4 (small marks) or 999 (pills)."
+                    "radius {r}: use 6 (small marks), 10 (fields and rows), 16 (surfaces) or 999 (pills)."
                 ),
             );
         }

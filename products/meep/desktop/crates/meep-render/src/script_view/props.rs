@@ -199,6 +199,9 @@ pub(super) fn static_style<E: Styled>(mut e: E, p: &Value) -> E {
     }
     if let Some(size) = number(p, "size") {
         e = e.text_size(size);
+        if size > px(20.) {
+            e = e.line_height(relative(1.15));
+        }
     }
     e = match p["weight"].as_str() {
         Some("normal") => e.font_weight(FontWeight::NORMAL),
@@ -209,6 +212,9 @@ pub(super) fn static_style<E: Styled>(mut e: E, p: &Value) -> E {
     };
     if p["font"] == "mono" {
         e = e.font_family(ui::mono_font());
+    }
+    if p["font"] == "serif" {
+        e = e.font_family(look::serif());
     }
     if p["truncate"] == true {
         e = e.min_w_0().truncate();
@@ -228,14 +234,14 @@ pub(super) fn static_style<E: Styled>(mut e: E, p: &Value) -> E {
 /// The element each container kind starts from, before its props. Shared by
 /// `Build::element` and the region analysis (`styles`), so both see the same
 /// layout.
-pub(super) fn container_base(kind: &str) -> Option<Div> {
+pub(super) fn container_base(kind: &str, p: &Value) -> Option<Div> {
     Some(match kind {
-        "page" => ui::page(),
+        "page" => look::page(),
         "column" => ui::column(),
         "row" => ui::row(),
         "box" => div(),
-        "reading" => ui::reading_column(),
-        "card" => ui::surface().p(px(16.)).gap(px(8.)),
+        "reading" => look::reading(),
+        "card" => look::card(p),
         "scroll" => div()
             .flex()
             .flex_col()

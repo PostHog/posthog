@@ -19,6 +19,7 @@ pub(super) struct Build {
     /// Building inside a control (a clickable or draggable element, a
     /// popover trigger, a table), where text is not selectable by default.
     pub(super) control: bool,
+    pub(super) ambient: look::Ambient,
 }
 impl Build {
     pub(super) fn send(&self, handler: u32, argument: Value) -> impl Fn(&mut App) + 'static {
@@ -140,27 +141,51 @@ impl Build {
                 }
                 ui::motion::fold(id, progress, self.container(ui::column(), node, window, cx))
             }
-            kind @ ("page" | "column" | "row" | "box" | "reading" | "card") => {
-                let base = container_base(kind).unwrap_or_else(div);
+            kind @ ("page" | "column" | "row" | "box" | "reading") => {
+                let base = container_base(kind, p).unwrap_or_else(div);
                 self.container(base, node, window, cx)
             }
+            "card" => {
+                let clickable = handler(p, "onClick").is_some();
+                let base =
+                    look::card(p).when(clickable, |el| el.hover(|s| s.bg(look::c(look::SELECTED))));
+                let build = Build {
+                    ambient: look::Ambient {
+                        tone: p["tone"].as_str().and_then(look::tone),
+                        ..self.ambient
+                    },
+                    ..self.clone()
+                };
+                build.container(base, node, window, cx)
+            }
+            "report" => self.report(node, window, cx),
             // Reading text joins the window's text selection unless it is a
             // control's (see `selectable`).
             "text" | "caption" | "mono" | "heading" if self.selects(p) => {
                 let (base, role) = match node.kind {
-                    "caption" => (ui::caption_style(), Role::Label),
-                    "mono" => (ui::mono_style(), Role::Label),
-                    "heading" => (ui::heading_style(), Role::Heading),
+                    "caption" => (look::caption_style(), Role::Label),
+                    "mono" => (look::mono_style(), Role::Label),
+                    "heading" => (look::heading_style(p, self.ambient), Role::Heading),
                     _ => (div(), Role::Label),
                 };
                 self.selectable_text(node, base, role, window, cx)
             }
             "text" => self.container(div().child(text(p, "text")), node, window, cx),
-            "caption" => self.container(ui::caption(text(p, "text")), node, window, cx),
-            "mono" => self.container(ui::mono(text(p, "text")), node, window, cx),
-            "label" => self.container(ui::section_label(text(p, "text")), node, window, cx),
+            "caption" => self.container(
+                look::caption_style().child(text(p, "text")),
+                node,
+                window,
+                cx,
+            ),
+            "mono" => self.container(look::mono_style().child(text(p, "text")), node, window, cx),
+            "label" => self.container(
+                look::overline(&text(p, "text"), self.ambient.tone),
+                node,
+                window,
+                cx,
+            ),
             "scroll" => {
-                let mut el = style(container_base("scroll").unwrap_or_else(div), node);
+                let mut el = style(container_base("scroll", p).unwrap_or_else(div), node);
                 // A cached region's root fills the bounds its view was given.
                 if self
                     .region_root
@@ -169,8 +194,15 @@ impl Build {
                 {
                     el = el.size_full();
                 }
+                let inner = Build {
+                    ambient: look::Ambient {
+                        scroll: true,
+                        ..self.ambient
+                    },
+                    ..self.clone()
+                };
                 let el = el
-                    .children(self.children(node, window, cx))
+                    .children(inner.children(node, window, cx))
                     .id(id)
                     .overflow_y_scroll();
                 self.scroll_events(el, node).into_any_element()
@@ -184,44 +216,35 @@ impl Build {
                     .into_iter()
                     .next()
                     .unwrap_or_else(|| div().into_any_element());
-                let mut field = ui::forms::Field::new(id, text(p, "label"), control);
-                if p["optional"] == true {
-                    field = field.optional();
-                }
-                if let Some(hint) = p["hint"].as_str() {
-                    field = field.hint(hint.to_owned());
-                }
-                if let Some(error) = p["error"].as_str().filter(|e| !e.is_empty()) {
-                    field = field.error(error.to_owned());
-                }
-                if let Some(editor) = p["for"].as_str().and_then(|target| self.inputs.get(target)) {
-                    let handle = match editor {
+                let focus = p["for"]
+                    .as_str()
+                    .and_then(|target| self.inputs.get(target))
+                    .map(|editor| match editor {
                         Editor::Line(state) => state.read(cx).focus_handle(cx),
                         Editor::Area(state) => state.read(cx).focus_handle(cx),
                         Editor::Date(state, _) => state.read(cx).focus_handle(cx),
                         Editor::Time(state) => state.read(cx).focus_handle(cx),
                         Editor::Blocks(state) => state.read(cx).focus_handle(),
-                    };
-                    field = field.focus(&handle);
-                }
-                field.into_any_element()
+                    });
+                let parts = look::FieldParts {
+                    label: text(p, "label"),
+                    hint: p["hint"]
+                        .as_str()
+                        .filter(|h| !h.is_empty())
+                        .map(str::to_owned),
+                    error: p["error"]
+                        .as_str()
+                        .filter(|e| !e.is_empty())
+                        .map(str::to_owned),
+                    optional: p["optional"] == true,
+                    focus,
+                };
+                look::field(id, parts, control).into_any_element()
             }
-            "actions" => ui::forms::actions(
-                text(p, "status"),
-                ui::row()
-                    .gap(px(8.))
-                    .children(self.children(node, window, cx)),
-            )
-            .into_any_element(),
-            "header" => ui::page_header(
-                id,
-                text(p, "title"),
-                text(p, "subtitle"),
-                ui::row()
-                    .gap(px(4.))
-                    .children(self.children(node, window, cx)),
-            )
-            .into_any_element(),
+            "actions" => {
+                look::actions(text(p, "status"), self.children(node, window, cx)).into_any_element()
+            }
+            "header" => look::header(id, p, self.children(node, window, cx)).into_any_element(),
             _ => self.leaf(node, window, cx),
         }
     }
@@ -233,60 +256,58 @@ impl Build {
         match node.kind {
             "list_row" => {
                 let title = text(p, "title");
-                let mut row = style(ui::list_row(id, title.clone(), text(p, "subtitle")), node)
-                    .tooltip(move |window, cx| {
-                        gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
-                    });
-                if p["selected"] == true {
-                    row = row.bg(rgb(crate::sdk::ui::theme::color(ui::INSET)));
+                let bleed = !self.ambient.list && !self.ambient.scroll;
+                let mut row = style(
+                    look::list_row(id, title.clone(), text(p, "subtitle"), bleed),
+                    node,
+                )
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(title.clone()).build(window, cx)
+                });
+                let selected = p["selected"] == true;
+                if selected {
+                    row = row.bg(look::c(look::SELECTED));
                 }
                 if let Some(h) = handler(p, "onClick") {
                     row = row
                         .cursor_pointer()
-                        .hover(|s| s.bg(rgb(crate::sdk::ui::theme::color(ui::INSET))))
+                        .when(!selected, |row| row.hover(|s| s.bg(look::wash())))
                         .on_click(self.dispatch(h));
                 }
                 row.into_any_element()
             }
-            "section" => ui::forms::section(text(p, "title"), text(p, "detail")).into_any_element(),
-            "heading" => style(ui::heading(id, text(p, "text")), node).into_any_element(),
-            "badge" => style(
-                div()
-                    .flex_shrink_0()
-                    .px(px(6.))
-                    .rounded(px(4.))
-                    .bg(rgb(crate::sdk::ui::theme::color(ui::INSET)))
-                    .text_size(px(ui::SMALL))
-                    .text_color(rgb(crate::sdk::ui::theme::color(ui::SECONDARY)))
-                    .child(text(p, "text")),
-                node,
-            )
-            .into_any_element(),
+            "section" => look::section(text(p, "title"), text(p, "detail")).into_any_element(),
+            "heading" => {
+                let label = text(p, "text");
+                style(
+                    look::heading_style(p, self.ambient)
+                        .id(id)
+                        .role(Role::Heading)
+                        .aria_label(label.clone())
+                        .child(label),
+                    node,
+                )
+                .into_any_element()
+            }
+            "badge" => style(look::badge(p), node).into_any_element(),
+            "stat" => self.stat(node),
             "link" => {
                 let url = p["url"].as_str().map(str::to_owned);
                 let click = handler(p, "onClick").map(|h| self.send(h, Value::Null));
-                style(
-                    div()
-                        .id(id)
-                        .text_color(rgb(ui::theme::get(10)))
-                        .cursor_pointer()
-                        .hover(|s| s.underline())
-                        .child(text(p, "text")),
-                    node,
-                )
-                .on_click(move |_, _, cx| {
-                    if let Some(click) = &click {
-                        click(cx);
-                    } else if let Some(url) = &url
-                        && crate::links::web_url(url).is_ok()
-                    {
-                        cx.open_url(url);
-                    }
-                })
-                .into_any_element()
+                style(look::link(id, p), node)
+                    .on_click(move |_, _, cx| {
+                        if let Some(click) = &click {
+                            click(cx);
+                        } else if let Some(url) = &url
+                            && crate::links::web_url(url).is_ok()
+                        {
+                            cx.open_url(url);
+                        }
+                    })
+                    .into_any_element()
             }
             "read_only" => {
-                ui::forms::read_only(id, text(p, "label"), text(p, "value")).into_any_element()
+                look::read_only(id, text(p, "label"), text(p, "value")).into_any_element()
             }
             "logo" => style(
                 crate::brands::logo(
@@ -314,18 +335,19 @@ impl Build {
                 icon.into_any_element()
             }
             "button" => {
-                let label = text(p, "label");
-                let mut button = match p["variant"].as_str() {
-                    Some("primary") => {
-                        ui::primary_button_state(id, label, self.read_only || p["disabled"] == true)
-                    }
-                    Some("secondary") => ui::forms::secondary_button(id, label),
-                    _ => ui::button(id, label),
-                };
+                let disabled = self.read_only || p["disabled"] == true;
+                let small = p["size"] == "small";
+                let mut button = look::button(
+                    id,
+                    text(p, "label"),
+                    p["variant"].as_str(),
+                    small,
+                    disabled,
+                    cx,
+                );
                 if let Some(icon) = p["icon"].as_str() {
-                    button = button.icon(icon_name(icon));
+                    button = button.icon(Icon::new(icon_name(icon)).size(px(14.)));
                 }
-                button = button.disabled(self.read_only || p["disabled"] == true);
                 if let Some(h) = handler(p, "onClick") {
                     button = button.on_click(self.dispatch(h));
                 }
@@ -333,18 +355,15 @@ impl Build {
             }
             "icon_button" => {
                 let disabled = self.read_only || p["disabled"] == true;
-                let mut button = ui::icon_button(id, icon_name(&text(p, "icon")), text(p, "label"))
-                    .disabled(disabled);
-                if p["variant"] == "primary" {
-                    // The one action a surface exists for (Send): a filled circle.
-                    let (fill, ink) = if disabled {
-                        (crate::sdk::ui::ink(0x12), rgb(ui::theme::get(2)).into())
-                    } else {
-                        (rgb(ui::theme::get(10)), rgb(ui::theme::get(13)).into())
-                    };
-                    let ink: Hsla = ink;
-                    button = button.size(px(28.)).rounded_full().bg(fill).text_color(ink);
-                }
+                let mut button = look::icon_button(
+                    id,
+                    icon_name(&text(p, "icon")),
+                    text(p, "label"),
+                    p["variant"] == "primary",
+                    p["size"] == "small",
+                    disabled,
+                    cx,
+                );
                 if let Some(h) = handler(p, "onClick") {
                     button = button.on_click(self.dispatch(h));
                 }
@@ -356,9 +375,14 @@ impl Build {
                         .as_str()
                         .or(p["placeholder"].as_str())
                         .unwrap_or("Text");
-                    let mut input = ui::forms::input(state, label.to_owned());
+                    let mut input = ui::forms::input(state, label.to_owned())
+                        .rounded(px(10.))
+                        .px(px(12.))
+                        .text_size(px(13.5))
+                        .bg(look::field_fill())
+                        .border_color(look::c(look::RULE));
                     if p["invalid"] == true {
-                        input = input.border_color(rgb(ui::forms::INVALID));
+                        input = input.border_color(look::c(look::DANGER));
                     }
                     style(input.disabled(self.read_only), node).into_any_element()
                 }
@@ -373,6 +397,13 @@ impl Build {
                         .map(|h| h as f32)
                         .unwrap_or(rows * 20. + 16.);
                     let mut editor = ui::forms::textarea(state, label.to_owned(), height)
+                        .rounded(px(12.))
+                        .px(px(12.))
+                        .py(px(9.))
+                        .text_size(px(13.5))
+                        .line_height(px(20.))
+                        .bg(look::field_fill())
+                        .border_color(look::c(look::RULE))
                         .disabled(self.read_only || p["disabled"] == true);
                     if p["bare"] == true {
                         // Inside a surface that draws its own edge (a composer).
@@ -406,21 +437,27 @@ impl Build {
             "workflow_outline" => self.workflow_outline(node, window, cx),
             "block_editor" => self.block_editor(node),
             "checkbox" => {
-                let mut checkbox = Checkbox::new(id)
-                    .checked(p["checked"] == true)
-                    .label(text(p, "label"))
-                    .disabled(self.read_only || p["disabled"] == true);
-                if let Some(h) = handler(p, "onChange") {
+                let change = handler(p, "onChange").map(|h| {
                     let weak = self.weak.clone();
-                    checkbox = checkbox.on_click(move |checked, _, cx| {
+                    Rc::new(move |checked: bool, _: &mut Window, cx: &mut App| {
                         let _ =
-                            weak.update(cx, |view, cx| view.invoke(h, json!(*checked), true, cx));
-                    });
-                }
-                checkbox.into_any_element()
+                            weak.update(cx, |view, cx| view.invoke(h, json!(checked), true, cx));
+                    }) as look::Change
+                });
+                look::checkbox(
+                    id,
+                    p["checked"] == true,
+                    text(p, "label"),
+                    self.read_only || p["disabled"] == true,
+                    change,
+                    window,
+                    cx,
+                )
+                .into_any_element()
             }
             "toggle" => {
                 let mut toggle = Switch::new(id)
+                    .color(look::c(look::INK))
                     .checked(p["checked"] == true)
                     .label(text(p, "label"))
                     .disabled(self.read_only || p["disabled"] == true);
@@ -444,14 +481,14 @@ impl Build {
                         .flex_col()
                         .justify_center()
                         .border_1()
-                        .border_color(rgb(ui::forms::BORDER))
-                        .bg(rgb(crate::sdk::ui::theme::color(ui::CANVAS)))
+                        .border_color(look::c(look::RULE))
+                        .bg(look::field_fill())
                         .when(
                             state.focus_handle(cx).contains_focused(window, cx),
                             |picker| picker.border_color(cx.theme().ring),
                         )
-                        .text_size(px(ui::BODY))
-                        .rounded(px(ui::RADIUS))
+                        .text_size(px(13.5))
+                        .rounded(px(10.))
                         .cleanable(true)
                         .disabled(self.read_only || p["disabled"] == true),
                     node,
@@ -491,10 +528,17 @@ impl Build {
                         .context_menu(menu)
                         .into_any_element()
                 } else {
-                    ui::forms::secondary_button(id, text(p, "label"))
-                        .disabled(self.read_only || p["disabled"] == true)
-                        .dropdown_menu(menu)
-                        .into_any_element()
+                    look::button(
+                        id,
+                        text(p, "label"),
+                        Some("secondary"),
+                        false,
+                        self.read_only || p["disabled"] == true,
+                        cx,
+                    )
+                    .dropdown_caret(true)
+                    .dropdown_menu(menu)
+                    .into_any_element()
                 }
             }
             "select" => {
@@ -522,7 +566,12 @@ impl Build {
                 let label = p["label"].as_str().unwrap_or("Choose").to_owned();
                 let change = handler(p, "onChange");
                 let weak = self.weak.clone();
-                let mut trigger = ui::forms::select_trigger(id, label, shown);
+                let mut trigger = ui::forms::select_trigger(id, label, shown)
+                    .rounded(px(10.))
+                    .px(px(12.))
+                    .text_size(px(13.5))
+                    .bg(look::field_fill())
+                    .border_color(look::c(look::RULE));
                 if p["quiet"] == true {
                     // A setting inside another surface (a composer's model
                     // picker): a borderless pill sized to its value.
@@ -568,9 +617,11 @@ impl Build {
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                 let selected = p["selected"].as_u64().unwrap_or(0) as usize;
                 let mut tabs = ui::tabs(id, &refs, selected);
-                if p["underline"] == true {
-                    tabs = tabs.underline();
-                }
+                tabs = if p["underline"] == true {
+                    tabs.underline()
+                } else {
+                    tabs.pill()
+                };
                 if let Some(h) = handler(p, "onChange") {
                     let weak = self.weak.clone();
                     tabs = tabs.on_click(move |index, _, cx| {
@@ -591,19 +642,8 @@ impl Build {
             }
             "progress" => {
                 let value = p["value"].as_f64().unwrap_or(0.).clamp(0., 1.) as f32;
-                let fill = color(&p["color"]).unwrap_or(rgb(ui::theme::get(10)).into());
-                style(
-                    div()
-                        .w_full()
-                        .h(px(4.))
-                        .flex_shrink_0()
-                        .rounded(px(2.))
-                        .bg(rgb(crate::sdk::ui::theme::color(ui::INSET)))
-                        .overflow_hidden()
-                        .child(div().h_full().w(relative(value)).bg(fill)),
-                    node,
-                )
-                .into_any_element()
+                let fill = color(&p["color"]).unwrap_or(look::c(look::ACCENT));
+                style(look::progress(value, fill), node).into_any_element()
             }
             "divider" => style(
                 div()
@@ -615,21 +655,36 @@ impl Build {
             )
             .into_any_element(),
             "spacer" => div().flex_1().into_any_element(),
-            "empty" => ui::empty(text(p, "title"), text(p, "detail")).into_any_element(),
-            "loading" => ui::loading().into_any_element(),
-            "error" => ui::error(text(p, "text")).into_any_element(),
-            "notice" => ui::notice(text(p, "title"), text(p, "detail")).into_any_element(),
+            "empty" => look::empty(text(p, "title"), text(p, "detail")).into_any_element(),
+            "loading" => look::loading(p).into_any_element(),
+            "error" => look::notice("Couldn’t refresh".into(), text(p, "text"), Some("danger"))
+                .into_any_element(),
+            "notice" => style(
+                look::notice(text(p, "title"), text(p, "detail"), p["tone"].as_str()),
+                node,
+            )
+            .into_any_element(),
             "table" => self.table(node, window, cx),
             "list" => {
                 let count = p["count"].as_u64().unwrap_or(0) as usize;
                 let Some(row) = handler(p, "row") else {
                     return ui::error("List needs row: (index) => element").into_any_element();
                 };
+                let base = node.path.clone();
+                let bleed = count > 0
+                    && !self.ambient.scroll
+                    && self
+                        .shared
+                        .row(row, 0, &base)
+                        .is_ok_and(|first| first.kind == "list_row");
                 let build = Build {
                     inputs: Rc::default(),
+                    ambient: look::Ambient {
+                        list: true,
+                        ..self.ambient
+                    },
                     ..self.clone()
                 };
-                let base = node.path.clone();
                 let scroll = {
                     let mut scrolls = self.shared.scrolls.borrow_mut();
                     let (handle, applied) = scrolls
@@ -660,9 +715,15 @@ impl Build {
                             .collect::<Vec<_>>()
                     })
                     .track_scroll(&scroll)
-                    .w_full()
                     .flex_1()
-                    .min_h_0(),
+                    .min_h_0()
+                    .map(|list| {
+                        if bleed {
+                            list.mx(px(-12.))
+                        } else {
+                            list.w_full()
+                        }
+                    }),
                     node,
                 )
                 .into_any_element()

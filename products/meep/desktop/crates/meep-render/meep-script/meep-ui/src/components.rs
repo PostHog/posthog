@@ -548,8 +548,13 @@ pub struct NativeTabs {
     on_change: Option<TabChange>,
     style: StyleRefinement,
     underline: bool,
+    pill: bool,
 }
 impl NativeTabs {
+    pub fn pill(mut self) -> Self {
+        self.pill = true;
+        self
+    }
     /// Page navigation uses a baseline; segmented controls choose a mode.
     pub fn underline(mut self) -> Self {
         self.underline = true;
@@ -597,6 +602,43 @@ fn tab_thumb<E: Styled>(el: E) -> E {
             }])
     }
 }
+fn pill_thumb<E: Styled>(el: E) -> E {
+    let canvas = theme::get(3);
+    let lifted = if theme::is_dark() {
+        mix(canvas, 0x000000, 0.02)
+    } else {
+        mix(canvas, 0xffffff, 0.02)
+    };
+    let (ring, drop) = if theme::is_dark() {
+        (rgba(0xffffff1a), rgba(0x00000080))
+    } else {
+        (ink(0x14), ink(0x1f))
+    };
+    el.bg(rgb(lifted)).rounded_full().shadow(vec![
+        BoxShadow {
+            color: ring.into(),
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(0.5),
+            inset: false,
+        },
+        BoxShadow {
+            color: drop.into(),
+            offset: point(px(0.), px(1.)),
+            blur_radius: px(2.),
+            spread_radius: px(0.),
+            inset: false,
+        },
+    ])
+}
+fn mix(from: u32, to: u32, amount: f32) -> u32 {
+    let channel = |shift: u32| {
+        let a = ((from >> shift) & 0xff) as f32;
+        let b = ((to >> shift) & 0xff) as f32;
+        ((a + (b - a) * amount).round() as u32).min(255) << shift
+    };
+    channel(16) | channel(8) | channel(0)
+}
 fn focus_ring() -> Vec<BoxShadow> {
     vec![BoxShadow {
         color: rgba((theme::get(10) << 8) | 0x80).into(),
@@ -612,6 +654,7 @@ impl RenderOnce for NativeTabs {
         let count = self.labels.len();
         let selected = self.selected.min(count.saturating_sub(1));
         let underline = self.underline;
+        let pill = self.pill && !underline;
         let key =
             |part: &str| ElementId::NamedChild(self.id.clone().into(), part.to_owned().into());
         let focus_state =
@@ -669,15 +712,14 @@ impl RenderOnce for NativeTabs {
                     .rounded(px(1.))
                     .bg(ink_color)
             } else {
-                tab_thumb(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left(left)
-                        .w(width)
-                        .rounded(px(6.)),
-                )
+                let el = div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(left)
+                    .w(width)
+                    .rounded(px(6.));
+                if pill { pill_thumb(el) } else { tab_thumb(el) }
             });
         }
         for (index, label) in self.labels.into_iter().enumerate() {
@@ -697,11 +739,16 @@ impl RenderOnce for NativeTabs {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(if underline { TAB_WELL } else { CONTROL - 4. }))
+                .h(px(match (underline, pill) {
+                    (true, _) => TAB_WELL,
+                    (false, true) => 26.,
+                    (false, false) => CONTROL - 4.,
+                }))
                 .px(px(if underline { TAB_INSET } else { 12. }))
                 .rounded(px(6.))
+                .when(pill, |el| el.rounded_full())
                 .whitespace_nowrap()
-                .text_size(px(BODY))
+                .text_size(px(if pill { 12.5 } else { BODY }))
                 .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .text_color(if is_selected { ink_color } else { secondary })
@@ -728,7 +775,9 @@ impl RenderOnce for NativeTabs {
                 .focus_visible(|style| style.shadow(focus_ring()))
                 // First frame only: the selected tab draws its own indicator
                 // until the strip has been measured.
-                .when(is_selected && !sliding && !underline, tab_thumb)
+                .when(is_selected && !sliding && !underline, |el| {
+                    if pill { pill_thumb(el) } else { tab_thumb(el) }
+                })
                 .child(label)
                 .on_click(move |_, window, cx| {
                     click_handle.focus(window, cx);
@@ -755,8 +804,11 @@ impl RenderOnce for NativeTabs {
                         callback(&next, window, cx);
                     }
                 });
-            let separator =
-                !underline && index + 1 < count && index != selected && index + 1 != selected;
+            let separator = !underline
+                && !pill
+                && index + 1 < count
+                && index != selected
+                && index + 1 != selected;
             strip = strip
                 .child(
                     div()
@@ -786,7 +838,7 @@ impl RenderOnce for NativeTabs {
                     el.child(
                         div().flex_none().h_full().flex().items_center().child(
                             div()
-                                .w(px(1.))
+                                .w(px(if pill { 2. } else { 1. }))
                                 .h(px(12.))
                                 .when(separator, |el| el.bg(ink(0x1a))),
                         ),
@@ -825,6 +877,11 @@ impl RenderOnce for NativeTabs {
                     .h(px(1.))
                     .bg(ink(0x14)),
             )
+        } else if pill {
+            bar.h(px(CONTROL))
+                .p(px(3.))
+                .rounded_full()
+                .bg(rgb(theme::get(4)))
         } else {
             bar.h(px(CONTROL)).p(px(2.)).rounded(px(8.)).bg(ink(0x0d))
         };
@@ -845,6 +902,7 @@ pub fn tabs(id: impl Into<ElementId>, labels: &[&str], selected: usize) -> Nativ
         on_change: None,
         style: StyleRefinement::default(),
         underline: false,
+        pill: false,
     }
 }
 

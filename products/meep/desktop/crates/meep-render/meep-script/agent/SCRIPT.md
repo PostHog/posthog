@@ -17,11 +17,9 @@ view({
   render(s) {
     // pure: return elements, no I/O
     return Page(
-      Header(
-        { title: 'Counter', subtitle: s.count + ' clicks' },
-        Button('Add', { variant: 'primary', onClick: () => setState({ count: s.count + 1 }) })
-      ),
-      List({ count: s.items.length, row: (i) => ListRow(s.items[i].title, s.items[i].detail) })
+      { align: 'center', justify: 'center' },
+      Heading(String(s.count), { level: 'display' }),
+      Button('Add', { variant: 'primary', onClick: () => setState({ count: s.count + 1 }) })
     )
   },
   commands: {
@@ -38,6 +36,9 @@ view({
 ```
 
 Call `view()` exactly once. Helper functions and constants may live anywhere in the file.
+
+This example shows the mechanics of a view, not a default layout.
+Choose the layout from the request with **Layouts** below.
 
 - `setState(patch)` or `setState((s) => patch)` merges into state and re-renders. `getState()` reads it. Never mutate state in place.
 - State is saved automatically (debounced) in the host's encrypted database and survives live edits and restarts. Keep it under 128 KB: store bounded, projected records, never whole API payloads. Large data belongs in `host.data` datasets, outside the state checkpoint.
@@ -184,20 +185,38 @@ Every element is a function returning a plain object. Containers take an optiona
 
 **Layout**
 
-| Element                                   | Use                                                                             |
-| ----------------------------------------- | ------------------------------------------------------------------------------- |
-| `Page(props, ...children)`                | The root. Full size, page insets, system type. Return one `Page` from `render`. |
-| `Reading(...)`                            | A centered reading column (≤720 px). Put it in `Page({ align: "center" })`.     |
-| `Column(...)`, `Row(...)`                 | Vertical and horizontal stacks with an 8 px gap. `Row` centers vertically.      |
-| `Box(...)`                                | A plain container with no defaults.                                             |
-| `Scroll({ id }, ...)`                     | A vertically scrolling column that fills the remaining height.                  |
-| `Card(...)`                               | A quiet surface with a hairline border and 16 px padding.                       |
-| `Header({ title, subtitle }, ...actions)` | The view's title row with actions on the right.                                 |
-| `Divider()`, `Spacer()`                   | A 1 px rule; flexible space.                                                    |
+| Element                                             | Use                                                                                                                                       |
+| --------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
+| `Page(props, ...children)`                          | The root. Full size, 40 px side insets, 36 px top, 13.5 px system type. Return one `Page` from `render`.                                  |
+| `Reading(...)`                                      | A centered reading column (≤640 px, 15/24 text, 12 px paragraph gap). Put it in `Page({ align: "center" })`.                               |
+| `Column(...)`, `Row(...)`                           | Vertical and horizontal stacks with an 8 px gap. `Row` centers vertically.                                                                |
+| `Box(...)`                                          | A plain container with no defaults.                                                                                                       |
+| `Scroll({ id }, ...)`                               | A vertically scrolling column that fills the remaining height.                                                                            |
+| `Card({ tone, border }, ...)`                       | An `inset` surface: 16 px radius, 18 × 20 padding, no border. `border: true` makes it `canvas` with a hairline. `tone` tints it (below). |
+| `Header({ title, subtitle, overline }, ...actions)` | The view's title row: a New York 26 px title, an optional `overline` above it, and actions centered on the right.                         |
+| `Report({ ... }, ...children)`                      | A finished document: a brief, a recap, a weekly report. See **Reports** below.                                                            |
+| `Divider()`, `Spacer()`                             | A 1 px rule; flexible space.                                                                                                              |
+
+`Card` takes `tone`: `accent`, `positive`, `danger`, `orange` or `purple`.
+A toned card fills with that color at 9% over `canvas` (12% in dark),
+and a `Label` inside it takes the tone color.
+Use one toned card per section for a highlight.
+A card with `onClick` fills with `selected` on hover.
+Never nest a card inside a card.
 
 **Text**
 
-`Text(str)`, `Heading(str)`, `Caption(str)` (11.5 px secondary), `Mono(str)`, `Label(str)` (section label), `Badge(str)`, `Link(str, { url | onClick })`, `Icon(name, { size, color })`, `ReadOnly(label, value)` (metadata with a Copy button).
+`Text(str)` (13.5 px), `Heading(str, { level })`, `Caption(str)` (12 px `secondary`), `Mono(str)` (12 px), `Label(str)`, `Badge(str, { tone, dot })`, `Link(str, { url | onClick })`, `Icon(name, { size, color })`, `ReadOnly(label, value)` (metadata with a Copy button).
+
+- `Heading` is 15 px semibold.
+  `level: "title"` sets it in New York 26 px and `level: "display"` in New York 34 px.
+  Use at most one title or display heading per view, outside a `Report`.
+- `Label` is an overline: 10.5 px, semibold, uppercase, `tertiary`.
+  Put it above a group, not beside a field (`Field` owns field labels).
+- `Badge` is a 20 px pill with `inset` fill and `secondary` text.
+  `tone` takes the `Card` tones, plus `solid` for an ink count.
+  `dot: true` adds a 6 px dot for live states (New, Live, Regressed); categories have no dot.
+- `Link` is `ink` text with a soft underline that darkens on hover. A `url` link ends with ↗. Links are never accent-colored.
 
 Icons are [Lucide](https://lucide.dev) names: `refresh-cw`, `plus`, `trash`, `search`, `check`, `x`, `chevron-right`, `external-link`, `copy`, `star`, `calendar`, `inbox`, `settings`. Unknown names show a warning icon.
 
@@ -209,15 +228,24 @@ Icons are [Lucide](https://lucide.dev) names: `refresh-cw`, `plus`, `trash`, `se
 
 | Element                   | Props                                                                                                                                                                                                            |
 | ------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Button(label, props)`    | `onClick`, `variant: "primary" \| "secondary"` (default ghost), `icon`, `disabled`                                                                                                                               |
-| `IconButton(icon, props)` | `label` (required accessible name), `onClick`, `disabled`, `variant: "primary"` (a filled circle for the one action a surface exists for, such as Send)                                                          |
+| `Button(label, props)`    | `onClick`, `variant: "primary" \| "secondary"` (default ghost), `icon`, `disabled`, `size: "small"` (26 px, for cards, notices and rows)                                                                         |
+| `IconButton(icon, props)` | `label` (required accessible name), `onClick`, `disabled`, `size: "small"`, `variant: "primary"` (an ink circle for the one action a surface exists for, such as Send)                                          |
 | `Input(props)`            | `id`, `value`, `placeholder`, `label`, `masked`, `invalid`, `onChange(text)`, `onSubmit(text)` (Enter)                                                                                                           |
 | `Textarea(props)`         | `id`, `value`, `placeholder`, `label`, `rows`, `h`, `onChange(text)`, `bare` (no border or fill, inside a surface that draws its own, like a composer)                                                           |
 | `Checkbox(props)`         | `checked`, `label`, `disabled`, `onChange(bool)`                                                                                                                                                                 |
 | `Toggle(props)`           | A switch: `checked`, `label`, `disabled`, `onChange(bool)`                                                                                                                                                       |
 | `Select(props)`           | A dropdown: `id`, `value`, `options` (strings or `{ value, label }`), `label`, `placeholder`, `disabled`, `onChange(value)`, `quiet` (a borderless pill sized to its value, for settings inside another surface) |
 | `Tabs(props)`             | A segmented control: `id`, `items` (labels), `selected` (index), `underline`, `onChange(index)`                                                                                                                  |
-| `Progress({ value })`     | A 0–1 progress bar; optional `color`.                                                                                                                                                                            |
+| `Progress({ value })`     | A 0–1 progress bar, 6 px, `accent` by default; optional `color`.                                                                                                                                                 |
+
+Buttons are 32 px pills.
+`primary` is an ink pill with `canvas` text; use one per surface.
+`secondary` is a field-filled pill with a hairline.
+The ghost default is quiet `secondary` text.
+Checked checkboxes and toggles are ink.
+The accent marks focus, live state, progress and one highlighted data point, never a whole page of controls.
+Inputs and selects have a 10 px radius and an accent focus ring.
+`Tabs` are a segmented pill; `underline: true` is for page navigation.
 
 Text fields are retained native controls: caret, selection and input methods survive every re-render. Give every `Input`/`Textarea` a stable `id`. `value` is controlled only when the script changes it (clearing after submit, reset); typing is never echoed back. An `Input` with `id: "search"` makes ⌘F work automatically (see below).
 
@@ -269,9 +297,41 @@ Image('https://images.example.com/cover.jpg', { id: 'cover', alt: 'Book cover', 
 
 **Collections**
 
-`List({ id, count, row: (i) => element, scrollTo })` is virtualized: only visible rows are rendered, and a row already rendered is reused while you scroll. Use it for anything that can grow, and give rows a fixed height. `scrollTo` scrolls a row index into view when it changes (keyboard selection). `ListRow(title, subtitle, { selected, onClick })` is the standard 56 px row with a tooltip. Text fields do not work inside list rows.
+`List({ id, count, row: (i) => element, scrollTo })` is virtualized: only visible rows are rendered, and a row already rendered is reused while you scroll. Use it for anything that can grow, and give rows a fixed height. `scrollTo` scrolls a row index into view when it changes (keyboard selection). `ListRow(title, subtitle, { selected, onClick })` is the standard 56 px row with a tooltip.
+It has a 12 px radius and no hairlines: hover shows a soft wash, and `selected` fills it with `selected`.
+Outside a `Scroll`, rows bleed 12 px past their column, so their text stays on the page axis. Text fields do not work inside list rows.
 
-**Feedback**: `Empty(title, detail)`, `Loading()`, `ErrorMessage(text)`, `Notice(title, detail)`.
+**Feedback**: `Empty(title, detail)`, `Loading({ shape, label })` (see **Loading**), `ErrorMessage(text)`, `Notice(title, detail, { tone })`.
+
+- `Notice` is a 16 px rounded block with an icon tile.
+  It is `inset` by default.
+  `tone` (`accent`, `positive`, `danger`, `orange`) tints it and colors the icon.
+- `ErrorMessage(text)` is a `danger` notice titled "Couldn’t refresh". Keep the last good data below it.
+- `Empty` centers an icon tile, a New York title and one sentence of detail.
+
+**Reports**
+
+`Report({ overline, title, dek, byline, sources, time, tone }, ...children)` lays out a finished document, centered at 680 px.
+Use it for anything the agent produces as a finished piece: a brief, a recap, a weekly report.
+
+- The masthead is the `overline` (in `accent`, or `tone`), a New York 40 px `title`, an optional `dek` (a New York 17 px summary) and a byline row.
+- The byline row stacks the `sources` logos (service names, as for `Logo`), then `byline` and a mono `time`.
+- `Stat({ label, value, delta, trend, good })` is one figure: an overline label, a New York 28 px value and a colored delta.
+  `trend` is `"up"`, `"down"` or `"flat"`; `good` (`"up"` by default) says which direction is positive.
+  Consecutive `Stat` children of a `Report` form one figures row between two hairlines.
+  Outside a `Report`, put each `Stat` in a `Card`. A grid of these cards is right when the view exists to watch several numbers at once.
+- Inside a `Report`, a plain `Heading` is a New York 22 px section heading.
+  Group each section in a `Column`: a `Label`, a `Heading`, then `Text`. Sections are 32 px apart.
+
+```js
+Report(
+  { overline: 'Weekly recap', title: 'Signups grew on mobile', dek: 'Most of the gain came from the new onboarding.', sources: ['PostHog'], byline: 'From 3 dashboards', time: 'Nov 30' },
+  Stat({ label: 'Signups', value: '1,204', delta: '+12%', trend: 'up' }),
+  Stat({ label: 'Churn', value: '2.1%', delta: '+0.3 pts', trend: 'up', good: 'down' }),
+  Column(Label('What changed'), Heading('Onboarding'), Text('The shorter flow shipped on Tuesday.')),
+  Card({ tone: 'accent' }, Label('Next step'), Text('Roll the flow out to desktop.'))
+)
+```
 
 **Prop validation.** Install and edit reject unknown props, missing required accessible labels, and values of the wrong type with the element, prop and `view.js` location. Optional props may be omitted or `null`. Existing saved views continue to load. `key` may be a string or number; `id` and accessible `label` are strings. Event handlers are functions; style/state-style/motion/drag objects retain their documented flexibility. This checks constructed elements, not every possible future state or callback result.
 
@@ -284,7 +344,7 @@ Reading text (`Text`, `Heading`, `Caption`, `Mono`, `Markdown`) is selectable: a
 - Flex: `align` (`start`, `center`, `end`, `stretch`, `baseline`), `justify` (`start`, `center`, `end`, `between`, `around`), `wrap`.
 - Color: `bg`, `color`, `borderColor`, `hoverBg`. Prefer semantic theme tokens: `ink`, `secondary`, `tertiary`, `canvas`, `inset`, `rule`, `selected`, `danger`, `positive`, `accent`, `accentForeground`, `orange`, `purple`. Tokens resolve from Settings → Appearance at paint time, so existing views follow theme changes without script regeneration. Pair `accent` backgrounds with `accentForeground` text. Literal `#rrggbb`/`#rrggbbaa` colors remain supported for intentional brand/content/data colors; mark those elements `data: true` so the design check knows they're deliberate; hard-coded UI colors are not recommended because they do not follow the theme.
 - Shape: `border` (`true`, `top`, `bottom`, `left`, `right`), `radius`, `clip`, `opacity`.
-- Type: `size`, `weight` (`normal`, `medium`, `semibold`, `bold`), `font: "mono"`, `truncate`, `nowrap`.
+- Type: `size`, `weight` (`normal`, `medium`, `semibold`, `bold`), `font: "mono" | "serif"`, `truncate`, `nowrap`. `serif` is New York, for pull quotes and highlight cards only.
 - `id` gives an element a stable identity (tests, comments, focus). `onClick` makes any container or text clickable.
 
 **Interaction and layout.** Any styled container can take pointer, keyboard and drag props, and any element can be positioned and layered. Read `INTERACTION.md` (`design_system(topic="interaction")`) before using them; the design check enforces it.
@@ -372,9 +432,64 @@ Keyboard operations, search and live source replacement stay immediate.
 
 ## Design
 
-A tiny Apple/Linear-like Mac app. The host uses neutral black, white and gray, system typography, hairline dividers, precise spacing and quiet controls. The app frame is only the sidebar with view names and a + button. All remaining space belongs to your mini app, which may use color when it helps its content. Avoid SaaS navigation, branding, promotional copy and global dashboards. Choose agent presentation for the application's task: custom controls, individual chat components, full chat or no agent UI. The host's agent sidebar remains for building the view.
+A tiny Apple/Linear-like Mac app. The host uses neutral black, white and gray, system typography, hairline dividers, precise spacing and quiet controls. The app frame is only the sidebar with view names and a + button. All remaining space belongs to your mini app, which may use color when it helps its content. Avoid SaaS navigation, branding and promotional copy. Choose agent presentation for the application's task: custom controls, individual chat components, full chat or no agent UI. The host's agent sidebar remains for building the view.
 
-Start content directly with useful controls or data. Use one reading surface, 24–32 px insets and compact 36–56 px rows. Keep short lists in a reading column (`Reading`, roughly 640–800 px) instead of stretching a few rows across the window. Use 13 px text for data and 11.5 px secondary metadata. Put refresh beside the content controls; never add a second toolbar for a repeated title. Empty states are one useful sentence and, only if needed, one action. Review the smallest supported size, long and Unicode text, empty/loading/error states, focus and repeated switching before calling a view finished. Read `DESIGN.md`.
+Views borrow Dia's calm: serif titles, quiet pill controls, one accent.
+Start content directly with useful controls or data. Use 40 px insets and compact 36–56 px rows. Keep short lists in a reading column (`Reading`, 640 px) instead of stretching a few rows across the window. Use 13.5 px text for data and 12 px secondary metadata. Put refresh beside the content controls; never add a second toolbar for a repeated title. Empty states are one useful sentence and, only if needed, one action. Review the smallest supported size, long and Unicode text, empty/loading/error states, focus and repeated switching before calling a view finished. Read `DESIGN.md`.
+
+## Layouts
+
+Choose the layout from what the person asked for, not from habit.
+Two different requests should rarely get the same structure.
+`Header` plus `List` is one option among many, not the default.
+Combine layouts when it helps, for example a glance grid above a table.
+
+| The request is about…                                  | Layout        | Structure                                                                                                                      |
+| ------------------------------------------------------ | ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| A finished summary: a brief, a recap, an explanation   | Document      | `Report(...)` or `Page({ align: 'center' }, Reading(...))`                                                                     |
+| Going through items one by one: an inbox, triage       | Split         | `Row({ grow: true }, Column({ w: 320 }, List(...)), Scroll({ id: 'detail' }, ...))`                                           |
+| Items moving through stages: a pipeline, a launch      | Board         | `Row({ gap: 12, overflow: 'scroll-x' }, stages.map((st) => Column({ w: 280 }, Label(st.name), ...cards)))`                     |
+| Watching several numbers or charts at once             | Glance grid   | `Box({ grid: cols, gap: 12 }, Card(Stat(...)), Card({ border: true, span: 2 }, Chart(...)))`                                     |
+| One number, one decision, one task, a countdown        | Focus         | `Page({ align: 'center', justify: 'center' }, Label(...), Heading(value, { level: 'display' }), Row(...actions))`               |
+| Many records to sort, filter and compare               | Workspace     | `Header(...)`, a `Row` of filters, then `Table(...)` with a dataset                                                            |
+| Things that happened over time: activity, releases     | Timeline      | Days as `Label` headers, each followed by its events in time order, times in `Mono`                                            |
+| A schedule: days, slots, a plan for the week           | Planner       | `Box({ grid: 7, gap: 8 }, days.map(...))` or hour rows with `Mono` times                                                       |
+| Something the person writes and returns to             | Editor        | `Row({ grow: true }, BlockEditor({ grow: true, ... }), Column({ w: 260 }, ...properties))`                                     |
+| Visual items: screenshots, designs, logos              | Gallery       | `Box({ grid: cols, gap: 12 }, items.map((it) => Card(Image(it.url, { aspect: 4 / 3 }), Text(it.name))))`                         |
+| Relations: a graph, a map, a flow                      | Canvas        | `Scene(...)` filling the page, with a small floating `Card` (`position: 'absolute'`, `layer: 2`) for the selection            |
+
+The structures show the shape only. Fill them with the elements that fit the data.
+Make the most important thing the largest thing on the page.
+
+## Loading
+
+While a view waits for its first data, show the shape of the page, not a word.
+
+- `Loading({ shape })` draws pulsing placeholders in the shape of a layout: `"list"`, `"report"`, `"grid"`, `"table"`, `"split"` or `"focus"`.
+  Pick the shape of the layout the data will fill.
+- Keep what you already know real: the title, tabs, filters and buttons stay; only the region that waits for data shows `Loading`.
+- `Loading()` without a shape is a small spinner with "Loading", for a small region whose shape you cannot predict. `label` changes the word.
+- Refreshing is not loading: keep the last good data on screen and show a small `Spinner` beside the refresh button.
+
+```js
+render(s) {
+  return Page(
+    Header({ title: 'Exceptions' }, IconButton('refresh-cw', { label: 'Refresh', onClick: load })),
+    s.items ? List({ count: s.items.length, row: (i) => ListRow(s.items[i].title, s.items[i].type) }) : Loading({ shape: 'list' })
+  )
+}
+```
+
+## Responsive
+
+Every view must work from 420 px wide (beside the chat panel) to a full screen.
+Do this by default, even when the request does not mention it.
+
+- Measure the page and keep its width in state: `Page({ onLayout: ({ width }) => setState({ width }) }, ...)`. Derive the layout from `s.width` in `render`.
+- Grids: `const cols = Math.max(1, Math.floor((s.width || 960) / 280))`, never a fixed 3 or 4.
+- Under 720 px a split shows the list, and the selected item replaces it with a back button; a board scrolls sideways; side panels move below the main content.
+- Text wraps, list text truncates and controls never shrink (`shrink: false`). Rows of controls use `wrap: true`.
+- Check the view at 420 px, 720 px and full width before you finish.
 
 ## Boundaries
 
@@ -934,7 +1049,10 @@ All methods are synchronous; mutation throws on invalid rows/keys or size overfl
   `[{group,count,total}]`; ops: count/sum/avg/min/max; at most 2000 groups.
 - `badge(state, data)` receives read-only count/rows/aggregate methods. Keep its result small.
   `Table({id,data,query,columns,groupBy?,collapsed?,rowHeight?,selected?,onRowClick,
-onSort,onToggleGroup,empty?})` has a fixed header and only builds visible rows (default height 28).
+onSort,onToggleGroup,empty?})` has a fixed header and only builds visible rows (default height 36).
+  Rows have a 10 px radius and no hairlines, bleed 12 px like list rows (outside a `Scroll`),
+  wash on hover and fill with `selected` when selected.
+  Number columns are mono and right-aligned; badge `colors` may name a tone (`positive`, `danger`, ...).
   Columns: `{field,title,w:100,grow?,align:'left'|'center'|'right',kind:'text'}`.
   Kinds: text, mono, number (`decimals`), date (`format:'short'|'relative'`), badge/tag
   (`colors:{value:color}`), link (`urlField`), progress (0–1, `color`), checks

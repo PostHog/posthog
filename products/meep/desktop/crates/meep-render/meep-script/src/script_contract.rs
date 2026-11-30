@@ -30,6 +30,8 @@ pub const ELEMENTS: &[&str] = &[
     "box",
     "scroll",
     "card",
+    "report",
+    "stat",
     "text",
     "heading",
     "caption",

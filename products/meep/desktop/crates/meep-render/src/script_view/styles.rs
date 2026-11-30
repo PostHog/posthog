@@ -122,7 +122,7 @@ impl Memo {
         } else {
             StyleRefinement::default()
         };
-        let container = container_base(kind).map(|mut base| {
+        let container = container_base(kind, p).map(|mut base| {
             let mut outer = base.style().clone();
             outer.refine(&refinement);
             let mut style = Style::default();

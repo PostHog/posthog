@@ -42,5 +42,6 @@ pub use script_view::mount;
 pub fn init(cx: &mut gpui_kit::App) {
     gpui_kit::init(cx);
     script_view::bind_keys(cx);
+    script_view::register_fonts(cx);
     block_editor::bind_keys(cx);
 }

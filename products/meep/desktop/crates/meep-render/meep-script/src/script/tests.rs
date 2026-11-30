@@ -169,7 +169,7 @@ fn logo_validates_sizes_and_accepts_services_without_marks() {
 
 #[test]
 fn prop_validation_preserves_documented_shared_and_overloaded_types() {
-    validate("view({render:()=>Page({key:1,position:'absolute',inset:0,onClick(){},hover:{bg:'inset'},cursor:'pointer'},Input({value:'ok',onChange(){}}),Avatar('Ada',{size:'large'}),Chart({label:'Count',grid:false,data:[1]}),Text('ok',{w:'50%',data:true}))})", &json!({})).unwrap();
+    validate("view({render:()=>Page({key:1,position:'absolute',inset:0,onClick(){},hover:{bg:'inset'},cursor:'pointer'},Input({value:'ok',onChange(){}}),Avatar('Ada',{size:'large'}),Chart({label:'Count',grid:false,data:[1]}),Text('ok',{w:'50%',data:true}),Report({overline:'Recap',title:'T',sources:['Stripe'],tone:'orange'},Stat({label:'Runs',value:3,delta:'+1',trend:'up',good:'down'})),Card({tone:'accent'},Label('Next')),Heading('T',{level:'title'}),Header({title:'T',overline:'O'}),Badge('New',{tone:'positive',dot:true}),Button('Go',{size:'small'}),Notice('Saved','Done',{tone:'positive'}),Text('Quote',{font:'serif'}))})", &json!({})).unwrap();
     let names: Vec<_> = PROP_TABLE.iter().map(|(kind, _, _)| *kind).collect();
     for kind in ELEMENTS
         .iter()
