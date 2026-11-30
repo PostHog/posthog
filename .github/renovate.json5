@@ -5,12 +5,15 @@
     ':dependencyDashboardApproval',
   ],
   // Wednesdays from 06:00 to 13:59 UTC, so that the week's PRs are complete before DevEx starts to review them.
-  // The hosted Renovate app runs a repository about every four hours, so an eight-hour window gets two runs
+  // The window is twice the interval between two runs of the hosted Renovate app, so that a failed run gets a second attempt.
+  // Mend publishes the interval for each plan: https://docs.renovatebot.com/mend-hosted/overview/
   schedule: ['* 6-13 * * 3'],
   reviewers: ['team:team-devex'],
-  labels: ['dependencies'],
+  // Manifests on both sides of the merge queue lanes share one lock file, so an update cannot be split by lane.
+  // The lane check passes a mixed PR only with the `cross-lane-change` label
+  labels: ['dependencies', 'cross-lane-change'],
   prBodyNotes: [
-    'When a package breaks CI, merge a PR that adds it to the hold list in `.github/renovate.json5`, then tick the rebase box below.',
+    'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
     'After you push a commit to this branch, Renovate stops updating it. Tick the rebase box below to rebuild the PR, which discards your commit.',
   ],
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
@@ -170,14 +173,11 @@
     // One PR per ecosystem each week, so that a person can review all of them and the number of PRs
     // stays the same when the number of releases changes. These rules override the preset monorepo groups,
     // which would otherwise open one PR per upstream repository
-    // Frontend and Node manifests share the root lock file, so this PR cannot be split by merge queue lane.
-    // The lane check passes only with the label
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
       matchFileNames: ['!products/mobile/**'],
       groupName: 'npm non-major',
-      addLabels: ['cross-lane-change'],
     },
     // A dependency update in the mobile app can change the native build, and a native change needs a release request.
     // The PR opens when the mobile team ticks its box on the dashboard, so that the update lands with a release
@@ -190,7 +190,7 @@
     },
     {
       matchFileNames: ['products/mobile/**'],
-      reviewers: ['team:team-mobile-app'],
+      additionalReviewers: ['team:team-mobile-app'],
     },
     {
       matchManagers: ['pep621'],
