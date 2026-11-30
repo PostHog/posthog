@@ -14,6 +14,7 @@ import {
 import { actionToUrl, router, urlToAction } from 'kea-router'
 import posthog from 'posthog-js'
 
+import { ApiConfig } from 'lib/api'
 import { FEATURE_FLAGS } from 'lib/constants'
 import { type FeatureFlagsSet, featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import { teamLogic } from 'scenes/teamLogic'
@@ -40,6 +41,8 @@ export interface DashboardSceneLogicProps {
 export const KITCHEN_SINK_CUSTOM_PANEL = createCustomPanel({ packages: [kitchenSinkContents] })
 
 /** Sizes tiles for edits the same way as the scene's grid. The scene's own chart panel runs queries but sizes alike. */
+const BOARD_CREATION_TIMEOUT_MS = 30_000
+
 const SCENE_PANEL_SIZES = [...DEFAULT_PANELS, KITCHEN_SINK_CUSTOM_PANEL]
 
 export function savedDashboardLogicProps({ uid }: DashboardSceneLogicProps): SavedDashboardLogicProps {
@@ -217,18 +220,23 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
             const request = Symbol()
             cache.boardCreationRequest = request
             const pathname = router.values.location.pathname
-            const projectId = values.currentTeamId!
+            const teamId = values.currentTeamId
             const { user_access_level: _, ...spec } = saveDashboard(values.dashboard!)
             actions.setBoardCreationStatus('creating')
             posthog.capture('dashboard v2 board creation', { status: 'started' })
             try {
-                const board = await dashboardV2BoardsCreate(String(projectId), { spec })
+                // Boards live on the root project, so a child environment's team id would 404.
+                const board = await dashboardV2BoardsCreate(
+                    String(ApiConfig.getCurrentProjectId()),
+                    { spec },
+                    { signal: AbortSignal.timeout(BOARD_CREATION_TIMEOUT_MS) }
+                )
                 posthog.capture('dashboard v2 board creation', { status: 'succeeded' })
                 if (cache.boardCreationRequest !== request) {
                     return
                 }
                 actions.setBoardCreationStatus('idle')
-                if (router.values.location.pathname === pathname && values.currentTeamId === projectId) {
+                if (router.values.location.pathname === pathname && values.currentTeamId === teamId) {
                     router.actions.push(urls.dashboardV2(board.uid), { tab: values.activeTabId ?? undefined })
                 }
             } catch {
