@@ -74,7 +74,7 @@ DEFAULT_MAX_EXECUTION_SECONDS = 180
 # A timed-out key lookup falls back to the groups join, which reads about ten times more than the lookup.
 SWEEP_GROUP_KEY_RESOLUTION_SECONDS = 30
 
-# Emitted by `emit_observation_event_activity` once an observation succeeds.
+# Emitted by `emit_observation_event` once an observation succeeds.
 OBSERVATION_EVENT_NAME = "$recording_observed"
 
 
