@@ -19066,7 +19066,16 @@
             "list": true,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "hash_id", "version", "project", "created_at", "metadata"],
+                "fields": [
+                    "id",
+                    "hash_id",
+                    "version",
+                    "project",
+                    "created_at",
+                    "metadata.git.commit_id",
+                    "metadata.git.branch",
+                    "metadata.git.repo_name"
+                ],
                 "selectable": false
             },
             "stripNulls": false,
@@ -19105,7 +19114,16 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["id", "hash_id", "version", "project", "created_at", "metadata"],
+                "fields": [
+                    "id",
+                    "hash_id",
+                    "version",
+                    "project",
+                    "created_at",
+                    "metadata.git.commit_id",
+                    "metadata.git.branch",
+                    "metadata.git.repo_name"
+                ],
                 "selectable": false
             },
             "stripNulls": false,

@@ -6341,7 +6341,7 @@
         "system_prompt_hint": "Error tracking setup recommendations and how to act on each (error-tracking category)"
     },
     "error-tracking-releases-list": {
-        "description": "List error tracking releases for the current PostHog project, newest first. Filter by exact release name (`project`), exact `version`, or both. Multiple releases can share the same name and version. Git metadata, when uploaded, is in `metadata.git` (`commit_id`, `branch`, `repo_name`, `remote_url`).",
+        "description": "List error tracking releases for the current PostHog project, newest first. Filter by exact release name (`project`), exact `version`, or both. Multiple releases can share the same name and version. Git metadata, when uploaded, is in `metadata.git` (`commit_id`, `branch`, `repo_name`).",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "List error tracking releases",
@@ -6356,7 +6356,7 @@
         }
     },
     "error-tracking-releases-retrieve": {
-        "description": "Get an error tracking release by UUID, including its free-form `metadata`. Git metadata, when uploaded, is in `metadata.git` (`commit_id`, `branch`, `repo_name`, `remote_url`). Use this to find the commit and branch a release was built from.",
+        "description": "Get an error tracking release by UUID. Git metadata, when uploaded, is in `metadata.git` (`commit_id`, `branch`, `repo_name`). Use this to find the commit and branch a release was built from.",
         "category": "Error tracking",
         "feature": "error_tracking",
         "summary": "Get error tracking release",

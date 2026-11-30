@@ -537,7 +537,16 @@ const errorTrackingReleasesList = (): ToolBase<
         const filtered = {
             ...result,
             results: (result.results ?? []).map((item: any) =>
-                pickResponseFields(item, ['id', 'hash_id', 'version', 'project', 'created_at', 'metadata'])
+                pickResponseFields(item, [
+                    'id',
+                    'hash_id',
+                    'version',
+                    'project',
+                    'created_at',
+                    'metadata.git.commit_id',
+                    'metadata.git.branch',
+                    'metadata.git.repo_name',
+                ])
             ),
         } as typeof result
         return await withPostHogUrl(context, filtered, '/error-tracking')
@@ -567,7 +576,9 @@ const errorTrackingReleasesRetrieve = (): ToolBase<
             'version',
             'project',
             'created_at',
-            'metadata',
+            'metadata.git.commit_id',
+            'metadata.git.branch',
+            'metadata.git.repo_name',
         ]) as typeof result
         return filtered
     },
