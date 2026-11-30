@@ -48,6 +48,7 @@ from products.context_layer.backend.pages import (
     resolve_page_channel,
     search_pages,
     slack_channel_page_path,
+    slack_channel_page_text,
     write_page,
 )
 from products.context_layer.backend.proposals import (
@@ -136,6 +137,7 @@ __all__ = [
     "sandbox_environment_variables",
     "search_pages",
     "slack_channel_page_path",
+    "slack_channel_page_text",
     "write_page",
 ]
 
