@@ -7,7 +7,7 @@ from django.utils import timezone
 import structlog
 
 from products.context_layer.backend.facade import api as context_layer_facade
-from products.slack_app.backend.feature_flags import is_slack_app_channel_context_enabled
+from products.slack_app.backend.feature_flags import is_slack_app_channel_context_prompt_enabled
 from products.slack_app.backend.models import SlackChannel
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 
@@ -27,7 +27,7 @@ def channel_context_for_prompt(integration: WorkspaceIntegration, slack_channel_
     if slack_channel_id.startswith("D"):
         return None
     try:
-        if not is_slack_app_channel_context_enabled(integration):
+        if not is_slack_app_channel_context_prompt_enabled(integration):
             return None
         lines = _description_lines(integration.integration_id or "", slack_channel_id)
         page = context_layer_facade.slack_channel_page_text(
