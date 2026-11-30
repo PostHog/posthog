@@ -156,6 +156,9 @@ def _fetch_page(
     data = response.json()
     if response_list_key and isinstance(data, dict):
         data = data.get(response_list_key) or []
+    if data is None:
+        # The Workflows list endpoints send `null` instead of `[]` when the workspace has nothing to list.
+        return []
     if not isinstance(data, list):
         raise ValueError(f"Render API returned a non-list response for url={url}")
     return data

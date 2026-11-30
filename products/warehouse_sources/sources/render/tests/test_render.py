@@ -208,6 +208,12 @@ class TestWorkflowAndMaintenanceEndpoints:
         assert result.params("ownerId") == ["tea-123", "tea-123"]
         assert result.params("cursor") == [None, "next-page"]
 
+    def test_null_body_is_an_empty_list(self) -> None:
+        result = _run("tasks", [ScriptedResponse(body=b"null")])
+
+        assert result.raised is None
+        assert result.rows == []
+
     def test_workflow_versions_filter_each_page_by_workflow(self) -> None:
         first = {"id": "ver-1", "workflowId": "wf-1", "status": "ready"}
         second = {"id": "ver-2", "workflowId": "wf-2", "status": "building"}
