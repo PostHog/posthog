@@ -28,6 +28,7 @@ import { LemonSkeleton } from 'lib/lemon-ui/LemonSkeleton'
 import { LemonTab, LemonTabs } from 'lib/lemon-ui/LemonTabs'
 import { LemonTag } from 'lib/lemon-ui/LemonTag/LemonTag'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
+import { preflightLogic } from 'lib/logic/preflightLogic'
 import { capitalizeFirstLetter } from 'lib/utils/strings'
 import { DataPipelinesNewSceneKind } from 'scenes/data-pipelines/DataPipelinesNewScene'
 import { HogFunctionConfiguration } from 'scenes/hog-functions/configuration/HogFunctionConfiguration'
@@ -526,6 +527,11 @@ export function HogFunctionScene(): JSX.Element {
     const { currentTab, loading, loaded, logicProps, type, supportsBackfills } = useValues(hogFunctionSceneLogic)
     const { setCurrentTab } = useActions(hogFunctionSceneLogic)
     const { featureFlags } = useValues(featureFlagLogic)
+    const { preflight } = useValues(preflightLogic)
+    const showBackfills =
+        supportsBackfills &&
+        !!featureFlags[FEATURE_FLAGS.BACKFILL_WORKFLOWS_DESTINATION] &&
+        preflight?.batch_exports_enabled !== false
 
     const { id, templateId, subTemplateId } = logicProps
 
@@ -592,7 +598,7 @@ export function HogFunctionScene(): JSX.Element {
                       ),
               },
 
-        supportsBackfills && featureFlags[FEATURE_FLAGS.BACKFILL_WORKFLOWS_DESTINATION]
+        showBackfills
             ? {
                   label: (
                       <div className="flex flex-row">
@@ -607,7 +613,7 @@ export function HogFunctionScene(): JSX.Element {
               }
             : null,
 
-        supportsBackfills && featureFlags[FEATURE_FLAGS.BACKFILL_WORKFLOWS_DESTINATION]
+        showBackfills
             ? {
                   label: 'Backfill Runs',
                   key: 'runs',
