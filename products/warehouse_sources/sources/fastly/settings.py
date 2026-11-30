@@ -190,23 +190,15 @@ FASTLY_ENDPOINTS: dict[str, FastlyEndpointConfig] = {
         path="/metrics/domains/services/{service_id}",
         kind="inspector",
         group_by="domain",
-        # Without `metric`, Domain Inspector returns only `edge_requests`.
+        # Without `metric`, Domain Inspector returns only `edge_requests`. Ten metrics, the
+        # columns the canonical descriptions cover, keep the request short.
         metrics=(
             "requests",
             "edge_requests",
-            "edge_hit_requests",
-            "edge_miss_requests",
             "edge_hit_ratio",
-            "edge_resp_header_bytes",
-            "edge_resp_body_bytes",
-            "resp_header_bytes",
-            "resp_body_bytes",
             "bandwidth",
             "origin_fetches",
-            "origin_fetch_resp_header_bytes",
-            "origin_fetch_resp_body_bytes",
             "origin_offload",
-            "status_1xx",
             "status_2xx",
             "status_3xx",
             "status_4xx",

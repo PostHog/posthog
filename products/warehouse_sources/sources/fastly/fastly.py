@@ -44,6 +44,10 @@ INSPECTOR_PAGE_LIMIT = 200
 
 EVENTS_PAGE_SIZE = 100
 
+# Fastly does not say how it orders events in the same second, so paging through one busy second can
+# skip some. The walk reads such a second again until it has seen `meta.record_count` distinct ids.
+EVENTS_TIED_SECOND_PASSES = 3
+
 # The inspector metrics families are read in whole days. Day buckets close around 2am the following day, and
 # a day is the coarsest bucket, so it keeps the row count proportionate to a warehouse table.
 METRICS_DOWNSAMPLE = "day"
@@ -99,6 +103,8 @@ class FastlyResumeConfig:
     # only continues the request that produced it, and the usage metrics window moves with the month.
     cursor: str | None = None
     cursor_request: str | None = None
+    # `/events` only: ids already yielded in the second `next_url` starts at, which it reads again.
+    seen_ids: list[str] | None = None
 
 
 @frozen
@@ -476,6 +482,7 @@ class _EventsWindow:
     lower_op: str = "gte"
     tied: str | None = None
     page: int = 1
+    tied_pass: int = 0
 
     def url(self, path: str) -> str:
         params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
@@ -499,14 +506,35 @@ class _EventsWindow:
         return cls(lower=query.get("filter[created_at][gte]"), page=page)
 
 
+def _event_ids(rows: list[dict[str, Any]]) -> set[str]:
+    return {str(row["id"]) for row in rows if row.get("id")}
+
+
+def _next_tied_window(
+    window: _EventsWindow, seen: set[str], has_next: bool, record_count: Any, logger: FilteringBoundLogger
+) -> tuple[_EventsWindow, set[str]]:
+    if has_next:
+        return replace(window, page=window.page + 1), seen
+    if isinstance(record_count, int) and len(seen) < record_count:
+        if window.tied_pass + 1 < EVENTS_TIED_SECOND_PASSES:
+            return replace(window, page=1, tied_pass=window.tied_pass + 1), seen
+        logger.warning(
+            f"Fastly: read {len(seen)} of {record_count} events at {window.tied} after {EVENTS_TIED_SECOND_PASSES} passes"
+        )
+    return _EventsWindow(lower=window.tied, lower_op="gt"), set()
+
+
 def _next_events_window(
-    window: _EventsWindow, read: list[dict[str, Any]], seen: set[str], has_next: bool
+    window: _EventsWindow,
+    read: list[dict[str, Any]],
+    seen: set[str],
+    has_next: bool,
+    record_count: Any,
+    logger: FilteringBoundLogger,
 ) -> tuple[_EventsWindow, set[str]] | None:
     """The window after a page, and the ids already yielded in the second it starts at."""
     if window.tied is not None:
-        if has_next:
-            return replace(window, page=window.page + 1), seen | {str(row["id"]) for row in read if row.get("id")}
-        return _EventsWindow(lower=window.tied, lower_op="gt"), set()
+        return _next_tied_window(window, seen | _event_ids(read), has_next, record_count, logger)
     if not has_next:
         return None
 
@@ -514,8 +542,11 @@ def _next_events_window(
     newest = max((second for second in seconds if second), default=None)
     if newest is None:
         return replace(window, page=window.page + 1), seen
-    at_newest = {str(row["id"]) for row, second in zip(read, seconds) if second == newest and row.get("id")}
-    if len(at_newest) * 2 > EVENTS_PAGE_SIZE or (window.lower_op == "gte" and newest == window.lower):
+    at_newest = _event_ids([row for row, second in zip(read, seconds) if second == newest])
+    same_second = window.lower_op == "gte" and newest == window.lower
+    if same_second:
+        at_newest |= seen
+    if same_second or len(at_newest) * 2 > EVENTS_PAGE_SIZE:
         return _EventsWindow(tied=newest), at_newest
     return _EventsWindow(lower=newest), at_newest
 
@@ -533,19 +564,20 @@ def _get_events_rows(
     `created_at` has second precision and one action can log several events in the same second, so
     paging by number over that sort could skip a tied event at a page boundary. Each next request
     starts at the newest second of the page before, with `gte`, and drops the events it already
-    yielded. When that second fills much of a page, the walk reads the whole second once (`gte` and
-    `lte` on it) and then goes on with `gt`, so a busy second costs one extra request, not one per
-    page. `links.next` only says whether more events exist."""
+    yielded. When that second fills much of a page, the walk reads the whole second (`gte` and
+    `lte` on it) and then goes on with `gt`, so a busy second costs a few extra requests, not one
+    per page. `links.next` only says whether more events exist."""
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and resume.next_url:
         url = _require_fastly_host(resume.next_url) or ""
         window = _EventsWindow.from_url(url)
+        seen = set(resume.seen_ids or [])
         logger.debug(f"Fastly: resuming {config.name} from URL: {url}")
     else:
         lower = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
         window = _EventsWindow(lower=lower)
         url = window.url(config.path)
-    seen: set[str] = set()
+        seen = set()
 
     while True:
         payload = _fetch(session, url, headers, logger).json()
@@ -555,7 +587,15 @@ def _get_events_rows(
         data = payload.get("data")
         read = [flatten_jsonapi(item) for item in data if isinstance(item, dict)] if isinstance(data, list) else []
         rows = [row for row in read if row.get("id") not in seen]
-        step = _next_events_window(window, read, seen, bool(read) and _next_body_link(payload) is not None)
+        meta = payload.get("meta")
+        step = _next_events_window(
+            window,
+            read,
+            seen,
+            bool(read) and _next_body_link(payload) is not None,
+            meta.get("record_count") if isinstance(meta, dict) else None,
+            logger,
+        )
         if step is None:
             if rows:
                 yield rows
@@ -563,7 +603,7 @@ def _get_events_rows(
 
         window, seen = step
         url = window.url(config.path)
-        resumable_source_manager.save_state(FastlyResumeConfig(next_url=url))
+        resumable_source_manager.save_state(FastlyResumeConfig(next_url=url, seen_ids=sorted(seen)))
         if rows:
             yield rows
         else:

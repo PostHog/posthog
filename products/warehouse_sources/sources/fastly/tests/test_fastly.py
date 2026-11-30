@@ -624,16 +624,66 @@ class TestGetRowsEvents:
         assert [row["id"] for row in result.rows] == ["E0", *(f"T{n}" for n in range(60)), "E9"]
         assert result.params("page[number]") == ["1", "1", "2", "1"]
 
-    def test_resumes_inside_a_busy_second(self) -> None:
+    def test_resume_skips_the_events_the_earlier_attempt_yielded(self) -> None:
         busy = "2026-09-01T10:00:05Z"
         pages = {
-            self._url(3, gte=busy, lte=busy): {"data": [self._event("T7", busy)], "links": {}},
+            self._url(3, gte=busy, lte=busy): {
+                "data": [self._event("T6", busy), self._event("T7", busy)],
+                "links": {},
+            },
             self._url(gt=busy): {"data": [], "links": {}},
         }
-        result = _drive("events", pages, resume_state=FastlyResumeConfig(next_url=self._url(3, gte=busy, lte=busy)))
+        resume = FastlyResumeConfig(next_url=self._url(3, gte=busy, lte=busy), seen_ids=["T6"])
+        result = _drive("events", pages, resume_state=resume)
         assert result.raised is None
         assert [row["id"] for row in result.rows] == ["T7"]
         assert result.params("filter[created_at][gt]") == [None, busy]
+
+    def test_a_busy_second_after_a_boundary_keeps_the_events_already_read(self) -> None:
+        # A1 ends page 1 at the busy second; the next page holds only that second, without A1.
+        busy = "2026-09-01T10:00:05Z"
+        tied = [self._event(f"T{n}", busy) for n in range(3)]
+        pages = {
+            self._url(): {
+                "data": [self._event("E0", "2026-09-01T10:00:00Z"), self._event("A1", busy)],
+                "links": {"next": "/events?page[number]=2"},
+            },
+            self._url(gte=busy): {"data": tied, "links": {"next": "/events?page[number]=2"}},
+            self._url(1, gte=busy, lte=busy): {"data": [self._event("A1", busy), *tied], "links": {}},
+            self._url(gt=busy): {"data": [], "links": {}},
+        }
+        result = _drive("events", pages)
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["E0", "A1", "T0", "T1", "T2"]
+
+    @parameterized.expand(
+        [
+            # The second pass returns the event the first pass missed.
+            ("count_reached_on_second_pass", 3, ["1", "1", "1"]),
+            # No count from the API: one pass only.
+            ("no_count", None, ["1", "1"]),
+        ]
+    )
+    def test_a_busy_second_is_read_again_until_its_count_is_seen(
+        self, _name: str, record_count: int | None, pages_requested: list[str]
+    ) -> None:
+        busy = "2026-09-01T10:00:05Z"
+        meta = {"record_count": record_count} if record_count is not None else {}
+        first = {"data": [self._event("T1", busy), self._event("T2", busy)], "links": {}, "meta": meta}
+        second = {"data": [self._event("T3", busy), self._event("T1", busy)], "links": {}, "meta": meta}
+        answers = iter([first, second])
+        resume = FastlyResumeConfig(next_url=self._url(1, gte=busy, lte=busy))
+
+        def answer(request: RecordedRequest) -> ScriptedResponse:
+            if "[gt]" in unquote(request.url):
+                return ScriptedResponse(json={"data": [], "links": {}})
+            return ScriptedResponse(json=next(answers))
+
+        result = _driver().run("events", answer, resume_state=resume)
+        assert result.raised is None
+        expected = ["T1", "T2", "T3"] if record_count else ["T1", "T2"]
+        assert [row["id"] for row in result.rows] == expected
+        assert result.params("page[number]") == pages_requested
 
 
 class TestGetRowsCustomerUsers:
@@ -806,14 +856,30 @@ class TestGetRowsOriginInspector:
 
     @parameterized.expand(
         [
-            ("origin", "origin_inspector", "origins", "host"),
-            ("domain", "domain_inspector", "domains", "domain"),
+            ("origin", "origin_inspector", "origins", "host", ()),
+            (
+                "domain",
+                "domain_inspector",
+                "domains",
+                "domain",
+                (
+                    "requests",
+                    "edge_requests",
+                    "edge_hit_ratio",
+                    "bandwidth",
+                    "origin_fetches",
+                    "origin_offload",
+                    "status_2xx",
+                    "status_3xx",
+                    "status_4xx",
+                    "status_5xx",
+                ),
+            ),
         ]
     )
     def test_incremental_run_sends_the_watermark_as_start(
-        self, _name: str, endpoint: str, family: str, group_by: str
+        self, _name: str, endpoint: str, family: str, group_by: str, metrics: tuple[str, ...]
     ) -> None:
-        metrics = FASTLY_ENDPOINTS[endpoint].metrics
         pages = {
             f"{FASTLY_BASE_URL}/service?per_page=100": ([{"id": "S1"}], None),
             self._url("S1", start=1_700_000_000, family=family, group_by=group_by, metrics=metrics): {
