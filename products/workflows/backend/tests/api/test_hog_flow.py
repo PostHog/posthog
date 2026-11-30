@@ -80,6 +80,7 @@ from products.workflows.backend.presentation.views.hog_flow import (
 )
 from products.workflows.backend.services.workflow_test_runs import workflow_test_run_context
 from products.workflows.backend.tests.api.test_workflow_data_suggestions import _push_function_template
+from products.workflows.backend.tests.fakes.fake_capture import properties_of, recorded_analytics_events
 
 from common.hogvm.python.execute import execute_bytecode
 
@@ -7531,9 +7532,8 @@ class TestHogFlowAPI(APIBaseTest):
             ("push", None, None, True, {"has_messaging_step": True, "channels": ["push"], "kind": "messaging"}),
         ]
     )
-    @patch("posthog.event_usage.posthoganalytics.capture")
     def test_created_and_activated_usage_events_carry_origin_product_entry_attempt_and_class(
-        self, _name, origin_product, entry_attempt_id, push, workflow_class, capture
+        self, _name, origin_product, entry_attempt_id, push, workflow_class
     ):
         if push:
             sync_template_to_db(_push_function_template())
@@ -7559,29 +7559,25 @@ class TestHogFlowAPI(APIBaseTest):
             hog_flow["entry_attempt_id"] = entry_attempt_id
         expected = {**workflow_class, "trigger_type": "event"}
 
-        def captured(event: str) -> list[dict]:
-            return [c.kwargs["properties"] for c in capture.call_args_list if c.kwargs.get("event") == event]
+        with recorded_analytics_events() as events:
+            response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
+            assert response.status_code == 201, response.json()
+            flow_id = response.json()["id"]
+            activated = self.client.patch(f"/api/projects/{self.team.id}/hog_flows/{flow_id}", {"status": "active"})
+            deleted = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{flow_id}")
 
-        response = self.client.post(f"/api/projects/{self.team.id}/hog_flows", hog_flow)
-        assert response.status_code == 201, response.json()
-
-        created_events = captured("hog_flow_created")
+        created_events = properties_of(events, "hog_flow_created")
         assert len(created_events) == 1
         assert created_events[0]["origin_product"] == origin_product
         assert created_events[0]["entry_attempt_id"] == entry_attempt_id
         assert {key: created_events[0].get(key) for key in expected} == expected
 
-        activated = self.client.patch(
-            f"/api/projects/{self.team.id}/hog_flows/{response.json()['id']}", {"status": "active"}
-        )
         assert activated.status_code == 200, activated.json()
-        activated_events = captured("hog_flow_activated")
+        activated_events = properties_of(events, "hog_flow_activated")
         assert [event["entry_attempt_id"] for event in activated_events] == [entry_attempt_id]
         assert [{key: event.get(key) for key in expected} for event in activated_events] == [expected]
-
-        response = self.client.delete(f"/api/projects/{self.team.id}/hog_flows/{response.json()['id']}")
-        assert response.status_code == 204
-        assert len(captured("hog_flow_deleted")) == 1
+        assert deleted.status_code == 204
+        assert len(properties_of(events, "hog_flow_deleted")) == 1
 
     @parameterized.expand(
         [

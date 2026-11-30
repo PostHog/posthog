@@ -16,6 +16,7 @@ from products.workflows.backend.models.hog_flow.hog_flow import HogFlow
 from products.workflows.backend.models.hog_flow_revision import HogFlowRevision
 from products.workflows.backend.presentation.views.hog_flow import WRITABLE_DRAFT_CONTENT_FIELDS, set_workflow_enabled
 from products.workflows.backend.tests.api.test_workflow_data_suggestions import _push_function_template
+from products.workflows.backend.tests.fakes.fake_capture import properties_of, recorded_analytics_events
 
 webhook_template = MOCK_NODE_TEMPLATES[0]
 
@@ -653,8 +654,7 @@ class TestHogFlowDraftPublish(APIBaseTest):
         entry = ActivityLog.objects.filter(scope="HogFlow", item_id=flow_id).order_by("-created_at").first()
         assert entry is not None and entry.activity == "published"
 
-    @patch("posthog.event_usage.posthoganalytics.capture")
-    def test_published_event_describes_the_published_graph_not_the_live_one(self, capture):
+    def test_published_event_describes_the_published_graph_not_the_live_one(self):
         sync_template_to_db(_push_function_template())
         provider = Integration.objects.create(team=self.team, kind="firebase", config={})
         push_action = {
@@ -685,17 +685,14 @@ class TestHogFlowDraftPublish(APIBaseTest):
         assert staged.status_code == 200, staged.json()
         confirm_token = self._publish_preview(flow_id).json()["confirm_token"]
 
-        response = self.client.post(
-            f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
-            {"confirm": True, "confirm_token": confirm_token},
-        )
+        with recorded_analytics_events() as events:
+            response = self.client.post(
+                f"/api/projects/{self.team.id}/hog_flows/{flow_id}/publish",
+                {"confirm": True, "confirm_token": confirm_token},
+            )
 
         assert response.status_code == 200, response.json()
-        published = [
-            c.kwargs["properties"]
-            for c in capture.call_args_list
-            if c.kwargs.get("event") == "hog_flow_draft_published"
-        ]
+        published = properties_of(events, "hog_flow_draft_published")
         assert [
             {key: event.get(key) for key in ("has_messaging_step", "channels", "kind", "trigger_type")}
             for event in published
