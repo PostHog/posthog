@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 from attestations import (
     ReviewedHead,
     applies_to,
+    coverable_files,
     covers,
     lifted_files,
     pending_attestations,
@@ -256,7 +257,8 @@ def _checks_awaited_by_deny(
         files = deny_files.get(category) or []
         if not lifting or not files:
             continue
-        if any(not any(covers(attestation, path) for attestation in lifting) for path in files):
+        coverable = set().union(*(coverable_files(attestation, files) for attestation in lifting))
+        if not coverable.issuperset(files):
             continue
         awaited[category] = [attestation.check for attestation in lifting]
     return awaited

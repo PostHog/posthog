@@ -66,8 +66,6 @@ MAX_TURNS = 20
 # _sanitize_untrusted lives in policy.py (shared with the folder-prose
 # sanitizer) and is re-exported here so existing importers keep working.
 
-PROVEN_FILES_SHOWN = 20
-
 
 def _proven_path(path: str) -> str:
     escaped = path.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("`", "'")
@@ -881,10 +879,9 @@ class Reviewer:
             return ""
         lines = ["\nProven by CI (a check that the repo policy names verified these files):"]
         for entry in proven:
-            files = entry["files"]
-            shown = ", ".join(f"`{_proven_path(path)}`" for path in files[:PROVEN_FILES_SHOWN])
-            more = f" and {len(files) - PROVEN_FILES_SHOWN} more" if len(files) > PROVEN_FILES_SHOWN else ""
-            lines.append(f"  - {entry['category']}, proven by the `{entry['check']}` check: {shown}{more}")
+            # Every file is listed: the guidance exempts only the files named here.
+            shown = ", ".join(f"`{_proven_path(path)}`" for path in entry["files"])
+            lines.append(f"  - {entry['category']}, proven by the `{entry['check']}` check: {shown}")
         return "\n".join(lines)
 
     def _format_reactions(self, reactions: list[dict] | None) -> str:

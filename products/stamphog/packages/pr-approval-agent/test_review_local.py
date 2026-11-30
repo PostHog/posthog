@@ -969,9 +969,12 @@ def test_lifted_deny_requires_full_review_in_pipeline_and_pregate(
             id="blocked-category",
         ),
         # A draft refuses whatever the check reports, so the migration is waiting on the check, not blocked.
+        # max_migration.txt is a sibling file the check lifts with the migration, so it waits too.
         pytest.param(
             _pregate_context(
-                [_api_file("posthog/migrations/0999_add_col.py")], draft=True, check_runs=_PENDING_MIGRATION_CHECK
+                [_api_file("posthog/migrations/0999_add_col.py"), _api_file("posthog/migrations/max_migration.txt")],
+                draft=True,
+                check_runs=_PENDING_MIGRATION_CHECK,
             ),
             [
                 "deny-list: waiting on the `Migration risk` check: migrations in `posthog/migrations/0999_add_col.py`",
