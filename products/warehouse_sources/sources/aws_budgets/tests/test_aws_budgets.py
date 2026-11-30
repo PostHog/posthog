@@ -435,7 +435,7 @@ STS_IDENTITY = (
 ).encode()
 
 # Listed out of order: the walk sorts by budget name, so `daily-usage` comes first.
-ACTION_LISTING = {
+ACTION_LISTING: dict[Optional[str], dict[str, Any]] = {
     None: {"Actions": [{"ActionId": ACTION_B, "BudgetName": "monthly-cost"}], "NextToken": "actions-2"},
     "actions-2": {"Actions": [{"ActionId": ACTION_A, "BudgetName": "daily-usage"}]},
 }
@@ -576,14 +576,13 @@ class TestActionHistories:
 
     def test_a_long_action_listing_reaches_a_safe_point_after_each_page(self) -> None:
         page_count = 5
-        listing: dict[Optional[str], dict[str, Any]] = {
-            (None if page == 0 else f"actions-{page}"): {
-                "Actions": [{"ActionId": f"{page:036d}", "BudgetName": "monthly-cost"}],
-                **({"NextToken": f"actions-{page + 1}"} if page + 1 < page_count else {}),
-            }
-            for page in range(page_count)
-        }
-        histories = {
+        listing: dict[Optional[str], dict[str, Any]] = {}
+        for page in range(page_count):
+            body: dict[str, Any] = {"Actions": [{"ActionId": f"{page:036d}", "BudgetName": "monthly-cost"}]}
+            if page + 1 < page_count:
+                body["NextToken"] = f"actions-{page + 1}"
+            listing[None if page == 0 else f"actions-{page}"] = body
+        histories: dict[tuple[str, Optional[str]], ScriptedResponse] = {
             (f"{page:036d}", None): ScriptedResponse(json={"ActionHistories": []}) for page in range(page_count)
         }
 
