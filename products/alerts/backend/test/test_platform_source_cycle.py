@@ -671,13 +671,13 @@ class TestPlatformInsightEvaluation(APIBaseTest):
         with (
             patch(f"{_MODULE}.check_alert_for_insight", return_value=AlertEvaluationResult(value=1.0, breaches=[])),
             patch(f"{_MODULE}.collecting_shadow_comparisons", return_value=nullcontext([_DeferredComparison()])),
-            patch(f"{_MODULE}.compare_after_check", side_effect=compare) as compare_after_check,
+            patch(f"{_MODULE}.compare_after_check", side_effect=compare),
         ):
             evaluation = evaluate_insight_check(
                 self.team.id, slot, CUTOFF, admitted, held_until=expires_at, evaluation_id="test"
             )
             assert evaluation is not None and evaluation.outcomes[0].failure is None
-            compared_during_check = compare_after_check.call_count
+            compared_during_check = len(users)
             _, (shadow,) = without_shadow_requests(self.team.id, evaluation.outcomes)
 
             others_until = time.time() + 60
