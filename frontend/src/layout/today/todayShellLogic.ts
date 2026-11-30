@@ -36,7 +36,6 @@ export type TodayRailPane =
     | 'release'
     | 'automate'
     | 'data'
-    | 'pinned'
     | 'products'
     | 'settings'
 
@@ -85,7 +84,6 @@ export const TODAY_RAIL_PANES: TodayRailPane[] = [
     'monitor',
     'automate',
     'data',
-    'pinned',
     'products',
 ]
 
@@ -252,10 +250,6 @@ function paneAfterNavigation(
     const path = removeProjectIdIfPresent(pathname)
     const routePane = railPaneForPath(pathname, featureFlags)
     if (openPane === 'products' && productsPaneKeepsPath(path, routePane)) {
-        return openPane
-    }
-    // No route belongs to Pinned, and its rows open pages that other panes own. It stays open until a person picks another pane.
-    if (openPane === 'pinned') {
         return openPane
     }
     if (

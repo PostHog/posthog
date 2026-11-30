@@ -67,9 +67,6 @@ const TodayProductsPane = lazyWithRetry(() =>
 const ReleaseSidebar = lazyWithRetry(() =>
     import('products/release/frontend/ReleaseSidebar').then((m) => ({ default: m.ReleaseSidebar }))
 )
-const TodayPinnedSidebar = lazyWithRetry(() =>
-    import('products/today/frontend/pinned/TodayPinnedSidebar').then((m) => ({ default: m.TodayPinnedSidebar }))
-)
 const TodaySettingsSidebar = lazyWithRetry(() =>
     import('./TodaySettingsSidebar').then((m) => ({ default: m.TodaySettingsSidebar }))
 )
@@ -82,7 +79,6 @@ const PANE_SIDEBARS: Record<TodayRailPane, { Sidebar: ComponentType; previews?: 
     release: { Sidebar: ReleaseSidebar, previews: true },
     automate: { Sidebar: TodayAutomateSidebar, previews: true },
     data: { Sidebar: TodayDataSidebar, previews: true },
-    pinned: { Sidebar: TodayPinnedSidebar, previews: true },
     settings: { Sidebar: TodaySettingsSidebar },
     products: { Sidebar: TodayProductsPane },
 }

@@ -1,4 +1,4 @@
-import { IconGear, IconPin, IconSidebarClose, IconSidebarOpen } from '@posthog/icons'
+import { IconGear, IconSidebarClose, IconSidebarOpen } from '@posthog/icons'
 
 import { isMac } from 'lib/utils/dom'
 
@@ -43,7 +43,6 @@ export const TODAY_PANES: Record<TodayRailPane, TodayPane> = {
     release: { label: 'Release', title: 'Release', icon: <IconTodayRelease /> },
     automate: { label: 'Automate', title: 'Automate', icon: <IconTodayAutomate /> },
     data: { label: 'Data', title: 'Data', icon: <IconTodayData /> },
-    pinned: { label: 'Pinned', title: 'Pinned', icon: <IconPin /> },
     products: { label: 'Products', title: 'Products', icon: <IconTodayProducts /> },
     settings: { label: 'Settings', title: 'Settings', icon: <IconGear /> },
 }

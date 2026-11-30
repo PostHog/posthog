@@ -7,7 +7,6 @@ import {
     TODAY_RAIL_LOCKED_PANE,
     TodayRailLayout,
     arrangeablePanes,
-    hiddenPanes,
     movePane,
     toggleHiddenPane,
 } from './todayRailLayout'
@@ -118,8 +117,7 @@ export const todayRailLayoutLogic = kea<todayRailLayoutLogicType>([
     selectors({
         railHidden: [
             (s) => [s.railLayout],
-            (railLayout: TodayRailLayout | null): TodayRailPane[] =>
-                hiddenPanes(railLayout ?? TODAY_RAIL_DEFAULT_LAYOUT),
+            (railLayout: TodayRailLayout | null): TodayRailPane[] => (railLayout ?? TODAY_RAIL_DEFAULT_LAYOUT).hidden,
         ],
         arrangedPanes: [
             (s) => [s.railLayout, s.railPanes],

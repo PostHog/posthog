@@ -12,14 +12,14 @@ describe('todayPhoneTabsLogic', () => {
     })
 
     test.each([
-        ['no change', [], ['home', 'analytics', 'products'], ['spaces', 'people', 'pinned']],
-        ['a swap', ['products', 'people'], ['home', 'analytics', 'people'], ['spaces', 'pinned', 'products']],
-        ['an add past the limit', ['spaces'], ['home', 'analytics', 'products'], ['spaces', 'people', 'pinned']],
+        ['no change', [], ['home', 'analytics', 'products'], ['spaces', 'people']],
+        ['a swap', ['products', 'people'], ['home', 'analytics', 'people'], ['spaces', 'products']],
+        ['an add past the limit', ['spaces'], ['home', 'analytics', 'products'], ['spaces', 'people']],
         [
             'a removal of the last tab',
             ['analytics', 'products', 'home'],
             ['home'],
-            ['spaces', 'analytics', 'people', 'pinned', 'products'],
+            ['spaces', 'analytics', 'people', 'products'],
         ],
     ] as const)('after %s, the tab bar keeps its limit and More lists the other areas', (_, toggles, tabs, more) => {
         featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.TODAY_RAIL_NAV], {

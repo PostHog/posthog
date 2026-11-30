@@ -30,9 +30,9 @@ const PANE_TYPES: Partial<Record<TodayRailPane, readonly string[]>> = {
     ...Object.fromEntries(TODAY_PRODUCT_PANES.map((config) => [config.pane, config.recentTypes])),
 }
 
-export function railEntryMatchesPane(entry: Pick<FileSystemEntry, 'type'>, pane: TodayRailPane): boolean {
+export function railEntryMatchesPane(entry: FileSystemEntry, pane: TodayRailPane): boolean {
     const type = fileSystemBaseType(entry.type)
-    if (pane === 'products' || pane === 'pinned') {
+    if (pane === 'products') {
         return !['folder', 'task'].includes(type)
     }
     // A pane lists most types by their base, such as `insight`, but some by their full type, such as `hog_function/destination`.
