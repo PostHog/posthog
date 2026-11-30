@@ -606,6 +606,19 @@ const MAX_FROM_OVERRIDE_EMAIL_LENGTH = 254
 const PRINTABLE_ASCII = /^[\x20-\x7E]*$/
 const RFC_2047_MAX_ENCODED_WORD_LENGTH = 75
 
+// A header the send path sets itself wins, so a caller's List-Unsubscribe can't replace the one marketing mail needs.
+function customMessageHeaders(headers: Record<string, string> | undefined, own: MessageHeader[]): MessageHeader[] {
+    const ownNames = new Set(own.map(({ Name }) => Name?.toLowerCase()))
+    return Object.entries(headers ?? {})
+        .filter(([name]) => !ownNames.has(name.toLowerCase()))
+        .map(([Name, value]) => ({
+            Name,
+            Value: PRINTABLE_ASCII.test(value)
+                ? value
+                : mimeFuncs.encodeWords(value, 'Q', RFC_2047_MAX_ENCODED_WORD_LENGTH),
+        }))
+}
+
 function cleanDisplayName(name: string | undefined): string {
     return (name ?? '').replace(/[\x00-\x1F\x7F]/g, '').trim()
 }
@@ -1641,13 +1654,17 @@ export class EmailService {
     ): Promise<void> {
         // This can timeout but there is no native timeout so we do our own one
         const text = this.textPart(params, result.invocation.teamId)
+        const ownHeaders = [AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)]
         const mailOptions: SendMailOptions = {
             from: toNodemailerAddress(from.name, from.email),
             to: toNodemailerAddress(params.to.name, params.to.email),
             subject: sanitizeEmailSubject(params.subject),
             ...(text ? { text } : {}),
             headers: Object.fromEntries(
-                [AUTO_SUBMITTED_HEADER, ...threadHeaders(params.thread)].map(({ Name, Value }) => [Name!, Value!])
+                [...customMessageHeaders(params.headers, ownHeaders), ...ownHeaders].map(({ Name, Value }) => [
+                    Name!,
+                    Value!,
+                ])
             ),
             ...(params.html
                 ? {
@@ -1819,12 +1836,16 @@ export class EmailService {
                       preferencesTokenSourceForInvocation(result.invocation)
                   )
                 : []
-            sendEmailParams.Content.Simple.Headers = [
+            const ownHeaders = [
                 ...unsubscribeHeaders,
                 trackingHeader,
                 ...messageCreatedHeaders,
                 AUTO_SUBMITTED_HEADER,
                 ...threadHeaders(params.thread),
+            ]
+            sendEmailParams.Content.Simple.Headers = [
+                ...customMessageHeaders(params.headers, ownHeaders),
+                ...ownHeaders,
             ]
         }
 

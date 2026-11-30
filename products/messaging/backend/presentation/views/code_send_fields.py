@@ -48,7 +48,13 @@ FILE_NAME_PARAMETERS = frozenset({"name", "filename"})
 CONTROL_CHARACTERS = re.compile(r"[\x00-\x1f\x7f]")
 
 ADDRESS_FIELDS = ("cc", "bcc")
-CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments")
+CODE_SEND_EXTRA_FIELDS = (*ADDRESS_FIELDS, "attachments", "headers")
+MAX_CUSTOM_HEADERS = 10
+MAX_CUSTOM_HEADER_VALUE_LENGTH = 998
+CUSTOM_HEADER_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,76}")
+LIST_HEADERS = frozenset({"in-reply-to", "references", "list-unsubscribe", "list-unsubscribe-post", "list-id"})
+# PostHog reads these to attribute delivery, so a caller must not set them.
+RESERVED_HEADER_PREFIXES = ("x-posthog-", "x-ses-")
 
 
 def validate_pipeline_address(address: str) -> None:
@@ -248,6 +254,44 @@ class AttachmentListField(LengthFirstListField):
         )
 
 
+def _custom_header_allowed(name: str) -> bool:
+    lowered = name.lower()
+    return (
+        CUSTOM_HEADER_NAME.fullmatch(name) is not None
+        and not lowered.startswith(RESERVED_HEADER_PREFIXES)
+        and (lowered in LIST_HEADERS or lowered.startswith("x-"))
+    )
+
+
+@extend_schema_field(
+    {"type": "object", "additionalProperties": {"type": "string"}, "maxProperties": MAX_CUSTOM_HEADERS}
+)
+class CustomHeadersField(serializers.DictField):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__(child=serializers.CharField(trim_whitespace=False), **kwargs)
+
+    def to_internal_value(self, data: Any) -> dict[str, str]:
+        headers = super().to_internal_value(data)
+        names = [name.lower() for name in headers]
+        refused = next(
+            (
+                name
+                for name, value in headers.items()
+                if not _custom_header_allowed(name)
+                or not value
+                or len(value) > MAX_CUSTOM_HEADER_VALUE_LENGTH
+                or CONTROL_CHARACTERS.search(value)
+            ),
+            None,
+        )
+        if len(headers) > MAX_CUSTOM_HEADERS or len(set(names)) < len(names) or refused is not None:
+            message = (
+                f"PostHog can't send the `{refused[:80]}` header." if refused else "PostHog can't send these headers."
+            )
+            raise serializers.ValidationError(message, code="invalid_header")
+        return headers
+
+
 @frozen
 class Reason:
     why: str
@@ -321,6 +365,13 @@ _REASONS_BY_CODE = {
         "without it.",
         fix="Send the email without this field, or send it again once PostHog takes the field.",
     ),
+    "invalid_header": Reason(
+        why="PostHog sets the headers that decide who an email is from and how its delivery is tracked, and each "
+        "header goes into the email as one line.",
+        fix=f"Send at most {MAX_CUSTOM_HEADERS} headers, each once: `In-Reply-To`, `References`, `List-Unsubscribe`, "
+        f"`List-Unsubscribe-Post`, `List-Id` or your own `X-` header, but not `X-PostHog-` or `X-SES-`. Give each a "
+        f"value of 1 to {MAX_CUSTOM_HEADER_VALUE_LENGTH} characters with no line breaks.",
+    ),
     "template_key_only": Reason(
         why="A send with `template_id` takes its recipients and content from the template.",
         fix="Send the email's content with `template_key`, or leave this field out.",
@@ -373,6 +424,7 @@ _OWN_CODES = frozenset(
         "not_mime_type",
         "unsafe_content_id",
         "field_not_accepted",
+        "invalid_header",
     }
 )
 
@@ -395,7 +447,10 @@ def with_code_send_reason(body: dict[str, Any]) -> dict[str, Any]:
     elif code == "unknown_attachment_field" and path[-1] == "content":
         reason = _INLINE_CONTENT_REASON
     else:
-        reason = _REASONS_BY_CODE.get(code, _ADDRESS_REASON if path[0] in ADDRESS_FIELDS else _ATTACHMENT_REASON)
+        fallback = {"attachments": _ATTACHMENT_REASON, "headers": _REASONS_BY_CODE["invalid_header"]}.get(
+            path[0], _ADDRESS_REASON
+        )
+        reason = _REASONS_BY_CODE.get(code, fallback)
     attr = "__".join(path)
     return {
         **body,

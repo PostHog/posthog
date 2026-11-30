@@ -119,6 +119,7 @@ from products.messaging.backend.presentation.views.code_send_fields import (
     UPLOAD_ROUTE,
     AddressListField,
     AttachmentListField,
+    CustomHeadersField,
     EmailTrackingField,
     NullableOmittableBooleanField,
     attachment_size,
@@ -851,6 +852,14 @@ class SendEmailSerializer(TransactionalEmailMessageSerializer):
         "`data-ph-no-track` keeps its own address, so an app link still opens the app. Click tracking needs open "
         "tracking. A project whose admin turned engagement capture off captures nothing, whatever the send "
         "says. The object form needs a JSON body.",
+    )
+    headers = CustomHeadersField(
+        required=False,
+        allow_null=True,
+        help_text="Extra headers for the email your code rendered, as an object of name and value: up to 10 of "
+        "`In-Reply-To`, `References`, `List-Unsubscribe`, `List-Unsubscribe-Post`, `List-Id` and your own `X-` "
+        "headers. `X-PostHog-` and `X-SES-` are reserved. A header PostHog sets itself, such as the "
+        "`List-Unsubscribe` of a marketing email, keeps PostHog's value.",
     )
     scheduled_at = ScheduledAtField(
         required=False,
@@ -1987,6 +1996,7 @@ def code_email(data: Mapping[str, Any], category: EmailCategory | None = None) -
         bcc=tuple(data.get("bcc") or ()),
         attachments=tuple(EmailAttachment(**attachment) for attachment in data.get("attachments") or ()),
         category=category,
+        headers=tuple((data.get("headers") or {}).items()),
     )
 
 

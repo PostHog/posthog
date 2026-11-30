@@ -142,6 +142,24 @@ const attachmentHeaderValue = (field: string, maxLength: number) => {
         .optional()
 }
 
+const MAX_CUSTOM_HEADERS = 10
+const LIST_HEADERS: ReadonlySet<string> = new Set([
+    'in-reply-to',
+    'references',
+    'list-unsubscribe',
+    'list-unsubscribe-post',
+    'list-id',
+])
+// PostHog reads X-PostHog- and X-SES- headers to attribute delivery, so a caller can't set them.
+const isCustomHeaderAllowed = (name: string): boolean => {
+    const lowered = name.toLowerCase()
+    return (
+        /^[A-Za-z0-9][A-Za-z0-9-]{0,76}$/.test(name) &&
+        !/^x-(posthog|ses)-/.test(lowered) &&
+        (LIST_HEADERS.has(lowered) || lowered.startsWith('x-'))
+    )
+}
+
 export const AcceptedSendSchema = z
     .object({
         content: z
@@ -210,6 +228,20 @@ export const AcceptedSendSchema = z
             .strict()
             .readonly()
             .optional(),
+        headers: z
+            .record(
+                z.string().refine(isCustomHeaderAllowed, { message: 'PostHog does not send this header' }),
+                z
+                    .string()
+                    .min(1)
+                    .max(998)
+                    .refine(...withoutControlCharacters('a header value'))
+            )
+            .refine((headers) => Object.keys(headers).length <= MAX_CUSTOM_HEADERS, {
+                message: `at most ${MAX_CUSTOM_HEADERS} headers`,
+            })
+            .readonly()
+            .optional(),
         category: z
             .object({
                 id: z.string().min(1),
@@ -251,6 +283,7 @@ export const acceptedSendEmailFields = (
     ...(send?.bcc && { bcc: send.bcc.join(', ') }),
     ...(send?.attachments && { attachments: send.attachments.map((file) => ({ ...file })) }),
     ...(send?.thread && { thread: { inReplyTo: send.thread.inReplyTo, references: [...send.thread.references] } }),
+    ...(send?.headers && { headers: { ...send.headers } }),
 })
 
 export const withSendCategory = <Step extends { type: string; config: object }>(

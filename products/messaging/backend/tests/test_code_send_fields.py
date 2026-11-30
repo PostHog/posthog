@@ -159,6 +159,15 @@ class TestCodeSendFieldRefusals(SimpleTestCase):
                 "unknown_attachment_field",
             ),
             ("too_many_bcc", {"bcc": [f"user{i}@example.com" for i in range(11)]}, ("bcc",), "max_length"),
+            ("header_posthog_sets", {"headers": {"X-PostHog-Tracking-Code": "forged"}}, ("headers",), "invalid_header"),
+            ("header_outside_the_list", {"headers": {"Sender": "someone@example.com"}}, ("headers",), "invalid_header"),
+            (
+                "header_with_a_line_break",
+                {"headers": {"X-Note": "a\r\nBcc: b@example.com"}},
+                ("headers",),
+                "invalid_header",
+            ),
+            ("header_set_twice", {"headers": {"X-Note": "a", "x-note": "b"}}, ("headers",), "invalid_header"),
             ("too_many_attachments", {"attachments": [_attachment()] * 11}, ("attachments",), "max_length"),
             ("too_many_attachments_that_are_also_invalid", {"attachments": [{}] * 11}, ("attachments",), "max_length"),
             (

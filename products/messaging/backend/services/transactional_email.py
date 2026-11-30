@@ -894,6 +894,8 @@ def _accepted_send(team: Team, email: CodeEmail) -> tuple[dict[str, Any], SendWa
             "inReplyTo": email.reply_headers.in_reply_to,
             "references": list(email.reply_headers.references),
         }
+    if email.headers:
+        accepted["headers"] = dict(email.headers)
     if email.category:
         archived = {"archived": True} if email.category.archived else {}
         accepted["category"] = {"id": str(email.category.id), "type": email.category.type, **archived}
