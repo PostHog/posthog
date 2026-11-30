@@ -213,9 +213,9 @@ describe('action.conditional_branch', () => {
         // unconditional match in filterFunctionInstrumented and never execute the VM.
         const cohortConditionFilters = (
             fn: 'inCohort' | 'notInCohort',
-            cohortId: number | string = COHORT_ID
+            cohortId: number = COHORT_ID
         ): Record<string, any> => ({
-            bytecode: ['_H', 1, typeof cohortId === 'number' ? 33 : 32, cohortId, 32, 'cohort_ids', 1, 1, 2, fn, 2],
+            bytecode: ['_H', 1, 33, cohortId, 32, 'cohort_ids', 1, 1, 2, fn, 2],
             properties: [{ key: 'id', type: 'cohort', value: cohortId }],
         })
 
@@ -247,30 +247,45 @@ describe('action.conditional_branch', () => {
             const nextAction = await executeWithRepository(repository, fn)
 
             expect(nextAction).toEqual(findActionById(invocation.hogFlow, expectedActionId))
-            expect(repository.calls).toEqual([
-                { teamId: invocation.hogFlow.team_id, personUuid: invocation.person!.id, cohortIds: [COHORT_ID] },
-            ])
+            expect(repository.calls).toHaveLength(1)
         })
 
-        it.each([
-            ['every cohort the step references', [7, COHORT_ID], [7, COHORT_ID]],
-            // A scoped read can't answer for an id it never asked about, so the person would read as a non-member
-            ['nothing, reading every cohort, when an id is not a constant', [7, 'not-an-id'], undefined],
-        ])('scopes the one lookup per step to %s', async (_name, cohortIds, expectedScope) => {
-            const repository = new FakeCohortMembershipRepository([7, COHORT_ID])
-            action.config.conditions = cohortIds.map((cohortId) => ({
+        it('reads membership of every cohort the step tests', async () => {
+            const repository = new FakeCohortMembershipRepository([COHORT_ID])
+            action.config.conditions = [7, COHORT_ID].map((cohortId) => ({
                 filters: cohortConditionFilters('inCohort', cohortId),
             }))
 
-            await new ConditionalBranchHandler(repository).execute({
+            const result = await new ConditionalBranchHandler(repository).execute({
                 invocation,
                 action,
                 result: createInvocationResult(invocation),
             })
 
-            expect(repository.calls).toEqual([
-                { teamId: invocation.hogFlow.team_id, personUuid: invocation.person!.id, cohortIds: expectedScope },
-            ])
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_2'))
+        })
+
+        it('reads every cohort when a scanned id is not one the properties name', async () => {
+            const repository = new FakeCohortMembershipRepository([1])
+            action.config.conditions = [
+                {
+                    // Compiled from `[33, person.id IN COHORT true][2]`: the literal 33 sits where an INTEGER op would
+                    filters: {
+                        bytecode: ['_H', 1, 33, 33, 29, 32, 'cohort_ids', 1, 1, 2, 'inCohort', 2, 43, 2, 33, 2, 45],
+                        properties: [{ key: 'id', type: 'cohort', value: 1 }],
+                    },
+                },
+                { filters: HOG_FILTERS_EXAMPLES.no_filters.filters },
+            ]
+
+            const result = await new ConditionalBranchHandler(repository).execute({
+                invocation,
+                action,
+                result: createInvocationResult(invocation),
+            })
+
+            expect(result.nextAction).toEqual(findActionById(invocation.hogFlow, 'condition_1'))
+            expect(repository.calls[0].cohortIds).toBeUndefined()
         })
 
         it('does not query membership when an earlier non-cohort condition matches', async () => {

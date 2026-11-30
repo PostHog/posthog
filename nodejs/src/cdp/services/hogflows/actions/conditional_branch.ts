@@ -274,24 +274,26 @@ function retryOrFailCohortLookup(
     throw error
 }
 
-// Operation.CALL_GLOBAL and Operation.INTEGER from @posthog/hogvm, which is a const enum and
-// can't be imported under isolatedModules
+// Operation.CALL_GLOBAL from @posthog/hogvm, which is a const enum and can't be imported
+// under isolatedModules
 const CALL_GLOBAL = 2
-const INTEGER = 33
+const INTEGER = 33 // Operation.INTEGER
 
 // Scans the compiled bytecode so expression-authored inCohort(...) calls count too. Matches the
 // call encoding [CALL_GLOBAL, name, argCount] rather than the bare name: string constants and
 // property chains put their text in the same flat array, and a stray match here would couple an
 // unrelated condition's run to the behavioral cohorts DB.
-// The compiler emits a validated cohort as [INTEGER, id, STRING, 'cohort_ids', GET_GLOBAL, 1, CALL_GLOBAL, name, 2].
-// Any other shape returns undefined, so the lookup reads every cohort rather than miss the one asked about.
+// A validated cohort compiles to [INTEGER, id, STRING, 'cohort_ids', GET_GLOBAL, 1, CALL_GLOBAL, name, 2]. The id
+// must also be a cohort the properties name, since an operand can mimic that shape; anything else reads every cohort.
 function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | undefined {
     const cohortIds = new Set<number>()
     for (const condition of conditions) {
-        const bytecode = (condition.filters as HogFunctionFilters | null | undefined)?.bytecode
+        const filters = condition.filters as HogFunctionFilters | null | undefined
+        const bytecode = filters?.bytecode
         if (!Array.isArray(bytecode)) {
             continue
         }
+        const propertyCohortIds = cohortIdsInProperties(filters?.properties)
         for (const [index, op] of bytecode.entries()) {
             if (
                 (op === 'inCohort' || op === 'notInCohort') &&
@@ -302,7 +304,8 @@ function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | 
                 if (
                     bytecode[index - 7] !== INTEGER ||
                     !Number.isInteger(cohortId) ||
-                    bytecode[index - 4] !== 'cohort_ids'
+                    bytecode[index - 4] !== 'cohort_ids' ||
+                    !propertyCohortIds.has(cohortId)
                 ) {
                     return undefined
                 }
@@ -311,6 +314,19 @@ function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | 
         }
     }
     return [...cohortIds]
+}
+
+function cohortIdsInProperties(properties: unknown, cohortIds = new Set<number>()): Set<number> {
+    if (Array.isArray(properties)) {
+        properties.forEach((property) => cohortIdsInProperties(property, cohortIds))
+    } else if (properties && typeof properties === 'object') {
+        const { type, value, values } = properties as { type?: unknown; value?: unknown; values?: unknown }
+        if (type === 'cohort') {
+            cohortIds.add(Number(value))
+        }
+        cohortIdsInProperties(values, cohortIds)
+    }
+    return cohortIds
 }
 
 function conditionReferencesCohorts(condition: { filters?: unknown }): boolean {
