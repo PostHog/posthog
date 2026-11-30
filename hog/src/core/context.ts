@@ -17,7 +17,7 @@ import { chooseLogin, type LoginQuery } from '@/posthog/login/choose'
 import { canStepUp } from '@/posthog/scope-challenge'
 import { fallbackHost, readSettings } from '@/posthog/settings'
 
-import type { Mode } from './agent'
+import { type Mode, personAtTerminal } from './agent'
 import type { CommandTree } from './command'
 import { loadConfig, type LoadedConfig } from './config'
 import { tlsVerificationOff, type GlobalOptions } from './globals'
@@ -45,6 +45,7 @@ export class Context {
     private tools?: Promise<ApiToolLibrary>
     private skillsLibrary?: Promise<SkillsLibrary>
     private stepUpRunning?: Promise<boolean>
+    private readonly closers: (() => Promise<void>)[] = []
 
     constructor(
         readonly runtime: Runtime,
@@ -57,11 +58,10 @@ export class Context {
         this.loaded = loaded
     }
 
-    // Undefined unless a person is at the terminal, so a command can ask questions only when
-    // someone can answer them. Agents, pipes and `-o json` never get prompts.
+    // Undefined unless a person is at the terminal, so a command asks questions only when someone can
+    // answer them.
     get prompts(): Prompts | undefined {
-        const person = this.mode.format === 'text' && this.mode.agent === undefined
-        return person && this.runtime.stdinIsTTY && this.runtime.stdoutIsTTY ? this.runtime.prompts : undefined
+        return personAtTerminal(this.mode, this.runtime) ? this.runtime.prompts : undefined
     }
 
     // The PostHog API client. Credentials resolve on first use, so commands that never call
@@ -69,6 +69,15 @@ export class Context {
     async posthog(): Promise<PostHogApi> {
         this.api ??= new PostHogApi(await this.session(), this.runtime.fetch, (scopes) => this.stepUp(scopes))
         return this.api
+    }
+
+    // For what a command opens and has to close whether it fails or not, such as a child process.
+    onClose(close: () => Promise<void>): void {
+        this.closers.push(close)
+    }
+
+    async close(): Promise<void> {
+        await Promise.all(this.closers.splice(0).map((close) => close()))
     }
 
     // Called once a command knows what it will write, so a step-up comes before the first write.

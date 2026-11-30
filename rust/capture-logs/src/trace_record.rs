@@ -135,7 +135,7 @@ impl KafkaTraceRow {
         if let Some(original) = original_timestamp {
             attributes.insert(
                 crate::log_record::ORIGINAL_TIMESTAMP_ATTRIBUTE.to_string(),
-                original.to_rfc3339(),
+                crate::log_record::original_timestamp_value(original),
             );
         }
 

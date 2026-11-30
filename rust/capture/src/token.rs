@@ -12,6 +12,7 @@ pub enum InvalidTokenReason {
     TooLong,
     NotAscii,
     PersonalApiKey,
+    SecretKey,
     NullByte,
 }
 
@@ -23,10 +24,13 @@ impl InvalidTokenReason {
             // Self::IsNotString => "not_string",
             Self::TooLong => "too_long",
             Self::PersonalApiKey => "personal_api_key",
+            Self::SecretKey => "secret_key",
             Self::NullByte => "null_byte",
         }
     }
 }
+
+const SECRET_KEY_PREFIXES: [&str; 5] = ["phs_", "pha_", "phr_", "phh_", "phe_"];
 
 impl Display for InvalidTokenReason {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -59,6 +63,13 @@ pub fn validate_token(token: &str) -> Result<(), InvalidTokenReason> {
         return Err(InvalidTokenReason::PersonalApiKey);
     }
 
+    if SECRET_KEY_PREFIXES
+        .iter()
+        .any(|prefix| token.starts_with(prefix))
+    {
+        return Err(InvalidTokenReason::SecretKey);
+    }
+
     // We refuse tokens with null bytes
     if token.contains('\0') {
         return Err(InvalidTokenReason::NullByte);
@@ -69,6 +80,8 @@ pub fn validate_token(token: &str) -> Result<(), InvalidTokenReason> {
 
 #[cfg(test)]
 mod tests {
+    use rstest::rstest;
+
     use crate::token::{validate_token, InvalidTokenReason};
 
     #[test]
@@ -96,12 +109,15 @@ mod tests {
         assert_eq!(valid.unwrap_err(), InvalidTokenReason::NotAscii);
     }
 
-    #[test]
-    fn blocks_personal_api_key() {
-        let valid = validate_token("phx_hellothere");
-
-        assert!(valid.is_err());
-        assert_eq!(valid.unwrap_err(), InvalidTokenReason::PersonalApiKey);
+    #[rstest]
+    #[case::personal_api_key("phx_hellothere", InvalidTokenReason::PersonalApiKey)]
+    #[case::secret_api_token("phs_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::oauth_access_token("pha_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::oauth_refresh_token("phr_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::heatmap_screenshot_secret("phh_hellothere", InvalidTokenReason::SecretKey)]
+    #[case::gateway_token("phe_hellothere", InvalidTokenReason::SecretKey)]
+    fn blocks_posthog_secrets(#[case] token: &str, #[case] reason: InvalidTokenReason) {
+        assert_eq!(validate_token(token), Err(reason));
     }
 
     #[test]

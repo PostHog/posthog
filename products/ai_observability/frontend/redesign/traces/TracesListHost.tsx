@@ -11,10 +11,12 @@ import { groupsModel } from '~/models/groupsModel'
 import { AiObservabilityTracesListView, type TraceListItemApi } from '../../generated/api.schemas'
 import { ListEmptyState } from '../lists/components/ListEmptyState'
 import { ListErrorState } from '../lists/components/ListErrorState'
+import { ListScopeChip } from '../lists/components/ListScopeChip'
 import { ListTable } from '../lists/components/ListTable'
 import { ListToolbar } from '../lists/components/ListToolbar'
 import { QuickFilterChips } from '../lists/components/QuickFilterChips'
 import { listFiltersLogic } from '../lists/listFiltersLogic'
+import { scopeLabel } from '../lists/listScopes'
 import { shellScopeLogic } from '../shell/shellScopeLogic'
 import { TraceDrawerHost } from '../trace/TraceDrawerHost'
 import { TraceDrawerListId } from '../trace/traceDrawerLists'
@@ -42,16 +44,15 @@ function toRow(item: TraceListItemApi, people: TracesTableCells['people']): Trac
 }
 
 export function TracesListHost(): JSX.Element {
-    const { items, counts, state, refreshing, canShowPrevious, canShowNext, filterTestAccounts, searchEnabled } =
-        useValues(tracesListLogic)
+    const { items, counts, state, refreshing, canShowPrevious, canShowNext, searchEnabled } = useValues(tracesListLogic)
     const { showPreviousPage, showNextPage, reload } = useActions(tracesListLogic)
     const { filters, searchDraft } = useValues(listFiltersLogic(TRACES_LIST_FILTERS))
-    const { setPropertyFilters, setFilterTestAccounts, setSearchDraft, toggleQuickFilter, resetFilters } = useActions(
+    const { setPropertyFilters, setSearchDraft, toggleQuickFilter, clearScope, clearFilters } = useActions(
         listFiltersLogic(TRACES_LIST_FILTERS)
     )
     const { previews, people, sentiments } = useValues(traceCellsLogic)
-    const { dateFrom, dateTo } = useValues(shellScopeLogic)
-    const { setDateRange } = useActions(shellScopeLogic)
+    const { dateFrom, dateTo, filterTestAccounts } = useValues(shellScopeLogic)
+    const { setDateRange, setFilterTestAccounts } = useActions(shellScopeLogic)
     const { groupsTaxonomicTypes } = useValues(groupsModel)
 
     const fullPageHref = useTraceFullPageHref(LIST_ID)
@@ -88,6 +89,11 @@ export function TracesListHost(): JSX.Element {
                 search={searchDraft}
                 onSearchChange={searchEnabled ? setSearchDraft : undefined}
                 searchPlaceholder="Search inputs and outputs"
+                scope={
+                    filters.scope ? (
+                        <ListScopeChip scope={filters.scope} label={scopeLabel(filters.scope)} onClear={clearScope} />
+                    ) : null
+                }
                 filters={
                     <PropertyFilters
                         propertyFilters={filters.propertyFilters}
@@ -135,7 +141,7 @@ export function TracesListHost(): JSX.Element {
                         description="Change or clear the filters to see more traces."
                         action={{
                             label: 'Clear filters',
-                            onClick: resetFilters,
+                            onClick: clearFilters,
                             'data-attr': `${DATA_ATTR}-clear-filters`,
                         }}
                     />

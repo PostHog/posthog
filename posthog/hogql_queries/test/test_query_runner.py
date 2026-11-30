@@ -1026,6 +1026,7 @@ class TestQueryRunner(BaseTest):
 
         assert fresh_props["cache_hit"] is False
         assert hit_props["cache_hit"] is True
+        assert hit_props["execution_path"] == "cache_hit"
         assert fresh_props["warehouse_tables_referenced"] == []
         assert hit_props["warehouse_tables_referenced"] is None
         assert fresh_props["saved_queries_referenced"] == []
@@ -1039,6 +1040,7 @@ class TestQueryRunner(BaseTest):
         assert hit_props["modifiers"]["useNewEventsSchema"] is True
         assert fresh_props["modifiers"]["typeAwareCastSimplification"] is True
         assert "typeAwareCastSimplification" not in hit_props["modifiers"]
+        assert "computed_query_duration_ms" not in hit_props
 
     def test_fresh_event_carries_clickhouse_counters_with_the_scan_flag_off(self) -> None:
         TestQueryRunner = self.setup_test_query_runner_class()
@@ -2080,6 +2082,20 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
 
         assert key_denied != key_granted
 
+    def test_unknown_query_resources_preserve_project_key_scopes(self):
+        from posthog.auth import ProjectSecretAPIKeyUser
+        from posthog.models.project_secret_api_key import ProjectSecretAPIKey
+
+        narrow_user = ProjectSecretAPIKeyUser(ProjectSecretAPIKey(team=self.team, scopes=["endpoint:read"]))
+        wide_user = ProjectSecretAPIKeyUser(
+            ProjectSecretAPIKey(team=self.team, scopes=["endpoint:read", "feature_flag:read"])
+        )
+        narrow = self._runner(narrow_user)
+        wide = self._runner(wide_user)
+        assert "feature_flag" in narrow.get_cache_payload()["restricted_resources"]
+        assert "feature_flag" not in wide.get_cache_payload()["restricted_resources"]
+        assert narrow.get_cache_key() != wide.get_cache_key()
+
     @parameterized.expand(RUNNER_BASES)
     def test_fingerprint_covers_scopes_outside_the_legacy_resource_list(self, _name, base):
         # System tables declare access_scopes (e.g. batch_export, alert, annotation) that the old
@@ -2160,10 +2176,16 @@ class TestQueryRunnerAccessControlFingerprint(BaseTest):
 
         assert key_denied != key_granted
 
-    def test_default_denied_resource_partitions_cache_without_access_control(self):
-        self.organization.available_product_features = []
+    @parameterized.expand([(False, False), (True, False), (True, True)])
+    def test_default_denied_resource_partitions_cache(self, access_control, unknown_resources):
+        if not access_control:
+            self.organization.available_product_features = []
         self.organization.save()
-        query = {"kind": "HogQLQuery", "query": "select * from system.data_deletion_requests"}
+        query = {
+            "kind": "HogQLQuery",
+            "query": "select (" if unknown_resources else "select * from system.data_deletion_requests",
+            "tags": {"name": "("},
+        }
 
         member_key = HogQLQueryRunner(query=query, team=self.team, user=self.user).get_cache_key()
 
@@ -3060,6 +3082,7 @@ class TestQuerySingleFlightRunner(BaseTest):
         assert response.last_refresh == datetime(2026, 1, 1, 0, 0, 1, tzinfo=UTC)  # the leader's, not the earlier entry
         assert report.call_args.args[0] == "query executed"
         assert report.call_args.args[1]["cache_hit"] is True
+        assert report.call_args.args[1]["execution_path"] == "single_flight_follower"
 
     def test_follower_serves_the_published_entry_whatever_cache_age_was_requested(self):
         runner_class = setup_test_query_runner_class()
