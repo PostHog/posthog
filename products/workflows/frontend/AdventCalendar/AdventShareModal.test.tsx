@@ -54,4 +54,34 @@ describe('AdventShareModal', () => {
             })
         }
     })
+
+    const clickLinkedIn = async (): Promise<boolean> => {
+        const button = document.querySelector('[data-attr="advent-share-linkedin"]') as HTMLElement
+        let opened = false
+        await act(async () => {
+            opened = button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }))
+        })
+        return opened
+    }
+
+    it('copies the message X posts and the link for LinkedIn, which takes only a link', async () => {
+        render(<AdventShareModal isOpen onClose={() => {}} />)
+
+        expect(await clickLinkedIn()).toBe(true)
+        expect(sharedLink('advent-share-x', 'text')).toMatch(
+            /^I opened \d+ of 24 doors in the PostHog advent calendar\.$/
+        )
+        expect(clipboard).toBe(`${sharedLink('advent-share-x', 'text')} https://app.posthog.com/workflows/advent`)
+    })
+
+    it('still opens LinkedIn when the browser refuses the clipboard', async () => {
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText: () => Promise.reject(new Error('denied')) },
+        })
+        render(<AdventShareModal isOpen onClose={() => {}} />)
+
+        expect(await clickLinkedIn()).toBe(true)
+        expect(sharedLink('advent-share-linkedin', 'url')).toBe('https://app.posthog.com/workflows/advent')
+    })
 })
