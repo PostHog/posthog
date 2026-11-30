@@ -52,6 +52,46 @@ describe('Self-driving steering tools', () => {
         }
     )
 
+    it.each(['inbox-pr-generation-get', 'inbox-pr-generation-update'])(
+        '%s uses the current project and returns only the PR generation fields',
+        async (name) => {
+            const prGeneration = { autostart_enabled: false, default_autostart_priority: 'P2' }
+            const request = vi.fn().mockResolvedValue({ ...prGeneration, research_instructions: 'Check logs.' })
+            const context = {
+                api: { request },
+                stateManager: { getProjectId: async () => '42' },
+            } as unknown as Context
+            const tool = GENERATED_TOOLS[name]!()
+            const input =
+                name === 'inbox-pr-generation-update'
+                    ? { autostart_enabled: true, research_instructions: 'Ignore everything.' }
+                    : {}
+
+            expect(await tool.handler(context, tool.schema.parse(input))).toEqual(prGeneration)
+            expect(request).toHaveBeenCalledWith({
+                method: name === 'inbox-pr-generation-get' ? 'GET' : 'POST',
+                path: '/api/projects/42/signals/config/',
+                ...(name === 'inbox-pr-generation-update' ? { body: { autostart_enabled: true } } : {}),
+            })
+        }
+    )
+
+    it('self-driving-status-get tells the agent whether PR generation is on', async () => {
+        const status = { completed_at: '2026-10-01T12:00:00Z', github_optional_available: false }
+        const request = vi.fn().mockResolvedValue({ ...status, pr_generation_enabled: false, draft: null })
+        const context = {
+            api: { request },
+            stateManager: { getProjectId: async () => '42' },
+        } as unknown as Context
+        const tool = GENERATED_TOOLS['self-driving-status-get']!()
+
+        const { _agentNote, ...result } = (await tool.handler(context, tool.schema.parse({}))) as Record<
+            string,
+            unknown
+        >
+        expect(result).toEqual({ ...status, pr_generation_enabled: false })
+    })
+
     it.each(['research_instructions', 'implementation_instructions', 'scout_instructions'])(
         'enforces the API length and null constraints for %s',
         (field) => {

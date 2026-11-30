@@ -68706,6 +68706,8 @@ export namespace Schemas {
          * @nullable
          */
       completed_at: string | null;
+      /** Whether agents open pull requests for actionable reports in this project. When false, agents still investigate and send reports, but they open no pull requests. Turning it on does not start reports that already exist. They start on a new research pass, a reviewer change, or when someone selects Implement. */
+      pr_generation_enabled?: boolean;
     }
 
     /**

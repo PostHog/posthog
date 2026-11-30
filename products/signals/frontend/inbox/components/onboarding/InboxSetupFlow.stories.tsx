@@ -658,34 +658,30 @@ export const QuickActivationFailed: Story = {
     },
 }
 
+const quickActivatedMocks = {
+    '/api/projects/:id/signals/scout/suggestions/': mockScoutSuggestionSet({
+        generated_at: '2026-10-14T00:00:00Z',
+    }),
+    '/api/projects/:id/signals/onboarding/': {
+        draft,
+        completed_at: '2026-10-14T00:00:00Z',
+        jobs: { scout: 'started', recommendations: 'started' },
+    },
+    '/api/projects/:id/signals/scout/configs/': [{ ...quickGeneralScout, enabled: true, emit: true }],
+    '/api/projects/:id/signals/source_configs/': {
+        results: [{ id: 'source', source_product: 'error_tracking', source_type: 'issue_created', enabled: true }],
+        next: null,
+        count: 1,
+    },
+}
+
 export const QuickActivated: Story = {
     render: () => (
         <div className="mx-auto max-w-4xl p-6">
             <InboxActivationPanel />
         </div>
     ),
-    decorators: [
-        mswDecorator({
-            get: {
-                '/api/projects/:id/signals/scout/suggestions/': mockScoutSuggestionSet({
-                    generated_at: '2026-10-14T00:00:00Z',
-                }),
-                '/api/projects/:id/signals/onboarding/': {
-                    draft,
-                    completed_at: '2026-10-14T00:00:00Z',
-                    jobs: { scout: 'started', recommendations: 'started' },
-                },
-                '/api/projects/:id/signals/scout/configs/': [{ ...quickGeneralScout, enabled: true, emit: true }],
-                '/api/projects/:id/signals/source_configs/': {
-                    results: [
-                        { id: 'source', source_product: 'error_tracking', source_type: 'issue_created', enabled: true },
-                    ],
-                    next: null,
-                    count: 1,
-                },
-            },
-        }),
-    ],
+    decorators: [mswDecorator({ get: quickActivatedMocks })],
 }
 
 export const AgentQuickActivated: Story = {
@@ -696,5 +692,27 @@ export const AgentQuickActivated: Story = {
     },
     play: async ({ canvas }) => {
         await expect(await canvas.findByText('Setup complete. Continue in your agent.')).toBeVisible()
+    },
+}
+
+export const QuickActivatedWithPrGenerationOff: Story = {
+    ...QuickActivated,
+    parameters: { testOptions: { snapshotBrowsers: [] } },
+    decorators: [
+        mswDecorator({
+            get: {
+                ...quickActivatedMocks,
+                '/api/projects/:id/signals/onboarding/': {
+                    draft: { ...draft, setup_mode: 'quick' },
+                    completed_at: '2026-10-14T00:00:00Z',
+                    jobs: { scout: 'started', recommendations: 'started' },
+                    pr_generation_enabled: false,
+                },
+            },
+        }),
+    ],
+    play: async ({ canvas }) => {
+        await expect(await canvas.findByText(/PR generation is off/)).toBeVisible()
+        await expect(canvas.getByText('Turn on PR generation')).toBeVisible()
     },
 }

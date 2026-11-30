@@ -1734,6 +1734,78 @@ const inboxSteeringInstructionsUpdate = (): ToolBase<
     },
 })
 
+const InboxPrGenerationGetSchema = () => z.object({})
+
+const inboxPrGenerationGet = (): ToolBase<ReturnType<typeof InboxPrGenerationGetSchema>, Schemas.SignalTeamConfig> => ({
+    name: 'inbox-pr-generation-get',
+    schema: InboxPrGenerationGetSchema(),
+    handler: async (context: Context, _params: z.infer<ReturnType<typeof InboxPrGenerationGetSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const result = await context.api.request<Schemas.SignalTeamConfig>({
+            method: 'GET',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/config/`,
+        })
+        const filtered = pickResponseFields(result, [
+            'autostart_enabled',
+            'default_autostart_priority',
+        ]) as typeof result
+        return filtered
+    },
+})
+
+const InboxPrGenerationUpdateSchema = () => {
+    const SignalsConfigCreateBody = orvalSchemas.SignalsConfigCreateBody()
+    return SignalsConfigCreateBody.omit({
+        default_slack_notification_channel: true,
+        default_slack_notification_min_priority: true,
+        default_slack_notification_integration: true,
+        autostart_base_branches: true,
+        scout_instructions: true,
+        research_instructions: true,
+        implementation_instructions: true,
+        scout_custom_image_id: true,
+        research_custom_image_id: true,
+        implementation_custom_image_id: true,
+        issue_tracking_integration: true,
+        issue_tracking_config: true,
+        max_reports_per_day: true,
+        default_open_pull_request_ready: true,
+        github_issue_writeback_enabled: true,
+        pull_request_label_enabled: true,
+        pull_request_label: true,
+        implementation_repositories: true,
+        anomaly_scoring_enabled: true,
+    })
+}
+
+const inboxPrGenerationUpdate = (): ToolBase<
+    ReturnType<typeof InboxPrGenerationUpdateSchema>,
+    Schemas.SignalTeamConfig
+> => ({
+    name: 'inbox-pr-generation-update',
+    schema: InboxPrGenerationUpdateSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof InboxPrGenerationUpdateSchema>>) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.autostart_enabled !== undefined) {
+            body['autostart_enabled'] = params.autostart_enabled
+        }
+        if (params.default_autostart_priority !== undefined) {
+            body['default_autostart_priority'] = params.default_autostart_priority
+        }
+        const result = await context.api.request<Schemas.SignalTeamConfig>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/signals/config/`,
+            body,
+        })
+        const filtered = pickResponseFields(result, [
+            'autostart_enabled',
+            'default_autostart_priority',
+        ]) as typeof result
+        return filtered
+    },
+})
+
 const InboxUsageGetSchema = () => {
     const SignalsMonthlyUsageQueryParams = orvalSchemas.SignalsMonthlyUsageQueryParams()
     return SignalsMonthlyUsageQueryParams
@@ -3636,6 +3708,7 @@ const selfDrivingStatusGet = (): ToolBase<
         const filtered = pickResponseFields(result, [
             'completed_at',
             'github_optional_available',
+            'pr_generation_enabled',
             'jobs',
             'first_report',
         ]) as typeof result
@@ -4474,6 +4547,8 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'inbox-source-filter-preview': inboxSourceFilterPreview,
     'inbox-steering-instructions-get': inboxSteeringInstructionsGet,
     'inbox-steering-instructions-update': inboxSteeringInstructionsUpdate,
+    'inbox-pr-generation-get': inboxPrGenerationGet,
+    'inbox-pr-generation-update': inboxPrGenerationUpdate,
     'inbox-usage-get': inboxUsageGet,
     'scout-check-record-result': scoutCheckRecordResult,
     'scout-config-create': scoutConfigCreate,

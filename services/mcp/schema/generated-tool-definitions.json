@@ -9268,6 +9268,36 @@
             "readOnlyHint": false
         }
     },
+    "inbox-pr-generation-get": {
+        "description": "Read whether agents open pull requests for actionable reports in the current project, and from which priority. This setting applies to everyone in the project. `autostart_enabled: false` means PR generation is off: agents still investigate and send reports, but they open no pull requests. `true` or `null` means it is on. `default_autostart_priority` is the lowest priority that gets a pull request; P1 includes P0 and P1. A personal `autostart_priority` from inbox-my-settings-update cannot turn PR generation on when the project setting is off. Quick setup turns PR generation off.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Get project PR generation",
+        "title": "Get project PR generation",
+        "required_scopes": ["inbox:read"],
+        "api_operations": ["GET /api/projects/{project_id}/signals/config/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": true
+        }
+    },
+    "inbox-pr-generation-update": {
+        "description": "Turn PR generation on or off for the current project, or change the lowest priority that gets a pull request (`default_autostart_priority`; P1 includes P0 and P1). This changes the setting for everyone in the project and lets agents open pull requests on their own, so read inbox-pr-generation-get first and confirm the change with the user before you call this tool. Send only the fields you change. Turning PR generation on does not start reports that already exist. A report starts on a new research pass, when its reviewers change, or when someone selects Implement on it. Use inbox-my-settings-update for a personal threshold instead.",
+        "category": "Signals",
+        "feature": "signals",
+        "summary": "Update project PR generation",
+        "title": "Update project PR generation",
+        "required_scopes": ["inbox:write", "task:write"],
+        "api_operations": ["POST /api/projects/{project_id}/signals/config/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        }
+    },
     "inbox-ranking-outcomes-list": {
         "description": "List the outcomes the inbox ranking model predicts for each report (`open`, `action`, `fix`), with what each one means, its horizon in days, its cohort, its base rate, and whether training could read it. The values come from the model that scored this project's reports, so read this tool for the current meaning of the `ranking.predictions` field in inbox-reports-list rather than relying on a fixed description. A lift is the probability divided by the base rate. A prediction is a forecast, never the report's state. `status: not_available` means you cannot see the ranking model.",
         "category": "Signals",
@@ -15469,7 +15499,7 @@
         "feature_flag": "scout-trials"
     },
     "self-driving-status-get": {
-        "description": "Check Self-driving setup for the current project. If the customer asks for status, check once. While they are actively setting up, poll every 10 seconds for up to 5 minutes and continue their original task. Stop when completed_at is set, the project changes, a call fails, or time expires. If setup is still pending at the deadline, ask the customer to let you know when it finishes.\ncompleted_at confirms setup only. For error triage, search inbox-reports-list using specific issue or error terms and limit=3. Read relevant reports and work logs, check freshness and linked PR status, then investigate the remaining gaps. If there is no relevant match, continue the original investigation.\nWhen completed_at is null, the user turns Self-driving on at /inbox/activate in this project. When github_optional_available is true, they can also start without GitHub at /inbox/activate/without-github.",
+        "description": "Check Self-driving setup for the current project. If the customer asks for status, check once. While they are actively setting up, poll every 10 seconds for up to 5 minutes and continue their original task. Stop when completed_at is set, the project changes, a call fails, or time expires. If setup is still pending at the deadline, ask the customer to let you know when it finishes.\ncompleted_at confirms setup only. For error triage, search inbox-reports-list using specific issue or error terms and limit=3. Read relevant reports and work logs, check freshness and linked PR status, then investigate the remaining gaps. If there is no relevant match, continue the original investigation.\nWhen completed_at is null, the user turns Self-driving on at /inbox/activate in this project. When github_optional_available is true, they can also start without GitHub at /inbox/activate/without-github.\nWhen pr_generation_enabled is false, agents investigate and send reports but open no pull requests. Quick setup turns it off, so this explains why no pull requests start. The user turns it on in the Inbox settings, or you call inbox-pr-generation-update after the user confirms. Turning it on does not start reports that already exist.",
         "category": "Signals",
         "feature": "signals",
         "summary": "Get Self-driving setup status",

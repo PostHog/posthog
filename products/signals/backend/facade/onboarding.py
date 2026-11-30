@@ -112,6 +112,7 @@ class InboxOnboarding:
             "setup_default_skills": setup_default_skills_for_team(self.team.parent_team_id or self.team_id),
             "draft": state.get("draft"),
             "completed_at": state.get("completed_at"),
+            "pr_generation_enabled": config.autostart_enabled is not False,
             **({"jobs": jobs} if "jobs" in state else {}),
             "first_report": first_report_state(self.team.parent_team_id or self.team_id)
             or (

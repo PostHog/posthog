@@ -73,7 +73,9 @@ class TestInboxOnboarding(APIBaseTest):
         self.source.save()
         response = self.client.post(self.url, self.draft, format="json")
         assert response.status_code == 200, response.json()
-        assert self.client.get(self.url).json()["draft"] == self.draft
+        state = self.client.get(self.url).json()
+        assert state["draft"] == self.draft
+        assert state["pr_generation_enabled"] is True
         self.source.refresh_from_db()
         assert self.source.enabled is False
         assert SignalTeamConfig.objects.get(team=self.team).autostart_enabled is None
@@ -191,6 +193,7 @@ class TestInboxOnboarding(APIBaseTest):
         assert config.onboarding.get("first_report_variant") == arm
         assert first.json()["first_report"] == {"status": "pending"}
         assert config.autostart_enabled is automatic_implementation
+        assert first.json()["pr_generation_enabled"] is automatic_implementation
         assert config.default_autostart_priority == "P1"
         assert config.onboarding["activated_by"] == self.user.id
         notification = SignalFirstReportNotification.objects.for_team(self.team.id).get()

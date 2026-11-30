@@ -27661,6 +27661,87 @@
             "validators": []
         }
     },
+    "inbox-pr-generation-get": {
+        "name": "inbox-pr-generation-get",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "GET",
+            "path": "/api/projects/{project_id}/signals/config/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": null,
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": {
+                "kind": "pick",
+                "fields": ["autostart_enabled", "default_autostart_priority"],
+                "selectable": false
+            },
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
+    "inbox-pr-generation-update": {
+        "name": "inbox-pr-generation-update",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/signals/config/",
+            "pathParams": [],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "autostart_enabled",
+                    "key": "autostart_enabled"
+                },
+                {
+                    "param": "default_autostart_priority",
+                    "key": "default_autostart_priority"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": {
+                "kind": "pick",
+                "fields": ["autostart_enabled", "default_autostart_priority"],
+                "selectable": false
+            },
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {},
+            "casts": {},
+            "validators": []
+        }
+    },
     "inbox-ranking-outcomes-list": {
         "name": "inbox-ranking-outcomes-list",
         "kind": "http",
@@ -46158,7 +46239,13 @@
             "list": false,
             "filter": {
                 "kind": "pick",
-                "fields": ["completed_at", "github_optional_available", "jobs", "first_report"],
+                "fields": [
+                    "completed_at",
+                    "github_optional_available",
+                    "pr_generation_enabled",
+                    "jobs",
+                    "first_report"
+                ],
                 "selectable": false
             },
             "stripNulls": false,
