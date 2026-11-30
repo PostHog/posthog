@@ -1541,14 +1541,14 @@ Note: Compared the official botocore operation model with the static table map a
 Re-audited 2026-11-19 against: <https://raw.githubusercontent.com/boto/botocore/develop/botocore/data/glue/2017-03-31/service-2.json>
 
 - [x] `Triggers (GetTriggers, POST /)` — shows the schedules and event conditions that start jobs, crawlers and workflows, which explains why job_runs happen (high)
-- [ ] `Workflow definitions (BatchGetWorkflows, POST /; ListWorkflows, POST /)` — gives the graph of jobs, crawlers and triggers in each workflow that workflow_runs belongs to (medium)
+- [x] `Workflow definitions (BatchGetWorkflows, POST /; ListWorkflows, POST /)` — gives the graph of jobs, crawlers and triggers in each workflow that workflow_runs belongs to (medium). Built 2026-11-30 as `workflows`; job arguments in the graph are not synced.
 - [x] `Data quality rulesets (ListDataQualityRulesets, POST /)` — lists DQDL rulesets and their target tables, so data_quality_results can be read against the rules (high). Built 2026-11-21 as metadata only (target table, rule count). The DQDL text needs GetDataQualityRuleset.
-- [ ] `Data quality ruleset evaluation runs (ListDataQualityRulesetEvaluationRuns, POST /)` — tracks when rulesets ran, their status and data source (medium)
+- [x] `Data quality ruleset evaluation runs (ListDataQualityRulesetEvaluationRuns, POST /)` — tracks when rulesets ran, their status and data source (medium). Built 2026-11-30 as `data_quality_ruleset_evaluation_runs`, full refresh: the time filter needs a data source.
 - [x] `Connections (GetConnections, POST /)` — lists the connections that jobs and crawlers use to reach data sources; hide secrets with HidePassword (medium). Built 2026-11-21 with HidePassword. Only allowlisted ConnectionProperties keys are kept, URL credentials are removed, and the free-form property maps and OAuth2 token parameters are dropped.
 - [x] `Schema registry schemas (ListRegistries, POST /; ListSchemas, POST /; ListSchemaVersions, POST /)` — inventory of streaming schemas and their version history (medium). Built 2026-11-21 as `schema_registries`, `schemas` and `schema_versions`. ListSchemas without a RegistryId lists all registries, so only versions fan out (by schema ARN).
-- [ ] `Crawler metrics (GetCrawlerMetrics, POST /)` — gives tables created, updated and deleted and last runtime per crawler (low)
+- [x] `Crawler metrics (GetCrawlerMetrics, POST /)` — gives tables created, updated and deleted and last runtime per crawler (low). Built 2026-11-30 as `crawler_metrics`.
 - [ ] `User defined functions (GetUserDefinedFunctions, POST /)` — lists catalog functions per database (low)
-- [ ] `Classifiers (GetClassifiers, POST /)` — lists custom classifiers that crawlers use (low)
+- [x] `Classifiers (GetClassifiers, POST /)` — lists custom classifiers that crawlers use (low). Built 2026-11-30 as `classifiers`, one row per classifier with a `classifier_type` column.
 - [ ] `Zero-ETL integrations (DescribeIntegrations, POST /)` — lists integrations that replicate data into the catalog, with status and errors (low)
 
 Note (2026-11-19): Parsed all List/Get/Describe/BatchGet operations in the botocore model and removed items already built. All reads use POST /. Rulesets and evaluation runs are account wide lists. Schemas need a registry, and versions need a schema, so they are fan-outs. User defined functions need a database fan-out and an empty pattern. Excluded dev endpoints, ML transforms, blueprints, sessions plumbing, security configurations and resource policies as setup or deprecated.

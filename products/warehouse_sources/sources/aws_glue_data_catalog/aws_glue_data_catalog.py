@@ -13,6 +13,7 @@ from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_ex
 
 from products.warehouse_sources.sources.aws_glue_data_catalog.settings import (
     BODY_RETRY_CODES,
+    CLASSIFIER_TYPES,
     COLUMN_STATISTICS_BATCH_SIZE,
     CONTENT_TYPE,
     ENDPOINTS,
@@ -254,11 +255,32 @@ def safe_trigger(item: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def without_job_arguments(value: Any) -> Any:
+    # Workflow graphs hold trigger actions and job runs, whose arguments often carry plaintext secrets.
+    if isinstance(value, dict):
+        return {key: without_job_arguments(item) for key, item in value.items() if key != "Arguments"}
+    if isinstance(value, list):
+        return [without_job_arguments(item) for item in value]
+    return value
+
+
+def flatten_classifier(item: dict[str, Any]) -> dict[str, Any]:
+    for key, classifier_type in CLASSIFIER_TYPES.items():
+        details = item.get(key)
+        if isinstance(details, dict):
+            return {**details, "ClassifierType": classifier_type}
+    return item
+
+
 def normalize_row(endpoint: str, item: dict[str, Any], region: str, parent_payload: dict[str, Any]) -> dict[str, Any]:
     if endpoint == "connections":
         item = safe_connection(item)
     elif endpoint == "triggers":
         item = safe_trigger(item)
+    elif endpoint == "workflows":
+        item = without_job_arguments(item)
+    elif endpoint == "classifiers":
+        item = flatten_classifier(item)
     row = {camel_to_snake(key): value for key, value in item.items()}
     row["region"] = region
     for column in endpoint_spec(endpoint).timestamp_columns:
@@ -309,6 +331,12 @@ def parent_payloads(endpoint: str, parent: dict[str, Any]) -> list[dict[str, Any
     return [payload]
 
 
+def child_payloads(endpoint: str, parents: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    if endpoint == "workflows":
+        return [{"Names": [parent["name"] for parent in parents]}] if parents else []
+    return [payload for parent in parents for payload in parent_payloads(endpoint, parent)]
+
+
 def walk_rows(
     client: AwsGlueClient,
     endpoint: str,
@@ -318,12 +346,11 @@ def walk_rows(
     spec = endpoint_spec(endpoint)
     if spec.parent:
         for parents in walk_rows(client, spec.parent, manager):
-            for parent in parents:
-                for payload in parent_payloads(endpoint, parent):
-                    for page in client.pages(spec, payload):
-                        if page.items:
-                            yield [normalize_row(endpoint, item, client.region, payload) for item in page.items]
-                        manager.safe_point()
+            for payload in child_payloads(endpoint, parents):
+                for page in client.pages(spec, payload):
+                    if page.items:
+                        yield [normalize_row(endpoint, item, client.region, payload) for item in page.items]
+                    manager.safe_point()
         return
 
     state = manager.load_state() if checkpoint and manager.can_resume() else None
@@ -377,7 +404,7 @@ def probe_endpoint(client: AwsGlueClient, endpoint: str) -> dict[str, Any] | Non
         parent = probe_endpoint(client, spec.parent)
         if parent is None:
             return None
-        payloads = parent_payloads(endpoint, parent)
+        payloads = child_payloads(endpoint, [parent])
         if not payloads:
             return None
         payload = payloads[0]
