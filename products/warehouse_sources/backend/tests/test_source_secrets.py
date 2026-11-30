@@ -36,6 +36,8 @@ class TestRedactErrorMessage(SimpleTestCase):
             ("json_pair", 'body {"password": "hunter22"}', set(), 'body {"password": "***"}'),
             ("bearer_header", "sent Bearer eyJhbGciOiJIUzI1NiJ9.x", set(), "sent Bearer ***"),
             ("nothing_to_mask", "permission denied for table users", {"hunter22"}, "permission denied for table users"),
+            ("short_secret_as_a_word", "password abc rejected", {"abc"}, "password *** rejected"),
+            ("short_secret_not_inside_words", "connection failed", {"a"}, "connection failed"),
         ]
     )
     def test_masks_credentials(self, _name: str, message: str, secrets: set[str], expected: str) -> None:
@@ -68,7 +70,8 @@ class TestSourceSecretValues(SimpleTestCase):
                 {"token": "tok-123456", "region": "us-east-1"},
                 {"tok-123456"},
             ),
-            ("short_values_skipped", "Postgres", {"password": "abc"}, set()),
+            ("short_declared_secret_kept", "Postgres", {"password": "abc"}, {"abc"}),
+            ("short_guessed_secret_skipped", "NotASource", {"token": "abc"}, set()),
         ]
     )
     def test_collects_stored_secrets(self, _name: str, source_type: str, inputs: dict, expected: set[str]) -> None:

@@ -108,7 +108,9 @@ def get_sensitive_field_names(fields: list[FieldType]) -> set[str]:
 
 REDACTED_VALUE = "***"
 
-# Shorter stored values (e.g. a port or a boolean flag) would match unrelated parts of an error message.
+# A value found only by its key name may be a short setting (a port, a flag), not a secret, so values under
+# this length are skipped. A value this short from a declared secret field is masked only as a whole word,
+# so it does not match inside unrelated words of an error message.
 _MIN_REDACTED_SECRET_LENGTH = 4
 
 # Matches job_input keys that hold secrets even when a source config does not declare them.
@@ -164,16 +166,18 @@ def _url_password(value: str) -> str | None:
     return unquote(password) if password else None
 
 
-def _collect_secret_values(data: Any, sensitive: set[str], into: set[str]) -> None:
+def _collect_secret_values(data: Any, sensitive: set[str], declared: set[str], named_like_secret: set[str]) -> None:
     if isinstance(data, Mapping):
         for key, value in data.items():
-            if isinstance(key, str) and (key in sensitive or _SECRET_KEY_NAME_PATTERN.search(key)):
-                _collect_string_leaves(value, into)
+            if isinstance(key, str) and key in sensitive:
+                _collect_string_leaves(value, declared)
+            elif isinstance(key, str) and _SECRET_KEY_NAME_PATTERN.search(key):
+                _collect_string_leaves(value, named_like_secret)
             else:
-                _collect_secret_values(value, sensitive, into)
+                _collect_secret_values(value, sensitive, declared, named_like_secret)
     elif isinstance(data, list | tuple):
         for nested in data:
-            _collect_secret_values(nested, sensitive, into)
+            _collect_secret_values(nested, sensitive, declared, named_like_secret)
 
 
 def source_secret_values(source_type: str, job_inputs: Mapping[str, Any]) -> frozenset[str]:
@@ -188,9 +192,12 @@ def source_secret_values(source_type: str, job_inputs: Mapping[str, Any]) -> fro
         sensitive = get_sensitive_field_names(source_config.fields)
     except (ValueError, KeyError):
         sensitive = set()
-    values: set[str] = set()
-    _collect_secret_values(job_inputs, sensitive, values)
-    return frozenset(value for value in values if len(value) >= _MIN_REDACTED_SECRET_LENGTH)
+    declared: set[str] = set()
+    named_like_secret: set[str] = set()
+    _collect_secret_values(job_inputs, sensitive, declared, named_like_secret)
+    return frozenset(value for value in declared if value) | frozenset(
+        value for value in named_like_secret if len(value) >= _MIN_REDACTED_SECRET_LENGTH
+    )
 
 
 def source_secret_values_by_source(sources: Iterable[ExternalDataSource]) -> dict[UUID, frozenset[str]]:
@@ -228,7 +235,7 @@ def get_integration_error_redaction_values(integration: IntegrationRecord | None
     if any(looks_encrypted(value) for value in sensitive):
         raise UndecryptedIntegrationSecretError()
     named_like_secret: set[str] = set()
-    _collect_secret_values(integration.config, set(), named_like_secret)
+    _collect_secret_values(integration.config, set(), set(), named_like_secret)
     return frozenset(value for value in sensitive if value) | frozenset(
         value for value in named_like_secret if len(value) >= _MIN_REDACTED_SECRET_LENGTH
     )
@@ -244,7 +251,10 @@ def redact_error_message(message: str | None, secret_values: Iterable[str]) -> s
         return message
     # Replace longer values first, so a secret that contains a shorter one is masked whole.
     for value in sorted(secret_values, key=len, reverse=True):
-        message = message.replace(value, REDACTED_VALUE)
+        if len(value) < _MIN_REDACTED_SECRET_LENGTH:
+            message = re.sub(rf"(?<![A-Za-z0-9]){re.escape(value)}(?![A-Za-z0-9])", REDACTED_VALUE, message)
+        else:
+            message = message.replace(value, REDACTED_VALUE)
     for pattern, replacement in _ERROR_REDACTION_PATTERNS:
         message = pattern.sub(replacement, message)
     return message
