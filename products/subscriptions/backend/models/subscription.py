@@ -349,9 +349,7 @@ class Subscription(ModelActivityMixin, models.Model):
         )
 
     @staticmethod
-    def _compute_next_delivery_date(
-        *, timezone_info: tzinfo, from_dt: Optional[datetime] = None, **rrule_fields: Any
-    ) -> Optional[datetime]:
+    def _schedule_rrule(*, timezone_info: tzinfo, **rrule_fields: Any) -> Optional[rrule]:
         start_date = rrule_fields["start_date"].astimezone(timezone_info)
         interval = rrule_fields.get("interval") or 1
         byweekday = rrule_fields.get("byweekday")
@@ -362,16 +360,38 @@ class Subscription(ModelActivityMixin, models.Model):
             and start_date.strftime("%A").lower() not in byweekday
         ):
             return None
+        return Subscription._build_rrule(**{**rrule_fields, "start_date": start_date})
+
+    @staticmethod
+    def _compute_next_delivery_date(
+        *, timezone_info: tzinfo, from_dt: Optional[datetime] = None, **rrule_fields: Any
+    ) -> Optional[datetime]:
+        schedule = Subscription._schedule_rrule(timezone_info=timezone_info, **rrule_fields)
+        if schedule is None:
+            return None
         # Buffer of 15 minutes since we might run a bit early — never schedule into the past.
         now = timezone.now() + timedelta(minutes=15)
-        next_delivery = Subscription._build_rrule(**{**rrule_fields, "start_date": start_date}).after(
-            dt=max(from_dt or now, now), inc=False
-        )
+        next_delivery = schedule.after(dt=max(from_dt or now, now), inc=False)
         return next_delivery.astimezone(UTC) if next_delivery else None
+
+    def nearest_scheduled_delivery_date(self) -> Optional[datetime]:
+        stored = self.next_delivery_date
+        if stored is None:
+            return None
+        schedule = self._schedule_rrule(timezone_info=schedule_timezone(self.team), **self._rrule_field_values())
+        if schedule is None:
+            return None
+        nearby = schedule.between(stored - timedelta(days=2), stored + timedelta(days=2), inc=True)
+        if not nearby:
+            return None
+        return min(nearby, key=lambda occurrence: abs(occurrence - stored)).astimezone(UTC)
+
+    def _rrule_field_values(self) -> dict[str, Any]:
+        return {f: getattr(self, f) for f in self.RRULE_FIELDS}
 
     @property
     def rrule(self) -> rrule:
-        return self._build_rrule(**{f: getattr(self, f) for f in self.RRULE_FIELDS})
+        return self._build_rrule(**self._rrule_field_values())
 
     def set_next_delivery_date(self, from_dt: Optional[datetime] = None) -> None:
         # Authoritative schedule — a client-side preview mirror lives in
@@ -379,7 +399,7 @@ class Subscription(ModelActivityMixin, models.Model):
         self.next_delivery_date = self._compute_next_delivery_date(
             timezone_info=schedule_timezone(self.team),
             from_dt=from_dt,
-            **{f: getattr(self, f) for f in self.RRULE_FIELDS},
+            **self._rrule_field_values(),
         )
 
     @classmethod
@@ -389,7 +409,7 @@ class Subscription(ModelActivityMixin, models.Model):
         """What `next_delivery_date` would be for the rrule defined by `instance` fields
         (when given) layered with `overrides`, without persisting. Returns None on an
         exhausted rrule. Pass `instance` for PATCH validation, omit it for creates."""
-        base = {f: getattr(instance, f) for f in cls.RRULE_FIELDS} if instance is not None else {}
+        base = instance._rrule_field_values() if instance is not None else {}
         merged = {**base, **{k: v for k, v in overrides.items() if k in cls.RRULE_FIELDS}}
         if "frequency" not in merged or "start_date" not in merged:
             return None  # DRF field validation should reject before we get here.

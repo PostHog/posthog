@@ -1,3 +1,4 @@
+import uuid
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -17,6 +18,7 @@ from parameterized import parameterized
 from posthog.constants import AvailableFeature
 from posthog.event_usage import EventSource
 from posthog.jwt import PosthogJwtAudience
+from posthog.models.team import Team
 
 from products.dashboards.backend.models.dashboard import Dashboard
 from products.product_analytics.backend.facade.models import Insight
@@ -107,6 +109,49 @@ class TestSubscriptionScheduling:
         )
 
         assert next_delivery_date == expected_next_delivery
+
+    @parameterized.expand(
+        [
+            (
+                "east_of_utc_moves_earlier",
+                "Europe/Berlin",
+                datetime(2024, 1, 8, 0, 30, tzinfo=ZoneInfo("Europe/Berlin")),
+                ["monday"],
+                datetime(2024, 1, 15, 23, 30, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 14, 23, 30, tzinfo=ZoneInfo("UTC")),
+            ),
+            (
+                "aligned_date_is_its_own_nearest",
+                "America/Chicago",
+                datetime(2024, 1, 5, 18, 0, tzinfo=ZoneInfo("America/Chicago")),
+                ["friday"],
+                datetime(2024, 1, 13, 0, 0, tzinfo=ZoneInfo("UTC")),
+                datetime(2024, 1, 13, 0, 0, tzinfo=ZoneInfo("UTC")),
+            ),
+        ]
+    )
+    def test_nearest_scheduled_delivery_date(
+        self,
+        _name: str,
+        project_timezone: str,
+        start_date: datetime,
+        byweekday: list[str],
+        stored: datetime,
+        expected: datetime,
+    ) -> None:
+        subscription = Subscription(
+            team=Team(timezone=project_timezone, organization_id=uuid.uuid4()),
+            frequency=Subscription.SubscriptionFrequency.WEEKLY,
+            interval=1,
+            start_date=start_date,
+            byweekday=byweekday,
+            next_delivery_date=stored,
+        )
+
+        with patch(
+            "products.subscriptions.backend.models.subscription.posthog_feature_flag_enabled", return_value=True
+        ):
+            assert subscription.nearest_scheduled_delivery_date() == expected
 
     @time_machine.travel("2024-01-01 08:00:00", tick=False)
     def test_daily_interval_without_a_possible_weekday_returns_none(self) -> None:
