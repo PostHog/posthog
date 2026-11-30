@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable
+from contextlib import ExitStack
 from typing import Any
 
 from posthog.test.base import BaseTest
@@ -18,9 +19,11 @@ from posthog.redis import get_client
 from posthog.storage.team_llm_gateway_org_cache import (
     LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET,
     LLM_GATEWAY_ORG_WALLET_FLAG,
+    LLMGatewayOrgFlagUnknown,
     _batch_load_llm_gateway_org,
     clear_team_llm_gateway_org_cache,
     get_team_llm_gateway_org,
+    llm_gateway_org_flag,
     refresh_expiring_caches,
     team_llm_gateway_org_hypercache,
     update_organization_llm_gateway_org_cache,
@@ -39,6 +42,16 @@ def org_wallet_flag(*organizations: Organization):
         return key == LLM_GATEWAY_ORG_WALLET_FLAG and (groups or {}).get("organization") in on
 
     return patch("posthoganalytics.feature_enabled", side_effect=feature_enabled)
+
+
+def no_flag_answer(*, definitions_loaded: bool):
+    """Local evaluation answers None, on cloud, with PostHog's flag definitions loaded or not."""
+    module = "posthog.storage.team_llm_gateway_org_cache"
+    stack = ExitStack()
+    stack.enter_context(patch("posthoganalytics.feature_enabled", return_value=None))
+    stack.enter_context(patch(f"{module}._flag_definitions_loaded", return_value=definitions_loaded))
+    stack.enter_context(patch(f"{module}.is_cloud", return_value=True))
+    return stack
 
 
 class TestLLMGatewayOrgEntry(BaseTest):
@@ -171,6 +184,28 @@ class TestLLMGatewayOrgEntry(BaseTest):
         assert markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member) is None
         raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
         assert json.loads(raw) == self._expected(self.team)
+
+    @override_settings(AI_GATEWAY_REDIS_URL=GATEWAY_REDIS)
+    def test_a_read_with_no_answer_changes_nothing_and_fails(self):
+        update_team_llm_gateway_org_cache(self.team)
+        markers = get_client(team_llm_gateway_org_hypercache.redis_url)
+        member = str(team_llm_gateway_org_hypercache.get_cache_identifier(self.team))
+        marker = markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member)
+        self.organization.usage = {**(self.organization.usage or {}), "ai_low_balance_threshold_usd": "9.00"}
+        self.organization.save()
+
+        with no_flag_answer(definitions_loaded=False):
+            assert update_team_llm_gateway_org_cache(self.team) is False
+            with self.assertRaises(LLMGatewayOrgFlagUnknown):
+                update_organization_llm_gateway_org_cache(self.organization.id)
+
+        assert markers.zscore(LLM_GATEWAY_ORG_CACHE_EXPIRY_SORTED_SET, member) == marker
+        raw = team_llm_gateway_org_hypercache.cache_client.get(team_llm_gateway_org_hypercache.get_cache_key(self.team))
+        assert json.loads(raw) == self._expected(self.team)
+
+    def test_loaded_definitions_without_the_flag_read_as_off(self):
+        with no_flag_answer(definitions_loaded=True):
+            assert llm_gateway_org_flag(self.organization.id) is False
 
 
 class TestLLMGatewayOrgProjectionTask(BaseTest):

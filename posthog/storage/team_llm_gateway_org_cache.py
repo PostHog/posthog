@@ -20,11 +20,13 @@ Shape:
         }
 
 PostHog writes an organization's entries only while the `ai-gateway-org-wallet` flag is on for it. The gateway
-charges the calls of a team with an entry to its organization's wallet. On the team's first call, it also moves
-the team's balance to that wallet. So the flag decides which organizations move to the org wallet. Turning the
-flag off stops the writes, and each entry stays until its TTL ends. The hourly refresh drops a team's expiry marker
-when its organization has the flag off, so it stops picking the team. After the first move, the gateway's ledger
-records the organization for the team, so the team stays on the org wallet without an entry.
+charges the calls of a team with an entry to its organization's wallet. On the team's first call, it also moves the
+team's balance to that wallet. So the flag decides which organizations move to the org wallet. Turning the flag off
+stops the writes, and each entry stays until its TTL ends. The hourly refresh drops a team's expiry marker when its
+organization has the flag off, so it stops picking the team. When PostHog can't load its flag definitions, a write
+changes nothing and fails. Each entry and its marker stay as they were until a read has an answer. After the first
+move, the gateway's ledger records the organization for the team, so the team stays on the org wallet without an
+entry.
 
 `version` is the entry's schema. The entry isn't signed. Every team of an organization carries the same
 organization values. Admission reads the billed team's entry, so one read gives the gateway the organization
@@ -62,8 +64,10 @@ from django.conf import settings
 from django.db import OperationalError
 
 import structlog
+import posthoganalytics
 
 from posthog.caching.ai_gateway_redis_cache import AI_GATEWAY_DEDICATED_CACHE_ALIAS
+from posthog.cloud_utils import is_cloud
 from posthog.models.organization import Organization
 from posthog.models.team.team import Team
 from posthog.ph_client import feature_enabled_or_false
@@ -127,11 +131,20 @@ def _organizations(organization_ids: set[Any]) -> dict[Any, Organization]:
     return {org.id: org for org in Organization.objects.filter(id__in=organization_ids).only(*LLM_GATEWAY_ORG_FIELDS)}
 
 
-def publishes_llm_gateway_org(organization_id: Any) -> bool:
+class LLMGatewayOrgFlagUnknown(Exception):
+    """PostHog couldn't load its flag definitions, so it can't tell whether an organization has the flag."""
+
+
+def llm_gateway_org_flag(organization_id: Any) -> bool | None:
+    """Whether the organization has the flag, or None when PostHog can't tell.
+
+    Local evaluation only, so a backfill makes no network call for each team. It answers None for a flag that the
+    loaded definitions don't hold. It also answers None for definitions that didn't load, because the SDK empties
+    them when a load fails. PostHog's own project always holds flags, so empty definitions mean a failed load. A flag
+    missing from loaded definitions is off, as it is on self-hosted, which has no flag service.
+    """
     organization = str(organization_id)
-    # Local evaluation only, so a flag that the loaded definitions don't hold answers off without a network call
-    # for each team of a backfill.
-    return feature_enabled_or_false(
+    answer = posthoganalytics.feature_enabled(
         LLM_GATEWAY_ORG_WALLET_FLAG,
         organization,
         groups={"organization": organization},
@@ -139,6 +152,20 @@ def publishes_llm_gateway_org(organization_id: Any) -> bool:
         only_evaluate_locally=True,
         send_feature_flag_events=False,
     )
+    if answer is not None:
+        return answer is True
+    if not is_cloud() or _flag_definitions_loaded():
+        return feature_enabled_or_false(LLM_GATEWAY_ORG_WALLET_FLAG, organization, only_evaluate_locally=True)
+    return None
+
+
+def _flag_definitions_loaded() -> bool:
+    client = posthoganalytics.default_client
+    return bool(client is not None and client.feature_flags)
+
+
+def publishes_llm_gateway_org(organization_id: Any) -> bool:
+    return llm_gateway_org_flag(organization_id) is True
 
 
 def _team_organization_id(team: Team | int) -> Any:
@@ -197,8 +224,13 @@ def get_team_llm_gateway_org(team: Team | int) -> dict[str, Any] | None:
 def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None) -> bool:
     """Writes nothing for an organization without the flag. That isn't a failure, so the refresh doesn't count it
     as one. The team's expiry marker goes, so the hourly refresh stops picking the team, and its entry stays until
-    its TTL ends."""
-    if not publishes_llm_gateway_org(_team_organization_id(team)):
+    its TTL ends. When PostHog can't tell whether the organization has the flag, it changes nothing and reports a
+    failure, so the refresh tries the team again."""
+    flag = llm_gateway_org_flag(_team_organization_id(team))
+    if flag is None:
+        logger.warning("llm_gateway_org_flag_unknown", team_id=getattr(team, "id", team))
+        return False
+    if not flag:
         # A marker that stays due would come back in every refresh, and enough of them fill the refresh's limit.
         team_llm_gateway_org_hypercache._remove_expiry_tracking(team)
         return True
@@ -209,8 +241,14 @@ def update_team_llm_gateway_org_cache(team: Team | int, ttl: int | None = None) 
 
 
 def update_organization_llm_gateway_org_cache(organization_id: Any) -> int:
-    """Rewrite the entry of every team of the organization, child environments included. Returns how many."""
-    if not publishes_llm_gateway_org(organization_id):
+    """Rewrite the entry of every team of the organization, child environments included. Returns how many.
+
+    Raises `LLMGatewayOrgFlagUnknown` when PostHog can't tell whether the organization has the flag, so the
+    entries stay as they were and the task retries."""
+    flag = llm_gateway_org_flag(organization_id)
+    if flag is None:
+        raise LLMGatewayOrgFlagUnknown(str(organization_id))
+    if not flag:
         return 0
     organization = Organization.objects.only(*LLM_GATEWAY_ORG_FIELDS).filter(id=organization_id).first()
     if organization is None:
