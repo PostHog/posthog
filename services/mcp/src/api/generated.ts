@@ -17939,6 +17939,17 @@ export namespace Schemas {
       files: AttachmentUploadSlot[];
     }
 
+    /**
+     * How many evaluations in the scope need attention, before the attention filter applies.
+     */
+    export interface AttentionCounts {
+      /** Evaluations with at least one attention reason. */
+      needsAttention: number;
+      errored: number;
+      silent: number;
+      worse: number;
+    }
+
     export interface Author {
       /** Login handle of the pull request author. */
       handle: string;
@@ -49984,6 +49995,12 @@ export namespace Schemas {
       /** The generation the run graded. Null for trace and session runs. */
       targetEventId: string | null;
       traceId: string | null;
+      /** The score a numeric run gave. Null for other runs. */
+      score: number | null;
+      /** The category keys a categorical run chose. Empty for other runs. */
+      categories: string[];
+      /** The label a sentiment run gave. Null for other runs. */
+      sentiment: string | null;
     }
 
     export interface EvaluationRunEvaluation {
@@ -50351,10 +50368,12 @@ export namespace Schemas {
       interval: EvaluationsOverviewIntervalEnum;
       /** Start of each bucket, in the project's timezone. Every series is aligned with it. The first bucket can start before `start`. */
       buckets: string[];
+      /** The evaluations in the scope, only those that match the attention filter when one is set. */
       evaluations: EvaluationResult[];
-      /** Totals over every evaluation's results in the period, paused ones included. */
+      /** Totals over the listed evaluations' results in the period, paused ones included. */
       totals: OverviewTotals;
       passRateOverview: PassRateOverview;
+      attentionCounts: AttentionCounts;
     }
 
     export interface EventDefinitionBasic {
@@ -148676,6 +148695,16 @@ export namespace Schemas {
 
     export type EvaluationsOverviewRetrieveParams = {
     /**
+     * Only the evaluations that need attention: any for at least one reason, or errored, silent (no results in the period) or worse (results got worse than the previous period). The totals cover only those evaluations, and the attention counts still cover the whole scope.
+     *
+     * * `any` - Any
+     * * `errored` - Errored
+     * * `silent` - Silent
+     * * `worse` - Worse
+     * @minLength 1
+     */
+    attention?: EvaluationsOverviewRetrieveAttention;
+    /**
      * Start of the period: a date for the whole day in the project's timezone, or an ISO 8601 datetime. Defaults to 13 days before `date_to`.
      */
     date_from?: string;
@@ -148692,6 +148721,16 @@ export namespace Schemas {
      */
     refresh?: boolean;
     };
+
+    export type EvaluationsOverviewRetrieveAttention = typeof EvaluationsOverviewRetrieveAttention[keyof typeof EvaluationsOverviewRetrieveAttention];
+
+
+    export const EvaluationsOverviewRetrieveAttention = {
+      Any: 'any',
+      Errored: 'errored',
+      Silent: 'silent',
+      Worse: 'worse',
+    } as const;
 
     export type EventDefinitionsListParams = {
     /**
