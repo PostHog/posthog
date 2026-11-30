@@ -333,7 +333,7 @@ const RESULTS: MarketingAnalyticsRecommendation[] = [
         impactDirection: 'gain',
         steps: [
             {
-                text: 'In Google Ads, open Ads and filter by Ad group for this ad group.',
+                text: 'Open Ads in Google Ads and filter by Ad group for this ad group.',
                 copyValue: 'Pricing',
                 url: 'https://ads.google.com/aw/ads',
                 linkText: 'Ads',

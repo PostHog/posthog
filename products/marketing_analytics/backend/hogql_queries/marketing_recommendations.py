@@ -711,7 +711,7 @@ class _Recommender:
         best = max(rated, key=AD_STRENGTH_ORDER.__getitem__, default=None)
         steps = [
             Step(
-                text="In Google Ads, open Ads and filter by Ad group for this ad group.",
+                text="Open Ads in Google Ads and filter by Ad group for this ad group.",
                 copyValue=ad_group.name,
                 url=ADS_ADS_URL,
                 linkText="Ads",
