@@ -518,14 +518,16 @@ jobs:
                       echo "✅ Build is valid - failed as expected without module errors"
                   fi
                   # index.js requires each server module only for its own mode, so the run above loads one
-                  # server. Require every server module directly to check all of their import paths.
+                  # server. Require every server module directly: unlike starting index.js, loading a module needs no
+                  # runtime config, so any failure or timeout means a broken startup path.
                   for module in dist/server.js dist/servers/*-server.js; do
-                      if timeout 60 node -e "require('./${module}'); process.exit(0)" 2>&1 | grep "MODULE_NOT_FOUND"; then
-                          echo "❌ Build is invalid - ${module} failed with 'MODULE_NOT_FOUND' error"
+                      if ! output=$(timeout 60 node -e "require('./${module}'); process.exit(0)" 2>&1); then
+                          echo "❌ Build is invalid - requiring ${module} failed or timed out"
+                          echo "${output}"
                           exit 1
                       fi
                   done
-                  echo "✅ Every server module resolves its imports"
+                  echo "✅ Every server module loads"
 
             - name: Check formatting with prettier
               if: github.event_name == 'schedule'
