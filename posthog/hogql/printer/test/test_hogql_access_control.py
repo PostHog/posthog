@@ -1,6 +1,6 @@
 from datetime import UTC, datetime, timedelta
 from enum import Enum
-from typing import cast
+from typing import Any, Literal, cast
 
 from posthog.test.base import BaseTest
 from unittest.mock import Mock, patch
@@ -53,8 +53,11 @@ class _GateCase:
     rebuilt_on_managed_warehouse: bool = False
     # The name the reader queries: the view, or its backing table.
     read_name: str = "slow_spans"
-    upstream_soft_deleted_after_build: bool = False
+    # A non-materialized `spans_src` view reading spans, left as it is or soft-deleted after the build.
+    upstream: Literal["none", "plain", "soft_deleted"] = "none"
     refreshed_incrementally_after_change: bool = False
+    # The scopes a reader who is let through records. Defaults to `tracing` when the view names a trace table.
+    recorded: frozenset[str] | None = None
 
 
 _EVENTS = "SELECT event AS name FROM events"
@@ -181,10 +184,21 @@ _GATE_CASES = [
         read_name="slow_spans_backing",
     ),
     _GateCase(
+        name="trace_read_through_a_nested_view", view_sql="SELECT name FROM spans_src", denied=True, upstream="plain"
+    ),
+    _GateCase(
+        name="nested_view_read_by_a_tracing_viewer",
+        view_sql="SELECT name FROM spans_src",
+        denied=False,
+        access_level="viewer",
+        upstream="plain",
+        recorded=frozenset({"tracing"}),
+    ),
+    _GateCase(
         name="upstream_soft_deleted_after_build",
         view_sql="SELECT name FROM spans_src",
         denied=True,
-        upstream_soft_deleted_after_build=True,
+        upstream="soft_deleted",
     ),
 ]
 
@@ -900,13 +914,10 @@ class TestDeniedTableError(BaseTest):
     def test_materialized_view_over_trace_tables_follows_tracing_access(self, _name: str, case: "_GateCase") -> None:
         from posthog.hogql.database.database import read_posthog_table_scopes
         from posthog.hogql.parser import parse_select
-        from posthog.hogql.query import create_default_modifiers_for_team
         from posthog.hogql.resolver import resolve_types
 
-        from posthog.constants import AvailableFeature
         from posthog.models.scoping import team_scope
 
-        from products.access_control.backend.models.access_control import AccessControl
         from products.data_modeling.backend.facade.models import (
             DataModelingJob,
             DataModelingJobEngine,
@@ -918,14 +929,7 @@ class TestDeniedTableError(BaseTest):
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable, ExternalDataSource
         from products.warehouse_sources.backend.facade.types import ExternalDataSourceType
 
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
-            level=OrganizationMembership.Level.MEMBER
-        )
-        AccessControl.objects.create(team=self.team, resource="tracing", access_level=case.access_level)
+        self._restrict_tracing(case.access_level)
         backing_table = DataWarehouseTable.objects.create(
             team=self.team,
             name="slow_spans_backing",
@@ -987,7 +991,7 @@ class TestDeniedTableError(BaseTest):
                     team=self.team, table_name="events", field_name="span_name", expression=case.events_expression
                 )
         built_at = datetime.now(UTC) - timedelta(minutes=5)
-        if case.upstream_soft_deleted_after_build:
+        if case.upstream != "none":
             upstream = DataWarehouseSavedQuery.objects.create(
                 team=self.team,
                 name="spans_src",
@@ -1026,7 +1030,7 @@ class TestDeniedTableError(BaseTest):
                     last_run_at=run_at,
                 )
                 DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
-        if case.upstream_soft_deleted_after_build:
+        if case.upstream == "soft_deleted":
             upstream.soft_delete()
         if case.refreshed_incrementally_after_change:
             now = datetime.now(UTC)
@@ -1043,9 +1047,7 @@ class TestDeniedTableError(BaseTest):
                     last_run_at=run_at,
                 )
                 DataModelingJob.objects.filter(id=job.id).update(created_at=run_at)
-        modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
-        database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
-        context = HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
+        context = self._materialized_views_context()
 
         with read_posthog_table_scopes() as read_scopes:
             if case.denied:
@@ -1054,18 +1056,22 @@ class TestDeniedTableError(BaseTest):
             else:
                 resolve_types(parse_select(f"SELECT name FROM {case.read_name}"), context, dialect="clickhouse")
                 # Caches and async statuses check later readers against this.
-                assert read_scopes == ({"tracing"} if "trace_spans" in case.view_sql else set())
+                expected = (
+                    case.recorded
+                    if case.recorded is not None
+                    else {"tracing"}
+                    if "trace_spans" in case.view_sql
+                    else set()
+                )
+                assert read_scopes == expected
 
     @parameterized.expand([(case.name, case) for case in _UPSTREAM_CASES])
     def test_materialized_view_built_from_an_upstream_copy(self, _name: str, case: "_UpstreamCase") -> None:
         from posthog.hogql.parser import parse_select
-        from posthog.hogql.query import create_default_modifiers_for_team
         from posthog.hogql.resolver import resolve_types
 
-        from posthog.constants import AvailableFeature
         from posthog.models.activity_logging.activity_log import ActivityLog
 
-        from products.access_control.backend.models.access_control import AccessControl
         from products.data_modeling.backend.facade.models import (
             DataModelingJob,
             DataModelingJobEngine,
@@ -1075,14 +1081,7 @@ class TestDeniedTableError(BaseTest):
         )
         from products.warehouse_sources.backend.facade.models import DataWarehouseTable
 
-        self.organization.available_product_features = [
-            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
-        ]
-        self.organization.save()
-        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
-            level=OrganizationMembership.Level.MEMBER
-        )
-        AccessControl.objects.create(team=self.team, resource="tracing", access_level="none")
+        self._restrict_tracing("none")
         built_at = datetime.now(UTC) - timedelta(minutes=5)
 
         def backing(name: str) -> DataWarehouseTable:
@@ -1169,9 +1168,7 @@ class TestDeniedTableError(BaseTest):
             status=DataWarehouseSavedQuery.Status.COMPLETED,
             last_run_at=built_at,
         )
-        modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
-        database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
-        context = HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
+        context = self._materialized_views_context()
 
         if case.denied:
             with self.assertRaises(TableAccessDeniedError):
@@ -1179,11 +1176,83 @@ class TestDeniedTableError(BaseTest):
         else:
             resolve_types(parse_select("SELECT name FROM slow_spans"), context, dialect="clickhouse")
 
+    def test_one_materialized_views_upstream_edit_does_not_gate_another_view(self) -> None:
+        from posthog.hogql.database.database import read_posthog_table_scopes
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.resolver import resolve_types
+
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+
+        self._restrict_tracing("viewer")
+        built_at = datetime.now(UTC)
+        upstream_view = DataWarehouseSavedQuery.objects.create(
+            team=self.team, name="edited_src", query={"query": "SELECT '' AS name"}, columns={"name": "String"}
+        )
+        DataWarehouseSavedQuery.objects.filter(id=upstream_view.id).update(
+            created_at=built_at - timedelta(minutes=5), query_updated_at=built_at + timedelta(minutes=1)
+        )
+        self._materialized_view("stale_copy", "SELECT name FROM edited_src", built_at=built_at)
+        self._materialized_view("fresh_copy", "SELECT '' AS name", built_at=built_at)
+        context = self._materialized_views_context()
+
+        with read_posthog_table_scopes():
+            resolve_types(parse_select("SELECT name FROM stale_copy"), context, dialect="clickhouse")
+        with read_posthog_table_scopes() as read_scopes:
+            resolve_types(parse_select("SELECT name FROM fresh_copy"), context, dialect="clickhouse")
+
+        assert read_scopes == set()
+
+    def _restrict_tracing(self, access_level: str) -> None:
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.MEMBER
+        )
+        AccessControl.objects.create(team=self.team, resource="tracing", access_level=access_level)
+
+    def _materialized_view(
+        self, name: str, sql: str, *, built_at: datetime, query_updated_at: datetime | None = None
+    ) -> Any:
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+
+        backing_table = DataWarehouseTable.objects.create(
+            team=self.team,
+            name=f"{name}_backing",
+            format="Parquet",
+            url_pattern=f"https://bucket.example.com/{name}/*",
+            columns={"name": "String"},
+        )
+        return DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name=name,
+            query={"query": sql},
+            columns={"name": "String"},
+            table=backing_table,
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+            last_run_at=built_at,
+            query_updated_at=query_updated_at,
+        )
+
+    def _materialized_views_context(self) -> HogQLContext:
+        from posthog.hogql.query import create_default_modifiers_for_team
+
+        modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
+        database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
+        return HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
+
     def test_gate_query_count_does_not_grow_with_upstream_views(self) -> None:
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
-        from posthog.hogql.database.database import materialized_view_read_scopes
+        from posthog.hogql_queries.access_controlled_resources import materialized_view_read_scopes
 
         from products.data_modeling.backend.facade.models import (
             DataModelingJob,
@@ -1242,8 +1311,7 @@ class TestDeniedTableError(BaseTest):
 
     @parameterized.expand([("name", True), ("row_count", False)])
     def test_table_rename_after_build_marks_copies_stale(self, field: str, stale: bool) -> None:
-        from posthog.hogql.database.database import _virtual_fields_changed_since
-
+        from posthog.hogql_queries.access_controlled_resources import _virtual_fields_changed_since
         from posthog.models.activity_logging.activity_log import ActivityLog
 
         built_at = datetime.now(UTC) - timedelta(minutes=5)
