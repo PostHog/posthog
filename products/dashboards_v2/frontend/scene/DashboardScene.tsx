@@ -14,6 +14,7 @@ import { sampleDataStateLogic } from 'scenes/insights/EmptyStates/sampleDataStat
 import { organizationLogic } from 'scenes/organizationLogic'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
+import { urls } from 'scenes/urls'
 
 import { DashboardActions } from '../dashboard/actions/DashboardActions'
 import { DashboardUnavailable } from '../dashboard/core/DashboardUnavailable'
@@ -26,7 +27,7 @@ import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
-import { TILE_BACKGROUND_COLORS } from '../panels/core/tileBackground'
+import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -42,7 +43,7 @@ const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => 
         return null
     }
     const latest = frames[0]?.fields.find((field) => field.type === 'number')?.values.at(-1)
-    return typeof latest === 'number' && latest > 0.5 ? TILE_BACKGROUND_COLORS.red : TILE_BACKGROUND_COLORS.green
+    return typeof latest === 'number' && latest > 0.5 ? ACCENT_COLORS.red.css : ACCENT_COLORS.green.css
 }
 
 export const scene: SceneExport = {
@@ -53,10 +54,14 @@ export const scene: SceneExport = {
 
 export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
     return (
-        <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARDS_V2} fallback={<NotFound object="page" />}>
-            <BindLogic logic={savedDashboardLogic} props={savedDashboardLogicProps({ uid })}>
-                <DashboardV2 />
-            </BindLogic>
+        // The boards API needs both flags, so the scene does too.
+        <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARD_V2} fallback={<NotFound object="page" />}>
+            <FlaggedFeature flag={FEATURE_FLAGS.DASHBOARD_V2_USERS} fallback={<NotFound object="page" />}>
+                <BindLogic logic={savedDashboardLogic} props={savedDashboardLogicProps({ uid })}>
+                    {/* Keyed, so one board's closed sections and open slideshow do not carry over to the next. */}
+                    <DashboardV2 key={uid} />
+                </BindLogic>
+            </FlaggedFeature>
         </FlaggedFeature>
     )
 }
@@ -64,14 +69,16 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
 function DashboardV2(): JSX.Element {
     const { dashboard, disabledReasonFor, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
     const { undo, redo, loadBoard } = useActions(savedDashboardLogic)
-    const { activeTabId } = useValues(dashboardSceneLogic)
+    const { activeTabId, activeTab } = useValues(dashboardSceneLogic)
     const { applyDashboardEdit, setActiveTab } = useActions(dashboardSceneLogic)
     const { featureFlags } = useValues(featureFlagLogic)
     // The app theme adds the tooltip z-index above app overlays and the Storybook snapshot switch.
     const chartTheme = useChartTheme()
     const { currentTeamId, timezone } = useValues(teamLogic)
-    const tabRef = useRef(activeTabId)
-    tabRef.current = activeTabId
+    // With no tab in the URL the first tab shows, so queries are tagged with the tab on screen.
+    const shownTabId = activeTab?.id ?? activeTabId
+    const tabRef = useRef(shownTabId)
+    tabRef.current = shownTabId
     const { currentOrganization } = useValues(organizationLogic)
     const organizationRef = useRef(currentOrganization)
     organizationRef.current = currentOrganization
@@ -117,9 +124,17 @@ function DashboardV2(): JSX.Element {
             <DashboardUnavailable
                 problem={unavailable}
                 actions={
-                    unavailable === 'error' && (
+                    unavailable === 'error' ? (
                         <Button variant="outline" onClick={() => loadBoard()} data-attr="dashboard-v2-load-retry">
                             Try again
+                        </Button>
+                    ) : (
+                        <Button
+                            variant="outline"
+                            onClick={() => router.actions.push(urls.dashboards())}
+                            data-attr="dashboard-v2-unavailable-dashboards-link"
+                        >
+                            Go to dashboards
                         </Button>
                     )
                 }
