@@ -13,6 +13,7 @@ from django.test import SimpleTestCase, override_settings
 
 from clickhouse_driver.errors import ServerException
 from parameterized import parameterized
+from temporalio.converter import value_to_type
 from temporalio.exceptions import CancelledError
 
 from posthog.schema import TrendsQuery
@@ -30,7 +31,6 @@ from products.alerts.backend.evaluation.series_values_shadow import (
     compare_after_check,
     compare_precomputed_values,
     compare_series_values_shadow,
-    effective_trends_runner,
 )
 from products.alerts.backend.models.alert import AlertConfiguration, Threshold
 from products.alerts.backend.platform_series_values_shadow_detail import (
@@ -42,6 +42,7 @@ from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
 from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesBuildError
 from products.product_analytics.backend.facade.models import Insight
+from products.product_analytics.backend.facade.queries import precomputed_series_values
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
@@ -49,6 +50,10 @@ _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
 _ZSCORE_DETECTOR = {"type": "zscore", "window": 24}
+_DAILY_SQL = {
+    "kind": "HogQLQuery",
+    "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
+}
 
 
 def _shadow_events(capture: MagicMock) -> list[dict[str, Any]]:
@@ -59,26 +64,15 @@ def _shadow_events(capture: MagicMock) -> list[dict[str, Any]]:
     ]
 
 
-_DAILY_SQL = {
-    "kind": "HogQLQuery",
-    "query": "SELECT toStartOfDay(timestamp) AS day, count() AS value FROM events GROUP BY day ORDER BY day",
-}
-
-
-@contextmanager
-def _query_slot() -> Iterator[None]:
-    yield
-
-
 def _platform_check(
-    alert: AlertConfiguration, query_slot: Callable[[], AbstractContextManager[object]] = _query_slot
+    alert: AlertConfiguration, query_slot: Callable[[], AbstractContextManager[object]] = nullcontext
 ) -> Any:
     with collecting_shadow_comparisons() as comparisons:
         result = check_alert_for_insight(alert)
     for comparison in comparisons:
         request = comparison.deferred(live_duration_ms=_LIVE_DURATION_MS)
         if request is not None:
-            carried = SeriesValuesShadowRequest(**json.loads(json.dumps(asdict(request))))
+            carried = value_to_type(SeriesValuesShadowRequest, json.loads(json.dumps(asdict(request))))
             compare_after_check(alert.team, carried, query_slot)
     return result
 
@@ -350,11 +344,11 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             finally:
                 slots_held.pop()
 
-        def runner(*args: Any, **kwargs: Any) -> Any:
+        def build_and_read(*args: Any, **kwargs: Any) -> Any:
             held_when_the_shadow_query_starts.append(bool(slots_held))
-            return effective_trends_runner(*args, **kwargs)
+            return precomputed_series_values(*args, **kwargs)
 
-        with self._enrolled(), patch(f"{_SHADOW}.effective_trends_runner", side_effect=runner):
+        with self._enrolled(), patch(f"{_SHADOW}.precomputed_series_values", side_effect=build_and_read):
             _platform_check(alert, query_slot)
 
         assert held_when_the_shadow_query_starts == [True]
@@ -516,7 +510,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
             _platform_check(alert)
 
 
-class TestCompareClosedValues(SimpleTestCase):
+class TestComparePrecomputedValues(SimpleTestCase):
     @parameterized.expand(
         [
             ("stored_values_agree", 2, "partial", 0.0),

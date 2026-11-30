@@ -10,6 +10,8 @@ from dataclasses import asdict, replace
 from datetime import timedelta
 from typing import Any, Final
 
+from temporalio.converter import value_to_type
+
 from posthog.dataclasses import frozen
 
 from products.alerts_platform.backend.facade.contracts import PlatformAlertOutcome
@@ -24,13 +26,11 @@ SHADOW_READ_MAX_SECONDS: Final = 10
 # The build can pass its budget by the time it takes to print one INSERT, and the read follows it, so the
 # attempt needs more than the budget left.
 SHADOW_ATTEMPT_MARGIN_SECONDS: Final = 30
+SHADOW_ATTEMPT_SECONDS: Final = SHADOW_BUILD_BUDGET_SECONDS + SHADOW_READ_MAX_SECONDS + SHADOW_ATTEMPT_MARGIN_SECONDS
 # A comparison that waits this long for a worker starts without the time it needs and records that, rather
 # than holding a query slot past its attempt.
 SHADOW_QUEUE_TOLERANCE: Final = timedelta(minutes=1)
-SHADOW_START_TO_CLOSE: Final = (
-    timedelta(seconds=SHADOW_BUILD_BUDGET_SECONDS + SHADOW_READ_MAX_SECONDS + SHADOW_ATTEMPT_MARGIN_SECONDS)
-    + SHADOW_QUEUE_TOLERANCE
-)
+SHADOW_START_TO_CLOSE: Final = timedelta(seconds=SHADOW_ATTEMPT_SECONDS) + SHADOW_QUEUE_TOLERANCE
 SHADOW_EXECUTION_TIMEOUT: Final = SHADOW_START_TO_CLOSE + timedelta(minutes=1)
 
 
@@ -84,7 +84,9 @@ def without_shadow_requests(
             if SHADOW_REQUESTS_KEY not in group.source_detail:
                 groups.append(group)
                 continue
-            requests.extend(_request_from(raw) for raw in group.source_detail[SHADOW_REQUESTS_KEY])
+            requests.extend(
+                value_to_type(SeriesValuesShadowRequest, raw) for raw in group.source_detail[SHADOW_REQUESTS_KEY]
+            )
             detail = {key: value for key, value in group.source_detail.items() if key != SHADOW_REQUESTS_KEY}
             groups.append(replace(group, source_detail=detail))
         if not requests:
@@ -100,10 +102,3 @@ def without_shadow_requests(
             )
         )
     return tuple(stripped), tuple(shadows)
-
-
-def _request_from(raw: dict[str, Any]) -> SeriesValuesShadowRequest:
-    # The activity payload carries the live values as JSON lists.
-    return SeriesValuesShadowRequest(
-        **{**raw, "live_days": tuple(raw["live_days"]), "live_values": tuple(raw["live_values"])}
-    )

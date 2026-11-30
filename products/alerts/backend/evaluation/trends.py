@@ -120,8 +120,6 @@ class TrendsExtractor:
             case AlertConditionType.RELATIVE_INCREASE:
                 if is_non_time_series:
                     raise ValueError("Relative alerts not supported for non time series trends")
-                # When the current interval is incomplete we compare the previous interval
-                # against the one before it, so the override carries the extra lookback interval.
                 calculation_result = self._calculate(
                     alert, insight, query, execution_mode, cache_age_seconds, filters_override
                 )

@@ -84,7 +84,7 @@ def effective_trends_runner(
     team: Team, query: TrendsQuery, filters_override: dict | None, user: User | None
 ) -> TrendsQueryRunner:
     runner = TrendsQueryRunner(
-        query=query.model_copy(deep=True),
+        query=query,
         team=team,
         user=user,
         hogql_settings=HogQLGlobalSettings(max_execution_time=SHADOW_READ_MAX_SECONDS),
@@ -163,13 +163,15 @@ class ShadowComparisonRequest:
                 raise
             except Exception as err:
                 _capture(err, self.alert.team_id, str(self.alert.id))
-                self._record(ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms)
+                self._record_without_query(
+                    ShadowComparison(outcome="error", reason=type(err).__name__), live_duration_ms
+                )
         return None
 
     def skip(self, reason: str, *, live_duration_ms: int | None) -> None:
-        self._record(ShadowComparison(outcome="unavailable", reason=reason), live_duration_ms)
+        self._record_without_query(ShadowComparison(outcome="unavailable", reason=reason), live_duration_ms)
 
-    def _record(self, comparison: ShadowComparison, live_duration_ms: int | None) -> None:
+    def _record_without_query(self, comparison: ShadowComparison, live_duration_ms: int | None) -> None:
         _record(
             self.alert.team,
             str(self.alert.id),
@@ -177,7 +179,6 @@ class ShadowComparisonRequest:
             self.alert_kind,
             "trends",
             comparison,
-            duration_seconds=None,
             live_cached=self.calculation_result.is_cached,
             live_duration_ms=live_duration_ms,
         )
@@ -225,7 +226,7 @@ def compare_after_check(
         request.alert_kind,
         "trends",
         comparison,
-        duration_seconds=time.monotonic() - started,
+        duration_ms=round((time.monotonic() - started) * 1000),
         live_cached=request.live_cached,
         live_duration_ms=request.live_duration_ms,
     )
@@ -235,12 +236,10 @@ def _compare_in(
     team: Team, request: SeriesValuesShadowRequest, query_slot: Callable[[], AbstractContextManager[object]]
 ) -> ShadowComparison:
     user = User.objects.filter(pk=request.created_by_id).first() if request.created_by_id is not None else None
+    runner = effective_trends_runner(team, TrendsQuery.model_validate(request.query), request.filters_override, user)
     try:
         # The build and the read are ClickHouse queries, so they count against the caller's query cap.
         with query_slot():
-            runner = effective_trends_runner(
-                team, TrendsQuery.model_validate(request.query), request.filters_override, user
-            )
             precomputed = precomputed_series_values(runner, wait_timeout_seconds=SHADOW_BUILD_BUDGET_SECONDS)
     except QuerySlotFull:
         return ShadowComparison(outcome="unavailable", reason="no_query_slot")
@@ -291,22 +290,16 @@ def compare_series_values_shadow(
 
 
 def record_unsupported_insight_kind(alert: AlertConfiguration, insight_kind: str) -> None:
-    try:
-        if _requested.get() is None or not is_series_values_precompute_enabled(alert.team):
-            return
-        _record(
-            alert.team,
-            str(alert.id),
-            alert.calculation_interval,
-            "detector" if alert.detector_config else "threshold",
-            insight_kind,
-            ShadowComparison(outcome="unavailable", reason="unsupported_insight_kind"),
-            duration_seconds=None,
-        )
-    except _CANCELLATION:
-        raise
-    except Exception:
-        logger.exception("alert_series_values_shadow_record_failed", team_id=alert.team_id, alert_id=str(alert.id))
+    if _requested.get() is None or not is_series_values_precompute_enabled(alert.team):
+        return
+    _record(
+        alert.team,
+        str(alert.id),
+        alert.calculation_interval,
+        "detector" if alert.detector_config else "threshold",
+        insight_kind,
+        ShadowComparison(outcome="unavailable", reason="unsupported_insight_kind"),
+    )
 
 
 def _record(
@@ -317,7 +310,7 @@ def _record(
     insight_kind: str,
     comparison: ShadowComparison,
     *,
-    duration_seconds: float | None,
+    duration_ms: int | None = None,
     live_cached: bool | None = None,
     live_duration_ms: int | None = None,
 ) -> None:
@@ -336,7 +329,7 @@ def _record(
                 "calculation_interval": calculation_interval,
                 "alert_kind": alert_kind,
                 "insight_kind": insight_kind,
-                "duration_ms": None if duration_seconds is None else round(duration_seconds * 1000),
+                "duration_ms": duration_ms,
                 "freshly_built": comparison.freshly_built,
                 "live_cached": live_cached,
                 "live_duration_ms": live_duration_ms,

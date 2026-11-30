@@ -85,9 +85,7 @@ from products.alerts.backend.platform_insight_alert import (
 )
 from products.alerts.backend.platform_investigation import with_investigation
 from products.alerts.backend.platform_series_values_shadow_detail import (
-    SHADOW_ATTEMPT_MARGIN_SECONDS,
-    SHADOW_BUILD_BUDGET_SECONDS,
-    SHADOW_READ_MAX_SECONDS,
+    SHADOW_ATTEMPT_SECONDS,
     SeriesValuesShadowInputs,
     SeriesValuesShadowRequest,
     with_shadow_requests,
@@ -156,7 +154,6 @@ SHADOW_INFLIGHT_KEY = "alerts:platform:insight:shadows:inflight"
 # A shadow comparison holds its query slot through a build and a read, longer than a check waits for a slot.
 # Shadows may hold this share of the query pool, rounded down, so the rest stays free for checks.
 SHADOW_QUERY_POOL_SHARE = 0.2
-SHADOW_SLOT_LEASE_SECONDS = SHADOW_BUILD_BUDGET_SECONDS + SHADOW_READ_MAX_SECONDS + SHADOW_ATTEMPT_MARGIN_SECONDS
 # Under the one-minute tick, so a check that gave up is not still waiting when the next tick admits it.
 QUERY_SLOT_WAIT_SECONDS = 45.0
 QUERY_SLOT_POLL_SECONDS = 0.5
@@ -424,7 +421,7 @@ def _shadow_query_slot(holder: str) -> Iterator[None]:
     Raises `QuerySlotFull` when the share or the pool is full.
     """
     limit = int(settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS * SHADOW_QUERY_POOL_SHARE)
-    held_until = time.time() + SHADOW_SLOT_LEASE_SECONDS
+    held_until = time.time() + SHADOW_ATTEMPT_SECONDS
     try:
         admitted = limit > 0 and admit_evaluation_slots(
             [holder], limit=limit, expires_at=held_until, key=SHADOW_INFLIGHT_KEY
