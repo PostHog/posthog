@@ -149,7 +149,7 @@ describe('LiquidRenderer', () => {
                 'Liquid template error at "a.b": tag "invalid" not found',
             ],
             ['an array item', { list: ['ok', '{% if x %}'] }, 'Liquid template error at "list[1]":'],
-            ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, `Liquid template error at "['a.b'].c":`],
+            ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, 'Liquid template error at "a.b.c":'],
             [
                 'a template over the parse length limit',
                 { body: `{{ x }}${'a'.repeat(5_000_001)}` },
@@ -169,6 +169,10 @@ describe('LiquidRenderer', () => {
 
         it.each([
             ['more leaves than one request may walk', { list: Array(100_001).fill('a') }],
+            [
+                'an object wider than one request may walk',
+                { wide: Object.fromEntries(Array.from({ length: 100_001 }, (_, i) => [`k${i}`, 1])) },
+            ],
             ['more characters than one request may parse', { a: 'a'.repeat(3_000_000), b: 'b'.repeat(3_000_000) }],
         ])('stops on %s across the values that share a budget', (_name, value) => {
             const budget = new LiquidCheckBudget()

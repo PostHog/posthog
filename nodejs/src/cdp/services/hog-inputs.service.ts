@@ -126,7 +126,9 @@ export class HogInputsService {
                     return rendered
                 } catch (error) {
                     throwIfDeadlinePassed(signal)
-                    throw hogFunction.encrypted_inputs?.[key] ? redactSecretLiquidError(error, key) : error
+                    throw hogFunction.encrypted_inputs && Object.hasOwn(hogFunction.encrypted_inputs, key)
+                        ? redactSecretLiquidError(error, key)
+                        : error
                 }
             }
             if (templating === 'hog' && input?.bytecode) {
@@ -620,8 +622,6 @@ const isPlainTextKey = (key: string | undefined, plainTextKeys: ReadonlySet<stri
     return false
 }
 
-// LiquidJS quotes the template source in its message, and a quoted fragment of a secret cannot be matched for
-// redaction. Only the kind travels, so the caller still classifies the failure.
 const redactSecretLiquidError = (error: unknown, key: string): unknown => {
     const kind = hogVMErrorKindOf(error)
     if (!kind) {
@@ -657,7 +657,6 @@ export const formatLiquidInput = (
             const kind = liquidErrorKind(error)
             liquidRenderFailures.inc({ reason: liquidFailureReason(message, kind) })
             const cause = new HogVMException(message, kind)
-            // Fails on every event, so a transformation reports it in its own logs instead of as an unexpected error.
             if (kind === 'contract') {
                 throw new HogConfigurationError(message, { cause })
             }

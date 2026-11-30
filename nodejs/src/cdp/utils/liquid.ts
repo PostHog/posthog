@@ -361,38 +361,33 @@ export class LiquidRenderer {
 
 type LeafPath = { parent: LeafPath | null; key: string | number }
 
-const PLAIN_KEY = /^[A-Za-z_$][\w$]*$/
-
-// Keep in step with formatPath in frontend/src/lib/components/CyclotronJob/CyclotronJobInputsValidation.ts,
-// so the editor and the API name a broken leaf with the same path.
 const formatLeafPath = (node: LeafPath | null): string => {
     const segments: string[] = []
     for (let current = node; current; current = current.parent) {
         const { parent, key } = current
-        if (typeof key === 'number') {
-            segments.push(`[${key}]`)
-        } else if (!PLAIN_KEY.test(key)) {
-            segments.push(`['${key.replace(/['\\]/g, '\\$&')}']`)
-        } else {
-            segments.push(parent ? `.${key}` : key)
-        }
+        segments.push(typeof key === 'number' ? `[${key}]` : parent ? `.${key}` : key)
     }
     return segments.reverse().join('')
 }
 
 export class LiquidCheckBudgetExceeded extends Error {}
 
-// Parsing is synchronous on the shared event loop, so one request gets one budget across all of its values.
 export class LiquidCheckBudget {
     private chars = LIQUID_PARSE_LIMIT_CHARS
     private nodes = 100_000
 
-    charge(value: unknown): void {
-        this.nodes -= 1
-        if (typeof value === 'string' && value.length <= LIQUID_PARSE_LIMIT_CHARS) {
+    takeNodes(count: number): void {
+        this.nodes -= count
+        if (this.nodes < 0) {
+            throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
+        }
+    }
+
+    takeChars(value: string): void {
+        if (value.length <= LIQUID_PARSE_LIMIT_CHARS) {
             this.chars -= value.length
         }
-        if (this.nodes < 0 || this.chars < 0) {
+        if (this.chars < 0) {
             throw new LiquidCheckBudgetExceeded('liquid check budget exceeded')
         }
     }
@@ -402,11 +397,12 @@ export const findLiquidTemplateError = (
     value: unknown,
     budget: LiquidCheckBudget = new LiquidCheckBudget()
 ): string | undefined => {
+    budget.takeNodes(1)
     const stack: { value: unknown; path: LeafPath | null }[] = [{ value, path: null }]
     while (stack.length > 0) {
         const { value, path } = stack.pop()!
-        budget.charge(value)
         if (typeof value === 'string') {
+            budget.takeChars(value)
             try {
                 LiquidRenderer.parse(value)
             } catch (error) {
@@ -416,13 +412,16 @@ export const findLiquidTemplateError = (
                     : `Liquid template error: ${message}`
             }
         } else if (Array.isArray(value)) {
+            budget.takeNodes(value.length)
             for (let index = value.length - 1; index >= 0; index--) {
                 stack.push({ value: value[index], path: { parent: path, key: index } })
             }
         } else if (value !== null && typeof value === 'object') {
-            const entries = Object.entries(value)
-            for (let index = entries.length - 1; index >= 0; index--) {
-                stack.push({ value: entries[index][1], path: { parent: path, key: entries[index][0] } })
+            const keys = Object.keys(value)
+            budget.takeNodes(keys.length)
+            for (let index = keys.length - 1; index >= 0; index--) {
+                const key = keys[index]
+                stack.push({ value: (value as Record<string, unknown>)[key], path: { parent: path, key } })
             }
         }
     }

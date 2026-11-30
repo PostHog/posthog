@@ -325,6 +325,19 @@ describe('Hog Inputs', () => {
             expect(error.cause.message).not.toContain('hunter2')
         })
 
+        it('reports the parse error of a public liquid input named like an object property', async () => {
+            const withPublicInput = createHogFunction({
+                ...hogFunction,
+                inputs: { constructor: { value: '{% hunter2 %}', templating: 'liquid' } } as any,
+                encrypted_inputs: {} as any,
+                inputs_schema: [],
+            })
+
+            const error = await hogInputsService.buildInputs(withPublicInput, globals).catch((e) => e)
+
+            expect(error.message).toContain('tag "hunter2" not found')
+        })
+
         const passedDeadline = (): AbortController => {
             const deadline = new AbortController()
             deadline.abort(new DOMException('The verification deadline passed', 'TimeoutError'))

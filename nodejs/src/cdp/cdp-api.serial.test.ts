@@ -2670,17 +2670,23 @@ describe('CDP API', () => {
         })
 
         it('fails closed when the key is not provisioned', async () => {
-            const savedJwt = api['liquidValidateJwt']
-            api['liquidValidateJwt'] = new ScopedServiceJwt(PosthogJwtAudience.CDP_LIQUID_VALIDATE, '')
+            const unkeyedApi = new CdpApi(
+                { ...hub, CDP_LIQUID_VALIDATE_JWT_SECRET: '' },
+                { ...cdpDeps, emailAttachmentsValkey: createEmailAttachmentsValkeyPool(hub) },
+                { hogQueue: createMockJobQueue(), hogflowQueue: createMockJobQueue() }
+            )
+            const unkeyedApp = setupExpressApp()
+            unkeyedApp.use('/', unkeyedApi.router())
+            const unkeyedServer = unkeyedApp.listen(0, () => {})
             try {
-                const res = await supertest(app)
+                const res = await supertest(unkeyedApp)
                     .post(`/api/projects/${team.id}/liquid/validate`)
                     .set({ Authorization: `Bearer ${mintLiquidToken(team.id)}` })
                     .send({ values })
 
                 expect(res.status).toEqual(503)
             } finally {
-                api['liquidValidateJwt'] = savedJwt
+                unkeyedServer.close()
             }
         })
     })
