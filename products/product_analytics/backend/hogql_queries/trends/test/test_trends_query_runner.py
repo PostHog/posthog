@@ -47,6 +47,7 @@ from posthog.schema import (
     GroupMathType,
     GroupNode,
     HogQLQueryModifiers,
+    HogQLQueryResponse,
     InCohortVia,
     IntervalType,
     MathGroupTypeIndex,
@@ -67,7 +68,8 @@ from posthog.hogql import ast
 from posthog.hogql.constants import MAX_SELECT_RETURNED_ROWS, LimitContext
 from posthog.hogql.database.database import Database
 from posthog.hogql.modifiers import create_default_modifiers_for_team
-from posthog.hogql.query import execute_hogql_query
+from posthog.hogql.multi_query_execution import NO_SHARING_RULE_REASON, MultiQueryExecutor, SeparateOutcome
+from posthog.hogql.query import HogQLQueryExecutor, execute_hogql_query, hogql_execution_override
 
 from posthog.clickhouse.client.connection import ClickHouseUser
 from posthog.clickhouse.client.execute import sync_execute
@@ -513,6 +515,34 @@ class TestTrendsQueryRunner(ClickhouseTestMixin, APIBaseTest):
 
         assert len(response.results) == 2
         assert mock_create_for.call_count == 1
+
+    def test_series_reach_the_query_sharing_rules(self) -> None:
+        self._create_test_events()
+        series: list[EventsNode | ActionsNode] = [EventsNode(event="$pageview"), EventsNode(event="$pageleave")]
+        expected = self._run_trends_query(self.default_date_from, self.default_date_to, IntervalType.DAY, series)
+        multi_query = MultiQueryExecutor()
+        outcomes: list[object] = []
+
+        def prepare_then_run(executor: HogQLQueryExecutor) -> HogQLQueryResponse:
+            outcomes.append(multi_query.prepare(executor, query_id=str(len(outcomes)), scope_key="request"))
+            return executor.execute()
+
+        token = hogql_execution_override.set(prepare_then_run)
+        try:
+            with patch("posthog.hogql.multi_query.posthoganalytics.feature_enabled", return_value=True):
+                response = self._run_trends_query(
+                    self.default_date_from, self.default_date_to, IntervalType.DAY, series
+                )
+        finally:
+            hogql_execution_override.reset(token)
+
+        self.assertEqual(
+            [result["data"] for result in response.results], [result["data"] for result in expected.results]
+        )
+        self.assertEqual(
+            outcomes,
+            [SeparateOutcome(query_id=query_id, reason=NO_SHARING_RULE_REASON) for query_id in ("0", "1")],
+        )
 
     def test_trends_count(self):
         self._create_test_events()

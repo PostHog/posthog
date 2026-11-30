@@ -20,6 +20,8 @@ UNSUPPORTED_EXECUTOR_REASON = "This query type or connection does not support sh
 NO_SHARING_RULE_REASON = "No sharing rule supports this query shape or context."
 SHARED_EXECUTION_FAILED_REASON = "The shared query failed or returned an incomplete result."
 
+SHAREABLE_QUERY_TYPES = frozenset({"HogQLQuery", "TrendsQuery"})
+
 
 @frozen
 class SharedOutcome:
@@ -94,7 +96,7 @@ class MultiQueryExecutor:
         return query
 
     def prepare(self, executor: HogQLQueryExecutor, *, query_id: str, scope_key: str) -> SharingQuery | SeparateOutcome:
-        if executor.query_type != "HogQLQuery" or executor.connection_id or executor.send_raw_query:
+        if executor.query_type not in SHAREABLE_QUERY_TYPES or executor.connection_id or executor.send_raw_query:
             return SeparateOutcome(query_id=query_id, reason=UNSUPPORTED_EXECUTOR_REASON)
         original_query = clone_expr(executor.query) if isinstance(executor.query, ast.AST) else executor.query
         try:
