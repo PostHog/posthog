@@ -234,6 +234,38 @@ def _inline_path(path: str) -> str:
     return _sanitize_untrusted(escaped, max_len=120)
 
 
+def _proven_by_ci(
+    attestations: tuple[Attestation, ...], check_runs: list[dict], file_paths: list[str], reviewed: ReviewedHead
+) -> list[dict]:
+    """Each category that a check lifted, with the check's name and the files it lifted the category for."""
+    proven = []
+    for attestation in attestations:
+        lifted = lifted_files([attestation], check_runs, file_paths, reviewed)
+        for category, files in sorted(lifted.items()):
+            proven.append({"category": category, "check": attestation.check, "files": sorted(files)})
+    return proven
+
+
+def _checks_awaited_by_deny(
+    deny: list[str], deny_files: dict[str, list[str]], pending: list[Attestation]
+) -> dict[str, list[str]]:
+    """The pending checks per denied category, for a category whose every matched file a pending check may lift."""
+    awaited: dict[str, list[str]] = {}
+    for category in deny:
+        lifting = [attestation for attestation in pending if category in attestation.lifts]
+        files = deny_files.get(category) or []
+        if not lifting or not files:
+            continue
+        if any(not any(covers(attestation, path) for attestation in lifting) for path in files):
+            continue
+        awaited[category] = [attestation.check for attestation in lifting]
+    return awaited
+
+
+def _awaited_check_names(checks: list[str]) -> str:
+    return " and ".join(f"`{check}`" for check in checks)
+
+
 # ── Pipeline ─────────────────────────────────────────────────────
 
 
@@ -653,6 +685,8 @@ class Pipeline:
             "deny_files": {category: deny_files.get(category, []) for category in deny},
             "title_scrutiny_flags": title_flags,
             "lifted_files": {category: sorted(files) for category, files in sorted(lifted.items())},
+            "proven_by_ci": _proven_by_ci(self._attestations, pr.check_runs, file_paths, reviewed),
+            "deny_awaited_checks": _checks_awaited_by_deny(deny, deny_files, pending),
             "unattested_files": unattested,
             # The server polls GitHub for these checks after a WAIT, so the list names each one by the
             # check name and its publisher: the App id a check run carries, or the workflow that signs it.
@@ -824,15 +858,23 @@ class Pipeline:
 
     def _check_deny_list(self) -> tuple[bool, str]:
         deny = self.classification["deny_categories"]
+        if not deny:
+            return True, "no deny categories matched"
         deny_files = self.classification.get("deny_files") or {}
-        matches = "; ".join(_describe_deny_category(c, deny_files.get(c)) for c in deny)
+        awaited = self.classification.get("deny_awaited_checks") or {}
+        blocked = [c for c in deny if c not in awaited]
+        parts = []
+        if blocked:
+            parts.append("matches: " + "; ".join(_describe_deny_category(c, deny_files.get(c)) for c in blocked))
+        for category, checks in awaited.items():
+            described = _describe_deny_category(category, deny_files.get(category))
+            parts.append(f"waiting on the {_awaited_check_names(checks)} check: {described}")
+        message = "; ".join(parts)
         risky = self.classification.get("manifest_script_changes", [])
         if risky:
             risky_names = ", ".join(manifest_basenames(risky))
-            return False, f"matches: {matches} (scripts/hooks changed in {risky_names})"
-        if deny:
-            return False, f"matches: {matches}"
-        return True, "no deny categories matched"
+            return False, f"{message} (scripts/hooks changed in {risky_names})"
+        return False, message
 
     def _check_every_file_attested(self) -> tuple[bool, str]:
         """An admitted bot's PR may only hold files that a pinned attestation vouched for.
@@ -983,7 +1025,12 @@ class Pipeline:
         if cl["tier"] == "T2-never":
             # Only a deny-list match sets T2-never. Size and breadth play no part, so the
             # message names the deny instead of the size figures.
-            return False, f"T2-never because the deny-list matched {', '.join(cl['deny_categories'])}"
+            awaited = cl.get("deny_awaited_checks") or {}
+            blocked = [c for c in cl["deny_categories"] if c not in awaited]
+            if blocked:
+                return False, f"T2-never because the deny-list matched {', '.join(blocked)}"
+            checks = _awaited_check_names(sorted({check for names in awaited.values() for check in names}))
+            return False, f"T2-never until the {checks} check finishes"
         if cl["tier"] == "T0-deterministic":
             return True, f"T0 auto-approve: {summary}"
         return True, summary
@@ -1225,6 +1272,8 @@ class Pipeline:
         pr = self.pr
         fam = self.familiarity
         prov = self.provenance
+        lifted = cl.get("lifted_files") or {}
+        substantive_lines, substantive_files = substantive_size(pr.files)
         posthoganalytics.capture(
             distinct_id=pr.author,
             event="stamphog_review_completed",
@@ -1246,6 +1295,13 @@ class Pipeline:
                 "stamphog_commit_type": cl.get("commit_type") or "",
                 "stamphog_files_changed": len(pr.files),
                 "stamphog_lines_total": pr.lines_total,
+                "stamphog_substantive_lines": substantive_lines,
+                "stamphog_substantive_files": substantive_files,
+                "stamphog_head_sha": pr.head_sha,
+                "stamphog_deny_categories": cl.get("deny_categories", []),
+                "stamphog_failed_gates": [g.gate for g in self.gate_results if not g.passed],
+                "stamphog_lifted_categories": sorted(lifted),
+                "stamphog_lifted_file_count": len(set().union(*lifted.values())),
                 "stamphog_pr_reactions_count": len(pr.pr_reactions),
                 "stamphog_title_scrutiny_flags": cl.get("title_scrutiny_flags", []),
                 "stamphog_owner_teams": (cl.get("ownership") or {}).get("teams", []),

@@ -854,8 +854,17 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
     pipeline.pr = _fake_pr(head_sha="abc123")
     if populated:
         pipeline.classification = {
-            "ownership": {"teams": ["@PostHog/team-devex"], "team_count": 1, "individuals": [], "cross_team": False}
+            "ownership": {"teams": ["@PostHog/team-devex"], "team_count": 1, "individuals": [], "cross_team": False},
+            "deny_categories": ["infra_cicd"],
+            "lifted_files": {
+                "migrations": ["posthog/migrations/0999_add_col.py", "posthog/migrations/max_migration.txt"]
+            },
         }
+        pipeline.pr.files = [
+            {"filename": "posthog/migrations/0999_add_col.py", "additions": 12, "deletions": 1},
+            {"filename": "docs/change.md", "additions": 40, "deletions": 0},
+        ]
+        pipeline.gate_results = [GateResult("deny-list", False, "matches"), GateResult("size", True, "ok")]
         pipeline.familiarity = AuthorFamiliarity(
             band="MODERATE",
             blame_overlap_pct=12.34,
@@ -896,6 +905,12 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
         assert props["stamphog_task_ids"] == ["task-1", "task-2"]
         assert props["stamphog_review_trigger"] == "manual"
         assert props["stamphog_reviewer_engine"] == "openai"
+        assert props["stamphog_head_sha"] == "abc123"
+        assert props["stamphog_deny_categories"] == ["infra_cicd"]
+        assert props["stamphog_failed_gates"] == ["deny-list"]
+        assert props["stamphog_lifted_categories"] == ["migrations"]
+        assert props["stamphog_lifted_file_count"] == 2
+        assert (props["stamphog_substantive_lines"], props["stamphog_substantive_files"]) == (13, 1)
     else:
         assert props["stamphog_owner_teams"] == []
         assert props["stamphog_familiarity_band"] == ""
@@ -907,6 +922,10 @@ def test_capture_review_completed_includes_familiarity_and_provenance(
         assert props["stamphog_review_trigger"] == ""
         # A gate-only verdict ran no reviewer, so it must not name one.
         assert props["stamphog_reviewer_engine"] == ""
+        assert props["stamphog_deny_categories"] == []
+        assert props["stamphog_failed_gates"] == []
+        assert props["stamphog_lifted_categories"] == []
+        assert props["stamphog_lifted_file_count"] == 0
 
 
 def test_capture_review_completed_merges_server_extras_base_wins(monkeypatch: pytest.MonkeyPatch) -> None:

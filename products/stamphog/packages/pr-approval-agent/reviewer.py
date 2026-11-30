@@ -66,6 +66,13 @@ MAX_TURNS = 20
 # _sanitize_untrusted lives in policy.py (shared with the folder-prose
 # sanitizer) and is re-exported here so existing importers keep working.
 
+PROVEN_FILES_SHOWN = 20
+
+
+def _proven_path(path: str) -> str:
+    escaped = path.replace("\\", "\\\\").replace("\n", "\\n").replace("\t", "\\t").replace("`", "'")
+    return _sanitize_untrusted(escaped, max_len=200)
+
 
 def _plural(n: int, noun: str) -> str:
     """Render `n noun` with a naive plural 's' when n != 1."""
@@ -716,7 +723,7 @@ class Reviewer:
         pr_reactions = "\n".join(f"  - {_reaction_token(r)}" for r in drop_abandoned_bot_eyes(pr.pr_reactions))
 
         ownership = self._format_ownership(cl)
-        assurance_block = self._format_assurance(cl)
+        assurance_block = self._format_assurance(cl) + self._format_proven_by_ci(cl)
         familiarity_block = self._format_familiarity(cl)
         invocation_block = self._format_invocation(cl)
         self_driving_block = self._format_self_driving(cl) + self._format_admitted_bot(cl)
@@ -861,6 +868,23 @@ class Reviewer:
         if not parts:
             return "Assurance: no reviews or comments yet"
         return "Assurance: " + "; ".join(parts)
+
+    def _format_proven_by_ci(self, cl: dict) -> str:
+        """The TRUSTED block of deny categories that a pinned CI check proved, or "" when no check lifted one.
+
+        The engine builds it from verified check runs. The category and check names come from the
+        trusted policy. The file paths come from the diff, so each one is escaped onto one quoted line.
+        """
+        proven = cl.get("proven_by_ci") or []
+        if not proven:
+            return ""
+        lines = ["\nProven by CI (a check that the repo policy names verified these files):"]
+        for entry in proven:
+            files = entry["files"]
+            shown = ", ".join(f"`{_proven_path(path)}`" for path in files[:PROVEN_FILES_SHOWN])
+            more = f" and {len(files) - PROVEN_FILES_SHOWN} more" if len(files) > PROVEN_FILES_SHOWN else ""
+            lines.append(f"  - {entry['category']}, proven by the `{entry['check']}` check: {shown}{more}")
+        return "\n".join(lines)
 
     def _format_reactions(self, reactions: list[dict] | None) -> str:
         """Render a compact reaction annotation like `  {👍 @greptile-apps}`."""
