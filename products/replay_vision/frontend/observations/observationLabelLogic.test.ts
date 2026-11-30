@@ -109,6 +109,42 @@ describe('observationLabelLogic feedback autosave', () => {
         expect(logic.values.saving).toBe(false)
     })
 
+    it('stays on saving until the newest of two overlapping ratings settles', async () => {
+        mountLogic(false)
+        const settles: (() => void)[] = []
+        ;(visionObservationsLabelCreate as jest.Mock).mockImplementation(
+            (_team, _id, body) => new Promise((resolve) => settles.push(() => resolve({ ...body })))
+        )
+        logic.actions.rate(true, '')
+        logic.actions.rate(false, '')
+
+        settles[0]()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(logic.values.saving).toBe(true)
+
+        settles[1]()
+        await jest.advanceTimersByTimeAsync(0)
+        expect(logic.values.saving).toBe(false)
+        expect(logic.values.label).toEqual({ is_correct: false, feedback: '' })
+    })
+
+    it('keeps a reopened observation on saving when a save from before it was left settles', async () => {
+        mountLogic(false)
+        const settles: (() => void)[] = []
+        ;(visionObservationsLabelCreate as jest.Mock).mockImplementation(
+            (_team, _id, body) => new Promise((resolve) => settles.push(() => resolve({ ...body })))
+        )
+        logic.actions.rate(true, 'old feedback')
+        logic.unmount()
+        mountLogic(true)
+
+        settles[0]()
+        await jest.advanceTimersByTimeAsync(0)
+        logic.actions.rate(false, 'old feedback')
+
+        expect(logic.values.saving).toBe(true)
+    })
+
     it('a rating click during the debounce wins over the pending autosave', async () => {
         mountLogic(false)
         logic.actions.setFeedbackDraft('scanner missed the refund step')
