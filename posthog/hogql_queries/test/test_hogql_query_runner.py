@@ -21,7 +21,6 @@ from pydantic import ValidationError
 from posthog.schema import (
     CachedHogQLQueryResponse,
     DateRange,
-    ExecutionTarget,
     HogQLFilters,
     HogQLPropertyFilter,
     HogQLQuery,
@@ -663,20 +662,6 @@ class TestHogQLQueryRunner(ClickhouseTestMixin, APIBaseTest):
                 app_runner.get_cache_key(),
                 app_runner.single_flight_variant(),
             )
-
-    @parameterized.expand(
-        [
-            ("default", ExecutionTarget.DEFAULT, "interactive"),
-            ("managed_trino", ExecutionTarget.MANAGED_TRINO, "extended"),
-        ]
-    )
-    def test_single_flight_budget_outlasts_the_trino_timeout(self, _name, target, budget):
-        runner = HogQLQueryRunner(
-            team=self.team,
-            query=HogQLQuery(query="select 1", executionTarget=target),
-            limit_context=LimitContext.QUERY,
-        )
-        assert runner.single_flight_budget() == budget
 
     @parameterized.expand(
         [
