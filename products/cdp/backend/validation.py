@@ -1225,8 +1225,9 @@ def restore_masked_dictionary_entries(value: Any, stored: Any) -> tuple[Any, lis
     return {**stored_metadata, **value, "value": restored}, missing
 
 
-LIQUID_VALIDATED_INPUT_TYPES = ("string", "json", "dictionary", "email", "native_email")
 LIQUID_VALIDATION_PAUSE_SECONDS = 60
+LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS = 2.0
+LIQUID_VALIDATION_SAVE_BUDGET_SECONDS = 5.0
 _liquid_validation_paused_until = float("-inf")
 
 CDP_LIQUID_VALIDATION_SKIPPED = Counter(
@@ -1265,12 +1266,12 @@ def _pause_liquid_validation(reason: str, context: dict, *, team_id: int | None 
 def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], context: dict) -> dict[str, str]:
     secret_keys = {str(schema["key"]) for schema in inputs_schema if schema.get("secret")}
     values = {
-        key: _liquid_value_for_validation(schema, inputs[key]["value"])
+        key: _liquid_value_for_validation(schema, item.get("value"))
         for schema in inputs_schema
-        if schema.get("type") in LIQUID_VALIDATED_INPUT_TYPES
-        and (key := str(schema["key"])) not in secret_keys
-        and key in inputs
-        and inputs[key].get("templating") == "liquid"
+        if (key := str(schema["key"])) not in secret_keys
+        and isinstance((item := inputs.get(key)), dict)
+        and item.get("templating") == "liquid"
+        and item.get("value") is not None
     }
     get_team = context.get("get_team")
     if (
@@ -1284,12 +1285,25 @@ def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], c
     if not CDP_LIQUID_VALIDATE_JWT_PURPOSE.enabled():
         _record_liquid_validation_skip("key_unset", context, team_id=team_id, level="info")
         return {}
-    if monotonic() < _liquid_validation_paused_until:
+    now = monotonic()
+    if now < _liquid_validation_paused_until:
         _record_liquid_validation_skip("paused", context, team_id=team_id, level="info")
         return {}
+    deadline = context.setdefault("_liquid_validation_deadline", now + LIQUID_VALIDATION_SAVE_BUDGET_SECONDS)
+    remaining = deadline - now
+    if remaining <= 0:
+        _record_liquid_validation_skip("budget_exceeded", context, team_id=team_id)
+        return {}
     try:
-        response = validate_liquid_templates(team_id, values)
-    except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError) as e:
+        response = validate_liquid_templates(
+            team_id, values, timeout=min(LIQUID_VALIDATION_REQUEST_TIMEOUT_SECONDS, remaining)
+        )
+    except (
+        requests.ConnectionError,
+        requests.Timeout,
+        requests.exceptions.ChunkedEncodingError,
+        requests.exceptions.ContentDecodingError,
+    ) as e:
         _pause_liquid_validation("request_failed", context, team_id=team_id, error=str(e))
         return {}
     except Exception as e:
@@ -1303,13 +1317,13 @@ def liquid_template_errors(inputs_schema: list[dict], inputs: dict[str, dict], c
         return {}
     try:
         body = response.json()
-    except ValueError:
+    except (ValueError, RecursionError):
         body = None
     errors = body.get("errors") if isinstance(body, dict) else None
-    if not isinstance(errors, dict):
+    if not isinstance(errors, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in errors.items()):
         _record_liquid_validation_skip("unexpected_response", context, team_id=team_id)
         return {}
-    return {key: message for key, message in errors.items() if key in values and isinstance(message, str)}
+    return {key: message for key, message in errors.items() if key in values}
 
 
 class InputsSerializer(serializers.DictField):

@@ -96,6 +96,7 @@ from products.cdp.backend.validation import (
     compile_hog,
     exposes_secret_dictionary_keys,
     generate_template_bytecode,
+    liquid_template_errors,
     masked_dictionary_secret,
     masked_secret_input_keys,
     require_viewer_access_to_added_actions,
@@ -731,6 +732,19 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
                 raise serializers.ValidationError(
                     {"mappings": {str(index): {"inputs_schema": [DUPLICATE_INPUT_KEYS_ERROR]}}}
                 )
+
+        if self.context.get("function_will_be_enabled") and "mappings" not in attrs and stored_mappings:
+            mapping_errors: dict[str, dict[str, dict[str, str]]] = {}
+            for index, stored_mapping in enumerate(stored_mappings):
+                errors = liquid_template_errors(
+                    stored_mapping.get("inputs_schema") or [],
+                    stored_mapping.get("inputs") or {},
+                    self.context,
+                )
+                if errors:
+                    mapping_errors[str(index)] = {"inputs": errors}
+            if mapping_errors:
+                raise serializers.ValidationError({"mappings": mapping_errors})
 
         if not self.context.get("allow_managed_alert_destination"):
             # The alert API owns which alert a destination belongs to and removes a destination group

@@ -22,6 +22,7 @@ from posthog.utils import absolute_uri
 
 from products.cdp.backend.api.test.test_hog_function_templates import MOCK_NODE_TEMPLATES
 from products.cdp.backend.templates.hog_function_template import sync_template_to_db
+from products.cdp.backend.test.liquid_validate_fake import BROKEN_LIQUID, broken_liquid_error, fake_liquid_validate_api
 from products.messaging.backend.facade.testing import create_message_template_for_test
 from products.workflows.backend.facade.api import set_default_email_sender_if_unset
 from products.workflows.backend.facade.sandbox_email import SANDBOX_SENDER_ADOPTION_FLAG, provision_sandbox_sender
@@ -203,6 +204,57 @@ class TestSandboxEmailSteps(APIBaseTest):
             )
 
         assert response.status_code == 201, response.json()
+
+    def test_liquid_validation_applies_to_active_activation_and_publish_of_sandbox_email_steps(self) -> None:
+        broken_step = _sandbox_step(subject=f"Hi {BROKEN_LIQUID}")
+        valid_with_broken_design = _sandbox_step(subject="Hi {{ person.name }}")
+        valid_with_broken_design["config"]["inputs"]["email"]["value"]["design"] = {"raw": BROKEN_LIQUID}
+
+        with _flag(True), _runtime(True), fake_liquid_validate_api() as api:
+            active_broken = self.client.post(self._url(), _flow(broken_step, status="active"), format="json")
+            assert active_broken.status_code == 400, active_broken.json()
+            assert broken_liquid_error("subject") in active_broken.json()["detail"]
+
+            active_design_only = self.client.post(
+                self._url(), _flow(valid_with_broken_design, status="active"), format="json"
+            )
+            assert active_design_only.status_code == 201, active_design_only.json()
+            assert "design" not in api.received[-1].values["email"]
+
+            draft_broken = self.client.post(self._url(), _flow(broken_step, status="draft"), format="json")
+            assert draft_broken.status_code == 201, draft_broken.json()
+            calls_before_activate = len(api.received)
+
+            activated = self.client.patch(
+                f"{self._url()}/{draft_broken.json()['id']}", {"status": "active"}, format="json"
+            )
+            assert activated.status_code == 400, activated.json()
+            assert broken_liquid_error("subject") in activated.json()["detail"]
+            assert len(api.received) == calls_before_activate + 1
+
+            staged = self.client.patch(
+                f"{self._url()}/{active_design_only.json()['id']}",
+                {"actions": [_trigger(), broken_step], "stage_draft": True},
+                format="json",
+            )
+            assert staged.status_code == 200, staged.json()
+            calls_before_publish = len(api.received)
+
+            with patch(
+                "products.workflows.backend.presentation.views.hog_flow.get_hog_flow_in_flight_count",
+                side_effect=Exception("down"),
+            ):
+                token = self.client.post(
+                    f"{self._url()}/{active_design_only.json()['id']}/publish", {}, format="json"
+                ).json()["confirm_token"]
+            published = self.client.post(
+                f"{self._url()}/{active_design_only.json()['id']}/publish",
+                {"confirm": True, "confirm_token": token},
+                format="json",
+            )
+            assert published.status_code == 400, published.json()
+            assert broken_liquid_error("subject") in published.json()["detail"]
+            assert len(api.received) == calls_before_publish + 1
 
     def _try_to_run(self, path: str):
         if path == "create_active":

@@ -10,6 +10,7 @@ from django.test import SimpleTestCase
 
 import requests
 from parameterized import parameterized
+from prometheus_client import REGISTRY
 from rest_framework.exceptions import ValidationError
 
 from posthog.hogql import ast
@@ -25,7 +26,6 @@ from products.cdp.backend.test.liquid_validate_fake import (
     fake_monotonic_clock,
 )
 from products.cdp.backend.validation import (
-    CDP_LIQUID_VALIDATION_SKIPPED,
     MAX_TASK_REPOSITORIES,
     FunctionInputsSerializer,
     HogFunctionFiltersSerializer,
@@ -35,6 +35,7 @@ from products.cdp.backend.validation import (
     build_html_wrap_design,
     compile_hog,
     generate_template_bytecode,
+    liquid_template_errors,
     reject_new_non_email_senders,
     reserved_functions_used,
 )
@@ -1861,19 +1862,27 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             ("timeout", requests.Timeout("read timed out"), "request_failed", True),
             ("connection_refused", requests.ConnectionError("connection refused"), "request_failed", True),
             ("truncated_response", requests.exceptions.ChunkedEncodingError("truncated"), "request_failed", True),
+            ("corrupt_encoding", requests.exceptions.ContentDecodingError("bad gzip"), "request_failed", True),
             ("server_without_its_key", cdp_response(503, {"error": "not configured"}), "server_error", True),
             ("server_error", cdp_response(500, {"error": "internal"}), "server_error", True),
             ("body_over_parse_budget", cdp_response(413, {"error": "Too large"}), "request_refused", False),
             ("key_mismatch", cdp_response(401, {"error": "Unauthorized"}), "request_refused", False),
             ("no_errors_field", cdp_response(200, {}), "unexpected_response", False),
             ("errors_not_a_dict", cdp_response(200, {"errors": ["body"]}), "unexpected_response", False),
+            (
+                "error_value_not_a_string",
+                cdp_response(200, {"errors": {"body": {"message": "bad"}}}),
+                "unexpected_response",
+                False,
+            ),
+            ("deeply_nested_json", cdp_response(200, b"[" * 2000 + b"]" * 2000), "unexpected_response", False),
             ("not_json", cdp_response(200, b"<html>ok</html>"), "unexpected_response", False),
         ]
     )
     def test_a_failed_check_saves_and_pauses_only_while_the_server_is_unavailable(
         self, _name: str, failure: Exception | requests.Response, reason: str, pauses: bool
     ) -> None:
-        before = CDP_LIQUID_VALIDATION_SKIPPED.labels(reason=reason)._value.get()
+        before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": reason}) or 0.0
         with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
             api.fail_next(failure)
             with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
@@ -1883,7 +1892,8 @@ class TestLiquidValidationOnSave(SimpleTestCase):
                 (record.getMessage(), getattr(record, "reason", None), getattr(record, "team_id", None))
                 for record in logs.records
             ] == [("liquid_validation_skipped", reason, 7)]
-            assert CDP_LIQUID_VALIDATION_SKIPPED.labels(reason=reason)._value.get() == before + 1
+            after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": reason}) or 0.0
+            assert after == before + 1.0
 
             clock.advance(30)
             if pauses:
@@ -1893,6 +1903,52 @@ class TestLiquidValidationOnSave(SimpleTestCase):
             self._assert_rejected()
 
         assert len(api.received) == 2
+
+    def test_skips_remaining_checks_once_per_save_budget_is_exhausted(self) -> None:
+        before = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
+        shared_context: dict[str, Any] = {"get_team": lambda: SimpleNamespace(id=7)}
+        with fake_liquid_validate_api() as api, fake_monotonic_clock() as clock:
+            first_errors = liquid_template_errors(
+                self.schema,
+                {"body": {"value": {"event": {"name": "{{ event.event }}"}}, "templating": "liquid"}},
+                shared_context,
+            )
+            assert first_errors == {}
+            clock.advance(6)
+            with self.assertLogs("products.cdp.backend.validation", level="WARNING") as logs:
+                after_budget_errors = liquid_template_errors(
+                    self.schema,
+                    {"body": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+                    shared_context,
+                )
+            assert after_budget_errors == {}
+            assert [getattr(r, "reason", None) for r in logs.records] == ["budget_exceeded"]
+            assert len(api.received) == 1
+        after = REGISTRY.get_sample_value("cdp_liquid_validation_skipped_total", {"reason": "budget_exceeded"}) or 0.0
+        assert after == before + 1.0
+
+    @parameterized.expand(
+        [
+            ("choice", "choice", BROKEN_LIQUID, broken_liquid_error("")),
+            (
+                "custom_dictionary",
+                "posthog_ticket_tags",
+                {"tag": BROKEN_LIQUID},
+                broken_liquid_error("tag"),
+            ),
+        ]
+    )
+    def test_validates_all_non_secret_input_types_with_liquid_templating(
+        self, _name: str, input_type: str, value: Any, expected_error: str
+    ) -> None:
+        schema: list[dict[str, Any]] = [
+            {"key": "field", "type": input_type, "required": True, "choices": [{"label": "A", "value": "a"}]}
+        ]
+        inputs: dict[str, dict[str, Any]] = {"field": {"value": value, "templating": "liquid"}}
+        with fake_liquid_validate_api():
+            with pytest.raises(ValidationError) as ctx:
+                validate_inputs(schema, inputs, context_extra={"get_team": lambda: SimpleNamespace(id=7)})
+        assert cast(dict, ctx.value.detail)["inputs"] == {"field": expected_error}
 
     def test_validates_liquid_input_even_when_schema_disables_templating(self) -> None:
         schema: list[dict[str, Any]] = [{"key": "body", "type": "json", "required": True, "templating": False}]

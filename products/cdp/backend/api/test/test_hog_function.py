@@ -1090,6 +1090,34 @@ class TestHogFunctionAPI(ClickhouseTestMixin, APIBaseTest, QueryMatchingTest):
         assert response.json()["enabled"] is False
         assert api.received == []
 
+    def test_enabling_a_disabled_function_revalidates_stored_mapping_liquid(self) -> None:
+        function = HogFunction.objects.create(
+            team=self.team,
+            name="Disabled mapping liquid",
+            hog="return inputs.body",
+            type="destination",
+            enabled=False,
+            inputs_schema=[],
+            inputs={},
+            mappings=[
+                {
+                    "name": "Event mapping",
+                    "inputs_schema": [{"key": "payload", "type": "json", "required": True}],
+                    "inputs": {"payload": {"value": {"event": {"name": BROKEN_LIQUID}}, "templating": "liquid"}},
+                }
+            ],
+        )
+        with fake_liquid_validate_api() as api:
+            response = self.client.patch(
+                f"/api/projects/{self.team.id}/hog_functions/{function.id}/", data={"enabled": True}
+            )
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST, response.json()
+        assert response.json()["detail"] == broken_liquid_error("event.name")
+        assert [sent.values for sent in api.received] == [{"payload": {"event": {"name": BROKEN_LIQUID}}}]
+        function.refresh_from_db()
+        assert function.enabled is False
+
     def test_never_sends_a_stored_secret_whose_key_the_schema_repeats(self) -> None:
         function = HogFunction.objects.create(
             team=self.team,

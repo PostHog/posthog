@@ -291,14 +291,14 @@ CDP_LIQUID_VALIDATE_JWT_PURPOSE = ScopedServiceJwtPurpose(
 )
 
 
-def validate_liquid_templates(team_id: int, values: dict[str, Any]) -> requests.Response:
+def validate_liquid_templates(team_id: int, values: dict[str, Any], *, timeout: float = 2) -> requests.Response:
     """Parse the Liquid in each value with the plugin server's LiquidJS, which renders it at send time.
     A 200 maps each input key with a broken template to its error. Raises when the key is unset."""
     return internal_requests.post(
         CDP_API_URL + f"/api/projects/{team_id}/liquid/validate",
         json={"values": values},
         headers={"Authorization": f"Bearer {CDP_LIQUID_VALIDATE_JWT_PURPOSE.mint({'team_id': team_id})}"},
-        timeout=2,
+        timeout=timeout,
     )
 
 
