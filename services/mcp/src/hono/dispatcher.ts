@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto'
 
 import { mapErrorToAuthResponse, withoutStepUpChallenge } from '@/lib/auth-errors'
 import { StateLookupCache } from '@/lib/cache/StateLookupCache'
+import { readClientConversation, type ClientConversation } from '@/lib/client-conversation'
 import { isLegacyDialectOnlyClient } from '@/lib/client-detection'
 import { MCP_SERVER_NAME, MCP_SERVER_VERSION } from '@/lib/constants'
 import { McpSessionResetRequiredError, SESSION_RESET_REQUIRED_REASON } from '@/lib/errors'
@@ -119,6 +120,17 @@ function echoedConversationId(request: JSONRPCRequest): string | undefined {
     const value = (request.params?.arguments as { conversation_id?: unknown } | undefined)?.conversation_id
     const id = typeof value === 'string' ? value.trim().toLowerCase() : undefined
     return id && SDK_CONVERSATION_ID.test(id) ? id : undefined
+}
+
+function metaClientConversation(request: JSONRPCRequest, props: RequestProperties): ClientConversation | undefined {
+    return readClientConversation(
+        { userAgent: props.clientUserAgent, clientName: props.mcpClientName },
+        request.params?._meta
+    )
+}
+
+function carriesContextHandle(props: RequestProperties): boolean {
+    return Boolean(props.mcpSessionId || props.mcpConversationId || props.clientConversation)
 }
 
 type JsonRpcResultResponse = { jsonrpc: typeof JSONRPC_VERSION; id: number | string; result: unknown }
@@ -286,9 +298,10 @@ class McpDispatcher {
 
         if (!props.mcpSessionId && requests.length === 1 && requests[0]!.method === Method.ToolsCall) {
             props.mcpConversationId = echoedConversationId(requests[0]!) ?? props.mcpConversationId
+            props.clientConversation = metaClientConversation(requests[0]!, props)
         }
 
-        const carriedContextHandle = Boolean(props.mcpSessionId || props.mcpConversationId)
+        const carriedContextHandle = carriesContextHandle(props)
         const sessionlessBatch = wasArray && !props.mcpSessionId
         const lookups = sessionlessBatch ? new StateLookupCache() : undefined
         const needsState = !sessionlessBatch && requests.some((r) => TRACKED_METHODS.has(r.method))
@@ -378,6 +391,7 @@ class McpDispatcher {
                 const itemProps = { ...props }
                 if (request.method === Method.ToolsCall) {
                     itemProps.mcpConversationId = echoedConversationId(request) ?? props.mcpConversationId
+                    itemProps.clientConversation = metaClientConversation(request, props)
                 }
                 let itemState: ResolvedState | undefined
                 try {
@@ -396,7 +410,7 @@ class McpDispatcher {
                     itemProps,
                     withoutStepUp(itemState),
                     getPublicUrl(req).origin,
-                    Boolean(itemProps.mcpSessionId || itemProps.mcpConversationId)
+                    carriesContextHandle(itemProps)
                 )
             })
         )

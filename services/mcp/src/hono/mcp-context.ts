@@ -38,7 +38,10 @@ export interface MCPRequestContext
         > {
     mode?: McpMode | undefined
     authMethod: McpAuthMethod
-    /** The conversation id the client sent in this tool call's `_meta`, which sets `$session_id`. */
+    /**
+     * The conversation id the client sent in this tool call's `_meta`. It sets `$session_id`
+     * and, when the request has no transport session, keys the saved project selection.
+     */
     clientConversation?: ClientConversation | undefined
 }
 
@@ -63,6 +66,7 @@ export function buildMCPRequestContext(props: RequestProperties): MCPRequestCont
         transport: props.transport,
         mcpSessionId: props.mcpSessionId,
         mcpConversationId: props.mcpConversationId,
+        clientConversation: props.clientConversation,
         mcpConsumer: props.mcpConsumer,
         mode: props.mode,
         region: props.region,
