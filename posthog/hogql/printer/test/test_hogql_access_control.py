@@ -1034,6 +1034,81 @@ class TestDeniedTableError(BaseTest):
                 # Caches and async statuses check later readers against this.
                 assert read_scopes == ({"tracing"} if "trace_spans" in view_sql else set())
 
+    @parameterized.expand(
+        [
+            # Upstream edited after its own copy was built, then this copy built from that stale copy.
+            ("stale_upstream_copy", "SELECT name FROM spans_src", "spans_src", -10, True),
+            ("fresh_upstream_copy", "SELECT name FROM spans_src", "spans_src", -30, False),
+            # The upstream view was renamed after this copy's build, so the name it read resolves to nothing.
+            ("renamed_upstream_view", "SELECT name FROM old_spans_src", "spans_src", -30, True),
+        ]
+    )
+    def test_materialized_view_built_from_an_upstream_copy(
+        self, _name: str, view_sql: str, upstream_name: str, upstream_edited_minutes: int, denied: bool
+    ) -> None:
+        from posthog.hogql.parser import parse_select
+        from posthog.hogql.query import create_default_modifiers_for_team
+        from posthog.hogql.resolver import resolve_types
+
+        from posthog.constants import AvailableFeature
+
+        from products.access_control.backend.models.access_control import AccessControl
+        from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery
+        from products.warehouse_sources.backend.facade.models import DataWarehouseTable
+
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL},
+        ]
+        self.organization.save()
+        OrganizationMembership.objects.filter(user=self.user, organization=self.organization).update(
+            level=OrganizationMembership.Level.MEMBER
+        )
+        AccessControl.objects.create(team=self.team, resource="tracing", access_level="none")
+        built_at = datetime.now(UTC) - timedelta(minutes=5)
+
+        def backing(name: str) -> DataWarehouseTable:
+            return DataWarehouseTable.objects.create(
+                team=self.team,
+                name=name,
+                format="Parquet",
+                url_pattern=f"https://bucket.example.com/{name}/*",
+                columns={"name": "String"},
+            )
+
+        # Its copy was built 20 minutes before this one, from a definition that read spans. It now reads nothing.
+        upstream = DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name=upstream_name,
+            query={"query": "SELECT '' AS name"},
+            columns={"name": "String"},
+            table=backing(f"{upstream_name}_backing"),
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+            last_run_at=built_at - timedelta(minutes=20),
+            query_updated_at=built_at + timedelta(minutes=upstream_edited_minutes),
+        )
+        # Created well before both builds, so only the upstream copy's own age can mark this one stale.
+        DataWarehouseSavedQuery.objects.filter(id=upstream.id).update(created_at=built_at - timedelta(minutes=40))
+        DataWarehouseSavedQuery.objects.create(
+            team=self.team,
+            name="slow_spans",
+            query={"query": view_sql},
+            columns={"name": "String"},
+            table=backing("slow_spans_backing"),
+            is_materialized=True,
+            status=DataWarehouseSavedQuery.Status.COMPLETED,
+            last_run_at=built_at,
+        )
+        modifiers = create_default_modifiers_for_team(self.team, HogQLQueryModifiers(useMaterializedViews=True))
+        database = Database.create_for(team=self.team, user=self.user, modifiers=modifiers)
+        context = HogQLContext(team_id=self.team.pk, database=database, modifiers=modifiers, enable_select_queries=True)
+
+        if denied:
+            with self.assertRaises(TableAccessDeniedError):
+                resolve_types(parse_select("SELECT name FROM slow_spans"), context, dialect="clickhouse")
+        else:
+            resolve_types(parse_select("SELECT name FROM slow_spans"), context, dialect="clickhouse")
+
     @parameterized.expand([("name", True), ("row_count", False)])
     def test_table_rename_after_build_marks_copies_stale(self, field: str, stale: bool) -> None:
         from posthog.hogql.database.database import _virtual_fields_changed_since

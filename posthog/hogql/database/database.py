@@ -859,7 +859,61 @@ def materialized_view_read_scopes(table: S3Table, team: Team, lookups: Any = Non
     # A view reached only through a join or foreign key can be edited or recreated after the build too.
     if _definition_changed_since_materialized(table.saved_query_id, {*catalog.looked_up_names, *reached_views}, team):
         return gated
+    # A name that resolves to nothing, such as a view renamed after the build (renames aren't in the activity
+    # log), still names whatever the copy read through it.
+    if _reads_a_name_that_resolves_to_nothing(catalog):
+        return gated
     return frozenset(scopes & gated)
+
+
+def _reads_a_name_that_resolves_to_nothing(catalog: Any) -> bool:
+    """True when the definition reads a name that is no saved view, built-in table or warehouse table now."""
+    root = build_database_root_node()
+    for name in catalog.looked_up_names:
+        if name in catalog.view_queries:
+            continue
+        node: Any = root
+        for part in name.split("."):
+            children = getattr(node, "children", None)
+            node = children.get(part) if children is not None else None
+            if node is None:
+                break
+        if node is not None:
+            continue
+        if not catalog.has_table({name}):
+            return True
+    return False
+
+
+def _last_full_clickhouse_build(saved_query_id: str, team: Team, last_run_at: datetime | None) -> datetime | None:
+    """When the view's ClickHouse copy was last fully rebuilt, the point its rows are as fresh as.
+
+    An incremental run keeps the rows outside its window, and other engines build their own copy, so neither counts.
+    """
+    from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
+        DataModelingJob,
+        DataModelingJobEngine,
+        DataModelingJobRunMode,
+        DataModelingJobStatus,
+    )
+
+    built_at = (
+        DataModelingJob.objects.filter(
+            team_id=team.pk,
+            saved_query_id=saved_query_id,
+            status=DataModelingJobStatus.COMPLETED,
+            engine=DataModelingJobEngine.CLICKHOUSE,
+        )
+        .exclude(run_mode=DataModelingJobRunMode.INCREMENTAL)
+        .order_by("-last_run_at")
+        .values_list("created_at", flat=True)
+        .first()
+    )
+    if built_at is None and not DataModelingJob.objects.filter(team_id=team.pk, saved_query_id=saved_query_id).exists():
+        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
+        # `last_run_at` may come from another engine's run, which left this copy as it was.
+        return last_run_at
+    return built_at
 
 
 def _saved_query_definition(saved_query_id: str, team_id: int) -> str | None:
@@ -1089,28 +1143,8 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     from django.db.models import Max  # noqa: PLC0415
     from django.db.models.functions import Greatest  # noqa: PLC0415
 
-    from products.data_modeling.backend.facade.models import (  # noqa: PLC0415
-        DataModelingJob,
-        DataModelingJobEngine,
-        DataModelingJobRunMode,
-        DataModelingJobStatus,
-        DataWarehouseSavedQuery,
-    )
+    from products.data_modeling.backend.facade.models import DataWarehouseSavedQuery  # noqa: PLC0415
 
-    built_at = (
-        DataModelingJob.objects.filter(
-            team_id=team.pk,
-            saved_query_id=saved_query_id,
-            status=DataModelingJobStatus.COMPLETED,
-            # Other engines build their own copy and leave the ClickHouse one as it was.
-            engine=DataModelingJobEngine.CLICKHOUSE,
-        )
-        # An incremental run keeps the rows outside its window, so the copy is only as fresh as its last full build.
-        .exclude(run_mode=DataModelingJobRunMode.INCREMENTAL)
-        .order_by("-last_run_at")
-        .values_list("created_at", flat=True)
-        .first()
-    )
     root = (
         DataWarehouseSavedQuery.objects.filter(team_id=team.pk, id=saved_query_id)
         .values_list("query_updated_at", "last_run_at")
@@ -1119,10 +1153,7 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
     if root is None:
         return True
     query_updated_at, last_run_at = root
-    if built_at is None and not DataModelingJob.objects.filter(team_id=team.pk, saved_query_id=saved_query_id).exists():
-        # Views built before jobs were recorded only have the view's own timestamp. Once jobs exist,
-        # `last_run_at` may come from another engine's run, which left this copy as it was.
-        built_at = last_run_at
+    built_at = _last_full_clickhouse_build(saved_query_id, team, last_run_at)
     if built_at is None:
         return True
     if query_updated_at is not None and query_updated_at > built_at:
@@ -1139,7 +1170,21 @@ def _definition_changed_since_materialized(saved_query_id: str, view_names: Coll
         .exclude(id=saved_query_id)
         .aggregate(latest=Max(Greatest("created_at", "query_updated_at", "deleted_at")))["latest"]
     )
-    return latest_upstream_change is not None and latest_upstream_change > built_at
+    if latest_upstream_change is not None and latest_upstream_change > built_at:
+        return True
+    # An upstream view's own copy can predate its current definition. A copy built from that copy holds what the
+    # older definition read, which the current one no longer shows, however recent this copy's build is.
+    for upstream_id, upstream_updated_at, upstream_last_run_at in (
+        DataWarehouseSavedQuery.objects.filter(
+            Q(name__in=names) | Q(deleted_name__in=names), team_id=team.pk, is_materialized=True
+        )
+        .exclude(id=saved_query_id)
+        .values_list("id", "query_updated_at", "last_run_at")
+    ):
+        upstream_built_at = _last_full_clickhouse_build(str(upstream_id), team, upstream_last_run_at)
+        if upstream_updated_at is not None and (upstream_built_at is None or upstream_updated_at > upstream_built_at):
+            return True
+    return False
 
 
 _credential_denied_scopes: ContextVar[frozenset[str]] = ContextVar("credential_denied_scopes", default=frozenset())
