@@ -1,0 +1,263 @@
+"""The score of the open observation windows of one team, once per hour.
+
+The tick of the life cycle (`flag_windows/tick.py`) opens and closes windows by the config of the flag. The score reads
+the counts of each open window from ClickHouse up to the latest complete hour, and stores what the state machine of
+`flag_windows/window.py` decides: the window stays open with its score, becomes suspicious, or closes because the edit
+reached nobody or brought no regression.
+
+- Each window reads its counts again from the UTC midnight before its edit, so one query reads at most a day plus the
+  maximum duration of a window. The counts since the edit can't come from the counts of earlier hours, because a person
+  can be in many hours.
+- The errors of the team by hour and their baseline don't change once a day is complete, so the cursor of the team
+  keeps them, and each tick reads only the days that it lacks and the current day.
+- A query that runs out of time or memory leaves its windows without a score for the hour. They try again on the next
+  tick, and expire like any other window when they never fit.
+- The life cycle closes the windows by the config of the flag, because it opens the successor of a superseded window.
+  The score leaves those closes to it.
+"""
+
+from collections.abc import Iterable, Mapping, Sequence
+from datetime import datetime, timedelta
+from typing import Any
+
+from django.db import transaction
+
+import structlog
+from pydantic import TypeAdapter
+
+from posthog.dataclasses import frozen
+from posthog.exceptions import (
+    ClickHouseEstimatedQueryExecutionTimeTooLong,
+    ClickHouseQueryMemoryLimitExceeded,
+    ClickHouseQueryTimeOut,
+)
+from posthog.models import Team
+
+from products.feature_flags.backend.exposure_change import FlagExposureConfig
+from products.feature_flags.backend.facade.config import ConfigFormatError
+from products.feature_flags.backend.flag_windows.baseline import DAY, HOUR, HourErrors, error_baseline, errors_by_hour
+from products.feature_flags.backend.flag_windows.query import ConditionMatch, QueryLimits, WatchedEdit, query_limits
+from products.feature_flags.backend.flag_windows.tick import current_configs, stored_window
+from products.feature_flags.backend.flag_windows.window import (
+    WEB_WINDOW_PARAMETERS,
+    CloseReason,
+    ObservationWindow,
+    TickOutcome,
+    WindowState,
+)
+from products.feature_flags.backend.flag_windows.window_data import (
+    EDITS_PER_QUERY,
+    ActorHours,
+    WindowData,
+    advance_with_data,
+    chunks,
+    read_window_data,
+    start_of_day,
+    start_of_hour,
+)
+from products.feature_flags.backend.models.observation_window import (
+    FlagObservationWindow,
+    FlagWindowsCursor,
+    FlagWindowState,
+)
+
+logger = structlog.get_logger(__name__)
+
+# Placeholder until the backtest compares the ways to find the people in the watched conditions.
+CONDITION_MATCH: ConditionMatch | None = ConditionMatch.REASON
+# A query reads every event of the team for up to 8 days. Nobody waits for it, so it gets time but few threads.
+SCORE_LIMITS = QueryLimits(timeout_seconds=300, max_threads=2)
+# Events arrive minutes after they happen, so an hour counts as complete only this long after it ends.
+SETTLE = timedelta(minutes=15)
+
+_QUERY_FAILURES = (
+    ClickHouseQueryTimeOut,
+    ClickHouseQueryMemoryLimitExceeded,
+    ClickHouseEstimatedQueryExecutionTimeTooLong,
+)
+_SCORE_CLOSES = frozenset({CloseReason.NO_REACH, CloseReason.NO_REGRESSION})
+_HOURS_ADAPTER = TypeAdapter(tuple[ActorHours, ...])
+
+
+@frozen
+class TeamScore:
+    scored: int
+    suspicious: int
+    closed: int
+    failed: int
+
+
+def score_team(team_id: int, now: datetime) -> TeamScore:
+    """Scores each open window of the team that has a complete hour it hasn't scored yet."""
+    until = start_of_hour(now - SETTLE)
+    open_rows = list(FlagObservationWindow.objects.for_team(team_id).filter(state=FlagWindowState.OPEN))
+    rows = [
+        row
+        for row in open_rows
+        if start_of_hour(row.edited_at) + HOUR <= until and (row.scored_until is None or row.scored_until < until)
+    ]
+    if not rows:
+        return TeamScore(scored=0, suspicious=0, closed=0, failed=0)
+
+    team = Team.objects.get(pk=team_id)
+    cursor = FlagWindowsCursor.objects.for_team(team_id).get()
+    windows = {str(row.activity_log_id): stored_window(row) for row in rows}
+    edits = [window.edit for window in windows.values()]
+    with query_limits(SCORE_LIMITS):
+        data = _read_data(team, edits, until)
+        actors, failed_kinds = _read_error_hours(team, edits, _load_hours(cursor.error_hours), until)
+
+    flags = current_configs(team_id, {row.feature_flag_id for row in rows})
+    outcomes: dict[str, TickOutcome] = {}
+    failed = 0
+    for row in rows:
+        key = str(row.activity_log_id)
+        kind = windows[key].edit.group_type_index
+        flag = flags.get(row.feature_flag_id)
+        if key not in data or kind in failed_kinds:
+            failed += 1
+            continue
+        if flag is None:
+            continue
+        outcome = _advance(windows[key], flag, until, data[key], actors[kind])
+        if outcome is not None:
+            outcomes[key] = outcome
+
+    with transaction.atomic():
+        for row in rows:
+            if (outcome := outcomes.get(str(row.activity_log_id))) is not None:
+                _store(row, outcome, until, now)
+        oldest = min(start_of_hour(row.edited_at) for row in open_rows)
+        cursor.error_hours = _dump_hours(_prune(actors.values(), oldest))
+        cursor.save(update_fields=["error_hours"])
+    return TeamScore(
+        scored=len(outcomes),
+        suspicious=sum(1 for outcome in outcomes.values() if outcome.state == WindowState.SUSPICIOUS),
+        closed=sum(1 for outcome in outcomes.values() if outcome.state == WindowState.CLOSED),
+        failed=failed,
+    )
+
+
+def _advance(
+    window: ObservationWindow, flag: FlagExposureConfig, until: datetime, data: WindowData, actor: ActorHours
+) -> TickOutcome | None:
+    try:
+        outcome = advance_with_data(
+            window,
+            flag=flag,
+            now=until,
+            data=data,
+            actor=actor,
+            parameters=WEB_WINDOW_PARAMETERS,
+            condition_match=CONDITION_MATCH,
+        )
+    except ConfigFormatError:
+        return None
+    if outcome.state == WindowState.CLOSED and outcome.close_reason not in _SCORE_CLOSES:
+        return None
+    return outcome
+
+
+def _store(row: FlagObservationWindow, outcome: TickOutcome, until: datetime, now: datetime) -> None:
+    row.scored_until = until
+    if outcome.score is not None:
+        row.score = outcome.score.score
+    if outcome.state == WindowState.SUSPICIOUS:
+        row.state = FlagWindowState.SUSPICIOUS
+        row.suspicious_at = now
+    elif outcome.state == WindowState.CLOSED:
+        row.state = FlagWindowState.CLOSED
+        row.close_reason = outcome.close_reason
+        row.closed_at = now
+    row.save(update_fields=["scored_until", "score", "state", "suspicious_at", "close_reason", "closed_at"])
+
+
+def _read_data(team: Team, edits: Sequence[WatchedEdit], until: datetime) -> dict[str, WindowData]:
+    by_day: dict[datetime, list[WatchedEdit]] = {}
+    for edit in edits:
+        by_day.setdefault(start_of_day(edit.edited_at), []).append(edit)
+    data: dict[str, WindowData] = {}
+    for day, day_edits in sorted(by_day.items()):
+        for chunk in chunks(day_edits, EDITS_PER_QUERY):
+            try:
+                data |= read_window_data(team, chunk, day, until)
+            except _QUERY_FAILURES as error:
+                logger.warning(
+                    "flag_windows.score_counts_failed",
+                    team_id=team.pk,
+                    windows=len(chunk),
+                    error_type=type(error).__name__,
+                )
+    return data
+
+
+def _read_error_hours(
+    team: Team, edits: Sequence[WatchedEdit], stored: Mapping[int | None, ActorHours], until: datetime
+) -> tuple[dict[int | None, ActorHours], set[int | None]]:
+    """The errors of each kind of actor of `edits` by hour, with the days that `stored` lacks read from ClickHouse, and
+    the kinds whose read failed."""
+    needed: dict[datetime, set[int | None]] = {}
+    for edit in edits:
+        kind = edit.group_type_index
+        known = stored[kind].days if kind in stored else frozenset()
+        day = start_of_day(edit.edited_at)
+        while day < until:
+            if day not in known:
+                needed.setdefault(day, set()).add(kind)
+            day += DAY
+    kinds = {edit.group_type_index for edit in edits} | set(stored)
+    hours = {kind: dict(stored[kind].hours) if kind in stored else {} for kind in kinds}
+    baseline = {kind: dict(stored[kind].baseline) if kind in stored else {} for kind in kinds}
+    days = {kind: set(stored[kind].days) if kind in stored else set() for kind in kinds}
+    failed: set[int | None] = set()
+    for day, day_kinds in sorted(needed.items()):
+        ordered = sorted(day_kinds - failed, key=lambda kind: -1 if kind is None else kind)
+        if not ordered:
+            continue
+        try:
+            without_baseline = [kind for kind in ordered if day not in baseline[kind]]
+            if without_baseline:
+                for kind, baseline_hours in error_baseline(team, without_baseline, day.date()).items():
+                    baseline[kind] |= {hour.start: hour for hour in baseline_hours}
+            for kind, by_hour in errors_by_hour(team, ordered, day.date()).items():
+                hours[kind] |= _complete_hours(day, by_hour, until)
+        except _QUERY_FAILURES as error:
+            logger.warning("flag_windows.score_error_hours_failed", team_id=team.pk, error_type=type(error).__name__)
+            failed |= set(ordered)
+            continue
+        if day + DAY <= until:
+            for kind in ordered:
+                days[kind].add(day)
+    actors = {
+        kind: ActorHours(group_type_index=kind, hours=hours[kind], baseline=baseline[kind], days=frozenset(days[kind]))
+        for kind in kinds
+    }
+    return actors, failed
+
+
+def _complete_hours(day: datetime, by_hour: Sequence[HourErrors], until: datetime) -> dict[datetime, HourErrors]:
+    return {day + hour * HOUR: counts for hour, counts in enumerate(by_hour) if day + (hour + 1) * HOUR <= until}
+
+
+def _prune(actors: Iterable[ActorHours], oldest: datetime) -> list[ActorHours]:
+    """The hours from `oldest` on, which the open windows still read."""
+    first_day = start_of_day(oldest)
+    return [
+        ActorHours(
+            group_type_index=actor.group_type_index,
+            hours={start: hours for start, hours in actor.hours.items() if start >= first_day},
+            baseline={start: hour for start, hour in actor.baseline.items() if start >= first_day},
+            days=frozenset(day for day in actor.days if day >= first_day),
+        )
+        for actor in actors
+    ]
+
+
+def _load_hours(raw: Any) -> dict[int | None, ActorHours]:
+    if not raw:
+        return {}
+    return {actor.group_type_index: actor for actor in _HOURS_ADAPTER.validate_python(raw)}
+
+
+def _dump_hours(actors: Sequence[ActorHours]) -> list[Any]:
+    return _HOURS_ADAPTER.dump_python(tuple(actors), mode="json")

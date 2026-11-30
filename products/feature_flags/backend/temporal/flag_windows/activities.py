@@ -6,6 +6,7 @@ from posthog.sync import database_sync_to_async
 from posthog.temporal.common.scoped import scoped_temporal
 from posthog.temporal.common.utils import close_db_connections
 
+from products.feature_flags.backend.flag_windows.scoring import score_team
 from products.feature_flags.backend.flag_windows.tick import tick_team, watched_team_ids
 from products.feature_flags.backend.temporal.flag_windows.types import TickTeamFlagWindowsInputs
 
@@ -27,3 +28,20 @@ async def tick_team_flag_windows_activity(inputs: TickTeamFlagWindowsInputs) -> 
         "Ticked the flag windows of team %s: %d opened, %d closed", inputs.team_id, tick.opened, tick.closed
     )
     return tick.opened + tick.closed
+
+
+@activity.defn
+@scoped_temporal()
+@close_db_connections
+async def score_team_flag_windows_activity(inputs: TickTeamFlagWindowsInputs) -> int:
+    """Returns the number of windows that the score read."""
+    score = await database_sync_to_async(score_team, thread_sensitive=False)(inputs.team_id, timezone.now())
+    activity.logger.info(
+        "Scored the flag windows of team %s: %d scored, %d suspicious, %d closed, %d failed",
+        inputs.team_id,
+        score.scored,
+        score.suspicious,
+        score.closed,
+        score.failed,
+    )
+    return score.scored

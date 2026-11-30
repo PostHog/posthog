@@ -27,9 +27,9 @@ import itertools
 import statistics
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Any, Protocol
+from typing import Any
 
 from pydantic import TypeAdapter
 
@@ -47,18 +47,9 @@ from products.feature_flags.backend.exposure_change import (
     classify_exposure_change,
 )
 from products.feature_flags.backend.facade.config import ConfigFormatError
-from products.feature_flags.backend.flag_windows.baseline import (
-    DAY,
-    HOUR,
-    BaselineHour,
-    HourErrors,
-    error_baseline,
-    errors_by_hour,
-)
-from products.feature_flags.backend.flag_windows.errors import ErrorBucket, ErrorCounts, errors_by_bucket
-from products.feature_flags.backend.flag_windows.exposure import ExposureBucket, exposure_by_bucket
+from products.feature_flags.backend.flag_windows.baseline import DAY, HOUR, HourErrors, error_baseline, errors_by_hour
 from products.feature_flags.backend.flag_windows.history import FlagHistory, FlagVersion, config_before
-from products.feature_flags.backend.flag_windows.last_values import LastValueBucket, last_values_by_bucket
+from products.feature_flags.backend.flag_windows.last_values import last_values_by_bucket
 from products.feature_flags.backend.flag_windows.opening import has_group_column, watched_edit
 from products.feature_flags.backend.flag_windows.query import ConditionMatch, QueryLimits, WatchedEdit, query_limits
 from products.feature_flags.backend.flag_windows.score import HourExcess, excess_by_hour
@@ -68,13 +59,19 @@ from products.feature_flags.backend.flag_windows.window import (
     ObservationWindow,
     WindowParameters,
     WindowState,
-    advance_window,
+)
+from products.feature_flags.backend.flag_windows.window_data import (
+    EDITS_PER_QUERY,
+    ActorHours,
+    WindowData,
+    advance_with_data,
+    read_window_data,
+    start_of_day,
+    start_of_hour,
 )
 from products.feature_flags.backend.rollback_reason import RollbackReason
 
 BACKTEST_LIMITS = QueryLimits(timeout_seconds=600, max_threads=8)
-# The edits that one query reads. Each edit adds columns, so a day with many edits splits into several queries.
-EDITS_PER_QUERY = 10
 
 
 @frozen
@@ -308,26 +305,6 @@ def _follows_edit(
 
 
 @frozen
-class WindowData:
-    exposure: tuple[ExposureBucket, ...]
-    errors: tuple[ErrorBucket, ...]
-    # None when the query of the counts by last value ran out of time or memory.
-    last_values: tuple[LastValueBucket, ...] | None
-
-
-@frozen
-class ActorHours:
-    """The errors of the team for one kind of actor, by the start of each UTC hour."""
-
-    # None for persons, or the group type index.
-    group_type_index: int | None
-    hours: Mapping[datetime, HourErrors]
-    baseline: Mapping[datetime, BaselineHour]
-    # The UTC days whose hours and baseline this holds.
-    days: frozenset[datetime]
-
-
-@frozen
 class BacktestData:
     team_id: int
     windows: Mapping[str, WindowData]
@@ -360,7 +337,9 @@ def load_data(raw: bytes) -> BacktestData:
 
 def _resumed(team: Team, now: datetime, earlier: BacktestData | None, sample_one_in: int) -> BacktestData:
     if earlier is None:
-        return BacktestData(team_id=team.pk, windows={}, actors=(), until=_hour(now), sample_one_in=sample_one_in)
+        return BacktestData(
+            team_id=team.pk, windows={}, actors=(), until=start_of_hour(now), sample_one_in=sample_one_in
+        )
     if earlier.team_id != team.pk:
         raise ValueError(f"The data of team {earlier.team_id} can't serve team {team.pk}")
     if earlier.sample_one_in != sample_one_in:
@@ -416,20 +395,11 @@ class _DataReader:
         unread: dict[datetime, list[WatchedEdit]] = {}
         for window in windows:
             if self._lacks_data(window.edit.id):
-                unread.setdefault(_day(window.edit.edited_at), []).append(window.edit)
+                unread.setdefault(start_of_day(window.edit.edited_at), []).append(window.edit)
         return unread
 
     def _read(self, edits: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
-        exposure = exposure_by_bucket(self.team, edits, day, end, HOUR, sample_one_in=self.sample_one_in)
-        errors = errors_by_bucket(self.team, edits, day, end, HOUR)
-        last_values = {} if self.sample_one_in > 1 else last_values_by_bucket(self.team, edits, day, end, HOUR)
-        for edit in edits:
-            values = last_values.get(edit.id)
-            self.data[edit.id] = WindowData(
-                exposure=tuple(exposure[edit.id]),
-                errors=tuple(errors[edit.id]),
-                last_values=tuple(values) if values is not None else None,
-            )
+        self.data.update(read_window_data(self.team, edits, day, end, sample_one_in=self.sample_one_in))
 
     def _read_chunk(self, chunk: Sequence[WatchedEdit], day: datetime, end: datetime) -> None:
         try:
@@ -516,7 +486,7 @@ def _missing_days(
     missing: dict[datetime, set[int | None]] = {}
     for window in windows:
         kind = window.edit.group_type_index
-        first = _day(window.edit.edited_at)
+        first = start_of_day(window.edit.edited_at)
         for offset in range(math.ceil(span / DAY) + 1):
             day = first + offset * DAY
             if day not in days[kind]:
@@ -548,33 +518,21 @@ def replay_window(
     edit = window.edit
     window_data = data.windows[edit.id]
     actor = data.actor(edit.group_type_index)
-    first_hour = _hour(edit.edited_at)
     last_tick = min(edit.edited_at + parameters.max_duration + HOUR, data.until)
-    hours = {start: counts for start, counts in actor.hours.items() if first_hour <= start < last_tick}
-    baseline = sorted(
-        (hour for start, hour in actor.baseline.items() if first_hour <= start < last_tick), key=lambda hour: hour.start
-    )
     observed = window.window
-    if condition_match is None and edit.conditions:
-        # The score compares the people in the watched conditions only when it has a way to find them, so with no
-        # restriction the window reads as one that watches the whole flag.
-        observed = replace(observed, edit=replace(edit, conditions=()))
     suspicious_at: datetime | None = None
     max_score = 0.0
-    tick = first_hour + HOUR
+    tick = start_of_hour(edit.edited_at) + HOUR
     while tick <= last_tick:
         flag = history.config_at(tick)
         if flag is None:
             raise ValueError(f"The flag of edit {edit.id} has no config at {tick}")
-        outcome = advance_window(
+        outcome = advance_with_data(
             observed,
             flag=flag,
             now=tick,
-            exposure=_before(window_data.exposure, tick),
-            errors_since_edit=_errors_since_edit(window_data.errors, tick),
-            hours={start: counts for start, counts in hours.items() if start + HOUR <= tick},
-            baseline=[hour for hour in baseline if hour.start + HOUR <= tick],
-            last_values=_before(window_data.last_values, tick) if window_data.last_values is not None else None,
+            data=window_data,
+            actor=actor,
             parameters=parameters,
             condition_match=condition_match,
         )
@@ -589,20 +547,6 @@ def replay_window(
         observed = replace(observed, state=outcome.state)
         tick += HOUR
     return Replay(suspicious_at=suspicious_at, close_reason=None, closed_at=None, max_score=max_score)
-
-
-class _Bucket(Protocol):
-    @property
-    def start(self) -> datetime: ...
-
-
-def _before[B: _Bucket](buckets: Sequence[B], tick: datetime) -> list[B]:
-    return [bucket for bucket in buckets if bucket.start + HOUR <= tick]
-
-
-def _errors_since_edit(errors: Sequence[ErrorBucket], tick: datetime) -> ErrorCounts:
-    complete = _before(errors, tick)
-    return complete[-1].since_edit if complete else ErrorCounts(with_errors=0, with_new_errors=0, by_variant={})
 
 
 @frozen
@@ -631,8 +575,8 @@ def label_window(
     rollback = window.rollback
     if rollback is None:
         return None
-    rollback_hour = _hour(rollback.at)
-    span = min(parameters.label_span, rollback_hour - _hour(window.edit.edited_at))
+    rollback_hour = start_of_hour(rollback.at)
+    span = min(parameters.label_span, rollback_hour - start_of_hour(window.edit.edited_at))
     after_start = rollback_hour + HOUR
     if after_start + parameters.label_span > data.until:
         return None
@@ -832,11 +776,3 @@ def summarize(
 
 def _match_name(match: ConditionMatch | None) -> str:
     return match.value if match is not None else "none"
-
-
-def _hour(moment: datetime) -> datetime:
-    return moment.astimezone(UTC).replace(minute=0, second=0, microsecond=0)
-
-
-def _day(moment: datetime) -> datetime:
-    return _hour(moment).replace(hour=0)

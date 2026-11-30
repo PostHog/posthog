@@ -40,6 +40,9 @@ class FlagObservationWindow(TeamScopedRootMixin, UUIDModel):
     close_reason = models.CharField(max_length=32, null=True, blank=True)
     closed_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
+    scored_until = models.DateTimeField(null=True, blank=True)
+    score = models.FloatField(null=True, blank=True)
+    suspicious_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [
@@ -61,12 +64,15 @@ class FlagObservationWindow(TeamScopedRootMixin, UUIDModel):
 
 
 class FlagWindowsCursor(TeamScopedRootMixin):
-    """How far the windows of a team read the activity log. Only the flag windows workflow writes it."""
+    """How far the windows of a team read the activity log, and the errors of the team that its open windows score with.
+    Only the flag windows workflow writes it."""
 
     team = models.OneToOneField(
         "posthog.Team", on_delete=models.CASCADE, primary_key=True, db_constraint=False, related_name="+"
     )
     read_until = models.DateTimeField()
+    # The `ActorHours` of each kind of actor. A complete day never changes, so each tick reads only what is missing.
+    error_hours = models.JSONField(null=True, blank=True)
 
     def __str__(self) -> str:
         return f"FlagWindowsCursor(team={self.team_id}, read_until={self.read_until})"
