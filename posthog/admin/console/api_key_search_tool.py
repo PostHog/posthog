@@ -83,7 +83,7 @@ def _project_secret_api_key_result(key: str) -> Table | None:
         return None
     change_url = f"/admin/posthog/projectsecretapikey/{api_key.pk}/change/"
     return Table(
-        columns=("Type", "Label", "Team", "Scopes", "Created by", "Created", "Last used", "Last rolled"),
+        columns=("Type", "Label", "Project", "Scopes", "Created by", "Created", "Last used", "Last rolled"),
         rows=(
             Row(
                 cells=(
@@ -109,7 +109,7 @@ def _team_secret_token_result(key: str) -> Table | None:
     label = "Feature flags secure API key"
     if team.secret_api_token != key:
         label += " (backup)"
-    return Table(columns=("Type", "Team"), rows=(Row(cells=(Cell(text=label), _team_cell(team))),))
+    return Table(columns=("Type", "Project"), rows=(Row(cells=(Cell(text=label), _team_cell(team))),))
 
 
 def _oauth_access_token_result(key: str) -> Table | None:

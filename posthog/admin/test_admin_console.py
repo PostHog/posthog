@@ -1671,7 +1671,7 @@ class TestAdminConsoleViews(BaseTest):
     def test_events_retention_tool_lists_the_teams_of_an_organization_with_a_default(self) -> None:
         empty = self.client.get("/admin/console/tools/events-retention/")
         assert empty.status_code == 200
-        assert "No team has a deletion retention yet" in empty.content.decode()
+        assert "No project has a deletion retention yet" in empty.content.decode()
 
         OrganizationEventsRetentionConfig.objects.create(
             organization=self.organization, default_events_retention_months=13
@@ -1887,8 +1887,8 @@ class TestAdminConsoleViews(BaseTest):
     @parameterized.expand(
         [
             ("cached_config", ({"token": "phc_cached_config"}, "redis"), "phc_cached_config"),
-            ("team_cached_as_missing", (None, "redis"), "says that this team does not exist"),
-            ("nothing_cached", (None, None), "Nothing is cached for this team"),
+            ("team_cached_as_missing", (None, "redis"), "says that this project does not exist"),
+            ("nothing_cached", (None, None), "Nothing is cached for this project"),
         ]
     )
     @patch("posthog.admin.console.remote_config_tool.RemoteConfig.get_hypercache")

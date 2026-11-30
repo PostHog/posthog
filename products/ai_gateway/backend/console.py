@@ -24,9 +24,18 @@ RECENT_TOP_UPS = 3
 WALLET_TOOL_KEY = "ai-gateway-wallet"
 
 _ACCESS_MESSAGES = {
-    TeamAccessAction.ENABLE: ("Enabled AI gateway access for team '{name}'.", "Team '{name}' was already enabled."),
-    TeamAccessAction.REVOKE: ("Revoked AI gateway access for team '{name}'.", "Team '{name}' was already revoked."),
-    TeamAccessAction.UNREVOKE: ("Cleared the AI gateway revoke for team '{name}'.", "Team '{name}' was not revoked."),
+    TeamAccessAction.ENABLE: (
+        "Enabled AI gateway access for project '{name}'.",
+        "Project '{name}' was already enabled.",
+    ),
+    TeamAccessAction.REVOKE: (
+        "Revoked AI gateway access for project '{name}'.",
+        "Project '{name}' was already revoked.",
+    ),
+    TeamAccessAction.UNREVOKE: (
+        "Cleared the AI gateway revoke for project '{name}'.",
+        "Project '{name}' was not revoked.",
+    ),
 }
 
 
@@ -67,13 +76,13 @@ def add_credit(request: HttpRequest, obj: Model, form: forms.Form | None) -> Htt
     if result.duplicate:
         messages.info(
             request,
-            f"Idempotent replay, no new credit. Organization balance for team '{obj.name}': ${result.balance_usd}.",
+            f"Idempotent replay, no new credit. Organization balance for project '{obj.name}': ${result.balance_usd}.",
         )
     else:
         messages.success(
             request,
-            f"Added ${result.amount_usd} to the organization of team '{obj.name}'. "
-            f"Organization balance, shared by its teams: ${result.balance_usd}.",
+            f"Added ${result.amount_usd} to the organization of project '{obj.name}'. "
+            f"Organization balance, shared by its projects: ${result.balance_usd}.",
         )
     return None
 
@@ -122,7 +131,7 @@ class AIGatewayPanel(Panel):
                 key="add-credit",
                 label="Add credit",
                 handler=add_credit,
-                description="Adds USD credit to the organization's gateway balance, which all its teams share.",
+                description="Adds USD credit to the organization's gateway balance, which all its projects share.",
                 form_class=AddCreditForm,
             )
         ]
@@ -132,7 +141,7 @@ class AIGatewayPanel(Panel):
                     key="enable",
                     label="Enable access",
                     handler=TeamAccessHandler(TeamAccessAction.ENABLE),
-                    description="Lets the team send requests through the AI gateway.",
+                    description="Lets the project send requests through the AI gateway.",
                 )
             )
         if obj.llm_gateway_revoked_at is None:
@@ -142,7 +151,7 @@ class AIGatewayPanel(Panel):
                     label="Revoke access",
                     handler=TeamAccessHandler(TeamAccessAction.REVOKE),
                     danger=True,
-                    description="Blocks the team's gateway requests until the revoke is cleared.",
+                    description="Blocks the project's gateway requests until the revoke is cleared.",
                     form_class=ReasonForm,
                     undo_hint="To undo, use Clear revoke in the AI gateway panel.",
                 )
@@ -153,7 +162,7 @@ class AIGatewayPanel(Panel):
                     key="clear-revoke",
                     label="Clear revoke",
                     handler=TeamAccessHandler(TeamAccessAction.UNREVOKE),
-                    description="Lets the team's gateway requests through again.",
+                    description="Lets the project's gateway requests through again.",
                 )
             )
         return operations
@@ -163,7 +172,7 @@ def _wallet_balance(wallet: TeamWallet) -> str:
     if not wallet.has_ledger:
         return "This region's gateway has no ledger, so there is no wallet to show."
     if not wallet.known:
-        return "The team has no gateway account yet. The balance is $0.00 until the first credit or spend."
+        return "The project has no gateway account yet. The balance is $0.00 until the first credit or spend."
     return f"Balance: ${wallet.balance_usd}"
 
 
@@ -173,21 +182,23 @@ class AIGatewayWalletTool(ConsoleTool):
     title = "AI gateway wallet"
     owner = AI_GATEWAY
     group = "Billing"
-    description = "The gateway balance and recent ledger entries of one team."
+    description = "The gateway balance and recent ledger entries of one project."
     subject = "team"
 
     def page(self, request: HttpRequest) -> Page:
         team = self.subject_of(request)
         if team is None:
-            return Page(blocks=(Notice(text="Open a team's wallet from the AI gateway panel on the team's page."),))
+            return Page(
+                blocks=(Notice(text="Open a project's wallet from the AI gateway panel on the project's page."),)
+            )
         team_id = team.pk
         team_url = reverse("admin_console_team", kwargs={"pk": team_id})
         try:
             wallet = api.team_wallet(team_id)
         except TeamWalletUnavailable as unavailable:
-            return Page(blocks=(Notice(text=unavailable.detail, link_text="Back to the team", href=team_url),))
+            return Page(blocks=(Notice(text=unavailable.detail, link_text="Back to the project", href=team_url),))
         blocks: list[Notice | Table] = [
-            Notice(text=f"Team {team_id}. {_wallet_balance(wallet)}", link_text="Back to the team", href=team_url)
+            Notice(text=f"Project {team_id}. {_wallet_balance(wallet)}", link_text="Back to the project", href=team_url)
         ]
         if wallet.has_ledger:
             blocks.append(

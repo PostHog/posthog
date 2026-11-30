@@ -279,7 +279,7 @@ def console_home(request: HttpRequest) -> HttpResponse:
         teams = _search_teams(query)
     if len(teams) == 1:
         if not query.isdigit():
-            messages.info(request, f'Opened the only team that matches "{query}".')
+            messages.info(request, f'Opened the only project that matches "{query}".')
         return redirect("admin_console_team", pk=teams[0].pk)
     organizations = list({team.organization_id: team.organization for team in teams}.values())
     return render(

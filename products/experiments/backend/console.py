@@ -264,7 +264,7 @@ def _runs_table(runs: list[StaffRecalculation], *, show_experiment: bool) -> Tab
     columns: tuple[str, ...] = (
         "Run",
         "Experiment",
-        "Team",
+        "Project",
         "Status",
         "Trigger",
         "Metrics",
@@ -328,7 +328,7 @@ class ExperimentsTool(ConsoleTool):
     title = "Experiments"
     owner = EXPERIMENTS
     group = "Product data"
-    description = "One team's experiments, with metric repairs, legacy engine migration and recalculations."
+    description = "One project's experiments, with metric repairs, legacy engine migration and recalculations."
 
     def place(self, request: HttpRequest) -> ToolPlace | None:
         experiment_id = _int_param(request, "experiment")
@@ -363,8 +363,8 @@ class ExperimentsTool(ConsoleTool):
         return Page(
             blocks=(
                 Notice(
-                    text="Open this page from the Experiments panel on a team page.",
-                    link_text="Find a team",
+                    text="Open this page from the Experiments panel on a project page.",
+                    link_text="Find a project",
                     href="/admin/console/",
                 ),
             )
@@ -380,14 +380,14 @@ class ExperimentsTool(ConsoleTool):
         return Page(
             blocks=(
                 Notice(
-                    text=f"Experiments of team {team_id}, newest first.",
-                    link_text="Back to the team",
+                    text=f"Experiments of project {team_id}, newest first.",
+                    link_text="Back to the project",
                     href=f"/admin/console/projects/{team_id}/",
                 ),
                 Table(
                     columns=("Experiment", "ID", "Status", "Engine", "Metric properties", "Created"),
                     rows=tuple(_experiment_row(experiment) for experiment in experiments.rows),
-                    empty_text="This team has no experiments.",
+                    empty_text="This project has no experiments.",
                 ),
                 *((experiments.paging,) if experiments.paging else ()),
             )
@@ -399,9 +399,9 @@ class ExperimentsTool(ConsoleTool):
             return Page(blocks=(Notice(text=f"No experiment has the ID {experiment_id}."),))
         blocks: list[Notice | Table | Live] = [
             Notice(
-                text=f"Experiment '{experiment.name}' ({experiment.id}) of team '{experiment.team_name}'. "
+                text=f"Experiment '{experiment.name}' ({experiment.id}) of project '{experiment.team_name}'. "
                 f"Status: {experiment.status}.",
-                link_text="All experiments of this team",
+                link_text="All experiments of this project",
                 href=_experiments_url(team=experiment.team_id),
             )
         ]
@@ -492,8 +492,8 @@ class ExperimentsTool(ConsoleTool):
             return Page(blocks=(Notice(text=f"No shared metric has the ID {saved_metric_id}."),))
         blocks = [
             Notice(
-                text=f"Shared metric '{saved_metric.name}' ({saved_metric.id}) of team '{saved_metric.team_name}'.",
-                link_text="All experiments of this team",
+                text=f"Shared metric '{saved_metric.name}' ({saved_metric.id}) of project '{saved_metric.team_name}'.",
+                link_text="All experiments of this project",
                 href=_experiments_url(team=saved_metric.team_id),
             )
         ]
@@ -537,7 +537,7 @@ class ExperimentsTool(ConsoleTool):
                     danger=True,
                     form_class=ReasonForm,
                     description=f"Creates a new-engine copy of shared metric '{saved_metric.name}' ({saved_metric.id}) "
-                    f"of team '{saved_metric.team_name}'. The original stays as it is.",
+                    f"of project '{saved_metric.team_name}'. The original stays as it is.",
                     undo_hint="To undo, delete the copy in the project.",
                 )
             ]
@@ -558,7 +558,7 @@ class ExperimentsTool(ConsoleTool):
                     danger=True,
                     form_class=ReasonForm,
                     description=f"Rewrites the metric properties of experiment '{experiment.name}' ({experiment.id}) "
-                    f"of team '{experiment.team_name}' from the old dict format to the list format.",
+                    f"of project '{experiment.team_name}' from the old dict format to the list format.",
                     undo_hint="This cannot be undone. The old metric values are not kept.",
                 )
             )
@@ -574,7 +574,7 @@ class ExperimentsTool(ConsoleTool):
                     danger=True,
                     form_class=ReasonForm,
                     description=f"Creates a new-engine copy of experiment '{experiment.name}' ({experiment.id}) "
-                    f"of team '{experiment.team_name}'. The original stays as it is.",
+                    f"of project '{experiment.team_name}'. The original stays as it is.",
                     undo_hint="To undo, delete the copy in the project.",
                 )
             )
@@ -590,7 +590,7 @@ class ExperimentRecalculationsTool(ConsoleTool):
     title = "Experiment recalculations"
     owner = EXPERIMENTS
     group = "Product data"
-    description = "Metrics recalculation runs across teams, and controls for a stuck run."
+    description = "Metrics recalculation runs across projects, and controls for a stuck run."
 
     def place(self, request: HttpRequest) -> ToolPlace | None:
         run_id = _uuid_param(request, "run")
@@ -621,7 +621,7 @@ class ExperimentRecalculationsTool(ConsoleTool):
         runs = self.live(request, "runs")
         assert runs is not None
         if experiment_id is None:
-            heading = Notice(text=f"The {RECENT_RUNS} newest recalculations across all teams.")
+            heading = Notice(text=f"The {RECENT_RUNS} newest recalculations across all projects.")
         else:
             heading = Notice(
                 text=f"The {RECENT_RUNS} newest recalculations of experiment {experiment_id}.",
@@ -640,7 +640,7 @@ class ExperimentRecalculationsTool(ConsoleTool):
         return Page(
             blocks=(
                 Notice(
-                    text=f"Recalculation {run.id} of experiment {run.experiment_id}, team {run.team_id}.",
+                    text=f"Recalculation {run.id} of experiment {run.experiment_id}, project {run.team_id}.",
                     link_text="Open the experiment to retry its latest failures",
                     href=_experiments_url(experiment=run.experiment_id),
                 ),
@@ -683,7 +683,7 @@ class ExperimentRecalculationsTool(ConsoleTool):
                     danger=True,
                     form_class=ReasonForm,
                     description=f"Stops the workflow of recalculation {run.id} of experiment {run.experiment_id}, "
-                    f"team {run.team_id}, and marks the run failed.",
+                    f"project {run.team_id}, and marks the run failed.",
                     undo_hint="This cannot be undone. Start a new recalculation to compute the metrics again.",
                 ),
                 ToolOperation(
@@ -693,7 +693,7 @@ class ExperimentRecalculationsTool(ConsoleTool):
                     danger=True,
                     form_class=ReasonForm,
                     description=f"Stops the workflow of recalculation {run.id} of experiment {run.experiment_id}, "
-                    f"team {run.team_id}, and marks the run completed. "
+                    f"project {run.team_id}, and marks the run completed. "
                     "The experiment shows the results the run saved so far.",
                     undo_hint="This cannot be undone. Start a new recalculation to compute the metrics again.",
                 ),

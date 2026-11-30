@@ -160,14 +160,14 @@ class TestManagedWarehouseConsolePanel(BaseTest):
 
         assert "Managed warehouse" in content
         assert "duckgres.example.com" in content
-        assert "Enable backfill for a team" in content and "Deprovision warehouse" in content
+        assert "Enable backfill for a project" in content and "Deprovision warehouse" in content
         assert "example-password" not in content
 
         ManagedWarehouseSourceLifecycle.objects.create(organization=self.organization, desired_active=False)
         content = self.client.get(self.organization_url).content.decode()
 
         assert "Deprovisioned" in content
-        assert "Enable backfill for a team" not in content and "Deprovision warehouse" in content
+        assert "Enable backfill for a project" not in content and "Deprovision warehouse" in content
         assert "Provision warehouse" in content
 
     def _provision(self, team_id: int, **extra: str):

@@ -153,7 +153,7 @@ class ProjectSecretApiKeysPanel(Panel):
     def facts(self, obj: Model) -> list[Fact]:
         assert isinstance(obj, Team)
         keys = self._keys(obj)
-        return _key_facts(keys, len(keys), "This team has no project secret API keys.")
+        return _key_facts(keys, len(keys), "This project has no project secret API keys.")
 
     def operations(self, obj: Model) -> list[Operation]:
         assert isinstance(obj, Team)
@@ -168,7 +168,7 @@ class ProjectSecretApiKeysPanel(Panel):
                 danger=True,
                 description=(
                     "The key gets a new value, so whatever uses the old one stops working, and the project's "
-                    "admins get an email. A key that mirrors the team's legacy secret token is deleted instead, "
+                    "admins get an email. A key that mirrors the project's legacy secret token is deleted instead, "
                     "and the email asks the admins to rotate that token."
                 ),
                 form_class=_exposed_key_form(keys),
@@ -482,7 +482,7 @@ class OrganizationPersonalApiKeysTool(ConsoleTool):
 
 
 class MovedKeyOwners:
-    """API keys have no console page of their own. An old roll URL leads to the page of the user or team that owns the key."""
+    """API keys have no console page of their own. An old roll URL leads to the page of the user or project that owns the key."""
 
     @staticmethod
     def personal_api_key(pk: str) -> MovedRecord | None:

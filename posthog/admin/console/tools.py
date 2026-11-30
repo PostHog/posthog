@@ -63,7 +63,7 @@ class TableSelect:
 
 @frozen
 class GroupRow:
-    """A full-width row that heads the rows below it, for example an organization above its teams."""
+    """A full-width row that heads the rows below it, for example an organization above its projects."""
 
     text: str
     detail: str = ""
@@ -547,7 +547,7 @@ class ToolPlace:
 
 
 class ConsoleTool:
-    """A console page that is not about one record, for example a report across all teams.
+    """A console page that is not about one record, for example a report across all projects.
 
     A tool returns a `Page` of blocks and, optionally, operations. The console renders both, so tools need no
     templates.

@@ -24,7 +24,7 @@ def _months(value: int | None) -> Cell:
 
 def _source(retention: ConfiguredEventsRetention) -> str:
     if retention.team_months is not None:
-        return "Team setting"
+        return "Project setting"
     if retention.organization_default_months is not None:
         return "Organization default"
     return "Not set"
@@ -67,7 +67,7 @@ class EventsRetentionTool(ConsoleTool):
     title = "Events retention"
     owner = CLICKHOUSE
     group = "Data deletion"
-    description = "Deletion retention per team, and the month the monthly cleanup deletes up to."
+    description = "Deletion retention per project, and the month the monthly cleanup deletes up to."
 
     def page(self, request: HttpRequest) -> Page:
         # The paginator only works out the page bounds, so the query reads the rows of one page.
@@ -87,16 +87,23 @@ class EventsRetentionTool(ConsoleTool):
             blocks=(
                 Notice(
                     text=(
-                        "Billing months come from the team's billing plan. They only hide older events in queries. "
+                        "Billing months come from the project's billing plan. They only hide older events in queries. "
                         "Retention is the period set in settings. The cleanup deletes past it every month. The "
                         "cleanup deletes one calendar month at a time, and only when every event in that month is "
                         "older than the retention."
                     )
                 ),
                 Table(
-                    columns=("Team", "Billing months", "Team setting", "Retention", "Source", "Deletes months before"),
+                    columns=(
+                        "Project",
+                        "Billing months",
+                        "Project setting",
+                        "Retention",
+                        "Source",
+                        "Deletes months before",
+                    ),
                     rows=tuple(rows),
-                    empty_text="No team has a deletion retention yet. Set one on the organization or team page.",
+                    empty_text="No project has a deletion retention yet. Set one on the organization or project page.",
                 ),
                 *((positions.paging,) if positions.paging else ()),
             )

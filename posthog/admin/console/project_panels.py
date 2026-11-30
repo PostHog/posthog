@@ -49,7 +49,7 @@ def _report_deletion(request: HttpRequest, project: Project, teams: list[Team]) 
     )
     if teams:
         report_user_action(
-            user, "project deleted", {"project_name": project.name}, team=teams[0], analytics_props=analytics_props
+            user, "team deleted", {"project_name": project.name}, team=teams[0], analytics_props=analytics_props
         )
 
 

@@ -154,7 +154,7 @@ class TestExperimentsConsole(BaseTest):
         )
 
         confirm_page = self.client.get(f"/admin/console/tools/experiment-recalculations/{operation_key}/?run={run.pk}")
-        assert f"recalculation {run.pk} of experiment {self.experiment.pk}, team {self.team.pk}" in (
+        assert f"recalculation {run.pk} of experiment {self.experiment.pk}, project {self.team.pk}" in (
             confirm_page.content.decode()
         )
 

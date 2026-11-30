@@ -78,8 +78,8 @@ class ConfirmTeamIdForm(DeletionForm):
     # These deletions cover more than staff can check by eye, so a real run needs the team ID typed out.
     confirm_team_id = forms.CharField(
         required=False,
-        label="Team ID",
-        help_text="Type the ID of this team, shown above, to delete for real. A dry run does not need it.",
+        label="Project ID",
+        help_text="Type the ID of this project, shown above, to delete for real. A dry run does not need it.",
     )
     field_order = ["dry_run", "confirm_team_id", "reason"]
 
@@ -233,7 +233,7 @@ def _typed_team_id_matches(team: Team, form: forms.Form) -> bool:
 
 
 class StartDeletion:
-    """Runs one kind of deletion, then sends staff to the team's runs, where the new run shows up."""
+    """Runs one kind of deletion, then sends staff to the project's runs, where the new run shows up."""
 
     def __init__(self, kind: str) -> None:
         self.kind = kind
@@ -241,7 +241,7 @@ class StartDeletion:
     def __call__(self, request: HttpRequest, obj: Model, form: forms.Form | None) -> HttpResponse | None:
         assert isinstance(obj, Team) and form is not None
         if "confirm_team_id" in form.fields and not _typed_team_id_matches(obj, form):
-            messages.error(request, f"Type {obj.pk}, the ID of this team, to delete its recordings.")
+            messages.error(request, f"Type {obj.pk}, the ID of this project, to delete its recordings.")
             return HttpResponse(status=400)
         try:
             if self.kind == "person":
@@ -287,7 +287,7 @@ class PreviewDeletion:
     def __call__(self, request: HttpRequest, obj: Model, form: forms.Form) -> Page:
         assert isinstance(obj, Team)
         if "confirm_team_id" in form.fields and not _typed_team_id_matches(obj, form):
-            form.add_error("confirm_team_id", f"Type {obj.pk}, the ID of this team, to delete for real.")
+            form.add_error("confirm_team_id", f"Type {obj.pk}, the ID of this project, to delete for real.")
         dry_run = form.cleaned_data["dry_run"]
         notice = (
             "Dry run: nothing is deleted. The run counts the recordings that match, and its certificate says it was a dry run."
@@ -295,7 +295,7 @@ class PreviewDeletion:
             else f"This permanently deletes the recordings below from {obj.name} ({obj.pk}). It cannot be undone."
         )
         rows = [
-            Row(cells=(Cell(text="Team"), Cell(text=f"{obj.name} ({obj.pk})"))),
+            Row(cells=(Cell(text="Project"), Cell(text=f"{obj.name} ({obj.pk})"))),
             *self._scope_rows(obj, form),
             Row(
                 cells=(
@@ -315,7 +315,9 @@ class PreviewDeletion:
                 Row(cells=(Cell(text="Distinct IDs"), Cell(text=_sample(distinct_ids), mono=True))),
             ]
         if self.kind == "team":
-            return [Row(cells=(Cell(text="Recordings"), Cell(text="Every recording of this team", tone=Tone.WARNING)))]
+            return [
+                Row(cells=(Cell(text="Recordings"), Cell(text="Every recording of this project", tone=Tone.WARNING)))
+            ]
         if self.kind == "filters":
             assert isinstance(form, FilterDeletionForm)
             return [Row(cells=(Cell(text="Recordings matching"), Cell(text=describe_query(form.filters().query()))))]
@@ -385,7 +387,7 @@ class SessionRecordingsPanel(Panel):
                 "team",
                 "delete-all",
                 "Delete all recordings",
-                "Deletes every recording of this team.",
+                "Deletes every recording of this project.",
                 ConfirmTeamIdForm,
             ),
         ]
@@ -472,7 +474,7 @@ class RecordingDeletionsTool(ConsoleTool):
     title = "Recording deletions"
     owner = REPLAY
     group = "Data deletion"
-    description = "The recording deletions of one team, followed in Temporal, and their deletion certificates."
+    description = "The recording deletions of one project, followed in Temporal, and their deletion certificates."
 
     subject = "team"
 
@@ -486,8 +488,8 @@ class RecordingDeletionsTool(ConsoleTool):
             return Page(
                 blocks=(
                     Notice(
-                        text="Open this page from the Session recordings panel on a team page.",
-                        link_text="Find a team",
+                        text="Open this page from the Session recordings panel on a project page.",
+                        link_text="Find a project",
                         href="/admin/console/",
                     ),
                 )
@@ -499,7 +501,7 @@ class RecordingDeletionsTool(ConsoleTool):
             blocks=(
                 Notice(
                     text=f"Deletions of {team.name} ({team.pk}).",
-                    link_text="Back to the team",
+                    link_text="Back to the project",
                     href=f"{team_url}#panel-{PANEL_KEY}",
                 ),
                 runs,
@@ -533,7 +535,7 @@ class RecordingDeletionsTool(ConsoleTool):
             block=Table(
                 columns=("Workflow", "Type", "Status", "Started", "Finished", "Certificate", "Download"),
                 rows=tuple(rows),
-                empty_text="No deletions have run for this team yet.",
+                empty_text="No deletions have run for this project yet.",
             ),
             refresh_seconds=REFRESH_SECONDS_WHILE_RUNNING if running or waiting_for_new_run else None,
         )
