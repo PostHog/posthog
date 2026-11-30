@@ -191,7 +191,7 @@ describe('weekly engineering analytics digest', () => {
                 ['merged PRs', '100', '70', '+42.9%'],
                 ['ready→merge median', '1h', '2h', '-50.0%'],
             ])
-            assert.match(blocks[2].text.text, /\$50,000 of \$60,000 used through 2026-10-04/)
+            assert.match(blocks[2].text.text, /\$50,000 of \$60,000 of list-price credit used through 2026-10-04/)
             assert.match(
                 blocks[2].text.text,
                 /runs out around 2026-11-05, 56 days before the contract ends on 2027-01-01\.$/
