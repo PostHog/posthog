@@ -38,7 +38,8 @@ from products.managed_warehouse.backend.facade.temporal import (
     DataImportsDuckLakeCopyInputs,
     DuckLakeCopyDataImportsWorkflow,
 )
-from products.warehouse_sources.backend.logic.catalog_hint_application import apply_hints, hints_waiting
+from products.warehouse_sources.backend.logic.catalog_hint_application import apply_hints
+from products.warehouse_sources.backend.logic.catalog_hints import hints_waiting
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.temporal.data_imports.external_product_hooks import (
@@ -229,6 +230,10 @@ def apply_catalog_hints_activity(inputs: PostImportWorkflowInputs) -> None:
 
 
 async def _start_catalog_hints(inputs: PostImportWorkflowInputs, ctx: PostImportContext) -> None:
+    # During a rolling deploy an old worker skips this unknown step and records no command, so a history
+    # without the marker must replay without the activity.
+    if not workflow.patched("post-import-catalog-hints-2026-11"):
+        return
     # Awaited, so the hints land before semantic enrichment starts and the LLM skips the described columns.
     try:
         await workflow.execute_activity(

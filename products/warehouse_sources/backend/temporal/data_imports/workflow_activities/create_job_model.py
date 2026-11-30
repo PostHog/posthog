@@ -18,6 +18,7 @@ from posthog.temporal.common.errors import NonReportableError
 from posthog.temporal.common.logger import get_logger
 
 from products.data_warehouse.backend.facade.api import delete_external_data_schedule
+from products.warehouse_sources.backend.logic.catalog_hints import hints_waiting
 from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
 from products.warehouse_sources.backend.models.column_statistics import WarehouseColumnStatistics
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
@@ -330,6 +331,9 @@ def _fast_return_eligible(
     if enrichment_needed or statistics_needed:
         return False
     if data_quality_checks_needed_for(team_id, schema.table_id):
+        return False
+    # The post-import step applies waiting catalog hints, and a fast return skips that step.
+    if hints_waiting(team_id, schema.source_id, schema.name):
         return False
 
     stamped = schema.last_full_run

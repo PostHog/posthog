@@ -3,14 +3,19 @@ import uuid
 import pytest
 from posthog.test.base import BaseTest
 
-from products.warehouse_sources.backend.logic.catalog_hint_application import apply_hints, decide
+from django.utils import timezone
+
+from products.warehouse_sources.backend.logic.catalog_hint_application import HintOutcome, _record, apply_hints, decide
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
 from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
-from products.warehouse_sources.backend.types import WarehouseColumnAnnotationDescriptionSource as Source
+from products.warehouse_sources.backend.types import (
+    WarehouseCatalogHintStatus,
+    WarehouseColumnAnnotationDescriptionSource as Source,
+)
 
 
 @pytest.mark.parametrize(
@@ -89,3 +94,63 @@ class TestApplyHints(BaseTest):
             "userId": ("applied", ""),
             "missing": ("dropped", "column_not_synced"),
         }
+
+    def test_a_curated_table_keeps_its_curated_descriptions_under_renamed_columns(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Stripe",
+        )
+        credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=self.team)
+        table = DataWarehouseTable.objects.create(
+            name="stripe_customer",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=source,
+            columns={name: {"clickhouse": "Nullable(String)"} for name in ("created", "custom_note")},
+        )
+        schema = ExternalDataSchema.objects.create(name="Customer", team_id=self.team.pk, source=source, table=table)
+        for column in ("", "created", "custom_note"):
+            WarehouseCatalogHint.objects.for_team(self.team.pk).create(
+                team=self.team,
+                source=source,
+                table_name="Customer",
+                column_name=column,
+                description="From code.",
+                code_path="app/billing.py",
+            )
+
+        apply_hints(self.team.pk, schema.id)
+
+        statuses = {
+            h.column_name: (h.status, h.drop_reason) for h in WarehouseCatalogHint.objects.for_team(self.team.pk)
+        }
+        assert statuses == {
+            "": ("dropped", "outranked"),
+            "created": ("dropped", "outranked"),
+            "custom_note": ("applied", ""),
+        }
+
+    def test_a_hint_re_sent_during_a_run_stays_pending(self) -> None:
+        source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+        )
+        hint = WarehouseCatalogHint.objects.for_team(self.team.pk).create(
+            team=self.team, source=source, table_name="orders", column_name="", description="Old.", code_path="a.py"
+        )
+        read_by_the_run = WarehouseCatalogHint.objects.for_team(self.team.pk).get(id=hint.id)
+        WarehouseCatalogHint.objects.for_team(self.team.pk).filter(id=hint.id).update(
+            description="New.", updated_at=timezone.now()
+        )
+
+        _record(read_by_the_run, HintOutcome(status=WarehouseCatalogHintStatus.APPLIED), timezone.now())
+
+        assert WarehouseCatalogHint.objects.for_team(self.team.pk).get(id=hint.id).status == "pending"

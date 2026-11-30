@@ -42,8 +42,11 @@ def _schema(**config_overrides) -> ExternalDataSchema:
     )
 
 
-def _run(schema: ExternalDataSchema, *, enrichment=False, statistics=False, data_quality=False):
-    with patch(f"{_MODULE}.data_quality_checks_needed_for", return_value=data_quality):
+def _run(schema: ExternalDataSchema, *, enrichment=False, statistics=False, data_quality=False, hints=False):
+    with (
+        patch(f"{_MODULE}.data_quality_checks_needed_for", return_value=data_quality),
+        patch(f"{_MODULE}.hints_waiting", return_value=hints),
+    ):
         return _fast_return_eligible(
             schema=schema,
             team_id=1,
@@ -101,6 +104,7 @@ class TestFastReturnEligibility:
             ("enrichment", {"enrichment": True}),
             ("statistics", {"statistics": True}),
             ("data_quality", {"data_quality": True}),
+            ("catalog_hints", {"hints": True}),
         ]
     )
     def test_outstanding_repair_work_blocks_eligibility(self, _name: str, gates: dict):

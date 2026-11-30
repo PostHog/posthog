@@ -8,7 +8,6 @@ before semantic enrichment, so the LLM describes only the columns that the code 
 from datetime import datetime
 from uuid import UUID
 
-from django.db.models import QuerySet
 from django.utils import timezone
 
 import structlog
@@ -16,11 +15,16 @@ import structlog
 from posthog.dataclasses import frozen
 from posthog.llm.semantic_enrichment import upsert_column_annotation
 
+from products.warehouse_sources.backend.logic.catalog_hints import waiting_hints
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.column_annotation import WarehouseColumnAnnotation
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_table_definitions import get_hogql_column_name_mapping
 from products.warehouse_sources.backend.models.table import DataWarehouseTable
 from products.warehouse_sources.backend.temporal.data_imports.naming_convention import NamingConvention
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.canonical_descriptions import (
+    get_canonical_descriptions_for_source,
+)
 from products.warehouse_sources.backend.types import (
     WarehouseCatalogHintDropReason,
     WarehouseCatalogHintStatus,
@@ -57,42 +61,36 @@ def decide(*, column_synced: bool, existing_source: str | None) -> HintOutcome:
     return HintOutcome(status=WarehouseCatalogHintStatus.APPLIED)
 
 
-def _waiting_hints(team_id: int, source_id: UUID, table_name: str) -> QuerySet[WarehouseCatalogHint]:
-    # A hint for a column the table did not sync yet is retried, because a later sync can add the column.
-    return WarehouseCatalogHint.objects.for_team(team_id).filter(
-        source_id=source_id,
-        table_name=table_name,
-        status__in=[WarehouseCatalogHintStatus.PENDING, WarehouseCatalogHintStatus.DROPPED],
-        drop_reason__in=["", WarehouseCatalogHintDropReason.COLUMN_NOT_SYNCED],
-    )
-
-
-def hints_waiting(team_id: int, source_id: UUID, table_name: str) -> bool:
-    return _waiting_hints(team_id, source_id, table_name).exists()
-
-
 def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
     schema = (
-        ExternalDataSchema.objects.select_related("table").filter(team_id=team_id, id=schema_id, deleted=False).first()
+        ExternalDataSchema.objects.select_related("table", "source")
+        .filter(team_id=team_id, id=schema_id, deleted=False)
+        .first()
     )
     if schema is None or schema.table is None:
         return AppliedHints(applied=0, dropped=0)
-    hints = list(_waiting_hints(team_id, schema.source_id, schema.name))
+    hints = list(waiting_hints(team_id, schema.source_id, schema.name))
     if not hints:
         return AppliedHints(applied=0, dropped=0)
 
     table = schema.table
+    hogql_by_raw = get_hogql_column_name_mapping(table.table_name_without_prefix())
     synced_columns = {column["name"] for column in table.get_user_facing_columns()}
-    existing_sources = dict(
-        WarehouseColumnAnnotation.objects.for_team(team_id)
-        .filter(table=table)
-        .values_list("column_name", "description_source")
-    )
+    existing_sources = {
+        **_curated_sources(schema, hogql_by_raw),
+        **dict(
+            WarehouseColumnAnnotation.objects.for_team(team_id)
+            .filter(table=table)
+            .values_list("column_name", "description_source")
+        ),
+    }
     now = timezone.now()
-    changed: list[WarehouseCatalogHint] = []
+    applied = 0
     for hint in hints:
-        # The sync stores each source column in snake case, so `userId` is the column `user_id`.
-        column_name = NamingConvention.normalize_identifier(hint.column_name) if hint.column_name else ""
+        # The sync stores each source column in snake case, and a curated source renames some columns
+        # (Stripe's `created` is `created_at`), so map the name to the one the synced table uses.
+        normalized = NamingConvention.normalize_identifier(hint.column_name) if hint.column_name else ""
+        column_name = hogql_by_raw.get(normalized, normalized)
         outcome = decide(
             column_synced=column_name == "" or column_name in synced_columns,
             existing_source=existing_sources.get(column_name),
@@ -102,11 +100,8 @@ def apply_hints(team_id: int, schema_id: UUID) -> AppliedHints:
             outcome = HintOutcome(
                 status=WarehouseCatalogHintStatus.DROPPED, drop_reason=WarehouseCatalogHintDropReason.OUTRANKED
             )
-        if _record(hint, outcome, now):
-            changed.append(hint)
-
-    WarehouseCatalogHint.objects.for_team(team_id).bulk_update(changed, ["status", "drop_reason", "updated_at"])
-    applied = sum(1 for hint in hints if hint.status == WarehouseCatalogHintStatus.APPLIED)
+        _record(hint, outcome, now)
+        applied += outcome.status == WarehouseCatalogHintStatus.APPLIED
     result = AppliedHints(applied=applied, dropped=len(hints) - applied)
     logger.info(
         "warehouse_catalog_hints.applied",
@@ -133,11 +128,28 @@ def _write(team_id: int, table: DataWarehouseTable, column_name: str, hint: Ware
     )
 
 
-def _record(hint: WarehouseCatalogHint, outcome: HintOutcome, now: datetime) -> bool:
+def _curated_sources(schema: ExternalDataSchema, hogql_by_raw: dict[str, str]) -> dict[str, str]:
+    """The columns that a curated description covers, marked canonical.
+
+    Enrichment writes curated descriptions only to columns without one, so a hint written first on a
+    table's first sync would keep the curated text out.
+    """
+    curated = get_canonical_descriptions_for_source(
+        schema.source.source_type, table_prefix=schema.source.prefix or ""
+    ).get(schema.name, {})
+    canonical = WarehouseColumnAnnotationDescriptionSource.CANONICAL
+    sources: dict[str, str] = {hogql_by_raw.get(raw, raw): canonical for raw in curated.get("columns") or {}}
+    if curated.get("description"):
+        sources[""] = canonical
+    return sources
+
+
+def _record(hint: WarehouseCatalogHint, outcome: HintOutcome, now: datetime) -> None:
     drop_reason = outcome.drop_reason or ""
     if hint.status == outcome.status and hint.drop_reason == drop_reason:
-        return False
-    hint.status = outcome.status
-    hint.drop_reason = drop_reason
-    hint.updated_at = now
-    return True
+        return
+    # The read above is the version this run applied. A hint re-sent since then has a newer updated_at,
+    # so it stays pending and the next sync applies its new text.
+    WarehouseCatalogHint.objects.for_team(hint.team_id, canonical=True).filter(
+        id=hint.id, updated_at=hint.updated_at
+    ).update(status=outcome.status, drop_reason=drop_reason, updated_at=now)

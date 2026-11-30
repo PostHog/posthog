@@ -11,6 +11,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from uuid import UUID
 
 from django.db import transaction
+from django.db.models import QuerySet
 
 from posthog.dataclasses import frozen
 from posthog.models import User
@@ -24,6 +25,7 @@ from posthog.models.utils import (
 
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.types import WarehouseCatalogHintDropReason, WarehouseCatalogHintStatus
 
 MAX_HINTS_PER_CALL = 500
 MAX_DESCRIPTION_LENGTH = 500
@@ -224,3 +226,20 @@ def _source_tables(team_id: int, source_id: UUID, names: set[str]) -> dict[str, 
         if isinstance(source_schema, str) and isinstance(source_table, str):
             tables.setdefault(f"{source_schema}.{source_table}", table)
     return tables
+
+
+def waiting_hints(team_id: int, source_id: UUID, table_name: str) -> QuerySet[WarehouseCatalogHint]:
+    """The table's hints that the post-sync step still has to apply.
+
+    A hint for a column the table did not sync is retried, because a later sync can add the column.
+    """
+    return WarehouseCatalogHint.objects.for_team(team_id).filter(
+        source_id=source_id,
+        table_name=table_name,
+        status__in=[WarehouseCatalogHintStatus.PENDING, WarehouseCatalogHintStatus.DROPPED],
+        drop_reason__in=["", WarehouseCatalogHintDropReason.COLUMN_NOT_SYNCED],
+    )
+
+
+def hints_waiting(team_id: int, source_id: UUID, table_name: str) -> bool:
+    return waiting_hints(team_id, source_id, table_name).exists()

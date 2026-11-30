@@ -28,11 +28,15 @@ class WarehouseCatalogHint(TeamScopedRootMixin, CreatedMetaFields, UpdatedMetaFi
     code_path = models.CharField(max_length=512)
     code_line = models.PositiveIntegerField(null=True, blank=True)
     commit_sha = models.CharField(max_length=40, blank=True, default="")
+    # Database defaults too, so an API pod still on the previous release can insert a hint after the migration.
     status = models.CharField(
-        max_length=16, choices=WarehouseCatalogHintStatus.choices, default=WarehouseCatalogHintStatus.PENDING
+        max_length=16,
+        choices=WarehouseCatalogHintStatus.choices,
+        default=WarehouseCatalogHintStatus.PENDING,
+        db_default=WarehouseCatalogHintStatus.PENDING,
     )
     drop_reason = models.CharField(
-        max_length=32, choices=WarehouseCatalogHintDropReason.choices, blank=True, default=""
+        max_length=32, choices=WarehouseCatalogHintDropReason.choices, blank=True, default="", db_default=""
     )
 
     __repr__ = sane_repr("source_id", "table_name", "column_name")
