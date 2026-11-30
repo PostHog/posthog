@@ -1,4 +1,7 @@
+import json
+import hashlib
 import dataclasses
+import urllib.parse
 from collections.abc import Iterator
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Optional
@@ -42,13 +45,15 @@ class PowerBiAdminResumeConfig:
     """Cursor for whichever endpoint the job is walking.
 
     Activity events walk one UTC day at a time, with `continuation_token` holding the
-    mid-day cursor. Inventory endpoints walk an OData `$skip` offset. Both live in one
-    dataclass, and the manager is namespaced per endpoint so the formats never mix.
+    mid-day cursor. Inventory endpoints walk an OData `$skip` offset. Fan-out endpoints walk
+    the parent list's `$skip` offset plus `parent_index`, the next parent on that page. All
+    live in one dataclass, and the manager is namespaced per endpoint so the formats never mix.
     """
 
     next_day: Optional[str] = None
     continuation_token: Optional[str] = None
     skip: Optional[int] = None
+    parent_index: Optional[int] = None
 
 
 def _coerce_date(value: Any) -> Optional[date]:
@@ -266,6 +271,74 @@ def _flatten_children(parents: list[dict[str, Any]], config: PowerBiAdminEndpoin
     ]
 
 
+def _fetch_children(
+    client: PowerBiAdminClient,
+    logger: FilteringBoundLogger,
+    config: PowerBiAdminEndpointConfig,
+    parent_id: str,
+) -> list[dict[str, Any]]:
+    assert config.parent_id_column is not None
+    path = config.path.format(id=urllib.parse.quote(parent_id, safe=""))
+    try:
+        body = client.get(path)
+    except requests.HTTPError as e:
+        # The parent list can name an item that was deleted before its children were read.
+        if e.response is not None and e.response.status_code == 404:
+            logger.info(f"Power BI admin: {config.name} parent {parent_id} no longer exists, skipping it")
+            return []
+        raise
+
+    rows = []
+    for child in body.get(config.data_key) or []:
+        row = {**child, config.parent_id_column: parent_id}
+        if config.row_hash_column:
+            canonical = json.dumps(child, sort_keys=True, default=str)
+            row[config.row_hash_column] = hashlib.sha256(canonical.encode()).hexdigest()
+        rows.append(row)
+    return rows
+
+
+def _fanout_pages(
+    client: PowerBiAdminClient,
+    logger: FilteringBoundLogger,
+    resumable_source_manager: ResumableSourceManager[PowerBiAdminResumeConfig],
+    endpoint: str,
+    start_skip: int,
+    start_index: int,
+) -> Iterator[list[dict[str, Any]]]:
+    config = POWER_BI_ADMIN_ENDPOINTS[endpoint]
+    assert config.parent_path is not None
+    skip = start_skip
+    index = start_index
+
+    for page in range(MAX_ODATA_PAGES):
+        params = {"$top": str(config.page_size), "$skip": str(skip), **config.parent_params}
+        parents = client.get(config.parent_path, params=params).get("value") or []
+        is_last_page = len(parents) < config.page_size
+
+        for position in range(index, len(parents)):
+            parent_id = parents[position].get("id")
+            rows = _fetch_children(client, logger, config, str(parent_id)) if parent_id else []
+            if position + 1 == len(parents) and not is_last_page:
+                next_state = PowerBiAdminResumeConfig(skip=skip + len(parents), parent_index=0)
+            else:
+                next_state = PowerBiAdminResumeConfig(skip=skip, parent_index=position + 1)
+            resumable_source_manager.save_state(next_state)
+            if rows:
+                yield rows
+            else:
+                resumable_source_manager.safe_point()
+
+        if is_last_page:
+            return
+
+        skip += len(parents)
+        index = 0
+
+        if page == MAX_ODATA_PAGES - 1:
+            logger.warning(f"Power BI admin: hit the {MAX_ODATA_PAGES}-page cap for {endpoint}, later rows are skipped")
+
+
 def _single_page(client: PowerBiAdminClient, endpoint: str) -> Iterator[list[dict[str, Any]]]:
     config = POWER_BI_ADMIN_ENDPOINTS[endpoint]
     body = client.get(config.path)
@@ -341,6 +414,12 @@ def _get_rows(
         return
 
     start_skip = resume.skip if resume is not None and resume.skip is not None else 0
+
+    if config.parent_path is not None:
+        start_index = resume.parent_index if resume is not None and resume.parent_index is not None else 0
+        yield from _fanout_pages(client, logger, resumable_source_manager, endpoint, start_skip, start_index)
+        return
+
     yield from _odata_pages(client, logger, resumable_source_manager, endpoint, start_skip)
 
 

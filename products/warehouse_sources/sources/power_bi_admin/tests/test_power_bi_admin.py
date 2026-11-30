@@ -1,3 +1,4 @@
+import dataclasses
 import urllib.parse
 from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
@@ -21,6 +22,7 @@ from products.warehouse_sources.sources.power_bi_admin.power_bi_admin import (
     validate_credentials,
 )
 from products.warehouse_sources.sources.power_bi_admin.settings import (
+    ACTIVE_WORKSPACES_FILTER,
     ACTIVITY_EVENTS_ENDPOINT,
     ODATA_PAGE_SIZE,
     POWER_BI_ADMIN_ENDPOINTS,
@@ -453,6 +455,132 @@ class TestInventoryEndpoints:
 
     def test_empty_response_yields_nothing(self) -> None:
         assert _run("groups", [_body(200, {"value": []})]).items == []
+
+
+def _fanout_api(
+    parent_pages: dict[str, list[dict[str, Any]]],
+    children: dict[str, ScriptedResponse],
+) -> Callable[[RecordedRequest], ScriptedResponse]:
+    """Answer parent list pages by `$skip` and child requests by their path."""
+
+    def respond(request: RecordedRequest) -> ScriptedResponse:
+        skip = request.param("$skip")
+        if skip is not None:
+            return _body(200, {"value": parent_pages[skip]})
+        if request.path not in children:
+            raise UnexpectedRequest(f"no answer for {request.url}")
+        return children[request.path]
+
+    return respond
+
+
+def _users(*identifiers: str) -> ScriptedResponse:
+    return _body(200, {"value": [{"identifier": identifier, "principalType": "User"} for identifier in identifiers]})
+
+
+class TestFanOutEndpoints:
+    @parameterized.expand(
+        [
+            ("workspace_users", "groups", "workspace_id", {"$filter": ACTIVE_WORKSPACES_FILTER}),
+            ("dataset_users", "datasets", "dataset_id", {}),
+            ("report_users", "reports", "report_id", {}),
+        ]
+    )
+    def test_each_parent_is_fetched_once_and_its_rows_carry_the_parent_id(
+        self, endpoint: str, parent: str, parent_column: str, parent_filter: dict[str, str]
+    ) -> None:
+        prefix = f"/v1.0/myorg/admin/{parent}"
+        api = _fanout_api(
+            {"0": [{"id": "p1"}, {"id": "p2"}, {"name": "no id"}]},
+            {f"{prefix}/p1/users": _users("a@example.com", "b@example.com"), f"{prefix}/p2/users": _users()},
+        )
+
+        result = _run(endpoint, api)
+
+        assert result.items == [
+            [
+                {"identifier": "a@example.com", "principalType": "User", parent_column: "p1"},
+                {"identifier": "b@example.com", "principalType": "User", parent_column: "p1"},
+            ]
+        ]
+        gets = _api_requests(result.requests)
+        assert [request.path for request in gets] == [prefix, f"{prefix}/p1/users", f"{prefix}/p2/users"]
+        assert _activity_params(result)[0] == {"$top": str(ODATA_PAGE_SIZE), "$skip": "0", **parent_filter}
+
+    def test_full_parent_page_advances_skip_and_state_names_the_next_parent(self) -> None:
+        small = dataclasses.replace(POWER_BI_ADMIN_ENDPOINTS["report_users"], page_size=2)
+        prefix = "/v1.0/myorg/admin/reports"
+        api = _fanout_api(
+            {"0": [{"id": "r1"}, {"id": "r2"}], "2": [{"id": "r3"}]},
+            {f"{prefix}/{r}/users": _users(f"{r}@example.com") for r in ("r1", "r2", "r3")},
+        )
+
+        with mock.patch.dict(POWER_BI_ADMIN_ENDPOINTS, {"report_users": small}):
+            result = _run("report_users", api)
+
+        assert [row["report_id"] for batch in result.items for row in batch] == ["r1", "r2", "r3"]
+        assert _skips(result) == ["0", None, None, "2", None]
+        assert result.saved_states == [
+            PowerBiAdminResumeConfig(skip=0, parent_index=1),
+            PowerBiAdminResumeConfig(skip=2, parent_index=0),
+            PowerBiAdminResumeConfig(skip=2, parent_index=1),
+        ]
+
+    def test_resume_refetches_the_saved_parent_page_and_starts_at_the_saved_parent(self) -> None:
+        prefix = "/v1.0/myorg/admin/datasets"
+        api = _fanout_api(
+            {"5000": [{"id": "d1"}, {"id": "d2"}, {"id": "d3"}]},
+            {f"{prefix}/d3/users": _users("c@example.com")},
+        )
+
+        result = _run("dataset_users", api, resume_state=PowerBiAdminResumeConfig(skip=5000, parent_index=2))
+
+        assert result.items == [[{"identifier": "c@example.com", "principalType": "User", "dataset_id": "d3"}]]
+        assert [request.path for request in _api_requests(result.requests)] == [prefix, f"{prefix}/d3/users"]
+
+    def test_a_parent_deleted_mid_sync_is_skipped(self) -> None:
+        prefix = "/v1.0/myorg/admin/groups"
+        api = _fanout_api(
+            {"0": [{"id": "gone"}, {"id": "g2"}]},
+            {f"{prefix}/gone/users": _body(404, text="not found"), f"{prefix}/g2/users": _users("a@example.com")},
+        )
+
+        result = _run("workspace_users", api)
+
+        assert [row["workspace_id"] for batch in result.items for row in batch] == ["g2"]
+
+    def test_a_denied_child_request_fails_the_sync(self) -> None:
+        prefix = "/v1.0/myorg/admin/groups"
+        api = _fanout_api({"0": [{"id": "g1"}]}, {f"{prefix}/g1/users": _body(403, text="denied")})
+
+        result = _run("workspace_users", api)
+
+        assert isinstance(result.raised, requests.HTTPError)
+        assert "403 Client Error" in str(result.raised)
+        assert result.items == []
+
+    def test_data_sources_without_a_gateway_id_get_distinct_stable_keys(self) -> None:
+        prefix = "/v1.0/myorg/admin/datasets"
+        sources = [
+            {"datasourceType": "Sql", "datasourceId": "", "connectionDetails": {"server": "a.example.com"}},
+            {"datasourceType": "Sql", "datasourceId": "", "connectionDetails": {"server": "b.example.com"}},
+        ]
+        api = _fanout_api(
+            {"0": [{"id": "d1"}, {"id": "d2"}]},
+            {
+                f"{prefix}/d1/datasources": _body(200, {"value": sources}),
+                # Same data source, keys in another order: the key must not depend on key order.
+                f"{prefix}/d2/datasources": _body(200, {"value": [dict(reversed(sources[0].items()))]}),
+            },
+        )
+
+        result = _run("dataset_datasources", api)
+
+        first, second = result.items
+        keys = [row["datasource_key"] for row in first]
+        assert len(set(keys)) == 2
+        assert second[0]["datasource_key"] == keys[0]
+        assert {row["dataset_id"] for row in first} == {"d1"}
 
 
 class TestSourceResponse:

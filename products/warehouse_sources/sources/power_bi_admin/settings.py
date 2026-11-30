@@ -21,6 +21,8 @@ ODATA_PAGE_SIZE = 5000
 # that: a page the server silently truncates below `$top` would end the walk early.
 REFRESHABLES_PAGE_SIZE = 1000
 
+ACTIVE_WORKSPACES_FILTER = "state eq 'Active'"
+
 # Hard caps so a misbehaving continuation token or an `$skip` walk that never shortens
 # can't spin forever. Both are far above any realistic tenant.
 MAX_CONTINUATION_PAGES = 2000
@@ -52,6 +54,14 @@ class PowerBiAdminEndpointConfig:
     # list costs one request per page instead of one per parent against a 200/hour limit.
     child_key: Optional[str] = None
     parent_id_column: Optional[str] = None
+    # When set, the table fans out: the parent list at `parent_path` is paged with OData, and
+    # `path` (with an `{id}` placeholder) is fetched once per parent. Child rows are stamped with
+    # the parent `id` as `parent_id_column`. The per-item admin calls allow only 200 to 300
+    # requests per hour, so a large tenant finishes over several resumed attempts.
+    parent_path: Optional[str] = None
+    parent_params: dict[str, str] = field(default_factory=dict)
+    # Column filled with a hash of the child row, for children that have no id of their own.
+    row_hash_column: Optional[str] = None
 
 
 POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
@@ -120,6 +130,43 @@ POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
         description="Refresh statistics for every semantic model on a capacity over the last seven days",
         page_size=REFRESHABLES_PAGE_SIZE,
         params={"$expand": "capacity,group"},
+    ),
+    "workspace_users": PowerBiAdminEndpointConfig(
+        name="workspace_users",
+        path="/groups/{id}/users",
+        primary_keys=["workspace_id", "identifier"],
+        description="Users, groups and apps with access to each active workspace, with their workspace role",
+        parent_path="/groups",
+        # Deleted workspaces have no users to audit, and each parent costs one rate-limited call.
+        parent_params={"$filter": ACTIVE_WORKSPACES_FILTER},
+        parent_id_column="workspace_id",
+    ),
+    "dataset_users": PowerBiAdminEndpointConfig(
+        name="dataset_users",
+        path="/datasets/{id}/users",
+        primary_keys=["dataset_id", "identifier"],
+        description="Users, groups and apps with direct access to each semantic model, with their access right",
+        parent_path="/datasets",
+        parent_id_column="dataset_id",
+    ),
+    "report_users": PowerBiAdminEndpointConfig(
+        name="report_users",
+        path="/reports/{id}/users",
+        primary_keys=["report_id", "identifier"],
+        description="Users, groups and apps with access to each report, with their access right",
+        parent_path="/reports",
+        parent_id_column="report_id",
+    ),
+    "dataset_datasources": PowerBiAdminEndpointConfig(
+        name="dataset_datasources",
+        path="/datasets/{id}/datasources",
+        # A data source that is not bound to a gateway has an empty `datasourceId`, so the key
+        # hashes the whole data source row instead.
+        primary_keys=["dataset_id", "datasource_key"],
+        description="Upstream data sources and connection details of each semantic model",
+        parent_path="/datasets",
+        parent_id_column="dataset_id",
+        row_hash_column="datasource_key",
     ),
 }
 
