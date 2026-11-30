@@ -4,7 +4,9 @@ Meep uses the PostHog MCP server for work initiated in chat. Django owns private
 
 ## Available in a topic
 
-Topic chat and board tasks can call `meep-topic-list`, `meep-topic-get`, `meep-scout-create`, and `meep-scout-set-enabled`. View authoring uses the read tools. People create topics in the desktop app. Tasks supplies the [Meep skill](skills/working-with-meep/SKILL.md) and the MCP server filters the [product catalog](mcp/tools.yaml) by the session credential.
+Topic chat and board tasks can call `meep-topic-list`, `meep-topic-get`, `meep-scout-create`, and `meep-scout-set-enabled`. Tasks supplies the [Meep skill](skills/working-with-meep/SKILL.md) and the MCP server filters the [product catalog](mcp/tools.yaml) by the session credential.
+
+Published Views use the desktop replica for [Meep workspace operations](desktop/crates/meep-render/meep-script/agent/SCRIPT.md#meep-workspace-data). Topic and board edits go through the device command queue after native confirmation. Published scripts using `meep-topic-list` or `meep-topic-get` through the PostHog source read through the signed-in project’s topic API.
 
 The main topic conversation can also start independent board tasks with `meep-task-start`, wait for selected items with `meep-task-wait`, and answer a child's question with `meep-task-answer`. Each operation uses a stable request ID for retries. An answer identifies both the board item and the run that asked the question. Child tasks cannot delegate further.
 

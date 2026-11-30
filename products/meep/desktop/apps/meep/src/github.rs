@@ -121,7 +121,7 @@ impl Desktop {
             for login in &data.accounts {
                 rows.push(account_row(
                     login.clone(),
-                    "Topics can read the repositories it shares",
+                    "Hogs can read the repositories it shares",
                     set::status("Connected", Tone::Positive),
                 ));
             }
@@ -144,7 +144,7 @@ impl Desktop {
             if rows.is_empty() {
                 rows.push(account_row(
                     "No GitHub account linked",
-                    "Connect one so topics can read a repository.",
+                    "Connect one so Hogs can read a repository.",
                     div(),
                 ));
             }
@@ -152,7 +152,7 @@ impl Desktop {
         ui::column()
             .child(section(
                 "GitHub",
-                "Your GitHub account, for repository context in every topic.",
+                "Your GitHub account, for repository context in every Hog.",
                 action,
                 false,
             ))

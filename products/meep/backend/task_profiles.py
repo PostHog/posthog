@@ -12,6 +12,7 @@ from products.tasks.backend.facade.profiles import (
     PrAuthorship,
     Read,
     TaskProfile,
+    register_profile_repositories,
     register_task_profiles,
 )
 
@@ -37,6 +38,8 @@ MEEP_MCP_SCOPES = list(
     dict.fromkeys([*resolve_scopes("full"), *MEEP_READ_SCOPES, "meep_scout:write", "meep_task:write"])
 )
 
+GITHUB_DOMAINS = ("github.com", "api.github.com")
+
 MEEP = TaskProfile(
     key="meep",
     origin_product="meep",
@@ -51,7 +54,7 @@ MEEP = TaskProfile(
     warm=None,
     runtimes=("acp",),
     sandbox_templates=("default_base",),
-    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,)),
+    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,), allowed_domains=GITHUB_DOMAINS),
     inherit_user_defaults=False,
     personal_mcp=False,
     mcp_agent=None,
@@ -59,8 +62,8 @@ MEEP = TaskProfile(
     mcp_store_servers=False,
     mcp_exclude_tools=(),
     oauth_app=OAuthApp.ARRAY,
-    github_resolution=GithubResolution.NEVER,
-    github_access=GithubAccess.NONE,
+    github_resolution=GithubResolution.ALWAYS,
+    github_access=GithubAccess.WRITE,
     user_authorable_prs=False,
     default_pr_authorship=PrAuthorship.BOT,
     create_pr=False,
@@ -82,11 +85,15 @@ MEEP_REPOSITORY = replace(
     key="meep_repository",
     github_resolution=GithubResolution.WITH_REPOSITORY,
     github_access=GithubAccess.READ,
-    network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,), allowed_domains=("github.com", "api.github.com")),
+    user_authorable_prs=False,
+    default_pr_authorship=PrAuthorship.BOT,
 )
 
 PROFILES = (MEEP, MEEP_REPOSITORY)
 
 
 def register() -> None:
+    from products.meep.backend.github import linked_repositories  # noqa: PLC0415
+
     register_task_profiles(PROFILES)
+    register_profile_repositories(MEEP.key, linked_repositories)

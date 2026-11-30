@@ -6,6 +6,16 @@
             "maxLength": 16000,
             "type": "string"
         },
+        "clone": {
+            "description": "Linked GitHub repositories, as owner/name, to clone before the task starts. Name only the ones the task needs. The task can still clone any other linked repository itself.",
+            "items": {
+                "maxLength": 200,
+                "pattern": "^[A-Za-z0-9-]+\\/[A-Za-z0-9_.-]+$",
+                "type": "string"
+            },
+            "maxItems": 10,
+            "type": "array"
+        },
         "id": {
             "type": "string"
         },

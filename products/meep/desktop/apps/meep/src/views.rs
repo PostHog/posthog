@@ -1,78 +1,18 @@
 //! Workspace pages rendered by the shared View runtime.
+mod data;
+
 use super::*;
-use anyhow::Context as _;
+use data::DataBridge;
 use meep_protocol::sessions::{AgentMessage, AgentSession};
-use meep_render::sdk::{MountedView, ViewContext, ViewHost};
+use meep_render::sdk::{MountedView, ViewContext};
 use meep_ui::gpui_kit::component::{Disableable, Icon, input::Enter};
 use meep_wire::views::{Stage, View, ViewCommand};
-use serde_json::{Value, json};
-
-struct DataBridge {
-    id: Uuid,
-    client: Client,
-}
-#[async_trait::async_trait]
-impl ViewHost for DataBridge {
-    async fn request(&self, method: &str, params: Value) -> Result<Value, meep_render::HostError> {
-        self.read(method, &params)
-            .await
-            .map_err(|e| e.to_string().into())
-    }
-}
-impl DataBridge {
-    async fn read(&self, method: &str, p: &Value) -> Result<Value> {
-        if method == "views.state" {
-            return Ok(Value::Null);
-        }
-        anyhow::ensure!(
-            method == "sources.call",
-            "Unavailable view operation {method}"
-        );
-        if p["source"] != "topics" {
-            return self.client.view_source(self.id, p.clone()).await;
-        }
-        let args = &p["arguments"];
-        let topic = args["topic"]
-            .as_str()
-            .context("Missing topic ID")?
-            .parse()?;
-        let tool = p["tool"].as_str().context("Missing tool")?;
-        match tool {
-            "files" => {
-                if let Err(error) = self.client.refresh_files(topic).await
-                    && !matches!(self.client.status(), Status::Offline { .. })
-                {
-                    return Err(error);
-                }
-                Ok(json!(self.client.cached_files(topic)?))
-            }
-            "file" | "table" => {
-                let path = args["path"].as_str().context("Missing file path")?;
-                let file = self.client.get_file(topic, path).await?;
-                if tool == "file" {
-                    Ok(json!(String::from_utf8(file.bytes)?))
-                } else {
-                    Ok(json!(meep_wire::table::read(path, &file.bytes)?))
-                }
-            }
-            "routine_data" => Ok(self
-                .client
-                .topic(topic)?
-                .context("Unknown topic")?
-                .view_data
-                .remove(&self.id)
-                .unwrap_or_default()),
-            _ => meep_wire::views::topic_rows(
-                &self.client.topic(topic)?.context("Unknown topic")?,
-                tool,
-            ),
-        }
-    }
-}
+use serde_json::json;
 
 struct Mount {
     context: ViewContext,
     result: Result<MountedView, String>,
+    _confirmations: gpui_kit::Task<()>,
 }
 impl Drop for Mount {
     fn drop(&mut self) {
@@ -487,7 +427,7 @@ impl Desktop {
             );
         let mut ideas = ui::column().gap(px(2.)).mx(px(-10.));
         for (i, (glyph, prompt)) in [
-            (Glyph::ListChecks, "A launch tracker across my topics"),
+            (Glyph::ListChecks, "A launch tracker across my Hogs"),
             (Glyph::Inbox, "Conversations that need my attention"),
             (Glyph::ChartColumn, "A dashboard of changes in my project"),
         ]
@@ -521,7 +461,7 @@ impl Desktop {
             .child(
                 ui::body(
                     "view-intro",
-                    "An agent builds a page from your topics and connected tools.",
+                    "An agent builds a page from your Hogs and connected tools.",
                 )
                 .mt(px(6.))
                 .text_size(px(13.))
@@ -632,20 +572,22 @@ impl Desktop {
             if self.views.mount.as_ref().is_none_or(|m| {
                 m.context.revision != generation || m.context.view_id != id.to_string()
             }) {
+                let (bridge, confirmations) = DataBridge::new(id, self.client().clone(), w, cx);
                 let context = ViewContext::new(
                     id.to_string(),
                     json!({}),
-                    Arc::new(DataBridge {
-                        id,
-                        client: self.client().clone(),
-                    }),
+                    Arc::new(bridge),
                     self.rt.clone(),
                     generation,
                     true,
                 );
                 let result = meep_render::mount(&rev.source, w, cx, context.clone())
                     .map_err(|e| e.to_string());
-                self.views.mount = Some(Mount { context, result });
+                self.views.mount = Some(Mount {
+                    context,
+                    result,
+                    _confirmations: confirmations,
+                });
             }
             match &self.views.mount.as_ref().unwrap().result {
                 // A centered reading column, the same way settings sits.

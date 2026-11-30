@@ -1,5 +1,6 @@
 from dataclasses import replace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import time_machine
@@ -90,6 +91,51 @@ def test_personal_readonly_token_checks_the_pinned_owner_installation_and_reposi
         with pytest.raises(CredentialUnavailableError):
             personal_readonly_token(task, ["example/atlas"])
         assert mint.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "access,permissions",
+    [(None, "write"), ("read", "read")],
+)
+def test_linked_repository_token_covers_only_linked_repositories_of_one_installation(access, permissions):
+    from products.tasks.backend.facade.profiles import _profile_repositories, register_profile_repositories
+    from products.tasks.backend.temporal.process_task.utils import (
+        LINKED_REPOSITORY_WRITE_PERMISSIONS,
+        linked_repository_token,
+    )
+
+    task = MagicMock(id=uuid4(), profile="linked-test", created_by_id=42, github_access_limit=access)
+    first, second = MagicMock(), MagicMock()
+    first.integration.pk, second.integration.pk = 1, 2
+    installations = {"example/app": first, "example/api": first, "other/tool": second, "example/gone": None}
+    register_profile_repositories("linked-test", lambda task_id: ["Example/App", "other/tool", "example/gone"])
+    try:
+        with (
+            patch(
+                "products.tasks.backend.temporal.process_task.utils.personal_repository_installation",
+                side_effect=lambda user_id, repository: installations[repository],
+            ),
+            patch(
+                "products.tasks.backend.temporal.process_task.utils._mint_repository_scoped_token",
+                return_value="test-token",
+            ) as mint,
+        ):
+            assert linked_repository_token(task, ["example/api"]) == "test-token"
+            mint.assert_called_once_with(
+                first,
+                ["example/app", "example/api"],
+                LINKED_REPOSITORY_WRITE_PERMISSIONS if permissions == "write" else READONLY_SANDBOX_GITHUB_PERMISSIONS,
+            )
+            task.github_access_limit = "none"
+            assert linked_repository_token(task, ["example/api"]) == ""
+            assert mint.call_count == 1
+            task.github_access_limit = access
+            register_profile_repositories("linked-test", lambda task_id: [])
+            assert linked_repository_token(task, []) == ""
+            task.profile = "unlinked-test"
+            assert linked_repository_token(task, []) is None
+    finally:
+        _profile_repositories.pop("linked-test", None)
 
 
 class TestRuntimeModelCapabilities(SimpleTestCase):

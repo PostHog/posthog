@@ -271,7 +271,7 @@ impl Host {
 
 fn boot_line(error: Option<&str>) -> &'static str {
     let Some(error) = error.map(str::to_lowercase) else {
-        return "Getting your topics ready.";
+        return "Getting your Hogs ready.";
     };
     let has = |words: &[&str]| words.iter().any(|w| error.contains(w));
     if has(&[

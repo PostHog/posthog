@@ -562,7 +562,7 @@ pub(super) fn actor(a: &Actor) -> String {
         Actor::User => "You".into(),
         Actor::Agent => "Agent".into(),
         Actor::Routine(s) => s.clone(),
-        Actor::Topic(_) => "Topic".into(),
+        Actor::Topic(_) => "Hog".into(),
         Actor::Inbox(_) => "Inbox".into(),
     }
 }
@@ -881,6 +881,7 @@ impl Desktop {
             .get(id)
             .map(String::as_str)
             .unwrap_or(match id {
+                "topic" => "Hog",
                 "posthog" => "PostHog",
                 "github" => "GitHub",
                 "slack" => "Slack",
@@ -1095,7 +1096,7 @@ impl Desktop {
             items.push((
                 None,
                 all_clear(
-                    "Your topics are working on their own.",
+                    "Your Hogs are working on their own.",
                     700.,
                     cx.reduce_motion(),
                 )
@@ -1338,6 +1339,11 @@ impl Desktop {
                 .size_full()
                 .min_h_0()
                 .children(routine.map(|r| self.routine_bar(state.topic.id, r, cx)))
+                .children(
+                    (tab == Tab::Sources && detail.is_none())
+                        .then(|| self.source_search_bar(state.topic.id, cx))
+                        .flatten(),
+                )
                 .child(
                     scroll("topic-content")
                         .track_scroll(&self.content_scroll)
@@ -1576,11 +1582,7 @@ impl Desktop {
         let id = state.topic.id;
         let groups = attention_groups(&self.needs, state);
         if groups.is_empty() {
-            return all_clear(
-                "This topic is working on its own.",
-                520.,
-                cx.reduce_motion(),
-            );
+            return all_clear("This Hog is working on its own.", 520., cx.reduce_motion());
         }
         let mut page = ui::column().w_full().gap(px(20.)).pt(px(4.)).pb(px(40.));
         let mut start = 0;
@@ -2308,7 +2310,7 @@ impl Desktop {
     fn scout_page(&self, state: &TopicState, id: Uuid, as_report: bool) -> Div {
         let page = ui::column().w_full().gap(px(16.));
         let Some(scout) = state.scouts.iter().find(|scout| scout.id == id) else {
-            return page.child(ui::caption("This scout is no longer linked to this topic."));
+            return page.child(ui::caption("This scout is no longer linked to this Hog."));
         };
         let heading = ui::row()
             .items_start()

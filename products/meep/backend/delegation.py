@@ -40,6 +40,7 @@ def spawn_child(
     request_id: UUID,
     title: str,
     instructions: str,
+    clone: tuple[str, ...] = (),
 ) -> dict[str, str]:
     topic = _parent(team, user, parent_task_id, topic_id, parent_run_id)
     item_id = uuid5(request_id, "meep-child")
@@ -66,6 +67,7 @@ def spawn_child(
             "start": True,
         },
         delegated_parent=turn,
+        clone=clone,
     )
     if result["status"] != "applied":
         raise ValidationError("Could not start the board task.")

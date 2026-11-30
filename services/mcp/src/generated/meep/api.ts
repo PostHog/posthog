@@ -217,10 +217,22 @@ export const meepTopicsStartTaskBodyTitleMax = 255
 
 export const meepTopicsStartTaskBodyBriefMax = 16000
 
+export const meepTopicsStartTaskBodyCloneItemMax = 200
+
+export const meepTopicsStartTaskBodyCloneItemRegExp = new RegExp('^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$')
+export const meepTopicsStartTaskBodyCloneMax = 10
+
 export const MeepTopicsStartTaskBody = () => zod.object({
     request_id: zod.string().describe('A stable ID for this request, reused when retrying.'),
     title: zod.string().max(meepTopicsStartTaskBodyTitleMax).describe('A short title for the board task.'),
     brief: zod.string().max(meepTopicsStartTaskBodyBriefMax).describe('The independent work and expected result.'),
+    clone: zod
+        .array(zod.string().max(meepTopicsStartTaskBodyCloneItemMax).regex(meepTopicsStartTaskBodyCloneItemRegExp))
+        .max(meepTopicsStartTaskBodyCloneMax)
+        .optional()
+        .describe(
+            'Linked GitHub repositories, as owner\/name, to clone before the task starts. Name only the ones the task needs. The task can still clone any other linked repository itself.'
+        ),
 })
 
 export const MeepTopicsWaitTasksParams = () => zod.object({

@@ -325,7 +325,7 @@ impl Desktop {
                     Ok(Outcome::Browser(url)) => {
                         s.mcp.screen = Screen::List;
                         s.mcp.message = Some(if open::that_detached(url).is_ok() {
-                            "Finish signing in in your browser, then return to Topics.".into()
+                            "Finish signing in in your browser, then return to Meep.".into()
                         } else {
                             "Could not open the browser. Try connecting again.".into()
                         });

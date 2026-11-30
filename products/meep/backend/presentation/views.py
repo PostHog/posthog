@@ -152,6 +152,16 @@ class MeepTaskStartSerializer(serializers.Serializer):
     request_id = serializers.UUIDField(help_text="A stable ID for this request, reused when retrying.")
     title = serializers.CharField(max_length=255, help_text="A short title for the board task.")
     brief = serializers.CharField(max_length=16000, help_text="The independent work and expected result.")
+    clone = serializers.ListField(
+        child=serializers.RegexField(r"^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$", max_length=200),
+        required=False,
+        default=list,
+        max_length=10,
+        help_text=(
+            "Linked GitHub repositories, as owner/name, to clone before the task starts. Name only the ones the "
+            "task needs. The task can still clone any other linked repository itself."
+        ),
+    )
 
 
 class MeepTaskStartResultSerializer(serializers.Serializer):
@@ -311,6 +321,7 @@ class TopicViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             request_id=payload.validated_data["request_id"],
             title=payload.validated_data["title"],
             instructions=payload.validated_data["brief"],
+            clone=tuple(payload.validated_data["clone"]),
         )
         return Response(MeepTaskStartResultSerializer(result).data)
 

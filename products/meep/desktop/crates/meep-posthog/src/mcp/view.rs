@@ -1,6 +1,8 @@
 //! Read-only data access for rendered workspace views.
 use super::{Gateway, McpClient};
+use crate::api::ProjectEndpoint;
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -31,6 +33,96 @@ fn exec_allowed(tool: &str, args: &Value) -> bool {
             .is_some_and(native_allowed)
 }
 
+#[derive(Deserialize)]
+struct TopicListArgs {
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct TopicGetArgs {
+    id: Uuid,
+    result_path: Option<String>,
+    offset: Option<u32>,
+    workflow_server_id: Option<Uuid>,
+}
+
+fn split_word(value: &str) -> (&str, &str) {
+    let value = value.trim();
+    value.split_once(char::is_whitespace).unwrap_or((value, ""))
+}
+
+fn trim_call_flags(mut input: &str) -> &str {
+    loop {
+        let (word, rest) = split_word(input);
+        if !matches!(word, "--json" | "--confirm") {
+            return input.trim();
+        }
+        input = rest;
+    }
+}
+
+fn meep_topic_path(tool: &str, args: &Value) -> Result<Option<String>> {
+    let is_exec = tool == "exec";
+    let (tool, body) = if is_exec {
+        let Some(command) = args["command"].as_str() else {
+            return Ok(None);
+        };
+        let (verb, rest) = split_word(command);
+        if verb != "call" {
+            return Ok(None);
+        }
+        let (name, body) = split_word(trim_call_flags(rest));
+        let mut body = trim_call_flags(body);
+        while let Some((rest, "--json" | "--confirm")) = body.rsplit_once(char::is_whitespace) {
+            body = rest.trim_end();
+        }
+        (name, body)
+    } else {
+        (tool, "")
+    };
+    let tool = tool.replace('_', "-");
+    if !matches!(tool.as_str(), "meep-topic-list" | "meep-topic-get") {
+        return Ok(None);
+    }
+    let args = if is_exec && body.is_empty() {
+        json!({})
+    } else if !body.is_empty() {
+        serde_json::from_str(body).context("Expected JSON arguments for the Meep topic read")?
+    } else {
+        args.clone()
+    };
+    let mut query = url::form_urlencoded::Serializer::new(String::new());
+    let path = if tool == "meep-topic-list" {
+        let args: TopicListArgs = serde_json::from_value(args)?;
+        if let Some(limit) = args.limit {
+            query.append_pair("limit", &limit.to_string());
+        }
+        if let Some(offset) = args.offset {
+            query.append_pair("offset", &offset.to_string());
+        }
+        "topics/".to_owned()
+    } else {
+        let args: TopicGetArgs = serde_json::from_value(args)?;
+        if let Some(path) = args.result_path {
+            query.append_pair("result_path", &path);
+        }
+        if let Some(offset) = args.offset {
+            query.append_pair("offset", &offset.to_string());
+        }
+        if let Some(server) = args.workflow_server_id {
+            query.append_pair("workflow_server_id", &server.to_string());
+        }
+        format!("topics/{}/", args.id)
+    };
+    let query = query.finish();
+    Ok(Some(if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{query}")
+    }))
+}
+
 /// Execute a native or approved installation read under the signed-in account.
 pub async fn read_source(
     client: McpClient,
@@ -42,6 +134,11 @@ pub async fn read_source(
     args: &Value,
 ) -> Result<Value> {
     let result = if source.eq_ignore_ascii_case("posthog") {
+        if let Some(path) = meep_topic_path(tool, args)? {
+            return ProjectEndpoint::new(origin, project, "meep")?
+                .get(token, &path)
+                .await;
+        }
         ensure!(
             native_allowed(tool) || exec_allowed(tool, args),
             "Unsupported PostHog read operation"

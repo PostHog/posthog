@@ -1,6 +1,7 @@
 import re
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from rest_framework.exceptions import ValidationError
 
@@ -67,12 +68,16 @@ def repository_catalog(owner_id: int) -> dict[str, Any]:
 
 
 GITHUB_INSTRUCTIONS = (
-    "When GitHub context would help, read the current account and repositories with meep-topic-get. Connections can change between turns. "
-    "If several match, ask which one. To inspect a repository, start a board task using meep-task-start "
-    "with exactly one canonical https://github.com/owner/repo URL in its brief and wait for its findings. "
-    "Use the saved repositories when they fit the question. Reading does not save a link. "
-    "If saving another repository would help future questions, explain why in reply and return its "
-    "full name in suggested_repository. Otherwise return null. The person approves the change in Meep."
+    "The topic's linked GitHub repositories are its context_sources with connection github; read them with "
+    "meep-topic-get. Your sandbox can read GitHub as the person, so gh and git clone work. Nothing is cloned "
+    "yet. Clone a linked repository only when the answer needs its code, with git clone --depth 1 "
+    "https://github.com/owner/repo. git commit and git push are blocked: to change code, stage with git add, "
+    "commit and push with the git_signed_commit tool, and open a pull request with gh pr create. Push to a "
+    "default branch only when the person asks. Work only in linked repositories. When the work needs another "
+    "repository the person's GitHub account can reach, do not clone it: explain why in reply and return its "
+    "full name in suggested_repository. Meep asks the person, and the repository is linked when they approve. "
+    "Otherwise return null. When you start a board task that needs code, list the linked repositories it "
+    "needs in clone, so the task starts with them; the task can clone the other linked ones itself."
 )
 
 
@@ -87,3 +92,13 @@ def repository_suggestion(candidate: object, state: dict) -> str | dict:
             "suggestions": [{"LinkRepository": {"repository": candidate, "previous": None}}, "Leave"],
         }
     }
+
+
+def linked_repositories(task_id: UUID) -> list[str]:
+    from products.meep.backend.models import BoardRun, Topic  # noqa: PLC0415
+
+    topic = Topic.objects.unscoped().filter(conversation_id=task_id, deleted=False).first()
+    if topic is None:
+        run = BoardRun.objects.select_related("topic").filter(task_id=task_id).order_by("-id").first()
+        topic = run.topic if run is not None and not run.topic.deleted else None
+    return selected_repositories(topic.state) if topic is not None else []

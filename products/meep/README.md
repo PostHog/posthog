@@ -18,7 +18,9 @@ Select the local account in the browser. Opening the app again reuses the Keycha
 
 Meep starts empty for each project member. Creating a topic starts its mission in PostHog Tasks. The topic conversation can start up to three independent board tasks at once per project member. Each task appears beside the message that started it and in the Tasks tab. Open a task to see its conversation, tool activity, and results, or send a follow-up. Results and questions return to the topic conversation even while the desktop is closed. New topic conversations receive the delegation scope when they start.
 
-The desktop can read project data and approved read-only tools from installed MCP servers when rendering a view. PostHog Tasks handles chat, board work and view authoring. Ask in topic chat for a Scout to investigate something regularly. Its findings are available in chat and its details appear under Routines. Scheduled workflows, external webhook and SaaS delivery, and full run artifact handling are tracked in the [MCP architecture and feature plan](MCP.md).
+Views can read Meep workspace data from the desktop replica, including topics, boards, inbox threads and routines. A View can offer topic and board controls that Meep confirms before queuing the change. The desktop also reads project data and approved read-only tools from installed MCP servers. [View scripting guide](desktop/crates/meep-render/meep-script/agent/SCRIPT.md#meep-workspace-data)
+
+PostHog Tasks handles chat, board work and view authoring. Ask in topic chat for a Scout to investigate something regularly. Its findings are available in chat and its details appear under Routines. Scheduled workflows, external webhook and SaaS delivery, and full run artifact handling are tracked in the [MCP architecture and feature plan](MCP.md).
 
 ## Verification
 

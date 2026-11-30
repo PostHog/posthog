@@ -916,7 +916,7 @@ impl Desktop {
                                     })),
                             );
                         }
-                        body = body.child(section("Topics using it", list));
+                        body = body.child(section("Hogs using it", list));
                     }
                     let mut pane = Pane::new("Connection", body);
                     let connection = c.id.clone();
@@ -2051,7 +2051,7 @@ impl Desktop {
             let label = match assignment {
                 meep_topic::InboxAssignment::ChatAnswer => "Chat answer · PostHog Tasks".to_owned(),
                 meep_topic::InboxAssignment::Human => "For you".to_owned(),
-                meep_topic::InboxAssignment::Session => "For the topic agent".to_owned(),
+                meep_topic::InboxAssignment::Session => "For the Hog".to_owned(),
                 meep_topic::InboxAssignment::Investigate => "Sub-agent · PostHog Tasks".to_owned(),
                 meep_topic::InboxAssignment::Routine(key) => {
                     let name = s
@@ -2955,7 +2955,7 @@ impl Desktop {
                             .map(|rest| format!("{said}{rest}"))
                     });
                     let line = if m.text.starts_with("Set up this topic") {
-                        "Setting up this topic from its mission".to_owned()
+                        "Setting up this Hog from its mission".to_owned()
                     } else {
                         meep_topic::title_line(&worded.unwrap_or_else(|| m.text.clone()))
                     };
@@ -3783,7 +3783,7 @@ impl Desktop {
             .gap(px(2.))
             .child(
                 ui::icon_button("attach-chat-files", Glyph::Paperclip, "Attach files")
-                    .tooltip("Attach files · saved to this topic’s Files")
+                    .tooltip("Attach files · saved to this Hog’s Files")
                     .on_click(cx.listener(|s, _, w, cx| s.choose_chat_files(w, cx))),
             )
             .child(
@@ -3836,7 +3836,7 @@ impl Desktop {
                 div()
                     .px(px(4.))
                     .pt(px(2.))
-                    .child(meep_ui::composer::input(input, "Message the topic")),
+                    .child(meep_ui::composer::input(input, "Message this Hog")),
             )
             .child(actions)
     }
@@ -4044,7 +4044,7 @@ impl Desktop {
                     Some(meep_client::TransportError::Api { code, message, .. }) => (
                         message.clone(),
                         (code == "missing_topic_grant")
-                            .then(|| "Connect this topic to PostHog".to_owned()),
+                            .then(|| "Connect this Hog to PostHog".to_owned()),
                     ),
                     Some(meep_client::TransportError::Unavailable(_)) => {
                         ("Couldn’t load models. Try refreshing.".to_owned(), None)

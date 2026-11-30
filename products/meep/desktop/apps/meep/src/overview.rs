@@ -949,7 +949,7 @@ pub(super) fn source_glyph(kind: &str) -> Glyph {
 
 pub(super) fn source_kind(kind: &str) -> String {
     match kind {
-        "topic" => "Topic",
+        "topic" => "Hog",
         "flag" => "Feature flag",
         "insight" => "Insight",
         "event" => "Event",

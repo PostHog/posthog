@@ -226,6 +226,13 @@ export interface MeepTaskStartApi {
      * @maxLength 16000
      */
     brief: string
+    /**
+     * Linked GitHub repositories, as owner/name, to clone before the task starts. Name only the ones the task needs. The task can still clone any other linked repository itself.
+     * @maxItems 10
+     * @items.maxLength 200
+     * @items.pattern ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$
+     */
+    clone?: string[]
 }
 
 export interface MeepTaskWaitApi {

@@ -95,6 +95,31 @@ Everything that leaves the script goes through `host`. Every call is made **as t
 
 Host calls reject with an `Error` when they fail or are denied. Catch them and show a specific message in the view; never leave a spinner running.
 
+### Meep workspace data
+
+In Meep, use `host.call('meep', 'list_topics')` to populate a workspace view. It returns an array of topic summaries with `id`, `title`, `mission`, `icon`, `created_at`, and `archived`. `list_archived_topics` returns the same fields. For a topic, pass `{ topic: row.id }` to `get_topic`, `tasks`, `threads`, `facts`, `goals`, `rules`, `sources`, `routines`, `scouts`, `activity`, or `files`. Use `file` for text and `table` for tabular data with `{ topic: row.id, path }`. `routine_data` returns the topic’s latest routine output for the open View. `list_views` returns workspace View IDs, titles, icons and colors. `needs_you` returns pending decisions and reviews.
+
+These reads use the signed-in workspace’s replica. Load them during `init` and handle the `refresh` command to reread them after topic changes. For example, `await host.call('meep', 'tasks', { topic: selectedTopicId })` returns task rows with `id`, `title`, `column`, and `status`.
+
+Call `topic_command` from a View button. Meep shows the requested change in a native confirmation dialog. The result is `{ queued: false }` if the person cancels and `{ queued: true, topic }` if Meep queues the change for sync. Include the topic ID and one of the following command objects.
+
+| Command object | Effect |
+| --- | --- |
+| `{ kind: 'CreateTopic', name, mission }` | Creates a topic. Meep assigns the ID. Omit the `topic` argument. |
+| `{ kind: 'RenameTopic', name }` | Renames a topic. |
+| `{ kind: 'SetMission', mission }` | Updates the topic’s mission. |
+| `{ kind: 'ArchiveTopic' }` or `{ kind: 'UnarchiveTopic' }` | Moves a topic into or out of the archive. |
+| `{ kind: 'AddTask', id, title }` | Adds a task to the board. Pass a new UUID for `id`. |
+| `{ kind: 'MoveTask', task, column }` | Moves a task to `Todo`, `InProgress`, `NeedsYou`, or `Done`. |
+| `{ kind: 'ArchiveThread', thread }` | Archives an inbox conversation. |
+
+```js
+await host.call('meep', 'topic_command', {
+  topic: selectedTopicId,
+  command: { kind: 'RenameTopic', name: nameFromInput },
+})
+```
+
 **Declaring needs.** Prefer connection and executable names over IDs so replacing a connection does not require editing the script:
 
 ```js

@@ -927,7 +927,7 @@ impl Desktop {
         });
         let note = chosen
             .filter(|m| !m.meep_tools)
-            .map(|_| "Runs without Meep tools: it can’t read the topic or propose actions.");
+            .map(|_| "Runs without Meep tools: it can’t read the Hog or propose actions.");
         let focused = self
             .task_description
             .focus_handle(cx)
@@ -998,7 +998,7 @@ impl Desktop {
                     .border_color(ui::ink(0x0c))
                     .child(
                         ui::icon_button("attach-task-files", Glyph::Paperclip, "Attach files")
-                            .tooltip("Attach files · saved to this topic’s Files")
+                            .tooltip("Attach files · saved to this Hog’s Files")
                             .on_click(cx.listener(|s, _, w, cx| s.choose_chat_files(w, cx))),
                     )
                     .child(self.task_models.clone())

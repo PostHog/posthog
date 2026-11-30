@@ -58,7 +58,12 @@ from products.tasks.backend.exceptions import (
 )
 from products.tasks.backend.facade.agent_run_starts import AGENT_PARENT_TASK_ID_STATE_KEY
 from products.tasks.backend.facade.gateway import mint_private_gateway_token, revoke_private_gateway_token
-from products.tasks.backend.facade.profiles import MAX_MCP_EXCLUDE_TOOLS, GithubAccess, TaskProfile
+from products.tasks.backend.facade.profiles import (
+    MAX_MCP_EXCLUDE_TOOLS,
+    GithubAccess,
+    TaskProfile,
+    profile_repositories,
+)
 from products.tasks.backend.feature_flags import is_mcp_exec_skills_enabled
 from products.tasks.backend.logic.model_access import ModelAccess, resolve_model_access
 from products.tasks.backend.logic.services.desktop_gateway_token import (
@@ -1291,6 +1296,45 @@ def personal_readonly_token(task: Task, repositories: Sequence[str]) -> str:
     raise CredentialUnavailableError("Reconnect GitHub to read the selected repository.", {"task_id": str(task.pk)})
 
 
+LINKED_REPOSITORY_WRITE_PERMISSIONS: dict[str, str] = {
+    "contents": "write",
+    "metadata": "read",
+    "pull_requests": "write",
+}
+
+
+def linked_repository_token(task: Task, cloned: Sequence[str]) -> str | None:
+    """A token limited to the repositories the task's profile links, or None when the profile links none.
+
+    It is minted from the creator's own GitHub installation, so it never reaches a repository the
+    creator cannot. Linked repositories from other installations stay out of it: one token covers one
+    installation, so the installation that holds most of them wins. An empty string means the profile
+    limits the token and no repository is reachable.
+    """
+    linked = profile_repositories(task.profile, task.id)
+    if linked is None:
+        return None
+    if task.github_access_limit == GithubAccess.NONE:
+        return ""
+    repositories = list(dict.fromkeys(name.lower() for name in [*linked, *cloned]))
+    if not repositories or not task.created_by_id:
+        return ""
+    groups: dict[object, tuple[UserGitHubIntegration, list[str]]] = {}
+    for repository in repositories:
+        github = personal_repository_installation(task.created_by_id, repository)
+        if github is not None:
+            groups.setdefault(github.integration.pk, (github, []))[1].append(repository)
+    if not groups:
+        return ""
+    github, names = max(groups.values(), key=lambda group: len(group[1]))
+    permissions = (
+        READONLY_SANDBOX_GITHUB_PERMISSIONS
+        if task.github_access_limit == GithubAccess.READ
+        else LINKED_REPOSITORY_WRITE_PERMISSIONS
+    )
+    return _mint_repository_scoped_token(github, names, permissions) or ""
+
+
 def get_readonly_github_token(team_id: int, repositories: Sequence[str] = ()) -> Optional[str]:
     """Mint an ephemeral read-only GitHub token scoped to the sandbox repositories, or None.
 
@@ -1552,8 +1596,6 @@ def get_sandbox_github_token(
     outer gate re-verifies eligibility once resolution is done — the tightest safe boundary — so a
     deactivation or team-access revocation that commits during the round-trip still stops the token
     reaching the sandbox. Non-loop runs are unaffected."""
-    if task is not None and task.profile == "meep_repository":
-        return personal_readonly_token(task, _sandbox_repositories(state, task.repository))
     token = _resolve_sandbox_github_token(
         github_integration_id,
         run_id=run_id,
@@ -1611,6 +1653,13 @@ def _resolve_sandbox_github_token(
     pr_authorship_mode: PrAuthorshipMode | None
     if task is not None and task.github_access_limit == GithubAccess.NONE:
         return None
+    if (
+        task is not None
+        and (linked := linked_repository_token(task, _sandbox_repositories(state, task.repository))) is not None
+    ):
+        return linked
+    if task is not None and task.profile == "meep_repository":
+        return personal_readonly_token(task, _sandbox_repositories(state, task.repository))
     installation_team_id = _installation_team_id(team_id, task) if github_integration_id is not None else 0
     slack_interaction = is_slack_interaction_state(state)
     created_by = actor_user or created_by

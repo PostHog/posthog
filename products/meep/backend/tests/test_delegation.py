@@ -73,6 +73,50 @@ class TestDelegation(APIBaseTest):
         assert self.topic.state["tasks"][0]["from_thread"] == str(self.turn.message_id)
         assert self.topic.state["tasks"][0]["model"] == "example-model"
 
+    def test_spawn_clones_only_linked_repositories(self) -> None:
+        source = {
+            "id": str(uuid4()),
+            "key": "Example/App",
+            "label": "Example/App",
+            "connection": "github",
+            "kind": "repository",
+        }
+        with patch("products.meep.backend.replication.personal_repository_available", return_value=True):
+            apply_command(
+                self.team.pk, self.user, uuid4(), self.topic_id, {"kind": "AddContextSource", "source": source}
+            )
+        created = SimpleNamespace(task_id=uuid4(), latest_run=SimpleNamespace(id=uuid4()))
+        with (
+            patch("products.meep.backend.board.check_access"),
+            patch("products.meep.backend.board.environment", return_value=uuid4()),
+            patch("products.meep.backend.board.api.personal_repository_available", return_value=True),
+            patch("products.meep.backend.board.api.create_and_run_task", return_value=created) as create,
+        ):
+            with self.assertRaisesMessage(ValidationError, "Link example/other"):
+                spawn_child(
+                    self.team,
+                    self.user,
+                    self.topic.conversation_id,
+                    self.turn.run_id,
+                    self.topic_id,
+                    uuid4(),
+                    "Review",
+                    "Read the code",
+                    clone=("example/other",),
+                )
+            spawn_child(
+                self.team,
+                self.user,
+                self.topic.conversation_id,
+                self.turn.run_id,
+                self.topic_id,
+                uuid4(),
+                "Review",
+                "Read the code",
+                clone=("example/app",),
+            )
+        assert create.call_args.kwargs["repositories"] == ["Example/App"]
+
     def test_child_task_cannot_delegate(self) -> None:
         with self.assertRaises(PermissionDenied):
             spawn_child(

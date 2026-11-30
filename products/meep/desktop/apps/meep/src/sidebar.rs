@@ -199,7 +199,7 @@ impl Desktop {
                     return;
                 };
                 let menu = menu
-                    .menu("Chat with topic", Box::new(Chat(id)))
+                    .menu("Chat with Hog", Box::new(Chat(id)))
                     .separator()
                     .menu("Rename…", Box::new(RenameTopic(id)))
                     .menu(
@@ -233,7 +233,7 @@ impl Desktop {
 
     pub(super) fn show_new_menu(&self, at: Point<Pixels>, w: &mut Window, cx: &mut Context<Self>) {
         let menu = NativeMenu::new()
-            .menu("New topic", Box::new(RowAction::NewTopic))
+            .menu("New Hog", Box::new(RowAction::NewTopic))
             .menu("New view", Box::new(RowAction::NewView))
             .separator()
             .menu("New section…", Box::new(RowAction::CreateSection));

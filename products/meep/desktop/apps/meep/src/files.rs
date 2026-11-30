@@ -682,7 +682,7 @@ impl Desktop {
                 "Nothing written yet",
                 "Files",
                 [
-                    "Notes, reports and tables this topic and its tasks write are kept here.",
+                    "Notes, reports and tables this Hog and its tasks write are kept here.",
                     "Ask it for one in chat.",
                 ],
             );

@@ -355,8 +355,8 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
                 .compact()
                 .p_0()
                 .size(px(28.))
-                .accessibility_label("Change topic icon")
-                .tooltip("Change topic icon")
+                .accessibility_label("Change Hog icon")
+                .tooltip("Change Hog icon")
                 .child(tile("topic-icon-trigger", icon, 20.)),
         )
         .content(move |_, w, cx| {
@@ -446,7 +446,7 @@ pub(super) fn picker(topic: TopicId, icon: &TopicIcon, cx: &Context<Desktop>) ->
                     .gap(px(8.))
                     .child(
                         Input::new(&search)
-                            .aria_label("Search topic icons")
+                            .aria_label("Search Hog icons")
                             .prefix(Icon::new(Glyph::Search).size(px(14.)))
                             .cleanable(true),
                     )

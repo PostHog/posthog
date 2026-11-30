@@ -26,6 +26,9 @@ const meepTaskStart = (): ToolBase<ReturnType<typeof MeepTaskStartSchema>, Schem
         if (params.brief !== undefined) {
             body['brief'] = params.brief
         }
+        if (params.clone !== undefined) {
+            body['clone'] = params.clone
+        }
         const result = await context.api.request<Schemas.MeepTaskStartResult>({
             method: 'POST',
             path: `/api/projects/${encodeURIComponent(String(projectId))}/meep/topics/${encodeURIComponent(String(params.id))}/tasks/start/`,

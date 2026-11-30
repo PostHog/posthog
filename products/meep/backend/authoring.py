@@ -12,7 +12,7 @@ from products.meep.backend.domain import transition
 from products.meep.backend.models import ViewJob, WorkspaceView
 from products.meep.backend.task_profiles import MEEP, MEEP_READ_SCOPES, agent_instructions
 from products.tasks.backend.facade import api
-from products.tasks.backend.facade.profiles import TaskRunOptions
+from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
 
 _GUIDE = Path(__file__).resolve().parents[1] / "desktop/crates/meep-render/meep-script/agent/SCRIPT.md"
 _OUTPUT = {
@@ -53,6 +53,7 @@ def advance(view: WorkspaceView) -> None:
                 description=prompt,
                 sandbox_environment_id=str(environment(view.team_id)),
                 options=TaskRunOptions(
+                    github_access=GithubAccess.NONE,
                     mcp_scopes=MEEP_READ_SCOPES,
                     output_schema=_OUTPUT,
                     model=turn.get("options", {}).get("model"),

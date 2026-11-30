@@ -62,7 +62,7 @@ impl Desktop {
             }
             let notification = Notification {
                 title: [
-                    "A topic needs a decision",
+                    "A Hog needs a decision",
                     "A task needs approval",
                     "Connection needs attention",
                 ][kind]
@@ -192,8 +192,8 @@ impl Desktop {
             .gap_0()
             .child(section("Workspace", "", None, true))
             .child(rows(&[
-                ("Search topics", SEARCH.label()),
-                ("New topic", NEW_TOPIC.label()),
+                ("Search Hogs", SEARCH.label()),
+                ("New Hog", NEW_TOPIC.label()),
                 ("Show or hide the sidebar", TOGGLE_SIDEBAR.label()),
                 ("Show or hide the overview", OVERVIEW.label()),
                 ("Open settings", SETTINGS.label()),
@@ -217,7 +217,7 @@ impl Desktop {
     pub(super) fn permissions_page(&self, cx: &Context<Self>) -> Div {
         let mut page = ui::column().gap_0();
         if self.identity.is_none() {
-            return page.child(empty("Signed out", "Sign in to manage topic rules."));
+            return page.child(empty("Signed out", "Sign in to manage Hog rules."));
         }
         let mut first = true;
         for state in &self.states {
@@ -279,7 +279,7 @@ impl Desktop {
             first = false;
         }
         if first {
-            page=page.child(empty("Ask first","Action permissions appear here when a topic proposes an action or has an existing rule."));
+            page=page.child(empty("Ask first","Action permissions appear here when a Hog proposes an action or has an existing rule."));
         }
         page
     }
@@ -334,13 +334,13 @@ impl Desktop {
             );
             page=page.child(group([item(
                 "Clear offline copies?",
-                "Synced topics and files will download again. Pending edits must finish syncing first.",
+                "Synced Hogs and files will download again. Pending edits must finish syncing first.",
                 ui::row().gap(px(6.)).child(cancel).child(confirm),
             ).into_any_element()]));
         } else {
             page = page.child(group([item(
                 "Offline copies",
-                "Local copies of synced topics, files and source lists.",
+                "Local copies of synced Hogs, files and source lists.",
                 control("clear-cache", "Clear copies…", false, cx, |s, _, _| {
                     s.clear_confirm = true
                 }),

@@ -166,7 +166,7 @@ impl Desktop {
         } else if t.mission.trim().is_empty() {
             group([set::item(
                 "No mission yet",
-                "Write what this topic works toward.",
+                "Write what this Hog works toward.",
                 control(
                     "edit-mission",
                     "Write mission",
@@ -206,7 +206,7 @@ impl Desktop {
     fn goals_section(&self, state: &TopicState, cx: &Context<Self>) -> Div {
         let id = state.topic.id;
         let add = control("add-goal", "New goal", false, cx, |s, w, cx| {
-            s.ask_in_chat("Add a goal for this topic: ", w, cx)
+            s.ask_in_chat("Add a goal for this Hog: ", w, cx)
         })
         .into_any_element();
         let body = if state.topic.goals.is_empty() {
@@ -385,7 +385,7 @@ impl Desktop {
             .child(checks)
             .child(section(
                 "Inbox",
-                "What reaches this topic’s inbox.",
+                "What reaches this Hog’s inbox.",
                 None,
                 false,
             ))

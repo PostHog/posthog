@@ -4,7 +4,7 @@ use meep_ui::gpui_kit::component::{Disableable, Icon};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn source_tile(connection: &str, kind: &str) -> Div {
-    if matches!(connection, "posthog" | "topic") {
+    if connection == "topic" {
         set::tile().child(ui::nav::glyph(super::overview::source_glyph(kind), false))
     } else {
         set::logo_tile().child(meep_render::brands::logo(
@@ -95,57 +95,6 @@ impl Desktop {
 }
 
 const GROUP_ROWS: usize = 50;
-const POSTHOG_GROUPS: [(&str, &str, &str, &str, &str); 5] = [
-    (
-        "dashboard",
-        "Dashboards",
-        "dashboard",
-        "Search dashboards",
-        "Collections of charts",
-    ),
-    (
-        "insight",
-        "Insights",
-        "insight",
-        "Search insights",
-        "Single charts and queries",
-    ),
-    (
-        "flag",
-        "Feature flags",
-        "flag",
-        "Search feature flags",
-        "Rollouts and toggles",
-    ),
-    (
-        "experiment",
-        "Experiments",
-        "experiment",
-        "Search experiments",
-        "A/B tests and their results",
-    ),
-    (
-        "cohort,survey,notebook,action,event",
-        "Cohorts, surveys and more",
-        "notebook",
-        "Search cohorts, surveys, notebooks, actions and events",
-        "Cohorts, surveys, notebooks, actions and events",
-    ),
-];
-
-fn posthog_group(
-    key: &str,
-) -> Option<&'static (
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-    &'static str,
-)> {
-    let kinds = key.strip_prefix("posthog:")?;
-    POSTHOG_GROUPS.iter().find(|g| g.0 == kinds)
-}
-
 const SEARCH_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 
 type Listed = Option<Result<Vec<meep_wire::SourceCandidate>, String>>;
@@ -286,7 +235,7 @@ impl Desktop {
                     .source_picker
                     .kind
                     .as_deref()
-                    .is_some_and(|k| k.starts_with("posthog:"));
+                    .is_some_and(|k| k == "posthog");
                 if s.source_picker.text(cx) != typed {
                     return;
                 }
@@ -306,18 +255,21 @@ impl Desktop {
     }
 
     fn search_posthog_sources(&mut self, query: String, w: &Window, cx: &mut Context<Self>) {
-        let Some(group) = self.source_picker.kind.as_deref().and_then(posthog_group) else {
+        if self.source_picker.kind.as_deref() != Some("posthog") {
             return;
-        };
-        let asked = format!("{}|{query}", group.0);
+        }
+        let asked = format!("posthog|{query}");
         if self.source_picker.asked.as_deref() == Some(asked.as_str()) {
             return;
         }
         self.source_picker.asked = Some(asked.clone());
         let c = self.client().clone();
-        let kinds = group.0;
+        if query.is_empty() {
+            self.source_picker.posthog = None;
+            return;
+        }
         self.job(
-            async move { c.posthog_sources(&query, kinds).await },
+            async move { c.posthog_sources(&query, "").await },
             w,
             cx,
             move |s, r, _, _| {
@@ -451,11 +403,11 @@ impl Desktop {
     }
 
     fn choose_source_kind(&mut self, kind: &str, w: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = match (posthog_group(kind), kind) {
-            (Some(group), _) => group.3.to_owned(),
-            (None, "github") => "Search repositories".to_owned(),
-            (None, "topics") => "Search topics".to_owned(),
-            (None, server) if server.starts_with("server:") => format!(
+        let placeholder = match kind {
+            "posthog" => "Search dashboards, insights, flags, experiments and more".to_owned(),
+            "github" => "Search repositories".to_owned(),
+            "topics" => "Search Hogs".to_owned(),
+            server if server.starts_with("server:") => format!(
                 "Search {}",
                 self.source_server(&server["server:".len()..])
                     .map_or("this app", |s| s.name.as_str())
@@ -474,9 +426,6 @@ impl Desktop {
             e.set_value("", w, cx);
             e.focus(w, cx)
         });
-        if posthog_group(kind).is_some() {
-            self.search_posthog_sources(String::new(), w, cx);
-        }
         cx.notify()
     }
 
@@ -523,18 +472,13 @@ impl Desktop {
                     .on_click(cx.listener(move |s, _, w, cx| s.choose_source_kind(&chosen, w, cx)))
                     .into_any_element()
             };
-        let posthog: Vec<AnyElement> = POSTHOG_GROUPS
-            .iter()
-            .map(|(kinds, title, icon_kind, _, detail)| {
-                choice(
-                    format!("posthog:{kinds}"),
-                    None,
-                    super::overview::source_glyph(icon_kind),
-                    (*title).to_owned(),
-                    detail,
-                )
-            })
-            .collect();
+        let posthog: Vec<AnyElement> = vec![choice(
+            "posthog".into(),
+            Some("posthog"),
+            Glyph::Plug,
+            "PostHog".into(),
+            "Dashboards, insights, flags, experiments, cohorts, surveys and more",
+        )];
         let mut rows = vec![choice(
             "github".into(),
             Some("github"),
@@ -596,8 +540,8 @@ impl Desktop {
             "topics".into(),
             None,
             Glyph::AtSign,
-            "Another topic".into(),
-            "Let this topic read another one",
+            "Another Hog".into(),
+            "Let this Hog read from another Hog",
         ));
         let agent = nav_row("source-ask-agent")
             .child(set::tile().child(ui::nav::glyph(Glyph::Sparkles, false)))
@@ -609,11 +553,11 @@ impl Desktop {
             .on_click(cx.listener(|s, _, w, cx| {
                 s.source_picker.topic = None;
                 s.github.picker = None;
-                s.ask_in_chat("Link this source to the topic: ", w, cx)
+                s.ask_in_chat("Link this source to the Hog: ", w, cx)
             }))
             .into_any_element();
         ui::column()
-            .child(section("From PostHog", "", None, true))
+            .child(section("What do you want to link?", "", None, true))
             .child(group(posthog))
             .child(section("From your connected apps", "", None, false))
             .child(group(apps))
@@ -634,10 +578,7 @@ impl Desktop {
             items.map(|r| r.map(|items| items.into_iter().filter(|c| matches(c, &words)).collect()))
         };
         let (title, items): (String, Listed) = match kind {
-            key if posthog_group(key).is_some() => (
-                posthog_group(key).map_or("PostHog", |g| g.1).to_owned(),
-                picker.posthog.clone(),
-            ),
+            "posthog" => ("PostHog".to_owned(), picker.posthog.clone()),
             key if key.starts_with("server:") => {
                 let server = self.source_server(&key["server:".len()..]);
                 let items = match &picker.server_search {
@@ -654,7 +595,7 @@ impl Desktop {
             }
             "github" => ("GitHub".into(), self.github_candidates(&words)),
             "topics" => (
-                "Another topic".into(),
+                "Another Hog".into(),
                 filtered(Some(Ok(self.other_topics(topic)))),
             ),
             key => (
@@ -666,6 +607,32 @@ impl Desktop {
                 ),
             ),
         };
+        let body = self.source_group(topic, kind, items, &text, cx);
+        let server_help = kind
+            .strip_prefix("server:")
+            .map(|host| self.server_help(host, &text, cx));
+        let _ = title;
+        ui::column()
+            .when(!body.is_empty(), |col| col.child(group(body)))
+            .children(server_help)
+    }
+
+    pub(super) fn source_search_bar(&self, topic: TopicId, cx: &Context<Self>) -> Option<Div> {
+        if self.source_picker.topic != Some(topic) {
+            return None;
+        }
+        let kind = self.source_picker.kind.as_deref()?;
+        let title = match kind {
+            "posthog" => "PostHog".to_owned(),
+            "github" => "GitHub".to_owned(),
+            "topics" => "Another Hog".to_owned(),
+            k if k.starts_with("server:") => self
+                .source_server(&k["server:".len()..])
+                .map_or_else(|| "Connected app".to_owned(), |s| s.name.clone()),
+            k => self
+                .provider(k)
+                .map_or_else(|| "Connection".to_owned(), |p| p.name.clone()),
+        };
         let back = ui::icon_button("source-kind-back", Glyph::ChevronLeft, "Back").on_click(
             cx.listener(|s, _, _, cx| {
                 s.source_picker.kind = None;
@@ -673,35 +640,40 @@ impl Desktop {
                 cx.notify()
             }),
         );
-        let body = self.source_group(topic, kind, items, &text, cx);
-        let server_help = kind
-            .strip_prefix("server:")
-            .map(|host| self.server_help(host, &text, cx));
-        ui::column()
-            .child(
-                ui::row()
-                    .gap(px(6.))
-                    .ml(px(-6.))
-                    .pb(px(10.))
-                    .child(back)
-                    .child(
-                        div()
-                            .text_size(px(15.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    ),
-            )
-            .child(
-                div().w_full().pb(px(12.)).child(
-                    Input::new(&picker.query).aria_label("Search").prefix(
-                        Icon::new(Glyph::Search)
-                            .size(px(14.))
-                            .text_color(rgb(ui::theme::color(ui::TERTIARY))),
-                    ),
+        Some(
+            div()
+                .w_full()
+                .px(px(super::details::PAGE_X))
+                .pt(px(super::details::PAGE_TOP))
+                .child(
+                    ui::column()
+                        .w_full()
+                        .max_w(px(720.))
+                        .mx_auto()
+                        .child(
+                            ui::row()
+                                .gap(px(6.))
+                                .ml(px(-6.))
+                                .pb(px(10.))
+                                .child(back)
+                                .child(
+                                    div()
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(title),
+                                ),
+                        )
+                        .child(
+                            Input::new(&self.source_picker.query)
+                                .aria_label("Search")
+                                .prefix(
+                                    Icon::new(Glyph::Search)
+                                        .size(px(14.))
+                                        .text_color(rgb(ui::theme::color(ui::TERTIARY))),
+                                ),
+                        ),
                 ),
-            )
-            .when(!body.is_empty(), |col| col.child(group(body)))
-            .children(server_help)
+        )
     }
 
     fn server_help(&self, host: &str, text: &str, cx: &Context<Self>) -> Div {
@@ -786,6 +758,15 @@ impl Desktop {
         cx: &Context<Self>,
     ) -> Vec<AnyElement> {
         let items = match items {
+            None if key == "posthog" && text.is_empty() => {
+                return vec![
+                    source_note(
+                        "Type a name. PostHog searches dashboards, insights, feature flags, experiments, \
+                         cohorts, surveys, notebooks, actions and events.",
+                    )
+                    .into_any_element(),
+                ];
+            }
             None => return vec![source_note("Loading…").into_any_element()],
             Some(Err(e)) => return vec![source_note(e).into_any_element()],
             Some(Ok(items)) if items.is_empty() && key.starts_with("server:") => {
@@ -804,15 +785,8 @@ impl Desktop {
                     (_, false) => {
                         vec![source_note(format!("Nothing matches “{text}”.")).into_any_element()]
                     }
-                    (k, true) if posthog_group(k).is_some() => vec![
-                        source_note(format!(
-                            "There are no {} in this project yet.",
-                            posthog_group(k).map_or("items", |g| g.1).to_lowercase()
-                        ))
-                        .into_any_element(),
-                    ],
                     ("topics", true) => {
-                        vec![source_note("There are no other topics yet.").into_any_element()]
+                        vec![source_note("There are no other Hogs yet.").into_any_element()]
                     }
                     ("github", true) => vec![
                         source_note("No repositories are shared with PostHog yet.")
@@ -826,7 +800,7 @@ impl Desktop {
             Some(Ok(items)) => items,
         };
         let open = self.source_picker.expanded.contains(key);
-        let limit = if open || posthog_group(key).is_some() {
+        let limit = if open || key == "posthog" {
             usize::MAX
         } else {
             GROUP_ROWS
@@ -835,7 +809,7 @@ impl Desktop {
             .iter()
             .take(limit)
             .map(|c| {
-                self.source_row(topic, c, key.contains(','), cx)
+                self.source_row(topic, c, key == "posthog", cx)
                     .into_any_element()
             })
             .collect();

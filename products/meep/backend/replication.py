@@ -42,6 +42,7 @@ def apply_command(
     command: dict[str, Any],
     *,
     delegated_parent: ChatTurn | None = None,
+    clone: tuple[str, ...] = (),
 ) -> dict[str, Any]:
     User.objects.select_for_update().only("pk").get(pk=owner.pk)
     topic = Topic.objects.for_team(team_id).filter(owner=owner, pk=topic_id).first()
@@ -74,7 +75,7 @@ def apply_command(
                 raise ValidationError("Reconnect GitHub or choose a repository you can access.")
         if command["kind"] in {"DeleteTopic", "ArchiveTopic"}:
             pause_scouts(topic)
-        state = apply_board_action(topic, state, command, delegated_parent=delegated_parent)
+        state = apply_board_action(topic, state, command, delegated_parent=delegated_parent, clone=clone)
         if command.get("kind") == "Answer":
             choose_revision(topic, state, command, command_id)
         if command.get("kind") == "Chat":

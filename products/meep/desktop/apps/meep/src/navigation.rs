@@ -242,7 +242,7 @@ impl Desktop {
             s.new_routine = false;
             s.routine_template = None;
             s.ask_in_chat(
-                &format!("Create a PostHog workflow for this topic: {prompt}"),
+                &format!("Create a PostHog workflow for this Hog: {prompt}"),
                 w,
                 cx,
             );
@@ -1052,7 +1052,7 @@ impl Desktop {
                             .pl(px(ui::nav::PAD + ui::nav::ICON_BOX + 8.))
                             .text_size(px(12.))
                             .text_color(rgb(ui::theme::color(ui::TERTIARY)))
-                            .child("Drag topics or views here"),
+                            .child("Drag Hogs or views here"),
                     ),
                 );
             }
@@ -1337,8 +1337,9 @@ impl Desktop {
                         .id("archived-toggle")
                         .role(Role::Button)
                         .aria_label(format!(
-                            "Archived, {} topics, {}",
+                            "Archived, {} {}, {}",
                             archived.len(),
+                            if archived.len() == 1 { "Hog" } else { "Hogs" },
                             if open { "expanded" } else { "collapsed" }
                         ))
                         .w_full()
@@ -1515,13 +1516,13 @@ impl Desktop {
         )
         .w(px(TOPIC_SIDEBAR_WIDTH))
         .child(
-            meep_shell::titlebar::button("plus", Glyph::Plus, "New topic, view or section")
+            meep_shell::titlebar::button("plus", Glyph::Plus, "New Hog, view or section")
                 .absolute()
                 .top(px(
                     meep_shell::TRAFFIC_LIGHT_CENTER - meep_shell::titlebar::BUTTON / 2.
                 ))
                 .right(px(ui::nav::INSET + 2.))
-                .tooltip(shortcuts::NEW_TOPIC.hint("New topic"))
+                .tooltip(shortcuts::NEW_TOPIC.hint("New Hog"))
                 .on_click(cx.listener(|s, e: &ClickEvent, w, cx| {
                     let at = e.position();
                     s.show_new_menu(at, w, cx)
@@ -1563,14 +1564,14 @@ impl Desktop {
                     )
                     .child(
                         Input::new(&self.name)
-                            .aria_label("Name")
+                            .aria_label("Hog name (optional)")
                             .appearance(false)
                             .bordered(false)
                             .px_0()
                             .flex_1(),
                     )
                     .child(
-                        control("submit-sheet", "Create", true, cx, |s, w, cx| {
+                        control("submit-sheet", "Create Hog", true, cx, |s, w, cx| {
                             s.submit(w, cx)
                         })
                         .disabled(!ready),
@@ -1622,7 +1623,7 @@ impl Desktop {
                             .mt(px(16.))
                             .text_size(px(18.))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("New topic"),
+                            .child("New Hog"),
                     )
                     .child(
                         div()
@@ -1676,10 +1677,10 @@ impl Desktop {
             return sheet_overlay(dialog, progress, 0.18, w);
         }
         let title = match sheet {
-            Sheet::New => "New topic",
+            Sheet::New => "New Hog",
             Sheet::Bind => "Bind a PostHog workflow",
-            Sheet::RenameTopic(_) => "Rename topic",
-            Sheet::DeleteTopic(_) => "Delete topic?",
+            Sheet::RenameTopic(_) => "Rename Hog",
+            Sheet::DeleteTopic(_) => "Delete Hog?",
             Sheet::DeleteRoutine(..) => "Delete routine?",
             Sheet::Search => "Search",
         };
@@ -1792,7 +1793,7 @@ impl Desktop {
                 let has_hits = !hits.is_empty();
                 if !has_hits {
                     rows = rows.child(
-                        ui::caption("No matching topics, tasks, messages or facts.")
+                        ui::caption("No matching Hogs, tasks, messages or facts.")
                             .px(px(9.))
                             .py(px(12.)),
                     )
@@ -1931,7 +1932,7 @@ impl Desktop {
                         control(
                             "submit-sheet",
                             if *sheet == Sheet::New {
-                                "Create topic"
+                                "Create Hog"
                             } else if *sheet == Sheet::Bind {
                                 "Bind workflow"
                             } else {
@@ -1968,7 +1969,7 @@ impl Desktop {
                                 div()
                                     .text_size(px(15.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Rename topic"),
+                                    .child("Rename Hog"),
                             ),
                     )
                     .child(
@@ -1983,7 +1984,7 @@ impl Desktop {
                             .border_color(ui::ink(if focused { 0x38 } else { 0x12 }))
                             .child(
                                 Input::new(&self.name)
-                                    .aria_label("Topic name")
+                                    .aria_label("Hog name")
                                     .small()
                                     .appearance(false)
                                     .bordered(false)
@@ -2022,7 +2023,7 @@ impl Desktop {
                         .gap(px(8.))
                         .child(
                             meep_shell::settings::danger(
-                                control("confirm-delete-topic", "Delete topic", true, cx, move |s, w, cx| {
+                                control("confirm-delete-topic", "Delete Hog", true, cx, move |s, w, cx| {
                                     if s.issue(id, Command::DeleteTopic) {
                                         s.sheet = None;
                                         s.navigate(Page::Needs, w, cx)
@@ -2178,7 +2179,7 @@ impl Desktop {
                     .text_size(px(20.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if signed {
-                        "Start your first topic"
+                        "Create your first Hog"
                     } else {
                         "Welcome to Meep"
                     }),
@@ -2189,20 +2190,16 @@ impl Desktop {
                     .text_size(px(13.))
                     .line_height(relative(1.5))
                     .text_color(muted)
-                    .child(if signed {
-                        "A topic is something you want to get done. Give it a goal and it works \
-                         on it with your PostHog data and tools, asking you only when it needs \
-                         a decision."
-                    } else {
-                        "Each topic works toward something you want done, using your PostHog \
-                         data and tools, and asks you only when it needs a decision."
-                    }),
+                    .child(
+                        "Give your Hog a mission. It works on it with your PostHog data and tools \
+                         and asks when it needs a decision.",
+                    ),
             );
         let column = if signed {
             let field = div()
                 .id("welcome-field")
                 .role(Role::Button)
-                .aria_label("Start a topic")
+                .aria_label("Create a Hog")
                 .mt(px(20.))
                 .w_full()
                 .h(px(44.))
@@ -2282,7 +2279,7 @@ impl Desktop {
                             div()
                                 .text_size(px(12.))
                                 .text_color(muted)
-                                .child("Topics work from what you connect to PostHog."),
+                                .child("Hogs work from what you connect to PostHog."),
                         )
                         .child(
                             div()
@@ -2404,7 +2401,7 @@ impl Desktop {
                     }))
             }));
         let back = nav_line("close-settings", false)
-            .aria_label("Back to topics")
+            .aria_label("Back to Hogs")
             .child(ui::nav::glyph(Glyph::ArrowLeft, false))
             .child(ui::nav::title("Back"))
             .child(

@@ -1247,7 +1247,7 @@ impl Desktop {
             (Tab::Mission, None) => (
                 Glyph::Flag,
                 "Mission".into(),
-                format!("About this topic's mission: \"{}\"", t.mission),
+                format!("About this Hog's mission: \"{}\"", t.mission),
             ),
             (_, Some(Detail::Goal(g))) => {
                 let g = t.goals.iter().find(|x| x.id == *g)?;
@@ -1346,6 +1346,7 @@ impl Desktop {
                 (Tab::Facts, None) => "Tell it something it should know",
                 (Tab::Sources, None) => "Link a dashboard, flag or channel",
                 (Tab::Rules, None) => "Ask it to always, or never, do something",
+                (Tab::Chat, None) => "Message this Hog",
                 _ => "Ask, or tell it what to do",
             },
             _ => "Ask, or tell it what to do",
@@ -1599,7 +1600,7 @@ impl Desktop {
         }
         if sheet == Sheet::New {
             self.name.update(cx, |e, cx| {
-                e.set_placeholder("Name it (optional)", w, cx);
+                e.set_placeholder("Hog name (optional)", w, cx);
                 e.set_value("", w, cx);
             });
             // The goal comes first; the name follows it.
@@ -1748,7 +1749,7 @@ impl Desktop {
                 .map(|s| {
                     (
                         s.topic.name.clone(),
-                        "Topics".into(),
+                        "Hogs".into(),
                         Page::Topic(s.topic.id, Tab::Chat, None),
                     )
                 })
@@ -1809,7 +1810,7 @@ impl Desktop {
             .filter_map(|h| {
                 let state = self.states.iter().find(|s| s.topic.id == h.topic)?;
                 let (group, label, tab, detail) = match h.kind.as_str() {
-                    "topic" => ("Topics", state.topic.name.clone(), Tab::Chat, None),
+                    "topic" => ("Hogs", state.topic.name.clone(), Tab::Chat, None),
                     "thread" => {
                         let id = h.id.parse().ok()?;
                         (

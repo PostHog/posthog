@@ -13,11 +13,11 @@ from posthog.models import User
 
 from products.meep.backend.chat import check_access, environment
 from products.meep.backend.domain import transition
-from products.meep.backend.github import mission_repository
+from products.meep.backend.github import selected_repositories
 from products.meep.backend.models import BoardRun, ChatTurn, CommandReceipt, Topic
-from products.meep.backend.task_profiles import MEEP, MEEP_MCP_SCOPES, MEEP_REPOSITORY, agent_instructions
+from products.meep.backend.task_profiles import MEEP, MEEP_MCP_SCOPES, agent_instructions
 from products.tasks.backend.facade import api
-from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
+from products.tasks.backend.facade.profiles import TaskRunOptions
 
 
 def task_conversation(team_id: int, owner_id: int, topic_id: UUID, item_id: UUID) -> dict[str, JsonValue]:
@@ -142,7 +142,14 @@ def check_child_capacity(topic: Topic) -> None:
         raise ValidationError("Three delegated tasks are already running. Wait for one to finish.")
 
 
-def apply_board_action(topic: Topic, state: dict, command: dict, *, delegated_parent: ChatTurn | None = None) -> dict:
+def apply_board_action(
+    topic: Topic,
+    state: dict,
+    command: dict,
+    *,
+    delegated_parent: ChatTurn | None = None,
+    clone: tuple[str, ...] = (),
+) -> dict:
     kind = command["kind"]
     item_id = command.get("task", command.get("id"))
     if kind in ("DeleteTopic", "ArchiveTopic", "DeleteTask", "CancelRun"):
@@ -163,23 +170,29 @@ def apply_board_action(topic: Topic, state: dict, command: dict, *, delegated_pa
         check_child_capacity(topic)
     check_access(topic.team, topic.owner)
     state = transition("board", state, {"id": item_id, "text": "Starting PostHog task", "stage": "start"})
-    repository = mission_repository(item.get("instructions") or "") if delegated_parent else None
-    if repository and not api.personal_repository_available(topic.owner_id, repository):
-        raise ValidationError("This repository is unavailable through your connected GitHub account.")
-    profile = MEEP_REPOSITORY if repository else MEEP
+    linked = {name.lower(): name for name in selected_repositories(state)}
+    unknown = [name for name in clone if name.lower() not in linked]
+    if unknown:
+        raise ValidationError(f"Link {', '.join(unknown)} to this topic before a task clones it.")
+    repositories = [linked[name.lower()] for name in dict.fromkeys(name.lower() for name in clone)]
+    for repository in repositories:
+        if not api.personal_repository_available(topic.owner_id, repository):
+            raise ValidationError(f"{repository} is unavailable through your connected GitHub account.")
     created = api.create_and_run_task(
         team=topic.team,
         user_id=topic.owner_id,
-        profile=profile,
-        repository=repository,
+        profile=MEEP,
+        repositories=repositories or None,
         create_pr=False,
         title=item["title"],
         description=(
             f"{agent_instructions()}\n\nInvestigate this board task for topic {topic.pk}.\nMission: {topic.mission}\n"
             f"{item['title']}\n{item.get('instructions') or ''}\nReturn your findings in reply. Set needs_input to "
-            "true and put your question in reply if you need an answer before you can continue."
+            "true and put your question in reply if you need an answer before you can continue. Work only in "
+            "the topic's linked repositories; to use another one, set needs_input to true and name it, as "
+            "owner/repo, in reply."
         ),
-        sandbox_environment_id=str(environment(topic.team_id, profile)),
+        sandbox_environment_id=str(environment(topic.team_id)),
         extra_run_state={
             "meep_board_item": item_id,
             **(
@@ -192,7 +205,6 @@ def apply_board_action(topic: Topic, state: dict, command: dict, *, delegated_pa
             ),
         },
         options=TaskRunOptions(
-            github_access=GithubAccess.READ if repository else None,
             mcp_scopes=[scope for scope in MEEP_MCP_SCOPES if scope != "meep_task:write"],
             model=item.get("model"),
             reasoning_effort=item.get("reasoning_effort"),

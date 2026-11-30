@@ -222,7 +222,8 @@ impl ScriptView {
             if continuation.is_some()
                 && matches!(
                     method.as_str(),
-                    "native.apps.open"
+                    "sources.call"
+                        | "native.apps.open"
                         | "native.clipboard.paste"
                         | "native.clipboard.readText"
                         | "native.selection.readText"
