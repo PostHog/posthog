@@ -111,9 +111,16 @@ tools:
                 description: >
                     Target an in-app survey to a subset of users by person, group, or cohort properties. Pass one or
                     more rules in groups[].properties[], each with key, value, operator, and an optional type. Use this
-                    instead of conditions for property targeting. Do not use this for external_survey forms. Cohorts
-                    with behavioral filters cannot be used directly. Use a supported static cohort snapshot only with
-                    user approval; never remove targeting rules to work around validation.
+                    instead of conditions for property targeting. Do not use this for external_survey forms. A survey
+                    can target a cohort once every cohort with event criteria among it and those it includes has
+                    'realtime.state' 'ready'. A refused save names the cohort that isn't ready: search for it with
+                    'cohorts-list', read it with 'cohorts-retrieve', and follow 'cohorts-set-realtime' for its state. If
+                    'off', turn realtime on; if that is refused, tell the user the error. If 'building' or 'rebuilding',
+                    save again once it is 'ready', and don't poll in a tight loop. A null 'realtime' on a cohort with
+                    event criteria means the project hasn't joined the realtime cohorts beta or the user can't see it
+                    yet: tell the user a project member can join from the Cohorts page in PostHog. Only for a 'daily'
+                    cohort, a refused turn-on, or a project that doesn't join, offer a static cohort snapshot with user
+                    approval and say it won't update. Never remove targeting rules to work around validation.
             enable_iframe_embedding:
                 description: >
                     Allows an external_survey form to be embedded in an iframe. Use only when the user explicitly asks
@@ -316,9 +323,16 @@ tools:
                     groups[].properties[], each with key, value, operator, and an optional type. Use this instead of
                     conditions for property targeting. Complete replacement: fetch the survey first, start from
                     targeting_flag.filters, and send the full groups list — omitted groups are removed. Do not use this
-                    for external_survey forms. Cohorts with behavioral filters cannot be used directly. Use a supported
-                    static cohort snapshot only with user approval; never remove targeting rules to work around
-                    validation.
+                    for external_survey forms. A survey can target a cohort once every cohort with event criteria among
+                    it and those it includes has 'realtime.state' 'ready'. A refused save names the cohort that isn't
+                    ready: search for it with 'cohorts-list', read it with 'cohorts-retrieve', and follow
+                    'cohorts-set-realtime' for its state. If 'off', turn realtime on; if that is refused, tell the user
+                    the error. If 'building' or 'rebuilding', save again once it is 'ready', and don't poll in a tight
+                    loop. A null 'realtime' on a cohort with event criteria means the project hasn't joined the realtime
+                    cohorts beta or the user can't see it yet: tell the user a project member can join from the Cohorts
+                    page in PostHog. Only for a 'daily' cohort, a refused turn-on, or a project that doesn't join, offer
+                    a static cohort snapshot with user approval and say it won't update. Never remove targeting rules to
+                    work around validation.
             translations:
                 description: >
                     Complete replacement survey-level translations object. Do not provide this field unless changing

@@ -210,7 +210,16 @@ Ordered roughly by how often they're the answer.
 - **Timing race at session start.** Event captured before `/api/surveys` returns and the capture hook registers. Signature: event fires very early in session. Unavoidable client-side; mitigate by triggering on a slightly later event.
 - **Group-aggregated `linked_flag` with no group context.** If `linked_flag` (or targeting flag) has `aggregation_group_type_index` set, it evaluates against a _group_, not the person. Without `posthog.group(<index>, <key>)` set before the event fires, the flag returns **false** and the survey never shows. Signature: `$feature_flag_called` returns `false` with empty `$groups`, and the `$feature/<key>` property is missing from the trigger events. Fix: set group context in the SDK, or switch the survey to a person-level flag.
 - **Customer wired the survey to the wrong flag.** They create a flag with email/property targeting but the survey's `linked_flag`/`targeting_flag` points at a _different_ flag. Always confirm the actual `linked_flag.key` / `targeting_flag.key` from the API — don't trust the customer's description.
-- **Behavioral cohort in a realtime flag.** A cohort with `performed_event`/behavioral filters can't be evaluated in realtime flag bytecode (`"Unsupported behavioral filter for realtime bytecode"`, `posthog/api/cohort.py`). The cohort shows a `bytecode_error`. Surveys/flags can't use it directly — the customer must make a _static_ copy of the cohort and target that.
+- **Cohort with event criteria in the targeting.** A survey can target a cohort once `realtime.state` is `ready` for every cohort with event criteria among the cohorts it targets and the cohorts those include, which needs the project to have joined the realtime cohorts beta.
+  A cohort that matches only on person properties is refused too while a cohort it includes has event criteria and isn't ready.
+  The survey save checks this, and its refusal names the cohort that isn't ready, which can be an included one.
+  When it isn't a cohort the survey targets, find it with the `search` param of `cohorts-list`, then read it with `cohorts-retrieve`.
+  `realtime.state` is `off` until someone turns realtime on with `cohorts-set-realtime`, whose error says why when it is refused, `building` or `rebuilding` while PostHog prepares it (usually under 30 minutes), and `ready` once it can be targeted.
+  `needs_attention` means nothing is preparing it: when `realtime.reason` is null, sending `enabled: true` again with `cohorts-set-realtime` asks PostHog to prepare it again, and otherwise, or when that call fails, tell the customer.
+  `daily` means the cohort can't be realtime, and `realtime.reason` names the cause when PostHog can tell, such as action criteria, criteria realtime can't match, an included cohort that isn't realtime, too many members, or a test account filter.
+  If `realtime` is null on a cohort with event criteria, the project hasn't joined the realtime cohorts beta, or this user can't see realtime cohorts yet, and a project member can join the beta from the Cohorts page in PostHog.
+  When the criteria can't be changed to fit realtime, turning realtime on is refused, or the project doesn't join the beta, the customer can make a _static_ copy of the cohort and target that.
+  The copy doesn't update.
 
 ### "Responses are incomplete — only the first question has a value"
 

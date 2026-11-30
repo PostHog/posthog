@@ -21,7 +21,7 @@ Creating an `api` survey saves its definition. Your application still needs to d
 
 ## Review targeting and appearance
 
-Use `conditions` for display rules such as URL and event conditions. Use `targeting_flag_filters` for person, group, or cohort properties. Cohorts containing behavioral filters cannot be used directly for survey targeting. A static snapshot is an alternative, but its membership will not update automatically.
+Use `conditions` for display rules such as URL and event conditions. Use `targeting_flag_filters` for person, group, or cohort properties. A cohort with event criteria can be used once your project has joined the [real-time cohorts](/docs/data/realtime-cohorts) beta, and real-time is turned on and ready for that cohort and the cohorts it includes. Otherwise, a static snapshot is an alternative, but its membership will not update automatically.
 
 Hosted forms do not use in-app targeting. Their public form URL is different from the management URL returned in `_posthogUrl`.
 

@@ -68,11 +68,24 @@ private customer details into them without making that visibility clear first.
 - Use `targeting_flag_filters.groups[].properties[]` for person, group, or cohort
   targeting. Groups are alternative rules; properties within a group must all
   match. Preserve the intended audience when translating the request.
-- Cohorts containing behavioral filters cannot be used directly for survey
-  targeting. Explain the restriction and offer a supported static snapshot or
-  another equivalent audience definition. A snapshot does not update with the
-  original cohort. Get agreement before making that tradeoff; never drop a rule
-  or broaden the audience to make a failed request pass.
+- A survey can target a cohort once `realtime.state` is `ready` for every cohort with event criteria among the cohorts it targets and the cohorts those include.
+  That needs the project to have joined the realtime cohorts beta.
+  A cohort that matches only on person properties is refused too while a cohort it includes has event criteria and isn't ready.
+  Before saving, read each targeted cohort with `posthog:cohorts-retrieve`, and each cohort it includes that has event criteria.
+  `posthog:cohorts-set-realtime` explains each state.
+  If a cohort is `off`, turn realtime on with `posthog:cohorts-set-realtime`.
+  If that call is refused, tell the user what the error says.
+  If it is `building` or `rebuilding`, tell the user that preparing a cohort usually takes under 30 minutes.
+  Save again once it is `ready`, and don't poll in a tight loop.
+  If it is `needs_attention`, nothing is preparing it: when `realtime.reason` is null, send `enabled: true` again with `posthog:cohorts-set-realtime`, and otherwise, or when that call fails, tell the user.
+  A save in that state is refused as not ready yet.
+  If the save is refused, the error names the cohort that isn't ready, which can be an included one.
+  When it isn't a cohort you target, find it with the `search` param of `posthog:cohorts-list`, then read it with `posthog:cohorts-retrieve` and handle its state as above.
+- If `realtime` is null on a cohort with event criteria, the project hasn't joined the realtime cohorts beta, or this user can't see realtime cohorts yet.
+  Tell the user that a project member can join the beta from the Cohorts page in PostHog.
+  When the cohort can't be realtime (`realtime.state` is `daily`), turning realtime on is refused, or the project doesn't join the beta, explain the restriction and offer a static snapshot or another equivalent audience definition.
+  A snapshot does not update with the original cohort.
+  Get agreement before making that tradeoff; never drop a rule or broaden the audience to make a failed request pass.
 - Hosted forms (`external_survey`) do not use in-app display conditions or
   targeting flags. Do not attach those fields to a hosted form.
 - Omit `appearance` unless customization is needed. `whiteLabel: true` requires
