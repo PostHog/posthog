@@ -181,7 +181,10 @@ _SELECTED: dict[str, ast.Expr] = {
     "git_repo": ast.Field(chain=["properties", "$ai_git_repo"]),
     "otel_trace_id": ast.Field(chain=["properties", "$trace_id"]),
     "otel_span_id": ast.Field(chain=["properties", "$span_id"]),
-    "tools_called": ast.Field(chain=["properties", "$ai_tools_called"]),
+    # Decoded as `tool_names` decodes it, so a name holding a quote or a backslash reads as it was sent.
+    "tools_called": ast.Call(
+        name="JSONExtractString", args=[ast.Field(chain=["properties"]), ast.Constant(value="$ai_tools_called")]
+    ),
     "is_support": ast.Field(chain=["properties", "ai_support_impersonated"]),
 }
 

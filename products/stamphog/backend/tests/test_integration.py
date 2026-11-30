@@ -2537,6 +2537,7 @@ def test_finished_external_review_reruns_only_a_waiting_verdict(
     # repo state must stay as it is, because a stray re-run can retract or replace a real verdict.
     repo_config = _repo_config(team.id)
     repo_config.enabled = enabled
+    repo_config.review_on_clean_external_review = silent
     repo_config.save()
     live_pr = _pr_object(123, "devex-dev", live_head) | {"state": "open", "author_association": "MEMBER"}
     stamphog_chain.recorder.register_pr(REPO, 123, live_pr, _pr_files())
@@ -2786,12 +2787,54 @@ def test_a_reported_check_reviews_a_bot_wait_again_only_with_the_admission_it_wa
 
 @pytest.mark.django_db(databases=PRODUCT_DATABASES)
 @pytest.mark.parametrize(
+    "review_mode, switch_on, expected_triggers",
+    [
+        pytest.param(ReviewMode.ALL, True, ["reviewhog_clean"], id="switch-on"),
+        pytest.param(ReviewMode.LABEL, True, ["reviewhog_clean"], id="label-mode-without-label"),
+        pytest.param(ReviewMode.ALL, False, [], id="switch-off"),
+    ],
+)
+def test_a_reported_check_reviews_a_silent_wait_again_silently_while_the_switch_is_on(
+    team, stamphog_chain: StamphogChain, review_mode: ReviewMode, switch_on: bool, expected_triggers: list[str]
+) -> None:
+    repo_config = _repo_config(team.id)
+    repo_config.review_mode = review_mode
+    repo_config.review_on_clean_external_review = switch_on
+    repo_config.save()
+    head_sha = "sha130b"
+    live_pr = _pr_object(130, "devex-dev", head_sha) | {"state": "open", "author_association": "MEMBER"}
+    stamphog_chain.recorder.register_pr(REPO, 130, live_pr, _pr_files())
+    stamphog_chain.recorder.check_runs[(REPO, head_sha)] = [_check_run("success")]
+    pull_request = PullRequest.objects.for_team(team.id).create(
+        team_id=team.id, repo_config=repo_config, pr_number=130, author_login="devex-dev"
+    )
+    waiting = ReviewRun.objects.for_team(team.id).create(
+        team_id=team.id,
+        pull_request=pull_request,
+        head_sha=head_sha,
+        status=GATED,
+        verdict=ReviewVerdict.WAIT,
+        output={"review_trigger": "reviewhog_clean"},
+        gate_result={"final_verdict": "WAIT", "classification": {"attestations": {"pending": [_CHECK]}}},
+    )
+
+    with patch("products.stamphog.backend.tasks.tasks.execute_stamphog_review_workflow"):
+        assert rereview_once_attestations_reported(waiting) is True
+
+    new_runs = list(
+        ReviewRun.objects.for_team(team.id).filter(pull_request=pull_request, created_at__gt=waiting.created_at)
+    )
+    assert [run.output.get("review_trigger") for run in new_runs] == expected_triggers
+
+
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+@pytest.mark.parametrize(
     "output, earlier_wakes, expected",
     [
         pytest.param({}, 0, True, id="a-report-can-wake-it"),
         pytest.param({}, 3, False, id="per-head-cap-reached"),
         pytest.param({"inbox_review": {"trigger": "inbox"}}, 0, False, id="inbox-run"),
-        pytest.param({"review_trigger": "reviewhog_clean"}, 0, False, id="silent-run"),
+        pytest.param({"review_trigger": "reviewhog_clean"}, 0, True, id="silent-run"),
     ],
 )
 def test_a_wait_polls_for_its_checks_only_while_a_report_can_wake_it(

@@ -1634,12 +1634,12 @@ class TestTeamDemand(SimpleTestCase):
     @parameterized.expand(
         [
             ("read_history", True, {"shape": [datetime(2026, 11, 17, 10, tzinfo=UTC)]}, True, 1),
-            ("no_read_history", True, {}, False, 1),
+            ("no_read_history", True, {}, True, 1),
             ("redis_down", True, ConnectionError("down"), False, 1),
             ("recording_off", False, {"shape": [datetime(2026, 11, 17, 10, tzinfo=UTC)]}, False, 0),
         ]
     )
-    def test_each_team_loads_its_history_once_and_is_scored_only_with_history(
+    def test_each_team_loads_its_history_once_and_is_scored_unless_history_is_unavailable(
         self, _name: str, history_available: bool, history: object, scored: bool, expected_loads: int
     ) -> None:
         load = MagicMock(side_effect=history) if isinstance(history, Exception) else MagicMock(return_value=history)

@@ -349,7 +349,6 @@ taboola/taboola.py::get_rows
 tawk_to/tawk_to.py::_paged_property_rows
 tawk_to/tawk_to.py::get_rows
 teamcity/teamcity.py::_fan_out_rows
-teamcity/teamcity.py::_top_level_rows
 tenable_vulnerability_management/tenable_vulnerability_management.py::_get_export_rows
 terraform_cloud/terraform_cloud.py::_get_fan_out_rows
 terraform_cloud/terraform_cloud.py::_get_top_level_rows
