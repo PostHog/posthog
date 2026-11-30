@@ -175,8 +175,22 @@
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['!products/mobile/**'],
       groupName: 'npm non-major',
       addLabels: ['cross-lane-change'],
+    },
+    // A dependency update in the mobile app can change the native build, and a native change needs a release request.
+    // The PR opens when the mobile team ticks its box on the dashboard, so that the update lands with a release
+    {
+      matchManagers: ['npm'],
+      matchUpdateTypes: ['minor', 'patch'],
+      matchFileNames: ['products/mobile/**'],
+      groupName: 'mobile non-major',
+      dependencyDashboardApproval: true,
+    },
+    {
+      matchFileNames: ['products/mobile/**'],
+      reviewers: ['team:team-mobile-app'],
     },
     {
       matchManagers: ['pep621'],
