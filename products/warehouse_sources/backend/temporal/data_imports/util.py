@@ -44,17 +44,17 @@ LOGGER = get_logger(__name__)
 P = ParamSpec("P")
 T = TypeVar("T")
 
-# botocore raises these directly from aiobotocore's own exhausted retries, never wrapped in an
-# OSError the way s3fs translates a response it got back - so a bare `except OSError` never sees
-# them (see is_transient_object_store_error's docstring for the same point). A best-effort delete
-# of old query folders hitting one of these is not worth an error-tracking issue - the folder is
-# timestamped and simply gets picked up by the age-based GC on a later sync - and the file-copy
-# loop in prepare_s3_files_for_querying retries them with backoff the same way it retries an
-# OSError-wrapped blip.
+# ConnectionError and HTTPClientError cover every subclass is_transient_object_store_error treats
+# as a transient object-store blip. EndpointConnectionError, ConnectionClosedError and
+# ResponseStreamingError do not subclass OSError, so a bare `except OSError` does not catch them.
+# ConnectTimeoutError, SSLError, ProxyConnectionError and ReadTimeoutError do subclass OSError,
+# through multiple inheritance from requests.exceptions.RequestException, so a bare `except OSError`
+# already catches those. A best-effort delete of old query folders hitting one of these is not worth
+# an error-tracking issue, because the age-based GC removes the timestamped folder on a later sync.
+# The file-copy loop in prepare_s3_files_for_querying retries them with backoff for the same reason.
 _TRANSIENT_S3_CONNECTION_EXCEPTIONS = (
-    botocore.exceptions.ConnectionError,  # covers ConnectTimeoutError, EndpointConnectionError
-    botocore.exceptions.ReadTimeoutError,
-    botocore.exceptions.ConnectionClosedError,
+    botocore.exceptions.ConnectionError,  # covers EndpointConnectionError, ConnectTimeoutError, ...
+    botocore.exceptions.HTTPClientError,  # covers ReadTimeoutError, ConnectionClosedError, ...
 )
 
 
@@ -619,10 +619,18 @@ async def prepare_s3_files_for_querying(
         def relative_path(file: str) -> str:
             return file.replace(f"{s3_folder_for_schema}/", "")
 
+        # A file a prior attempt already copied is not retried: a retry only has to cover whatever
+        # that attempt's failure left undone, and skipping the rest keeps a retry from multiplying
+        # request load against a store that a connection or throttling error already told us is
+        # struggling.
+        copied_files: set[str] = set()
+
         def pending_copies() -> list[str]:
             if standby_files is None:
-                return list(file_uris)
-            return [file for file in file_uris if relative_path(file) not in standby_files]
+                files = list(file_uris)
+            else:
+                files = [file for file in file_uris if relative_path(file) not in standby_files]
+            return [file for file in files if file not in copied_files]
 
         # Copy files concurrently with limited concurrency to avoid overwhelming S3
         semaphore = asyncio.Semaphore(50)
@@ -637,6 +645,7 @@ async def prepare_s3_files_for_querying(
                 relative = relative_path(file)
                 size = file_sizes.get(relative) if file_sizes is not None else None
                 await copy_s3_file(s3, file, f"{s3_path_for_querying}/{relative}", size)
+                copied_files.add(file)
 
         import deltalake.exceptions  # noqa: PLC0415 — keeps the heavy deltalake dep off this module's top-level import path
 
@@ -655,7 +664,19 @@ async def prepare_s3_files_for_querying(
             try:
                 with post_load_phase("copy_files"):
                     note_post_load_phase(files_copied=len(files_to_copy), live_files=len(file_uris))
-                    await asyncio.gather(*[copy_file(file) for file in files_to_copy])
+                    tasks = [asyncio.ensure_future(copy_file(file)) for file in files_to_copy]
+                    try:
+                        await asyncio.gather(*tasks)
+                    except BaseException:
+                        # gather raises on the first failed task but leaves the rest running. Left
+                        # alone, they keep holding the semaphore while the next attempt starts a
+                        # fresh batch behind them. During a connection outage, most of a batch fails
+                        # the same way, so each retry would stack another full batch of requests on
+                        # top of the leftovers from the one before it.
+                        for task in tasks:
+                            task.cancel()
+                        await asyncio.gather(*tasks, return_exceptions=True)
+                        raise
                 break
             except FileNotFoundError as e:
                 if refresh_file_uris is None or attempt >= _COPY_FILES_MAX_ATTEMPTS:
@@ -694,9 +715,10 @@ async def prepare_s3_files_for_querying(
                 # exhaustion at the boto layer) as a plain OSError. That's a blip on S3's side, not a
                 # bug here - retry the whole (idempotent) copy batch with backoff before giving up.
                 # A connection that aiobotocore's own retries gave up on (a refused/unreachable
-                # endpoint, a stalled read, a connection dropped mid-response) surfaces as a bare
-                # ConnectionError/HTTPClientError instead, never wrapped in an OSError, so it needs
-                # its own branch in this except tuple to reach is_transient_object_store_error below.
+                # endpoint, a stalled read, a response that broke off mid-read) can surface as a
+                # bare ConnectionError or HTTPClientError. _TRANSIENT_S3_CONNECTION_EXCEPTIONS above
+                # covers which of those subclasses do not subclass OSError, and so need this branch
+                # to reach is_transient_object_store_error below.
                 # A bare PermissionError is included too: AWS omits the error code from a HeadObject
                 # response body, so s3fs's _cp_file (which HEADs the destination) raises the same
                 # PermissionError("Forbidden") for a brief credential-resolution race as it does for a

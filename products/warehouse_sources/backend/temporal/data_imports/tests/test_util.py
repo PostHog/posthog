@@ -273,13 +273,16 @@ class TestPrepareS3FilesForQuerying:
             # ambiguity _purge_s3_prefix already retries.
             ("credential_resolution_race", PermissionError("Forbidden")),
             # aiobotocore raises this directly from its own exhausted retries when the destination
-            # endpoint refuses the connection, never wrapped in an OSError the way the cases above
-            # are. Regression: this used to escape the `except OSError` entirely and fail the whole
-            # sync on the first attempt instead of retrying the (idempotent) copy batch.
+            # endpoint refuses the connection. It does not subclass OSError, so the copy loop must
+            # catch it by type to retry the (idempotent) copy batch instead of failing the sync.
             (
                 "endpoint_connection_refused",
                 botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333/job/my_table"),
             ),
+            # A response body that breaks off mid-read raises this HTTPClientError subclass, also
+            # not an OSError. is_transient_object_store_error already treats every HTTPClientError
+            # as transient, so the copy loop must catch the type to reach that check.
+            ("response_streaming_error", botocore.exceptions.ResponseStreamingError(error=OSError("mid-read"))),
         ]
     )
     async def test_retries_transient_s3_error_during_copy(self, name: str, transient_error: BaseException):
@@ -300,6 +303,36 @@ class TestPrepareS3FilesForQuerying:
             )
 
         assert cp_file.await_count == 2
+
+    async def test_does_not_recopy_a_file_that_already_succeeded(self):
+        # Regression: pending_copies() used to return every live file on every attempt, so a
+        # transient failure on one file in a batch re-copied every file the batch already finished,
+        # not just the one that failed.
+        calls: list[str] = []
+
+        async def _cp_file(source: str, destination: str) -> None:
+            calls.append(source)
+            if source.endswith("part-1.parquet") and calls.count(source) == 1:
+                raise botocore.exceptions.EndpointConnectionError(endpoint_url="http://example-bucket:8333")
+
+        s3 = _fake_s3(_cp_file=AsyncMock(side_effect=_cp_file))
+
+        with (
+            patch.object(util_module, "aget_s3_client", return_value=_FakeS3CM(s3)),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+        ):
+            await prepare_s3_files_for_querying(
+                folder_path="job",
+                table_name="my_table",
+                file_uris=[
+                    "s3://bucket/job/my_table/part-0.parquet",
+                    "s3://bucket/job/my_table/part-1.parquet",
+                ],
+                delete_existing=False,
+            )
+
+        assert calls.count("s3://bucket/job/my_table/part-0.parquet") == 1
+        assert calls.count("s3://bucket/job/my_table/part-1.parquet") == 2
 
     @parameterized.expand(
         [
