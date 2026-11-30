@@ -16146,10 +16146,10 @@ Diffed against: <https://developer.wordpress.org/rest-api/reference/>
 - [x] `types (GET /wp/v2/types)` — lookup enumerating registered post types; also the only way to discover custom post types this source never syncs (high)
 - [x] `taxonomies (GET /wp/v2/taxonomies)` — lookup enumerating taxonomies beyond the built-in categories/tags we already sync (high)
 - [x] `post revisions (GET /wp/v2/posts/{id}/revisions)` — edit history for posts, the only source of content change-over-time (high)
-- [ ] `statuses (GET /wp/v2/statuses)` — lookup resolving the status field on posts and pages (medium)
+- [x] `statuses (GET /wp/v2/statuses)` — lookup resolving the status field on posts and pages (medium)
 - [x] `page revisions (GET /wp/v2/pages/{id}/revisions)` — edit history for pages (medium)
-- [ ] `blocks (GET /wp/v2/blocks)` — reusable block content referenced across posts and pages (low)
-- [ ] `block revisions (GET /wp/v2/blocks/{id}/revisions)` — change history for reusable blocks (low)
+- [x] `blocks (GET /wp/v2/blocks)` — reusable block content referenced across posts and pages (low)
+- [x] `block revisions (GET /wp/v2/blocks/{id}/revisions)` — change history for reusable blocks (low)
 
 Note: WordPress registers a REST route per custom post type and per custom taxonomy (/wp/v2/{rest_base}), so full coverage really needs dynamic table discovery driven off /wp/v2/types and /wp/v2/taxonomies rather than a fixed table list. Excluded settings, plugins, themes, widgets, sidebars, menu-locations, application-passwords and the block-directory/pattern-directory routes as site config or plumbing.
 
