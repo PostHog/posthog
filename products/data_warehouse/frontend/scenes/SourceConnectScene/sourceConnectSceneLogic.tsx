@@ -130,16 +130,23 @@ function selectWithDefault(field: SelectField, value: any): any {
     return withShownDefaults(option?.fields ?? [], { ...group, selection })
 }
 
+const isGroupField = (field: SourceFieldConfig | undefined): field is GroupField =>
+    field?.type === 'switch-group' || field?.type === 'ssh-tunnel'
+
+function groupDefaults(field: GroupField, value: Record<string, any>): Record<string, any> {
+    const groupField = field.type === 'ssh-tunnel' ? SSH_FIELD : field
+    const config = { fields: [groupField] } as unknown as SourceConfigResponseApi
+    return mergeDeep(buildKeaFormDefaultFromSourceDetails({ group: config }).payload[groupField.name], value)
+}
+
 function groupWithDefaults(field: GroupField, value: any): any {
     if (!isPlainObject(value)) {
         return value
     }
-    const groupField = field.type === 'ssh-tunnel' ? SSH_FIELD : field
     if (isSwitchOn(value.enabled)) {
-        return withShownDefaults(groupField.fields, value)
+        return withShownDefaults((field.type === 'ssh-tunnel' ? SSH_FIELD : field).fields, value)
     }
-    const config = { fields: [groupField] } as unknown as SourceConfigResponseApi
-    return mergeDeep(buildKeaFormDefaultFromSourceDetails({ group: config }).payload[groupField.name], value)
+    return groupDefaults(field, value)
 }
 
 // The API rejects a required select or a turned-off switch group the form never set. Other untouched fields
@@ -149,7 +156,7 @@ function withShownDefaults(fields: SourceFieldConfig[], payload: Record<string, 
     for (const field of fields) {
         if (field.type === 'select' && !field.multiple) {
             filled[field.name] = selectWithDefault(field, filled[field.name])
-        } else if (field.type === 'switch-group' || field.type === 'ssh-tunnel') {
+        } else if (isGroupField(field)) {
             filled[field.name] = groupWithDefaults(field, filled[field.name])
         }
     }
@@ -525,6 +532,22 @@ export const sourceConnectSceneLogic = kea<sourceConnectSceneLogicType>([
         },
     })),
     listeners(({ actions, values }) => ({
+        setCredentialsFormValue: ({ name, value }) => {
+            // Turning a switch group on shows its fields. Seed their defaults, as the wizard does, so a nested
+            // switch such as "Require TLS" shows the state the API applies when it is left alone.
+            const path = Array.isArray(name) ? name : [name]
+            if (path.length !== 3 || path[0] !== 'payload' || path[2] !== 'enabled' || !isSwitchOn(value)) {
+                return
+            }
+            const field = values.sourceConfig?.fields.find((candidate) => candidate.name === path[1])
+            if (isGroupField(field)) {
+                const current = values.credentialsForm.payload?.[field.name]
+                actions.setCredentialsFormValue(
+                    ['payload', field.name],
+                    groupDefaults(field, isPlainObject(current) ? current : {})
+                )
+            }
+        },
         submitCredentialsFormFailure: () => {
             posthog.capture(CONNECT_FAILED, {
                 ...connectEventProperties(

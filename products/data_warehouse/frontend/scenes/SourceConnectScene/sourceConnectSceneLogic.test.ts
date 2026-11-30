@@ -407,6 +407,22 @@ describe('sourceConnectSceneLogic', () => {
         expect(bodies).toEqual([{ source_type: kind, payload: expectedPayload }])
     })
 
+    it('shows the default of a nested switch once the person turns its group on', () => {
+        router.actions.push('/data-warehouse/connect?kind=MySQL')
+        sourceConnectSceneLogic.actions.setCredentialsFormValue(
+            ['payload', 'ssh_tunnel', 'host'],
+            'bastion.example.com'
+        )
+        sourceConnectSceneLogic.actions.setCredentialsFormValue(['payload', 'ssh_tunnel', 'enabled'], true)
+
+        expect(sourceConnectSceneLogic.values.credentialsForm.payload.ssh_tunnel).toMatchObject({
+            enabled: true,
+            host: 'bastion.example.com',
+            auth: { selection: 'password' },
+            require_tls: { enabled: true },
+        })
+    })
+
     it('shows the rejection message when the credentials fail validation', async () => {
         const errorToast = jest.spyOn(lemonToast, 'error').mockReturnValue(undefined as any)
         router.actions.push('/data-warehouse/connect?kind=Postgres')
