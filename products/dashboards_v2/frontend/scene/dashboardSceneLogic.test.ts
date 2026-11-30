@@ -31,7 +31,6 @@ describe('dashboardSceneLogic', () => {
         logic = dashboardSceneLogic({})
         logic.mount()
         featureFlagLogic.actions.setFeatureFlags([], {
-            [FEATURE_FLAGS.DASHBOARDS_V2]: true,
             [FEATURE_FLAGS.DASHBOARD_V2]: true,
             [FEATURE_FLAGS.DASHBOARD_V2_USERS]: true,
         })
@@ -164,7 +163,6 @@ describe('dashboardSceneLogic', () => {
 
     it.each([
         'viewer',
-        FEATURE_FLAGS.DASHBOARDS_V2,
         FEATURE_FLAGS.DASHBOARD_V2,
         FEATURE_FLAGS.DASHBOARD_V2_USERS,
         'already saved',

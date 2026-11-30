@@ -202,7 +202,6 @@ export const dashboardSceneLogic = kea<dashboardSceneLogicType>([
                     props.uid ||
                     !dashboard ||
                     !currentTeamId ||
-                    !featureFlags[FEATURE_FLAGS.DASHBOARDS_V2] ||
                     !featureFlags[FEATURE_FLAGS.DASHBOARD_V2] ||
                     !featureFlags[FEATURE_FLAGS.DASHBOARD_V2_USERS]
                 ) {
