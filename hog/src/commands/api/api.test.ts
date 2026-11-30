@@ -241,6 +241,25 @@ describe('hog api', () => {
     })
 
     test.each([
+        ['self-hosted PostHog', 'https://ph.example.com', undefined],
+        ['PostHog Cloud', 'https://us.posthog.com', '7'],
+    ])('the tool-call event from %s carries its project only for Cloud', async (_name, host, projectId) => {
+        const emitting = (options: ApiToolLibraryOptions): ApiToolLibrary => ({
+            ...fakeLibrary(['*']),
+            flush: async () => options.onEvent?.('$mcp_tool_call', { $mcp_tool_name: 'flag-list', project_id: '7' }),
+        })
+
+        const result = await runHog(['api', 'call', 'flag-list', '{}'], {
+            ...TELEMETRY_ON,
+            env: { ...TEST_CREDENTIALS, HOG_HOST: host },
+            apiTools: emitting,
+        })
+
+        const toolCall = telemetryEvents(result).find((event) => event.event === '$mcp_tool_call')
+        expect(toolCall?.properties.project_id).toBe(projectId)
+    })
+
+    test.each([
         ['a call that works', { ok: true, value: {} }, true],
         [
             'a call PostHog refuses',

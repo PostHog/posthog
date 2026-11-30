@@ -507,18 +507,25 @@ function renamedFrom(name: string): { to: string; hint: string } | undefined {
 }
 
 // A word typed in place of a command is kept only when it looks like a command name, so a pasted
-// value or a stray token never reaches telemetry.
-const COMMAND_WORD = /^[a-z][a-z0-9-]{0,39}$/
+// value or a stray token never reaches telemetry. No digits, so a hex secret or a UUID never matches.
+const COMMAND_WORD = /^[a-z]+(?:-[a-z]+)*$/
+const MAX_COMMAND_WORD = 32
 
-// What a person tried and what hog pointed them to, for the usage event of a run that named no command.
-function unknownCommandProperties(name: string, route: ResolvedRoute): Record<string, unknown> {
-    if (!COMMAND_WORD.test(name)) {
-        return { unknown_command: null, suggested_command: null }
-    }
+// commander's own guess for a typo, as in "(Did you mean login?)", which the error shows.
+const COMMANDER_SUGGESTION = /\(Did you mean ([^?]+)\?\)/
+
+// What a person tried and what hog pointed them to, for the usage event of a run that named no
+// command. The suggestion always comes from hog's commands, so it is kept even when the word isn't.
+function unknownCommandProperties(caught: CommanderError, route: ResolvedRoute): Record<string, unknown> {
+    const name = unknownCommandName(caught)
+    const typo = COMMANDER_SUGGESTION.exec(caught.message)?.[1]
+    const suggestion =
+        renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0] ?? (typo && [...route.names, typo].join(' '))
+    const kept = name.length <= MAX_COMMAND_WORD && COMMAND_WORD.test(name)
 
     return {
-        unknown_command: [...route.names, name].join(' '),
-        suggested_command: renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0] ?? null,
+        unknown_command: kept ? [...route.names, name].join(' ') : null,
+        suggested_command: suggestion || null,
     }
 }
 
@@ -732,7 +739,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         }
         failure = toHogError(caught)
         if (caught instanceof CommanderError && caught.code === 'commander.unknownCommand') {
-            telemetry.describeRun(unknownCommandProperties(unknownCommandName(caught), route))
+            telemetry.describeRun(unknownCommandProperties(caught, route))
         }
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
         if (UNFINISHED_CODES.has(failure.exitCode)) {
