@@ -24,21 +24,23 @@ export default function PublishedNotebookApp({
     shortId,
     initialInputs,
     initialTab,
+    draft,
 }: {
     shortId: string
     initialInputs?: unknown
     initialTab?: unknown
+    draft?: NotebookAppReleaseApi
 }): JSX.Element {
     const project = String(ApiConfig.getCurrentTeamId())
     const sessionId = useId()
-    const viewer = { project, shortId, sessionId, initialInputs }
+    const viewer = { project, shortId, sessionId, initialInputs, draft }
     const logic = notebookAppViewerLogic(viewer)
     const { release, releaseFailed: failed } = useValues(logic)
     const { loadRelease } = useActions(logic)
     if (failed) {
         return (
             <LemonBanner type="warning" action={{ children: 'Retry', onClick: loadRelease }}>
-                Could not open the published app. Check that it is published and that you have access.
+                Could not open the app. Check that you have access and try again.
             </LemonBanner>
         )
     }
@@ -133,6 +135,7 @@ function AppSession({
                             <PublishedNotebookQuery
                                 cell={cell}
                                 sessionId={sessionId}
+                                draft={!!viewer.draft}
                                 current={results?.outputs[cell.id]}
                                 pinned={publishedResults[cell.id]}
                                 chartInputFilters={chartInputFilters}
