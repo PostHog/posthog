@@ -388,15 +388,18 @@ ORDER BY 3 DESC"""
 
     def _embedded_queries(self, statement: str) -> list[_EmbeddedQuery]:
         """Where each customer query sits in the statement, by the label the errors use."""
-        queries = [("exposure query", self.exposure.query)]
-        queries.extend((f"{name} query", source.query) for name, source in self._sources.items())
+        queries = [("exposure query", f"{self._prefix}exposure_source", self.exposure.query)]
+        queries.extend(
+            (f"{name} query", f"{self._prefix}{name}_source", source.query) for name, source in self._sources.items()
+        )
         embedded_queries: list[_EmbeddedQuery] = []
-        for label, query in queries:
-            embedded = nestable_direct_statement(ensure_read_only_raw_bigquery_statement(query), dialect="bigquery")
-            start = statement.find(embedded)
+        for label, cte, query in queries:
+            # The whole CTE, because one query can start like another and would then be found inside it.
+            start = statement.find(_source_cte(cte, query, label))
             if start < 0:
                 continue
-            first_line = statement.count("\n", 0, start) + 1
+            embedded = nestable_direct_statement(ensure_read_only_raw_bigquery_statement(query), dialect="bigquery")
+            first_line = statement.count("\n", 0, start) + 2
             embedded_queries.append(
                 _EmbeddedQuery(label=label, first_line=first_line, last_line=first_line + embedded.count("\n"))
             )
