@@ -18,23 +18,27 @@ def remove_accoil_destinations(apps, schema_editor):
     db_alias = schema_editor.connection.alias
 
     accoil = HogFunction.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS)
-    accoil_rows = list(accoil.values_list("pk", "team_id", "type"))
+    accoil_rows = list(accoil.values_list("pk", "team_id", "type", "deleted", "enabled"))
 
     # Disabled too, so a restored row does not start sending to the retired endpoint again.
-    retired = accoil.exclude(deleted=True, enabled=False)
     retired_by_team: dict[int, list[str]] = defaultdict(list)
-    for pk, team_id in retired.values_list("pk", "team_id"):
-        retired_by_team[team_id].append(str(pk))
-    retired.update(deleted=True, enabled=False)
+    for pk, team_id, _, deleted, enabled in accoil_rows:
+        if not deleted or enabled:
+            retired_by_team[team_id].append(str(pk))
+    HogFunction.objects.using(db_alias).filter(pk__in=[pk for ids in retired_by_team.values() for pk in ids]).update(
+        deleted=True, enabled=False
+    )
 
-    HogFunctionTemplate.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS).delete()
+    # Deprecated rather than deleted: the catalog hides deprecated templates, and workflow steps that
+    # name the template still read its inputs_schema to mask the API key.
+    HogFunctionTemplate.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS).update(status="deprecated")
 
     # QuerySet.update skips the save signal that removes a deleted function's folder entry and shortcuts.
     if accoil_rows:
         entries = {
-            "team_id__in": {team_id for _, team_id, _ in accoil_rows},
-            "type__in": {f"hog_function/{function_type}" for _, _, function_type in accoil_rows},
-            "ref__in": [str(pk) for pk, _, _ in accoil_rows],
+            "team_id__in": {team_id for _, team_id, _, _, _ in accoil_rows},
+            "type__in": {f"hog_function/{function_type}" for _, _, function_type, _, _ in accoil_rows},
+            "ref__in": [str(pk) for pk, _, _, _, _ in accoil_rows],
         }
         FileSystem.objects.using(db_alias).filter(**entries).delete()
         FileSystemShortcut.objects.using(db_alias).filter(**entries).delete()

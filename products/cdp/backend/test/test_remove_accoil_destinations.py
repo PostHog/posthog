@@ -88,11 +88,15 @@ class TestRemoveAccoilDestinations(BaseTest):
             "already retired": (True, False),
             "other template": (False, True),
         }
-        assert list(
+        assert dict(
             HogFunctionTemplate.objects.filter(
                 template_id__in=["template-accoil", "segment-actions-accoil-analytics", "template-unrelated"]
-            ).values_list("template_id", flat=True)
-        ) == ["template-unrelated"]
+            ).values_list("template_id", "status")
+        ) == {
+            "template-accoil": "deprecated",
+            "segment-actions-accoil-analytics": "deprecated",
+            "template-unrelated": "stable",
+        }
 
         names_by_ref = {str(row.id): name for name, row in rows.items()}
         for model in (FileSystem, FileSystemShortcut):
