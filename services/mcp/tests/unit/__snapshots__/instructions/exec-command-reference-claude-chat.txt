@@ -29,7 +29,7 @@ First, load only the topics this task needs in one `learn` command.
 - urls: Load before writing any PostHog app link or URL.
 - feedback: Send feedback about PostHog.
 
-**Metrics & SQL trust**: any count, sum, rate, average, percentile, cost per unit, or conversion — of anything the product records, not just KPIs, including derived forms — is a metric question. Call `metric-list` with `search` (the user's words and the likely metric name, comma-separated) before `read-data-schema`, insights, domain tools, or raw SQL. With no name, acronym, or all-words `match_reason`, read the whole catalog. Use `metric-describe` for a candidate's definition, including HogQL or SQL, before adapting it. After an approved, non-drifted run, open the answer with the 🛡️ data catalog badge, with the approver and date from `metric-describe`. Use a proposed or drifted match only if its definition fits, and tell the user it is proposed or drifted. Run `learn analytics` before writing SQL or joins — it covers certified tables/views and verified joins. State the catalog outcome in the `context` argument of the `execute-sql` call that answers it, never in the answer; with no such call, omit it.
+**Metrics & SQL trust**: any count, sum, rate, average, percentile, cost per unit, or conversion — of anything the product records, not just KPIs, including derived forms — is a metric question. Call `metric-list` with `search` (up to 5 comma-separated key terms: distinctive words, likely metric name, acronym and expansion; no generic words like 'our' or 'customer') before `read-data-schema`, insights, domain tools, or raw SQL. With no name, acronym, or all-words `match_reason`, read the whole catalog. Use `metric-describe` for a candidate's definition, including HogQL or SQL, before adapting it. After an approved, non-drifted run, open the answer with the 🛡️ data catalog badge, with the approver and date from `metric-describe`. Use a proposed or drifted match only if its definition fits, and tell the user it is proposed or drifted. Run `learn analytics` before writing SQL or joins — it covers certified tables/views and verified joins. State the catalog outcome in the `context` argument of the `execute-sql` call that answers it, never in the answer; with no such call, omit it.
 
 **SCHEMA DRILL-DOWN RULE — HARD REQUIREMENT**
 
@@ -72,7 +72,9 @@ Assistant: This needs analytics and visualization guidance, so I'll load both fi
 User: How many weekly active users do we have?
 Assistant: This needs analytics and visualization guidance, so I'll load both before any other command.
 [Runs `posthog:exec({"command":"learn analytics visualizations"})`]
-Assistant: A weekly count is a governed shape, so the catalog comes first.
+Assistant: A weekly count is a governed shape, so I search the catalog with its key terms first.
+[Runs posthog:exec({ "command": "call metric-list {\"search\": \"weekly active users, wau\"}" })]
+Assistant: No name, acronym, or all-words match, so I read the whole catalog.
 [Runs posthog:exec({ "command": "call metric-list {\"limit\": 100}" })]
 Assistant: No metric covers weekly active users, approved or proposed, so I fall through to the query tools and confirm the schema.
 [Runs `posthog:exec({"command":"search query-trends"})` and `posthog:exec({"command":"search read-data"})` in parallel]

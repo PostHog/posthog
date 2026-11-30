@@ -162,7 +162,7 @@ function catalogDiscoveryHint(
     if (!hasMetricCatalog || !hasDataDomainMatch) {
         return undefined
     }
-    return 'For a named business or telemetry measure, list the complete governed catalog with metric-list, inspect a candidate with metric-describe, then run an approved match with data-catalog-metric-run.'
+    return 'For a named business or telemetry measure, search the governed catalog with metric-list and search set to comma-separated key terms, inspect a candidate with metric-describe, then run an approved match with data-catalog-metric-run.'
 }
 
 type ExecSchema = ReturnType<typeof makeExecSchema>
