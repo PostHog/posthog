@@ -129,6 +129,7 @@ ${block('linux-x64')}
 
   def install
     bin.install Dir["*"]
+    generate_completions_from_executable(bin/"hog", "completion")
   end
 
   test do

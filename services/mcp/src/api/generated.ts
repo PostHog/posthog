@@ -29772,6 +29772,12 @@ export namespace Schemas {
       scans: string | null;
     }
 
+    export interface ChipSegment {
+      kind?: 'chip';
+      /** @minimum 0 */
+      timestamp_ms: number;
+    }
+
     /**
      * * `code` - Code
      * * `slack` - Slack
@@ -29789,6 +29795,36 @@ export namespace Schemas {
       code?: string;
       /** Slug of a campaign to redeem. Give this or `code`, never both. Any organization member can redeem an allowlisted campaign. */
       campaign_slug?: string;
+    }
+
+    export type ClassifierOutputScannerType = typeof ClassifierOutputScannerType[keyof typeof ClassifierOutputScannerType];
+
+
+    export const ClassifierOutputScannerType = {
+      Classifier: 'classifier',
+    } as const;
+
+    export interface TextSegment {
+      kind?: 'text';
+      value: string;
+    }
+
+    export interface ClassifierOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ClassifierOutputScannerType;
+      /** Subset of the scanner's configured tag vocabulary. */
+      tags: string[];
+      /** Open-text tags emitted by the LLM when the scanner has `allow_freeform_tags=True`; lowercase, deduped. */
+      tags_freeform?: string[];
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the tag choice in concrete moments. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
     }
 
     export interface TagCount {
@@ -38199,6 +38235,17 @@ export namespace Schemas {
       Incremental: 'incremental',
     } as const;
 
+    export type MaterializationRunTriggerEnum = typeof MaterializationRunTriggerEnum[keyof typeof MaterializationRunTriggerEnum];
+
+
+    export const MaterializationRunTriggerEnum = {
+      Manual: 'manual',
+      Scheduled: 'scheduled',
+      Endpoint: 'endpoint',
+      PropertySync: 'property_sync',
+      Unknown: 'unknown',
+    } as const;
+
     export interface DataModelingJob {
       readonly id: string;
       /** @nullable */
@@ -38226,6 +38273,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly full_refresh_reason: string | null;
+      /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+      readonly trigger: MaterializationRunTriggerEnum | null;
       readonly rows_materialized: number;
       /** @nullable */
       readonly error: string | null;
@@ -52781,8 +52830,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -52923,8 +52972,8 @@ export namespace Schemas {
       excluded_variants?: string[] | null;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -53655,6 +53704,68 @@ export namespace Schemas {
          * @nullable
          */
       estimated_rows_total?: number | null;
+    }
+
+    export type ExperimentOutputScannerType = typeof ExperimentOutputScannerType[keyof typeof ExperimentOutputScannerType];
+
+
+    export const ExperimentOutputScannerType = {
+      Experiment: 'experiment',
+    } as const;
+
+    export type SummaryChapterKindEnum = typeof SummaryChapterKindEnum[keyof typeof SummaryChapterKindEnum];
+
+
+    export const SummaryChapterKindEnum = {
+      Activity: 'activity',
+      Idle: 'idle',
+    } as const;
+
+    /**
+     * One persisted chapter, on the session clock the player seeks to; chapters are in order and never overlap.
+     *
+     * Inactive time between chapters is a gap, listed in `SummarizerOutput.inactive_periods`. Chapters stored
+     * before that list existed can carry `kind: idle` entries, which readers skip.
+     */
+    export interface SummaryChapter {
+      kind?: SummaryChapterKindEnum;
+      /** @minimum 0 */
+      start_ms: number;
+      /** @minimum 0 */
+      end_ms: number;
+      title: string;
+      thumbnail_ms?: number | null;
+    }
+
+    /**
+     * A stretch the replay player marked inactive, which the analysis video cut out.
+     */
+    export interface InactivePeriod {
+      /** @minimum 0 */
+      start_ms: number;
+      /** @minimum 0 */
+      end_ms: number;
+    }
+
+    /**
+     * Persisted output: the summarizer's shape under its own discriminator, so search and the
+     * summary readers work unchanged. The session's variant is not model output; the workflow
+     * stores it beside `model_output` in `scanner_result`.
+     */
+    export interface ExperimentOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ExperimentOutputScannerType;
+      title?: string;
+      summary?: string;
+      summary_segments?: (TextSegment | ChipSegment)[];
+      chapters?: SummaryChapter[];
+      inactive_periods?: InactivePeriod[];
     }
 
     /**
@@ -55209,12 +55320,100 @@ export namespace Schemas {
       variant_sampling_rates?: ScannerSnapshotVariantSamplingRates;
     }
 
+    export type MonitorOutputScannerType = typeof MonitorOutputScannerType[keyof typeof MonitorOutputScannerType];
+
+
+    export const MonitorOutputScannerType = {
+      Monitor: 'monitor',
+    } as const;
+
+    export type MonitorOutputVerdictEnum = typeof MonitorOutputVerdictEnum[keyof typeof MonitorOutputVerdictEnum];
+
+
+    export const MonitorOutputVerdictEnum = {
+      Yes: 'yes',
+      No: 'no',
+      Inconclusive: 'inconclusive',
+    } as const;
+
+    /**
+     * Persisted output: `reasoning` is plain prose; `reasoning_segments` is the same prose pre-split into render-ready text + chip segments.
+     */
+    export interface MonitorOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: MonitorOutputScannerType;
+      /** Did the condition described in the scanner intent occur during the session? `yes` if it did, `no` if it didn't, `inconclusive` only when the session genuinely does not provide enough signal to decide. */
+      verdict: MonitorOutputVerdictEnum;
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the verdict in concrete moments from the video and events. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
+    }
+
+    export type ScorerOutputScannerType = typeof ScorerOutputScannerType[keyof typeof ScorerOutputScannerType];
+
+
+    export const ScorerOutputScannerType = {
+      Scorer: 'scorer',
+    } as const;
+
+    export interface ScorerOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ScorerOutputScannerType;
+      /** Numeric score on the configured scale. */
+      score: number;
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the score in concrete moments. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
+      /** Echoes `scanner_config.scale.label`; workflow-stamped, not model-generated. */
+      label?: string | null;
+    }
+
+    export type SummarizerOutputScannerType = typeof SummarizerOutputScannerType[keyof typeof SummarizerOutputScannerType];
+
+
+    export const SummarizerOutputScannerType = {
+      Summarizer: 'summarizer',
+    } as const;
+
+    /**
+     * Persisted output: the summary turn's fields.
+     */
+    export interface SummarizerOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: SummarizerOutputScannerType;
+      title?: string;
+      summary?: string;
+      summary_segments?: (TextSegment | ChipSegment)[];
+      chapters?: SummaryChapter[];
+      inactive_periods?: InactivePeriod[];
+    }
+
+    export type ScannerModelOutput = ClassifierOutput | ExperimentOutput | MonitorOutput | ScorerOutput | SummarizerOutput;
+
     /**
      * Mirrors `temporal.types.ScannerResult` for OpenAPI generation.
      */
     export interface ScannerResult {
       /** Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`. */
-      model_output: unknown;
+      model_output: ScannerModelOutput;
       /**
          * Number of PostHog Signals emitted from this observation.
          * @minimum 0
@@ -55535,8 +55734,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -57143,6 +57342,11 @@ export namespace Schemas {
       name: string;
       /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
       is_running: boolean;
+      /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         * @nullable
+         */
+      feature_flag_rule_id: string | null;
     }
 
     /**
@@ -57241,7 +57445,7 @@ export namespace Schemas {
       _create_in_folder?: string;
       /** Check if any team gates session recording on this flag, by linked flag or trigger group. */
       readonly is_used_in_replay_settings: boolean;
-      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants. */
+      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
     }
 
@@ -71993,6 +72197,30 @@ export namespace Schemas {
     export interface LLMSkillMarketplaceIssue {
       /** Roll the existing marketplace credential to issue a fresh token, replacing the old one (this invalidates any setup using the previous token). Ignored when no credential exists yet — the first call always mints one. Only affects this user's own credential. */
       rotate?: boolean;
+    }
+
+    export interface LLMSkillNamedLookupRequest {
+      /**
+         * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
+         * @minItems 1
+         * @maxItems 1000
+         * @items.maxLength 64
+         */
+      names: string[];
+    }
+
+    export interface LLMSkillNamedLookupResult {
+      /** Unique skill name. */
+      name: string;
+      /** What this skill does and when to use it. */
+      description: string;
+    }
+
+    export interface LLMSkillNamedLookupResponse {
+      /** Number of skills found. */
+      count: number;
+      /** The latest version of each readable ordinary skill whose name was passed, by name. */
+      results: LLMSkillNamedLookupResult[];
     }
 
     export interface LLMSkillPublishConflict {
@@ -95995,8 +96223,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by?: UserBasic;
       readonly created_at?: string;
       readonly updated_at?: string;
@@ -118958,6 +119186,72 @@ export namespace Schemas {
        * * `7day` - 7day
        * * `30day` - 30day */
       sync_frequency?: MaterializeSyncFrequencyEnum;
+    }
+
+    export interface SavedQueryRenameBlocked {
+      /** Id of the model whose query cannot be updated. */
+      id: string;
+      /** Name of that model. */
+      name: string;
+      /** Why its query cannot be updated, as a sentence to show the user: the SQL is not valid HogQL, or the updated SQL could not be proven equivalent to the original. */
+      reason: string;
+    }
+
+    export interface SavedQueryRenameJoin {
+      /** Id of the saved join the rename updates. */
+      id: string;
+      /** Name of the join field on the source table. */
+      field_name: string;
+      /** The join's source table now. */
+      source_table_name_before: string;
+      /** The join's source table after the rename. */
+      source_table_name_after: string;
+      /** The table the join joins now. */
+      joining_table_name_before: string;
+      /** The table the join joins after the rename. */
+      joining_table_name_after: string;
+    }
+
+    export interface SavedQueryRenameRewrite {
+      /** Id of the model whose query the rename updates. */
+      id: string;
+      /** Name of that model. */
+      name: string;
+      /** The model's SQL now. */
+      before: string;
+      /** The model's SQL after the rename. Only the references change. */
+      after: string;
+    }
+
+    export interface SavedQueryRenamePlan {
+      /** The name the model is stored under after the rename. */
+      name: string;
+      /** The models that read this model, with their SQL before and after. */
+      dependents: SavedQueryRenameRewrite[];
+      /** The models that read this model and whose SQL cannot be updated. The rename is refused while any model is blocked. */
+      blocked: SavedQueryRenameBlocked[];
+      /** The saved joins that name this model as their source or joining table. The rename changes that name to the new one. */
+      joins: SavedQueryRenameJoin[];
+      /** Send this back to the `rename` action to apply this plan. */
+      plan_token: string;
+    }
+
+    /**
+     * Body of the `rename_plan` action.
+     */
+    export interface SavedQueryRenamePlanRequest {
+      /** The model's new name. */
+      name: string;
+    }
+
+    /**
+     * Body of the `rename` action.
+     */
+    export interface SavedQueryRenameRequest {
+      /** The model's new name. */
+      name: string;
+      /** The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made. */
+      plan_token: string;
     }
 
     export interface SavedQueryResume {
@@ -149921,7 +150215,7 @@ export namespace Schemas {
      */
     deleted?: FeatureFlagsListDeleted;
     /**
-     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.
+     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.
      */
     eligible_for_experiment?: FeatureFlagsListEligibleForExperiment;
     /**

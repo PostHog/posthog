@@ -52,7 +52,12 @@ def billed_usage_for_job(job: ExternalDataJob) -> tuple[str, int] | None:
         or job.finished_at is None
     ):
         return None
-    return _usage_key(job.finished_at, job.pipeline.created_at), job.rows_synced * max(1, len(job.destination_ids))
+    return _usage_key(job.finished_at, job.pipeline.created_at), job_billed_rows(job)
+
+
+def job_billed_rows(job: ExternalDataJob) -> int:
+    """The rows a job bills once it completed: its rows once per destination, the warehouse alone counting once."""
+    return (job.rows_synced or 0) * max(1, len(job.destination_ids or []))
 
 
 def sink_run_rows_for_job(job: ExternalDataJob) -> int:

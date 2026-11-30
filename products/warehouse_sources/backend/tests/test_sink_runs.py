@@ -149,6 +149,26 @@ class TestSinkRuns(BaseTest):
         )
         assert self._sink_run_count() == 0
 
+    def test_create_sink_runs_keeps_a_project_destination_for_an_environment_job(self) -> None:
+        environment = Team.objects.create(organization=self.organization, name="env", parent_team=self.team)
+        source = ExternalDataSource.objects.create(
+            team_id=environment.pk, source_id="s", connection_id="c", status="Completed", source_type="Postgres"
+        )
+        schema = ExternalDataSchema.objects.create(team_id=environment.pk, source=source, name="orders")
+        job = ExternalDataJob.objects.create(
+            team_id=environment.pk, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
+        )
+
+        create_sink_runs(
+            job_id=str(job.id),
+            team_id=environment.pk,
+            schema_id=str(schema.id),
+            destination_ids=[str(self.postgres.id)],
+        )
+
+        sinks = run_sinks_for_job(job_id=str(job.id), team_id=environment.pk)
+        assert [sink.external_destination_id for sink in sinks] == [str(self.postgres.id)]
+
     def test_create_sink_runs_skips_a_job_that_is_no_longer_running(self) -> None:
         self._set_job(status=ExternalDataJob.Status.FAILED)
 

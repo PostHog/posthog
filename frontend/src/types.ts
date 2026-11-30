@@ -4323,7 +4323,9 @@ export interface FeatureFlagType extends Omit<FeatureFlagBasicType, 'id' | 'team
     version: number | null
     last_modified_by: UserBasicType | null
     experiment_set: number[] | null
-    experiment_set_metadata: { id: number; name: string; is_running: boolean }[] | null
+    experiment_set_metadata:
+        | { id: number; name: string; is_running: boolean; feature_flag_rule_id?: string | null }[]
+        | null
     features: MinimalEarlyAccessFeatureType[] | null
     surveys: Survey[] | null
     /** Archived flags are hidden from the flag list by default and must be disabled. */
@@ -4895,6 +4897,8 @@ export interface Experiment {
     description?: string
     feature_flag_key: string
     feature_flag?: FeatureFlagBasicType
+    /** The experiment rule this experiment runs on, when its flag has rules. Set on create only. */
+    feature_flag_rule_id?: string | null
     /**
      * Draft flag config for an unsaved experiment, in the flag's own input shape. Client-only:
      * `toExperimentWritePayload` extracts it into the `feature_flag` write field and strips it.

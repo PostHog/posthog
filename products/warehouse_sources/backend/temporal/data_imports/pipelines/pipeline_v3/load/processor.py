@@ -27,7 +27,7 @@ from posthog.utils import get_machine_id
 
 from products.data_warehouse.backend.facade.api import update_external_job_status
 from products.warehouse_sources.backend.ad_hoc_sync import resume_schedule_after_ad_hoc_run
-from products.warehouse_sources.backend.billing import sink_run_rows_for_job
+from products.warehouse_sources.backend.billing import job_billed_rows, sink_run_rows_for_job
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import (
     ExternalDataSchema,
@@ -867,18 +867,18 @@ def _mark_job_completed(export_signal: ExportSignalMessage) -> bool:
     if job_completed:
         _resume_schedule_after_ad_hoc_run(export_signal)
         if sinks == "all_done":
-            _compare_sink_run_billing(export_signal)
+            _compare_sink_run_billing(export_signal, model)
     return job_completed
 
 
-def _compare_sink_run_billing(export_signal: ExportSignalMessage) -> None:
-    """Log and count a job whose sink runs would bill a different row total than the job bills today.
+def _compare_sink_run_billing(export_signal: ExportSignalMessage, job: ExternalDataJob) -> None:
+    """Log and count a job whose sink runs record a different row total than the job bills.
 
-    Billing still reads the job. This only shows whether it can move to the sink runs.
+    Runs as the job completes, when each sink run has just copied the job's rows, so it catches a
+    run whose sinks do not match its destinations. Billing still reads the job.
     """
     try:
-        job = ExternalDataJob.objects.get(id=export_signal.job_id, team_id=export_signal.team_id)
-        job_rows = (job.rows_synced or 0) * max(1, len(job.destination_ids or []))
+        job_rows = job_billed_rows(job)
         sink_run_rows = sink_run_rows_for_job(job)
     except Exception as e:
         logger.warning("sink_run_billing_comparison_failed", external_data_job_id=export_signal.job_id, exc_info=True)
@@ -1572,10 +1572,11 @@ def _process_external_destinations_only(
     export_signal: "ExportSignalMessage",
     verify_ownership: Callable[[], None] | None,
 ) -> None:
-    """Deliver a batch for a run that writes to external destinations only.
+    """Deliver a batch that writes no delta: a run to external destinations only, or an external sink's row.
 
     Same lifecycle as any other run, minus everything Delta-specific. The batch is done when
-    every destination has taken it, and the final batch completes the job.
+    every destination of the row has taken it, and the final batch completes the job once every
+    sink has landed.
     """
 
     from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.destinations_load.delivery import (  # noqa: PLC0415
@@ -1693,8 +1694,8 @@ def _process_message_reported(
         )
 
         if not warehouse_is_a_destination(export_signal):
-            # The customer asked for their data elsewhere and not here, so there is no delta
-            # write, no table to register and no post-import to run.
+            # No delta write and no table to register. Post-import runs only when this row lands
+            # the last sink of a run that also writes to the warehouse.
             _process_external_destinations_only(export_signal, verify_ownership)
             return
 

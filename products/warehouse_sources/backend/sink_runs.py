@@ -15,6 +15,8 @@ from typing import Literal
 from django.db import transaction
 from django.utils import timezone
 
+import structlog
+
 from posthog.dataclasses import frozen
 
 from products.warehouse_sources.backend.facade.contracts import ExternalDataJobSinkRun
@@ -26,6 +28,8 @@ from products.warehouse_sources.backend.models.external_data_job import External
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_sink import ExternalDataSink, ExternalDataSinkRun
 from products.warehouse_sources.backend.temporal.data_imports.metrics import LOCK_TAKEOVER_LATEST_ERROR
+
+logger = structlog.get_logger(__name__)
 
 SinkCompletion = Literal["no_sink_runs", "job_closed", "waiting", "all_done"]
 
@@ -64,14 +68,23 @@ def create_sink_runs(*, job_id: str, team_id: int, schema_id: str, destination_i
         if not ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).exists():
             return
         if destination_ids:
-            # The job's ids come from this team's own links. Re-scoping them keeps a sink from ever
-            # pointing at another team's destination, as every other reader of these ids does.
-            destination_ids = [
+            # Re-scoped so a sink never points at another team's destination. Not `canonical`: a
+            # destination belongs to the project, and an environment's job carries the environment id.
+            team_destination_ids = [
                 str(destination_id)
-                for destination_id in ExternalDataDestination.objects.for_team(team_id, canonical=True)
+                for destination_id in ExternalDataDestination.objects.for_team(team_id)
                 .filter(id__in=destination_ids)
                 .values_list("id", flat=True)
             ]
+            if len(team_destination_ids) != len(set(destination_ids)):
+                logger.warning(
+                    "sink_destinations_dropped",
+                    external_data_job_id=job_id,
+                    team_id=team_id,
+                    requested=sorted(destination_ids),
+                    kept=sorted(team_destination_ids),
+                )
+            destination_ids = team_destination_ids
         else:
             destination_ids = [str(get_or_create_warehouse_destination(team_id).id)]
 
@@ -166,7 +179,7 @@ def complete_sink_run(*, job_id: str, team_id: int, sink_id: str | None) -> Sink
 def close_sink_runs(*, job_id: str, team_id: int, job_status: str, rows_synced: int) -> None:
     """Close the sink runs of a job that reached a final status.
 
-    Completed: every running sink run completes, and each one gets the job's rows, once. Any other
+    Completed: every running sink run completes, and each completed one gets the job's rows, once. Any other
     final status cancels the running ones and leaves completed and failed ones as they are.
     """
     runs = ExternalDataSinkRun.objects.for_team(team_id, canonical=True).filter(job_id=job_id)
@@ -177,7 +190,9 @@ def close_sink_runs(*, job_id: str, team_id: int, job_status: str, rows_synced: 
         )
         # Set once: a redelivered last batch writes Completed again, and the job's count is not
         # guaranteed to stay put after the first completion.
-        runs.filter(rows_synced__isnull=True).update(rows_synced=rows_synced, updated_at=now)
+        runs.filter(status=ExternalDataSinkRun.Status.COMPLETED, rows_synced__isnull=True).update(
+            rows_synced=rows_synced, updated_at=now
+        )
         return
 
     runs.filter(status=ExternalDataSinkRun.Status.RUNNING).update(
@@ -212,6 +227,7 @@ def saved_post_load_result(*, job_id: str, team_id: int) -> WarehousePostLoadRes
         .filter(
             job_id=job_id,
             sink__destination__type=ExternalDataDestination.Type.POSTHOG_WAREHOUSE,
+            sink__role=ExternalDataSink.Role.PRIMARY,
             table_size_written__isnull=False,
         )
         .values_list("queryable_folder", "table_size_written")
