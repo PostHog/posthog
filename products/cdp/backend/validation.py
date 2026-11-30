@@ -668,19 +668,14 @@ class _InputsReadDetector(TraversingVisitor):
             self.found = True
 
 
-_LIQUID_INPUTS_READ = re.compile(r"\binputs\b")
-
-
-def template_reads_inputs(value: Any, templating: Optional[str]) -> bool:
-    """Whether an input value's template reads other inputs when it renders."""
+def template_reads_inputs(value: Any) -> bool:
+    """Whether an input value's hog template reads other inputs when it renders."""
     if isinstance(value, dict):
-        return any(template_reads_inputs(item, templating) for item in value.values())
+        return any(template_reads_inputs(item) for item in value.values())
     if isinstance(value, list):
-        return any(template_reads_inputs(item, templating) for item in value)
+        return any(template_reads_inputs(item) for item in value)
     if not isinstance(value, str):
         return False
-    if templating == "liquid":
-        return _LIQUID_INPUTS_READ.search(value) is not None
     try:
         node = parse_string_template(value)
     except Exception:

@@ -744,9 +744,19 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
             ("input reading a secret", {"inputs": {"channel": {"value": "{inputs.routing_key}"}}}, "inputs"),
             ("input reading every input", {"inputs": {"channel": {"value": "{inputs}"}}}, "inputs"),
             (
-                "liquid input reading a secret",
-                {"inputs": {"channel": {"value": "{{ inputs.routing_key }}", "templating": "liquid"}}},
+                "liquid input",
+                {"inputs": {"channel": {"value": "{{%20inputs.routing_key%20}}", "templating": "liquid"}}},
                 "inputs",
+            ),
+            (
+                "schema change",
+                {
+                    "inputs_schema": [
+                        {"key": "channel", "type": "string", "required": True, "templating": False},
+                        {"key": "routing_key", "type": "string", "secret": True},
+                    ]
+                },
+                "inputs_schema",
             ),
         ]
     )
@@ -773,12 +783,15 @@ class TestHogFunctionAPIWithoutAvailableFeature(ClickhouseTestMixin, APIBaseTest
 
     def test_generic_api_keeps_an_alert_destination_editable_when_a_stored_input_reads_inputs(self):
         managed = self._create_alert_destination_with_secret(channel="{inputs.routing_key}")
+        stored = self.client.get(f"/api/projects/{self.team.id}/hog_functions/{managed.id}/").json()
 
+        # The editor echoes the stored schema and inputs back alongside the edited fields
         patch_response = self.client.patch(
             f"/api/projects/{self.team.id}/hog_functions/{managed.id}/",
             data={
                 "name": "Renamed alert destination",
-                "inputs": {"channel": {"value": "{inputs.routing_key}"}, "routing_key": {"secret": True}},
+                "inputs_schema": stored["inputs_schema"],
+                "inputs": stored["inputs"],
             },
         )
 

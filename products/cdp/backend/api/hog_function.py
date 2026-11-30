@@ -700,32 +700,46 @@ class HogFunctionSerializer(HogFunctionMinimalSerializer):
         return value
 
     def _validate_alert_destination_inputs(self, attrs: dict, instance: HogFunction) -> None:
-        """An input template renders with every other input in scope, stored secrets included, so a new
-        one that reads inputs could copy a secret into a value the template sends or the test run logs.
-        Values that are already stored pass, so a destination saved before this rule stays editable."""
-        unevaluated = {
-            schema.get("key")
-            for schema in attrs.get("inputs_schema") or []
-            if isinstance(schema, dict) and schema.get("templating") is False
-        }
-        stored_values = {
-            key: item.get("value")
+        """Input templates render with every other input in scope, stored secrets included, so new ones
+        could copy a secret into a value the template sends or the test run logs. Values and their
+        templating that are already stored pass, so a destination saved before this rule stays editable."""
+
+        # The schema decides which inputs exist, which are secret and how each renders, so those stay as the
+        # alert wrote them. Labels and descriptions may differ, as the editor normalizes them.
+        def signature(schemas: Any) -> list[tuple]:
+            return sorted(
+                (
+                    str(schema.get("key")),
+                    str(schema.get("type")),
+                    bool(schema.get("secret")),
+                    str(schema.get("templating", True)),
+                )
+                for schema in schemas or []
+                if isinstance(schema, dict)
+            )
+
+        if signature(attrs.get("inputs_schema")) != signature(instance.inputs_schema):
+            raise serializers.ValidationError(
+                {"inputs_schema": "The inputs of an alert notification destination can't be added or changed."}
+            )
+        stored = {
+            key: (item.get("value"), item.get("templating") or "hog")
             for key, item in {**(instance.inputs or {}), **(instance.encrypted_inputs or {})}.items()
             if isinstance(item, dict)
         }
-        reading = sorted(
+        refused = sorted(
             key
             for key, item in (attrs.get("inputs") or {}).items()
-            if key not in unevaluated
-            and isinstance(item, dict)
-            and item.get("value") != stored_values.get(key)
-            and template_reads_inputs(item.get("value"), item.get("templating"))
+            if isinstance(item, dict)
+            and (item.get("value"), item.get("templating") or "hog") != stored.get(key)
+            # Liquid is refused outright: its tags are decoded and rendered in ways a text scan can't follow.
+            and (item.get("templating") == "liquid" or template_reads_inputs(item.get("value")))
         )
-        if reading:
+        if refused:
             raise serializers.ValidationError(
                 {
-                    "inputs": f"{', '.join(reading)} can't refer to other inputs on an alert notification "
-                    "destination. Use event, person or project values instead."
+                    "inputs": f"{', '.join(refused)} can't use Liquid or refer to other inputs on an alert "
+                    "notification destination. Use event, person or project values instead."
                 }
             )
 
