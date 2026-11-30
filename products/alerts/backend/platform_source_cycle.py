@@ -85,7 +85,6 @@ from products.alerts.backend.platform_insight_alert import (
 )
 from products.alerts.backend.platform_investigation import with_investigation
 from products.alerts.backend.platform_series_values_shadow_detail import (
-    SHADOW_ATTEMPT_SECONDS,
     SeriesValuesShadowInputs,
     SeriesValuesShadowRequest,
     with_shadow_requests,
@@ -421,7 +420,7 @@ def _shadow_query_slot(holder: str) -> Iterator[None]:
     Raises `QuerySlotFull` when the share or the pool is full.
     """
     limit = int(settings.ALERTS_PLATFORM_INSIGHT_MAX_INFLIGHT_EVALUATIONS * SHADOW_QUERY_POOL_SHARE)
-    held_until = time.time() + SHADOW_ATTEMPT_SECONDS
+    held_until = time.time() + QUERY_SLOT_LEASE_SECONDS
     try:
         admitted = limit > 0 and admit_evaluation_slots(
             [holder], limit=limit, expires_at=held_until, key=SHADOW_INFLIGHT_KEY
