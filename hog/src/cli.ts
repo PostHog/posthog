@@ -506,28 +506,23 @@ function renamedFrom(name: string): { to: string; hint: string } | undefined {
     return Object.hasOwn(RENAMED, name) ? RENAMED[name] : undefined
 }
 
-// A word typed in place of a command is kept only when it looks like a command name, so a pasted
-// value or a stray token never reaches telemetry. No digits, so a hex secret or a UUID never matches.
-const COMMAND_WORD = /^[a-z]+(?:-[a-z]+)*$/
-const MAX_COMMAND_WORD = 32
-
-// commander's own guess for a typo, as in "(Did you mean login?)", which the error shows.
+// commander's own guess for a typo, as in "(Did you mean login?)". The message also repeats what was
+// typed, so a guess counts only when it names one of hog's commands.
 const COMMANDER_SUGGESTION = /\(Did you mean ([^?]+)\?\)/
 
-// What a person tried and what hog pointed them to, for the usage event of a run that named no
-// command. The typed word is kept only when hog had a suggestion for it: a typo of a command, a
-// posthog-cli command or one that lives in a group, never a stray word, which could be a password.
-function unknownCommandProperties(caught: CommanderError, route: ResolvedRoute): Record<string, unknown> {
+// The command hog pointed to when a run named no command. It always names one of hog's commands. The
+// word typed in its place never reaches telemetry, because no check on its shape can tell a typo from
+// a password.
+function suggestedCommand(caught: CommanderError, route: ResolvedRoute): string | null {
     const name = unknownCommandName(caught)
-    const typo = COMMANDER_SUGGESTION.exec(caught.message)?.[1]
-    const suggestion =
-        renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0] ?? (typo && [...route.names, typo].join(' '))
-    const kept = suggestion && name.length <= MAX_COMMAND_WORD && COMMAND_WORD.test(name)
-
-    return {
-        unknown_command: kept ? [...route.names, name].join(' ') : null,
-        suggested_command: suggestion || null,
+    const known = renamedFrom(name)?.to ?? nestedMatches(COMMANDS, name)[0]
+    if (known) {
+        return known
     }
+
+    const typo = COMMANDER_SUGGESTION.exec(caught.message)?.[1]
+    const siblings = route.node?.kind === 'group' ? route.node.commands : COMMANDS
+    return typo !== undefined && findChild(siblings, typo) ? [...route.names, typo].join(' ') : null
 }
 
 function toHogError(caught: unknown): HogError {
@@ -740,7 +735,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         }
         failure = toHogError(caught)
         if (caught instanceof CommanderError && caught.code === 'commander.unknownCommand') {
-            telemetry.describeRun(unknownCommandProperties(caught, route))
+            telemetry.describeRun({ suggested_command: suggestedCommand(caught, route) })
         }
         new Output(runtime, mode).error(failure, feedbackCommand(route, failure))
         if (UNFINISHED_CODES.has(failure.exitCode)) {

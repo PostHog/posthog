@@ -227,7 +227,10 @@ describe('hog api', () => {
     ])("the library's tool-call event %s", async (_name, flags, sent) => {
         const emitting = (options: ApiToolLibraryOptions): ApiToolLibrary => ({
             ...fakeLibrary(['*']),
-            flush: async () => options.onEvent?.('$mcp_tool_call', { $mcp_tool_name: 'flag-list' }),
+            flush: async () => {
+                options.onEvent?.('$mcp_tool_call', { $mcp_tool_name: 'flag-list' })
+                options.onEvent?.('mcp experiment health returned', { health_findings: ['private'] })
+            },
         })
 
         const result = await runHog(['api', 'call', 'flag-list', '{}', ...flags], {

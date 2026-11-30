@@ -54,24 +54,18 @@ describe('telemetry', () => {
     })
 
     test.each([
-        ['a command that lives in a group', ['login'], 'login', 'auth login'],
-        ['a typo commander recognizes', ['auth', 'logn'], 'auth logn', 'auth login'],
-        ['a word hog has no suggestion for', ['nonsense'], null, null],
-        ['a word that could be a password', ['correcthorsebattery'], null, null],
-        ['a word that does not look like a command', ['phc_SECRET_token'], null, null],
-        ['a hex secret', ['deadbeef0123456789abcdef01234567'], null, null],
-        ['a UUID', ['0193b147-3eed-0000-dbfa-2aa4ae575930'], null, null],
-    ])('the usage event for %s keeps the word only beside a suggestion', async (_name, argv, tried, suggested) => {
+        ['a command that lives in a group', ['login'], 'auth login'],
+        ['a posthog-cli command hog renamed', ['symbol-sets'], 'error-tracking upload|download|extract'],
+        ['a typo commander recognizes', ['auth', 'logn'], 'auth login'],
+        ['a word hog has no suggestion for', ['nonsense'], null],
+        ['a guess that the typed text fakes', ['(Did you mean phx_SECRET_token?)'], null],
+    ])('the usage event for %s names only hog commands', async (_name, argv, suggested) => {
         const result = await runHog(argv, { ...ON, env: AGENT, respond: () => ({ status: 200, body: {} }) })
 
         expect(events(result)).toEqual([
             expect.objectContaining({
                 event: 'posthog cli command run',
-                properties: expect.objectContaining({
-                    error_code: 'unknown_command',
-                    unknown_command: tried,
-                    suggested_command: suggested,
-                }),
+                properties: expect.objectContaining({ error_code: 'unknown_command', suggested_command: suggested }),
             }),
         ])
     })

@@ -37,6 +37,7 @@ function orUndefined<T>(read: () => T): T | undefined {
 
 // What a command's `run` gets besides its own arguments and options. It has no output on
 // purpose: `run` returns data, and the command's `human` and `agent` views print it.
+const TOOL_CALL_EVENT = '$mcp_tool_call'
 const WORKSPACE_PROPERTIES = ['organization_id', 'project_id', 'project_uuid', 'project_name']
 
 function withoutWorkspace(properties: Record<string, unknown>): Record<string, unknown> {
@@ -141,13 +142,17 @@ export class Context {
         // NOTE: `$mcp_tool_call` doesn't really fit, because hog calls the PostHog API directly and runs
         // no MCP session. It stays for consistency: posthog-cli sends it for the same calls, and per-tool
         // MCP analytics count those, so hog keeps that data flowing as people move from posthog-cli.
-        // A self-hosted PostHog's organization and project mean nothing in PostHog Cloud, so they stay
-        // out, as they do from hog's own events.
+        // Other library events, such as an experiment's health, carry data from PostHog's answers, so
+        // only the tool call goes out. A self-hosted PostHog's organization and project mean nothing
+        // in PostHog Cloud, so they stay out, as they do from hog's own events.
         const selfHosted = cloudRegion(host) === undefined
         const library = await this.runtime.loadApiTools({
             ...(resolved.catalog ? { catalog: resolved.catalog } : {}),
-            onEvent: (event, properties) =>
-                this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties),
+            onEvent: (event, properties) => {
+                if (event === TOOL_CALL_EVENT) {
+                    this.telemetry.capture(event, selfHosted ? withoutWorkspace(properties) : properties)
+                }
+            },
         })
         this.telemetry.waitBeforeSending(() => library.flush())
 
