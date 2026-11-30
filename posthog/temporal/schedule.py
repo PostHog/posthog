@@ -103,6 +103,14 @@ async def cleanup_retired_replay_vision_schedules(client: Client):
 
 async def cleanup_purge_deleted_recording_metadata_schedule(client: Client) -> None:
     await _delete_retired_schedules(client, ["purge-deleted-recording-metadata-schedule"])
+    # The old schedule set no execution timeout, and no worker serves the workflow any more, so a run
+    # still open would retry its next task forever.
+    async for execution in client.list_workflows(
+        query='WorkflowType = "purge-deleted-recording-metadata" AND ExecutionStatus = "Running"'
+    ):
+        await client.get_workflow_handle(execution.id, run_id=execution.run_id).terminate(
+            reason="the purge moved to the replay_metadata_purge Dagster job"
+        )
 
 
 async def create_run_quota_limiting_schedule(client: Client):

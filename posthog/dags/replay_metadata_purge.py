@@ -10,6 +10,8 @@ marker and the original rows together, on every shard.
 """
 
 import re
+import time
+from datetime import datetime
 from functools import partial
 
 from django.conf import settings
@@ -19,12 +21,18 @@ import pydantic
 from clickhouse_driver.client import Client
 
 from posthog.clickhouse.client.connection import NodeRole
-from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutationRunner
+from posthog.clickhouse.cluster import ClickhouseCluster, LightweightDeleteMutationRunner, MutationWaiter
 from posthog.clickhouse.replay_metadata_purge import REPLAY_METADATA_PURGE_WORKLIST_TABLE
 from posthog.clickhouse.workload import Workload
-from posthog.dags.clickhouse_cleanup import SnapshotTable
-from posthog.dags.common import EXECUTING_RUN_STATUSES, JobOwners, describe_runs, skip_if_already_running
-from posthog.dags.common.common import settings_with_log_comment
+from posthog.dags.clickhouse_cleanup import (
+    MUTATION_POLL_SECONDS,
+    MutationProgress,
+    MutationStalled,
+    MutationStatus,
+    SnapshotTable,
+)
+from posthog.dags.common import JobOwners, skip_if_already_running
+from posthog.dags.common.common import ACTIVE_RUN_STATUSES, settings_with_log_comment
 from posthog.dags.common.dictionaries import Dictionary
 from posthog.dags.common.staged_dictionary import (
     StagedDictionary,
@@ -62,6 +70,14 @@ class ReplayMetadataPurgeConfig(dagster.Config):
     max_execution_time: int = pydantic.Field(default=1800, ge=1)
     max_memory_usage: int = pydantic.Field(default=32 * 1024**3, ge=1)
     dictionary_load_timeout: int = pydantic.Field(default=1800, ge=1)
+    mutation_stall_timeout: int = pydantic.Field(
+        default=1800, ge=1, description="Fail a delete whose attempts keep failing with no part done for this long."
+    )
+    mutation_wait_deadline: int = pydantic.Field(
+        default=4 * 3600,
+        ge=1,
+        description="Fail a delete still running after this long. Stays below the job's runtime limit so cleanup runs.",
+    )
 
 
 @frozen
@@ -76,11 +92,18 @@ class PurgeRun:
     worklist: WorklistTable
     config: ReplayMetadataPurgeConfig
     session_count: int
+    # ClickHouse's clock when the snapshot ran. Rows ingested after it belong to a later recording that reused the
+    # session id once its key expired, so the verification leaves them alone.
+    snapshot_at: datetime
 
     @property
     def dictionary(self) -> "WorklistDictionary":
         return WorklistDictionary(worklist=self.worklist, load_timeout=self.config.dictionary_load_timeout)
 
+
+# Bounds the time the job holds the Dagster run, which a stalled delete would otherwise hold until the
+# runtime limit kills the worker before its failure cleanup can run.
+MAX_RUNTIME_SECONDS = 6 * 3600
 
 _RUN_ID = re.compile(r"[0-9a-f_]+")
 _RUN_DICTIONARY = re.compile(rf"{REPLAY_METADATA_PURGE_WORKLIST_TABLE}_([0-9a-f_]+)_dictionary")
@@ -123,26 +146,31 @@ class WorklistDictionary(Dictionary):
 
 def _snapshot_deleted_sessions(
     client: Client, worklist: WorklistTable, config: ReplayMetadataPurgeConfig, log_settings: dict[str, str]
-) -> int:
+) -> tuple[int, datetime]:
     caps = {"max_execution_time": config.max_execution_time, "max_memory_usage": config.max_memory_usage}
     team_filter = f" AND team_id IN ({', '.join(str(int(t)) for t in config.team_ids)})" if config.team_ids else ""
-    # A marker's min_first_timestamp is its deletion time, so the bound on it prunes the newer partitions
-    # without dropping a session that HAVING would keep.
+    [[snapshot_at]] = client.execute("SELECT now()")
     client.execute(
         f"""
         INSERT INTO {worklist.qualified_name} (run_id, team_id, session_id)
         SELECT %(run_id)s, team_id, session_id
         FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE}
-        WHERE is_deleted = 1
-          AND min_first_timestamp < now() - toIntervalDay(%(grace_period_days)s){team_filter}
+        WHERE is_deleted = 1{team_filter}
         GROUP BY team_id, session_id
-        HAVING max(_timestamp) < now() - toIntervalDay(%(grace_period_days)s)
+        HAVING max(_timestamp) < %(snapshot_at)s - toIntervalDay(%(grace_period_days)s)
         LIMIT %(max_sessions)s
         """,
-        {"run_id": worklist.run_id, "grace_period_days": config.grace_period_days, "max_sessions": config.max_sessions},
-        settings={**caps, **log_settings},
+        {
+            "run_id": worklist.run_id,
+            "snapshot_at": snapshot_at,
+            "grace_period_days": config.grace_period_days,
+            "max_sessions": config.max_sessions,
+        },
+        # LIMIT applies after every deleted session is grouped, so the grouping spills to disk rather than
+        # failing on memory once the backlog outgrows max_memory_usage.
+        settings={**caps, "max_bytes_before_external_group_by": config.max_memory_usage // 2, **log_settings},
     )
-    return worklist.distinct_key_count(client, settings=caps)
+    return worklist.distinct_key_count(client, settings=caps), snapshot_at
 
 
 def _count_dictionary(client: Client, dictionary: WorklistDictionary) -> int:
@@ -151,11 +179,34 @@ def _count_dictionary(client: Client, dictionary: WorklistDictionary) -> int:
 
 
 def _count_readable_rows(
-    client: Client, dictionary: WorklistDictionary, predicate: str, query_settings: dict[str, str | int]
+    client: Client,
+    dictionary: WorklistDictionary,
+    predicate: str,
+    snapshot_at: datetime,
+    query_settings: dict[str, str | int],
 ) -> int:
     [[count]] = client.execute(
         f"SELECT count() FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE} "
-        f"WHERE dictHas(%(dictionary)s, (team_id, session_id)) AND {predicate}",
+        f"WHERE dictHas(%(dictionary)s, (team_id, session_id)) AND {predicate} AND _timestamp <= %(snapshot_at)s",
+        {"dictionary": dictionary.qualified_name, "snapshot_at": snapshot_at},
+        settings=query_settings,
+    )
+    return count
+
+
+def _count_restored_sessions(
+    client: Client, dictionary: WorklistDictionary, query_settings: dict[str, str | int]
+) -> int:
+    [[count]] = client.execute(
+        f"""
+        SELECT count() FROM (
+            SELECT team_id, session_id
+            FROM {settings.CLICKHOUSE_DATABASE}.{SESSION_REPLAY_EVENTS_DISTRIBUTED_TABLE}
+            WHERE dictHas(%(dictionary)s, (team_id, session_id))
+            GROUP BY team_id, session_id
+            HAVING max(is_deleted) = 0
+        )
+        """,
         {"dictionary": dictionary.qualified_name},
         settings=query_settings,
     )
@@ -192,10 +243,6 @@ def _reap_stranded_runs(
     context: dagster.OpExecutionContext, cluster: ClickhouseCluster, current: WorklistTable
 ) -> None:
     """Clean up after runs that ended without their failure hook: cancelled, timed out, or a crashed worker."""
-    if describe_runs(
-        context.instance, (context.job_name,), statuses=EXECUTING_RUN_STATUSES, exclude_run_id=context.run_id
-    ):
-        return
 
     def dictionary_names(client: Client) -> list[str]:
         rows = client.execute(
@@ -208,6 +255,11 @@ def _reap_stranded_runs(
     for name in sorted(names):
         match = _RUN_DICTIONARY.fullmatch(name)
         if match is None or match.group(1) == current.run_id:
+            continue
+        # Judged per run rather than by asking whether any sibling executes, so a sibling that starts after
+        # this check still has its assets left alone.
+        owner = context.instance.get_run_by_id(match.group(1).replace("_", "-"))
+        if owner is not None and owner.status in ACTIVE_RUN_STATUSES:
             continue
         context.log.warning(f"Reaping the assets of stranded run {match.group(1)}")
         _kill_and_drop_run_assets(cluster, WorklistTable(run_id=match.group(1)))
@@ -223,7 +275,7 @@ def snapshot_deleted_sessions(
     worklist = _worklist_for(context.run_id)
     _reap_stranded_runs(context, cluster, worklist)
     # The count runs on the host that wrote the rows, so it needs no replica sync.
-    count = cluster.any_host_by_role(
+    count, snapshot_at = cluster.any_host_by_role(
         partial(
             _snapshot_deleted_sessions,
             worklist=worklist,
@@ -231,11 +283,71 @@ def snapshot_deleted_sessions(
             log_settings=settings_with_log_comment(context),
         ),
         NodeRole.DATA,
+        Workload.OFFLINE,
     ).result()
     context.add_output_metadata(
         {"sessions": dagster.MetadataValue.int(count), "dry_run": dagster.MetadataValue.bool(config.dry_run)}
     )
-    return PurgeRun(worklist=worklist, config=config, session_count=count)
+    return PurgeRun(worklist=worklist, config=config, session_count=count, snapshot_at=snapshot_at)
+
+
+def _wait_for_shard_mutations(
+    context: dagster.OpExecutionContext,
+    cluster: ClickhouseCluster,
+    waiters: dict[int, MutationWaiter],
+    config: ReplayMetadataPurgeConfig,
+) -> None:
+    """Wait for each shard's mutation on every host of that shard, and fail while cleanup can still run if it is stuck."""
+
+    def status(waiter: MutationWaiter, client: Client) -> MutationStatus:
+        [[done, visible, parts_to_do, fail_time, fail_reason, server_now]] = client.execute(
+            """
+            SELECT
+                countIf(is_done) = count() AND count() = %(expected)s,
+                count() = %(expected)s,
+                sum(parts_to_do),
+                max(latest_fail_time),
+                argMax(latest_fail_reason, latest_fail_time),
+                now()
+            FROM system.mutations
+            WHERE database = %(database)s AND table = %(table)s AND mutation_id IN %(ids)s
+            """,
+            {
+                "database": settings.CLICKHOUSE_DATABASE,
+                "table": waiter.table,
+                "ids": tuple(waiter.mutation_ids),
+                "expected": len(waiter.mutation_ids),
+            },
+        )
+        return MutationStatus(
+            done=bool(done),
+            visible=bool(visible),
+            parts_to_do=int(parts_to_do or 0),
+            latest_fail_time=fail_time if fail_reason else None,
+            latest_fail_reason=fail_reason or "",
+            server_now=server_now,
+        )
+
+    progress = MutationProgress(
+        stall_timeout=config.mutation_stall_timeout, wait_deadline=config.mutation_wait_deadline
+    )
+    while True:
+        statuses = list(
+            cluster.map_all_hosts_in_shards({shard: partial(status, waiter) for shard, waiter in waiters.items()})
+            .result()
+            .values()
+        )
+        if statuses and all(s.done for s in statuses):
+            return
+        try:
+            progress.observe(statuses, time.monotonic())
+        except MutationStalled as stalled:
+            reason = next((s.latest_fail_reason for s in statuses if s.latest_fail_reason), "")
+            raise dagster.Failure(
+                f"delete on {SESSION_REPLAY_EVENTS_DATA_TABLE()} looks stuck: {reason or stalled}"
+            ) from stalled
+        context.log.info(f"{sum(s.parts_to_do for s in statuses)} part(s) left to delete from")
+        time.sleep(MUTATION_POLL_SECONDS)
 
 
 def _delete_and_verify(
@@ -245,27 +357,34 @@ def _delete_and_verify(
     dictionary: WorklistDictionary,
     rows: str,
 ) -> None:
-    predicate = f"dictHas(%(dictionary)s, (team_id, session_id)) AND {rows}"
-    LightweightDeleteMutationRunner(
+    runner = LightweightDeleteMutationRunner(
         table=SESSION_REPLAY_EVENTS_DATA_TABLE(),
-        predicate=predicate,
+        predicate=f"dictHas(%(dictionary)s, (team_id, session_id)) AND {rows}",
         parameters={"dictionary": dictionary.qualified_name},
         settings=settings_with_log_comment(context),
         reuse_since=_mutation_reuse_floor(cluster),
-    ).run_on_shards(cluster)
+    )
+    _wait_for_shard_mutations(context, cluster, runner.enqueue_on_shards(cluster), run.config)
 
-    query_settings: dict[str, str | int] = {
-        "max_execution_time": run.config.max_execution_time,
-        **settings_with_log_comment(context),
-    }
     surviving = cluster.any_host_by_role(
-        partial(_count_readable_rows, dictionary=dictionary, predicate=rows, query_settings=query_settings),
+        partial(
+            _count_readable_rows,
+            dictionary=dictionary,
+            predicate=rows,
+            snapshot_at=run.snapshot_at,
+            query_settings=_verify_settings(context, run),
+        ),
         NodeRole.DATA,
+        Workload.OFFLINE,
     ).result()
     if surviving:
         raise dagster.Failure(
             f"{surviving} row(s) matching {rows} of {run.session_count} purged session(s) are still readable"
         )
+
+
+def _verify_settings(context: dagster.OpExecutionContext, run: PurgeRun) -> dict[str, str | int]:
+    return {"max_execution_time": run.config.max_execution_time, **settings_with_log_comment(context)}
 
 
 @dagster.op
@@ -304,6 +423,15 @@ def delete_deleted_sessions(
                 f"{dictionary.name} holds {loaded} session(s), the snapshot wrote {run.session_count}"
             )
 
+        # A recording restored after the snapshot has no marker left, and purging it would undo the restore.
+        restored = cluster.any_host_by_role(
+            partial(_count_restored_sessions, dictionary=dictionary, query_settings=_verify_settings(context, run)),
+            NodeRole.DATA,
+            Workload.OFFLINE,
+        ).result()
+        if restored:
+            raise dagster.Failure(f"{restored} worklist session(s) were restored after the snapshot")
+
         _delete_and_verify(context, cluster, run, dictionary, rows="is_deleted = 0")
         _delete_and_verify(context, cluster, run, dictionary, rows="1")
     except Exception:
@@ -332,7 +460,7 @@ def drop_purge_assets_on_failure(context: dagster.HookContext) -> None:
     hooks={drop_purge_assets_on_failure},
     tags={
         "owner": JobOwners.TEAM_REPLAY.value,
-        "dagster/max_runtime": 6 * 3600,
+        "dagster/max_runtime": MAX_RUNTIME_SECONDS,
     },
 )
 def replay_metadata_purge_job():
