@@ -34,6 +34,7 @@ from products.data_catalog.backend.logic.usage_uncovered import (
     ProposalDraft,
     _FoldedWindow,
     apply_drafts,
+    camel_case_name,
     confirm_merges,
     draft_and_merge,
     draft_proposal,
@@ -230,6 +231,21 @@ class TestBareMeasures(SimpleTestCase):
         }
 
 
+class TestCamelCaseName(SimpleTestCase):
+    @parameterized.expand(
+        [
+            ("snake_case", "user_signups", "userSignups"),
+            ("spaces_and_capitals", "User Signups", "userSignups"),
+            ("camel_case_stays", "weeklyActiveUsers", "weeklyActiveUsers"),
+            ("pascal_case", "WeeklyActiveUsers", "weeklyActiveUsers"),
+            ("capitals_only", "MRR", "mrr"),
+            ("leading_digits_drop", "30_day_retention", "dayRetention"),
+        ]
+    )
+    def test_camel_case_name(self, _name: str, name: str, expected: str) -> None:
+        assert camel_case_name(name) == expected
+
+
 class TestProposalDrafts(SimpleTestCase):
     @parameterized.expand(
         [
@@ -240,6 +256,12 @@ class TestProposalDrafts(SimpleTestCase):
                 '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT 1", "merge_key": "Total Revenue"}',
                 ProposalDraft(name="revenue", description="d", definition="SELECT 1", merge_key="total revenue"),
             ),
+            (
+                "kept_with_a_snake_case_name",
+                '{"keep": true, "name": "paid_revenue", "description": "d", "definition": "SELECT 1", "merge_key": "r"}',
+                ProposalDraft(name="paidRevenue", description="d", definition="SELECT 1", merge_key="r"),
+            ),
+            ("kept_with_a_name_of_no_letters", '{"keep": true, "name": "_42_"}', None),
             (
                 "kept_with_a_definition_that_does_not_parse",
                 '{"keep": true, "name": "revenue", "description": "d", "definition": "SELECT sum(", "merge_key": "r"}',
