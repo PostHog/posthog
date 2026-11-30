@@ -491,7 +491,7 @@ describe('fetch', () => {
         })
 
         beforeEach(async () => {
-            for (const key of ['127.0.0.1', '127.0.0.2', '1:127.0.0.1', '2:127.0.0.1']) {
+            for (const key of ['127.0.0.1', '127.0.0.2', '1:127.0.0.1', '1:127.0.0.2', '2:127.0.0.1']) {
                 await deleteKeysWithPrefix(connectionLimitRedis, `@posthog/new-connections/${key}`)
             }
         })
@@ -606,10 +606,11 @@ describe('fetch', () => {
                 name: 'fails an enforced tunnel when any address it may dial is over the limit',
                 enforced: 'true',
                 addresses: [ipv4],
-                lookups: [[deadIpv4First[0]], [deadIpv4First[0]], deadIpv4First],
+                lookups: [[deadIpv4First[0]], [deadIpv4First[0]], deadIpv4First, [ipv4], [ipv4]],
+                teams: [1, 1, 1, 1, 1],
                 proxied: true,
-                expected: [200, 200, 'ConnectionRateLimitError'],
-                expectedConnections: 2,
+                expected: [200, 200, 'ConnectionRateLimitError', 200, 200],
+                expectedConnections: 4,
             },
         ])(
             '$name, counting new connections to the origin',

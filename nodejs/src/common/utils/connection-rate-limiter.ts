@@ -23,7 +23,8 @@ export class ConnectionRateLimiter {
         private readonly options: ConnectionRateLimiterOptions
     ) {}
 
-    async tryTake(keys: string[]): Promise<boolean[]> {
+    // A negative cost hands tokens back.
+    async tryTake(keys: string[], cost = 1): Promise<boolean[]> {
         const { perSecond, burst, redisDeadlineMs = 50 } = this.options
         const now = Math.round(Date.now() / 1000)
         const ttlSeconds = Math.ceil(burst / perSecond) + 60
@@ -36,7 +37,7 @@ export class ConnectionRateLimiter {
                         pipeline.checkRateLimitV2(
                             `@posthog/new-connections/${key}`,
                             now,
-                            1,
+                            cost,
                             burst,
                             perSecond,
                             ttlSeconds

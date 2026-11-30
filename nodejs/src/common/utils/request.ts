@@ -408,9 +408,8 @@ async function admitNewConnection(
     }
     // Each team has its own budget per address, so one team cannot use up the connections of another.
     const teamId = fetchAttribution.getStore()?.teamId
-    const hasToken = await connectionRateLimiter.tryTake(
-        limited.map((address) => (teamId === undefined ? address : `${teamId}:${address}`))
-    )
+    const keys = limited.map((address) => (teamId === undefined ? address : `${teamId}:${address}`))
+    const hasToken = await connectionRateLimiter.tryTake(keys)
     const admitted = new Set(limited.filter((_, index) => hasToken[index]))
     const enforced = requestConfig.EXTERNAL_REQUEST_NEW_CONNECTIONS_PER_IP_ENFORCED
     const address = limited.find((candidate) => !admitted.has(candidate))
@@ -434,6 +433,12 @@ async function admitNewConnection(
         return address === null || admitted.has(address)
     })
     if (kept.length === 0 || (needsEvery && kept.length < unique.length)) {
+        if (needsEvery) {
+            await connectionRateLimiter.tryTake(
+                keys.filter((_, index) => hasToken[index]),
+                -1
+            )
+        }
         throw new ConnectionRateLimitError(address ?? limited[0])
     }
     return kept
