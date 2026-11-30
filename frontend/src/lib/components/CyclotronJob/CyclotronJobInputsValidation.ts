@@ -20,7 +20,7 @@ const GLOBAL_ROOTS = 'event|person|groups|inputs|source|project'
 // literal JSON key that happens to be named after a global (`{"event": "pageview"}`).
 const GLOBAL_REFERENCE = `\\b(${GLOBAL_ROOTS})\\s*[.\\[]`
 
-const HOG_DICT_LITERAL_OPENER = /\{\{(?=\s*(['"])(?:\\.|(?!\1)[^\\])*\1\s*:)/g
+const HOG_DICT_LITERAL = /^\s*(['"])(?:\\.|(?!\1)[^\\])*\1\s*:/
 
 export const TEMPLATING_MISMATCH_WARNINGS = {
     // Hog single-brace expression authored in a Liquid field — rendered literally.
@@ -69,12 +69,11 @@ const detectTemplatingMismatch = (value: unknown, language: 'hog' | 'liquid'): s
     // Hog field. Beyond `{{ global.… }}`, a pipe filter inside double braces (`{{ x | upcase }}`)
     // or a `{% … %}` tag is unambiguously Liquid regardless of what it references — Hog has no
     // single-pipe operator and no percent tags, so these fail Hog compilation at activation.
-    const withoutHogDictionaries = value.replace(HOG_DICT_LITERAL_OPENER, '\u0000\u0000')
-    if (
-        new RegExp(`\\{\\{[^}]*${GLOBAL_REFERENCE}[^}]*\\}\\}`).test(withoutHogDictionaries) ||
-        /\{\{[^{}]*\|[^{}]*\}\}/.test(value) ||
-        /\{%[\s\S]*?%\}/.test(value)
-    ) {
+    const globalReference = new RegExp(GLOBAL_REFERENCE)
+    const looksLikeLiquidOutput = Array.from(value.matchAll(/\{\{((?:(?!\{\{)[^}])*)\}\}/g)).some(
+        ([, inner]) => globalReference.test(inner) && !HOG_DICT_LITERAL.test(inner)
+    )
+    if (looksLikeLiquidOutput || /\{\{[^{}]*\|[^{}]*\}\}/.test(value) || /\{%[\s\S]*?%\}/.test(value)) {
         return TEMPLATING_MISMATCH_WARNINGS.liquidSyntaxInHogField
     }
 }
@@ -138,6 +137,38 @@ const eachStringLeaf = (
     }
 }
 
+const scanCache = new Map<string, { serialized: string; result: string | undefined }>()
+const SCAN_CACHE_SLOT_LIMIT = 1000
+
+const serializeForScan = (root: unknown): string | undefined => {
+    try {
+        return JSON.stringify(root)
+    } catch {
+        return undefined
+    }
+}
+
+const scanStringLeaves = (
+    root: unknown,
+    slot: string,
+    visit: (leaf: string, getPath: () => string) => string | undefined
+): string | undefined => {
+    const serialized = typeof root === 'string' ? `s${root}` : serializeForScan(root)
+    if (serialized === undefined) {
+        return eachStringLeaf(root, visit)
+    }
+    const cached = scanCache.get(slot)
+    if (cached?.serialized === serialized) {
+        return cached.result
+    }
+    const result = eachStringLeaf(root, visit)
+    if (!cached && scanCache.size >= SCAN_CACHE_SLOT_LIMIT) {
+        scanCache.clear()
+    }
+    scanCache.set(slot, { serialized, result })
+    return result
+}
+
 const detectInputWarning = (
     input: CyclotronJobInputType,
     inputSchema: CyclotronJobInputSchemaType
@@ -151,7 +182,9 @@ const detectInputWarning = (
     const language = input.templating ?? 'hog'
 
     if (['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return eachStringLeaf(input.value, (leaf) => detectTemplatingMismatch(leaf, language))
+        return scanStringLeaves(input.value, `warning:${language}:${inputSchema.key}`, (leaf) =>
+            detectTemplatingMismatch(leaf, language)
+        )
     }
 }
 
@@ -246,7 +279,7 @@ const validateInput = (input: CyclotronJobInputType, inputSchema: CyclotronJobIn
     }
 
     if (language === 'liquid' && ['string', 'json', 'dictionary'].includes(inputSchema.type)) {
-        return eachStringLeaf(value, getTemplatingError)
+        return scanStringLeaves(value, `liquid:${inputSchema.key}`, getTemplatingError)
     }
 }
 export const MISSING_INTEGRATION_ERROR =
