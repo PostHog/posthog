@@ -18,7 +18,7 @@ export function RushHourCard({ card }: { card: MCPWrappedRushHourCardApi }): JSX
             kicker="Rush hour"
             theme={RUSH_HOUR_THEMES[dayPart(card.hour, card.night_shift)]}
         >
-            <h2 className="MCPWrapped__rise m-0 text-4xl font-bold leading-tight">
+            <h2 className="MCPWrapped__rise m-0 text-4xl font-semibold leading-tight">
                 {formatHour(card.weekday, card.hour)}
             </h2>
             <p className="MCPWrapped__rise m-0 text-base">
@@ -46,7 +46,7 @@ export function RushHourCard({ card }: { card: MCPWrappedRushHourCardApi }): JSX
                                 <span
                                     key={hour}
                                     className={cn('aspect-square rounded-sm', isPeak && 'relative z-10 scale-125')}
-                                    // The busiest hour takes the sunset's yellow, so it stands out from the white cells.
+                                    // The busiest hour is yellow, so it stands out from the white cells.
                                     style={{
                                         background: isPeak
                                             ? colors.yellow.core
