@@ -24,6 +24,7 @@ from products.warehouse_sources.backend.models.external_data_destination import 
 from products.warehouse_sources.backend.models.external_data_destination_delivery import ExternalDataDestinationDelivery
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
+from products.warehouse_sources.backend.models.external_data_sink import ExternalDataSinkRun
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.sink_runs import close_sink_runs, complete_sink_run, create_sink_runs
 from products.warehouse_sources.backend.types import ExternalDataJobStatus
@@ -185,7 +186,7 @@ class TestWarehouseRowsBilling(BaseTest):
         job.refresh_from_db()
         return job
 
-    @parameterized.expand([("warehouse_only", 0), ("one_destination", 1), ("two", 2), ("three", 3)])
+    @parameterized.expand([("warehouse_only", 0), ("one", 1), ("two", 2), ("three", 3)])
     def test_sink_runs_bill_what_the_job_bills(self, _name: str, external_destinations: int) -> None:
         job = self._job_with_sink_runs(external_destinations, status=ExternalDataJobStatus.COMPLETED)
 
@@ -196,6 +197,8 @@ class TestWarehouseRowsBilling(BaseTest):
 
     def test_a_failed_job_with_a_completed_sink_run_bills_nothing(self) -> None:
         job = self._job_with_sink_runs(2, status=ExternalDataJobStatus.FAILED)
+        # Only the job's status may keep these rows out of billing.
+        ExternalDataSinkRun.objects.for_team(self.team.pk).filter(job_id=job.id).update(rows_synced=100)
 
         assert billed_usage_for_job(job) is None
         assert sink_run_rows_for_job(job) == 0

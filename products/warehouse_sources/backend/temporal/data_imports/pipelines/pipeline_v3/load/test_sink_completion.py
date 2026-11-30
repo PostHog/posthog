@@ -224,8 +224,20 @@ class TestSinkRunBillingComparison:
         before = self._mismatches()
 
         assert _mark_job_completed(run.signal(None)) is True
+        # A redelivered last batch of the completed job is not counted again.
+        _mark_job_completed(run.signal(None))
 
         assert self._mismatches() == before + 1
+
+    def test_a_failing_comparison_does_not_fail_the_completion(self, effects: dict[str, MagicMock]) -> None:
+        run = _Run()
+        before = self._mismatches()
+
+        with patch(f"{_PROCESSOR}.sink_run_rows_for_job", side_effect=RuntimeError("db down")):
+            assert _mark_job_completed(run.signal(None)) is True
+
+        assert run.job_status() == ExternalDataJob.Status.COMPLETED
+        assert self._mismatches() == before
 
 
 class TestPostCompletionWorkflows:
