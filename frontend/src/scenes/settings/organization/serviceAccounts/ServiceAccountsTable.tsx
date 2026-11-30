@@ -87,6 +87,7 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                             width: 0,
                             render: (_, account) => (
                                 <LemonMenu
+                                    placement="bottom-end"
                                     items={[
                                         {
                                             label: 'Manage service account',
