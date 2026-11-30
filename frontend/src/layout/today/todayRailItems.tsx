@@ -33,8 +33,8 @@ export const TODAY_PANES: Record<TodayRailPane, TodayPane> = {
         action: TodayNewChatButton,
     },
     analytics: {
-        label: 'Analytics',
-        title: 'Analytics',
+        label: 'Analyze',
+        title: 'Analyze',
         icon: <IconTodayAnalytics />,
         action: TodayNewAnalyticsButton,
     },
