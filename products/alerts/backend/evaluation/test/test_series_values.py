@@ -40,7 +40,12 @@ from products.alerts.backend.platform_series_values_shadow_detail import (
 )
 from products.alerts.backend.platform_source_cycle import QUERY_ID_PREFIX
 from products.analytics_platform.backend.models.preaggregation_job import PreaggregationJob
-from products.product_analytics.backend.facade.contracts import PrecomputedSeriesValues, SeriesValuesBuildError
+from products.product_analytics.backend.facade.contracts import (
+    PrecomputedSeriesValues,
+    SeriesValuesBlocker,
+    SeriesValuesBuildError,
+    SeriesValuesUnavailable,
+)
 from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
@@ -332,8 +337,9 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
 
         assert properties["features"] == ["event_name", "event_property_filters"]
 
-    def test_a_check_that_nobody_collects_for_is_not_shadowed(self) -> None:
-        alert = self._alert(detector=None)
+    @parameterized.expand([("trends", False), ("sql", True)])
+    def test_a_check_that_nobody_collects_for_is_not_shadowed(self, _name: str, sql: bool) -> None:
+        alert = self._sql_alert(detector=None) if sql else self._alert(detector=None)
 
         with self._enrolled(), patch(f"{_SHADOW}.posthoganalytics.capture") as capture:
             check_alert_for_insight(alert)
@@ -499,7 +505,8 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         )
         assert self._jobs() == 0
 
-    def test_a_cancelled_sql_alert_check_stops_while_recording(self) -> None:
+    @parameterized.expand([("while_checking_enrollment", "feature_enabled"), ("while_recording", "capture")])
+    def test_a_cancelled_sql_alert_check_stops(self, _name: str, cancelled_in: str) -> None:
         alert = self._sql_alert(detector=None)
 
         def cancel_on_shadow_event(**kwargs: Any) -> None:
@@ -507,7 +514,11 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
                 raise CancelledError()
 
         with (
-            self._enrolled(),
+            patch(
+                f"{_SHADOW}.posthoganalytics.feature_enabled",
+                side_effect=CancelledError() if cancelled_in == "feature_enabled" else None,
+                return_value=True,
+            ),
             patch(f"{_SHADOW}.posthoganalytics.capture", side_effect=cancel_on_shadow_event),
             self.assertRaises(CancelledError),
         ):
@@ -535,3 +546,32 @@ class TestComparePrecomputedValues(SimpleTestCase):
             comparison.buckets_missing,
             comparison.max_abs_difference,
         ) == (outcome, 1, 1, max_abs_difference)
+
+    @parameterized.expand(
+        [
+            ("query_not_served", SeriesValuesUnavailable(reason=SeriesValuesBlocker.BREAKDOWN), "breakdown", 0),
+            (
+                "no_shared_day",
+                PrecomputedSeriesValues(values={datetime(2024, 1, 10): 5, datetime(2024, 1, 11): 5}),
+                "no_overlapping_buckets",
+                2,
+            ),
+        ]
+    )
+    def test_a_comparison_of_no_bucket_is_unavailable_not_a_match(
+        self,
+        _name: str,
+        precomputed: PrecomputedSeriesValues | SeriesValuesUnavailable,
+        reason: str,
+        buckets_missing: int,
+    ) -> None:
+        live = [{"days": ["2024-01-14", "2024-01-15"], "data": [2, 3]}]
+
+        comparison = compare_precomputed_values(precomputed, live)
+
+        assert (comparison.outcome, comparison.reason, comparison.buckets_compared, comparison.buckets_missing) == (
+            "unavailable",
+            reason,
+            0,
+            buckets_missing,
+        )

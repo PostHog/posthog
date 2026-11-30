@@ -4,7 +4,15 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 from parameterized import parameterized
 
-from posthog.schema import AlertConditionType, DateRange, IntervalType, TrendsQuery
+from posthog.schema import (
+    AlertCondition,
+    AlertConditionType,
+    ChartDisplayType,
+    DateRange,
+    IntervalType,
+    TrendsFilter,
+    TrendsQuery,
+)
 
 from posthog.api.services.query import ExecutionMode
 from posthog.tasks.alerts.detector import _date_range_override_for_detector
@@ -14,8 +22,9 @@ from posthog.tasks.alerts.trends import (
     query_excludes_incomplete_periods,
 )
 
+from products.alerts.backend.evaluation.detector import detector_filters_override
 from products.alerts.backend.evaluation.funnels import _trailing_date_range_override
-from products.alerts.backend.evaluation.trends import TrendsExtractor
+from products.alerts.backend.evaluation.trends import TrendsExtractor, threshold_filters_override
 
 TRENDS_CALC_PATH = "products.alerts.backend.evaluation.trends.calculate_for_query_based_insight"
 
@@ -39,6 +48,29 @@ class TestDateRangeOverrides(TestCase):
         )
         self.assertEqual(_date_range_override_for_detector(query, min_samples=2), {"date_from": expected_date_from})
         self.assertEqual(_trailing_date_range_override(interval, periods=2), {"date_from": expected_date_from})
+
+
+class TestFiltersOverride(TestCase):
+    @parameterized.expand([("caller_range_is_shorter", "-1d", False), ("caller_range_is_longer", "-365d", True)])
+    def test_a_detector_reads_the_longer_of_its_minimum_and_the_callers_range(
+        self, _name: str, date_from: str, callers_range_wins: bool
+    ) -> None:
+        query = TrendsQuery(series=[], interval=IntervalType.DAY)
+        detector = {"type": "zscore", "window": 24}
+        detector_minimum = detector_filters_override(query, detector, evaluation_delay_intervals=0)
+
+        override = detector_filters_override(query, detector, evaluation_delay_intervals=0, date_from=date_from)
+
+        assert override == ({"date_from": date_from} if callers_range_wins else detector_minimum)
+
+    def test_a_non_time_series_trend_keeps_its_own_range(self) -> None:
+        query = TrendsQuery(
+            series=[], interval=IntervalType.DAY, trendsFilter=TrendsFilter(display=ChartDisplayType.BOLD_NUMBER)
+        )
+        condition = AlertCondition(type=AlertConditionType.ABSOLUTE_VALUE)
+
+        assert threshold_filters_override(query, condition, delay=0) is None
+        assert detector_filters_override(query, {"type": "zscore", "window": 24}, evaluation_delay_intervals=0) is None
 
 
 class TestIncompletePeriodInteraction(TestCase):
