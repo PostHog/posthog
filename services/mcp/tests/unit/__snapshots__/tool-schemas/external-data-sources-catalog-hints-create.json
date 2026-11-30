@@ -1,0 +1,69 @@
+{
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+        "descriptions": {
+            "description": "Up to 500 descriptions. A description for a table or column that already has one replaces it.",
+            "items": {
+                "properties": {
+                    "code_line": {
+                        "anyOf": [
+                            {
+                                "minimum": 1,
+                                "type": "number"
+                            },
+                            {
+                                "type": "null"
+                            }
+                        ],
+                        "description": "The line in that file where the fact starts."
+                    },
+                    "code_path": {
+                        "description": "The repository-relative path of the file that states the fact, such as app/models/order.py.",
+                        "maxLength": 512,
+                        "type": "string"
+                    },
+                    "column_name": {
+                        "default": "",
+                        "description": "The column, named exactly as the source lists it. Leave it empty to describe the whole table.",
+                        "maxLength": 400,
+                        "type": "string"
+                    },
+                    "commit_sha": {
+                        "anyOf": [
+                            {
+                                "default": "",
+                                "pattern": "^[0-9a-f]{7,40}$",
+                                "type": "string"
+                            },
+                            {
+                                "maxLength": 0,
+                                "type": "string"
+                            }
+                        ],
+                        "description": "The commit that the agent read, as a lowercase hex SHA of 7 to 40 characters."
+                    },
+                    "description": {
+                        "description": "One or two sentences that state only what the code states, such as the meaning of each stored enum value, the unit of an amount, or a soft-delete filter. Do not guess. Do not copy values from .env files, fixtures or seed data.",
+                        "maxLength": 500,
+                        "type": "string"
+                    },
+                    "table_name": {
+                        "description": "The table, named exactly as external-data-sources-db-schema lists it for this source.",
+                        "maxLength": 400,
+                        "type": "string"
+                    }
+                },
+                "required": ["table_name", "description", "code_path"],
+                "type": "object"
+            },
+            "maxItems": 500,
+            "type": "array"
+        },
+        "id": {
+            "description": "A UUID string identifying this external data source.",
+            "type": "string"
+        }
+    },
+    "required": ["id", "descriptions"],
+    "type": "object"
+}

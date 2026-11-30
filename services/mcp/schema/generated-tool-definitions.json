@@ -7714,6 +7714,22 @@
             "readOnlyHint": false
         }
     },
+    "external-data-sources-catalog-hints-create": {
+        "description": "Store descriptions of a source's tables and columns that you took from the project's source code, such as ORM models, enums and field comments. Call it right after the source is created: the tables do not need to have synced. Name each table and column exactly as 'external-data-sources-db-schema' lists them, and leave column_name empty to describe a whole table. State only what the code states, in one or two sentences, and cite the file in code_path. Never copy values from .env files, fixtures or seed data. A description for a table or column that already has one replaces it. A 400 stores nothing from the batch, and names each refused description by its position in 'descriptions': fix or drop those and send the batch again.",
+        "category": "Warehouse sources",
+        "feature": "warehouse_sources",
+        "summary": "Send table and column descriptions taken from code",
+        "title": "Send table and column descriptions taken from code",
+        "required_scopes": ["external_data_source:write"],
+        "api_operations": ["POST /api/projects/{project_id}/external_data_sources/{id}/catalog_hints/"],
+        "annotations": {
+            "destructiveHint": false,
+            "idempotentHint": true,
+            "openWorldHint": true,
+            "readOnlyHint": false
+        },
+        "feature_flag": "warehouse-catalog-hints"
+    },
     "external-data-sources-cdc-status-retrieve": {
         "description": "Read the live change data capture (CDC) health of a Postgres source. Use this first when a CDC table is stale, a CDC sync fails, or before choosing between 'external-data-sources-resume-cdc-create' and 'external-data-sources-repair-cdc-create'. It connects to the source database, so it fails with a 400 if the source is unreachable. It changes nothing. Returns {enabled: false} when CDC is off. When CDC is on, returns management_mode (posthog or self_managed), slot_name, publication_name, lag_warning_threshold_mb, lag_critical_threshold_mb, schedule_paused, slot_exists, publication_exists, lag_bytes, and published_tables. Read the result like this: schedule_paused=true with slot_exists=true and publication_exists=true means a failure paused extraction but nothing was lost, so fix the cause and call resume. slot_exists=false or publication_exists=false means the replication resources were lost, so call repair (it forces a full re-sync). A large and growing lag_bytes means changes are not being consumed and the source database disk can fill up.",
         "category": "Warehouse sources",

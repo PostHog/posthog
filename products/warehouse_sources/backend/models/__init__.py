@@ -1,3 +1,4 @@
+from .catalog_hint import WarehouseCatalogHint
 from .column_annotation import WarehouseColumnAnnotation
 from .column_statistics import WarehouseColumnStatistics
 from .credential import DataWarehouseCredential
@@ -29,6 +30,7 @@ __all__ = [
     "ExternalDataSchemaOOMEvent",
     "ExternalDataSource",
     "PendingSourceCredential",
+    "WarehouseCatalogHint",
     "WarehouseColumnAnnotation",
     "WarehouseColumnStatistics",
     "WarehouseMigration",

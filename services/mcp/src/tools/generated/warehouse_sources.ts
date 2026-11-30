@@ -494,6 +494,41 @@ const externalDataSourcesBulkUpdateSchemas = (): ToolBase<
     },
 })
 
+const ExternalDataSourcesCatalogHintsCreateSchema = () => {
+    const ExternalDataSourcesCatalogHintsCreateBody = orvalSchemas.ExternalDataSourcesCatalogHintsCreateBody()
+    const ExternalDataSourcesCatalogHintsCreateParams = orvalSchemas.ExternalDataSourcesCatalogHintsCreateParams()
+    return z.preprocess(
+        normalizeParamAliases({ id: ['source_id', 'sourceId'] }),
+        ExternalDataSourcesCatalogHintsCreateParams.omit({ project_id: true }).extend(
+            ExternalDataSourcesCatalogHintsCreateBody.shape
+        )
+    )
+}
+
+const externalDataSourcesCatalogHintsCreate = (): ToolBase<
+    ReturnType<typeof ExternalDataSourcesCatalogHintsCreateSchema>,
+    Schemas.CatalogHintsResponse
+> => ({
+    name: 'external-data-sources-catalog-hints-create',
+    schema: ExternalDataSourcesCatalogHintsCreateSchema(),
+    handler: async (
+        context: Context,
+        params: z.infer<ReturnType<typeof ExternalDataSourcesCatalogHintsCreateSchema>>
+    ) => {
+        const projectId = await context.stateManager.getProjectId()
+        const body: Record<string, unknown> = {}
+        if (params.descriptions !== undefined) {
+            body['descriptions'] = params.descriptions
+        }
+        const result = await context.api.request<Schemas.CatalogHintsResponse>({
+            method: 'POST',
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/external_data_sources/${encodeURIComponent(String(params.id))}/catalog_hints/`,
+            body,
+        })
+        return result
+    },
+})
+
 const ExternalDataSourcesCdcStatusRetrieveSchema = () => {
     const ExternalDataSourcesCdcStatusRetrieveParams = orvalSchemas.ExternalDataSourcesCdcStatusRetrieveParams()
     return z.preprocess(
@@ -1657,6 +1692,7 @@ export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
     'external-data-schemas-retrieve': externalDataSchemasRetrieve,
     'external-data-sources-add-table': externalDataSourcesAddTable,
     'external-data-sources-bulk-update-schemas': externalDataSourcesBulkUpdateSchemas,
+    'external-data-sources-catalog-hints-create': externalDataSourcesCatalogHintsCreate,
     'external-data-sources-cdc-status-retrieve': externalDataSourcesCdcStatusRetrieve,
     'external-data-sources-check-cdc-prerequisites-create': externalDataSourcesCheckCdcPrerequisitesCreate,
     'external-data-sources-connections-list': externalDataSourcesConnectionsList,

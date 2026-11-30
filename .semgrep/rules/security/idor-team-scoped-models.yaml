@@ -565,6 +565,7 @@ rules:
                               |VisionAlertConfiguration
                               |VisionAlertMatch
                               |WikiPageProposal
+                              |WarehouseCatalogHint
                               |WarehouseColumnAnnotation
                               |WarehouseColumnStatistics
                               |WarehouseMigration
@@ -1121,6 +1122,7 @@ rules:
                         |VisionAlertConfiguration
                         |VisionAlertMatch
                         |WikiPageProposal
+                        |WarehouseCatalogHint
                         |WarehouseColumnAnnotation
                         |WarehouseColumnStatistics
                         |WarehouseMigration

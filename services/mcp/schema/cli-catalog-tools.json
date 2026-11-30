@@ -23062,6 +23062,45 @@
             "validators": []
         }
     },
+    "external-data-sources-catalog-hints-create": {
+        "name": "external-data-sources-catalog-hints-create",
+        "kind": "http",
+        "requires": [],
+        "hooks": null,
+        "uiApp": null,
+        "request": {
+            "method": "POST",
+            "path": "/api/projects/{project_id}/external_data_sources/{id}/catalog_hints/",
+            "pathParams": ["id"],
+            "fallbacks": [],
+            "query": null,
+            "body": [
+                {
+                    "param": "descriptions",
+                    "key": "descriptions"
+                }
+            ],
+            "injectBody": {},
+            "softDelete": null,
+            "transformBody": false
+        },
+        "response": {
+            "list": false,
+            "filter": null,
+            "stripNulls": false,
+            "enrich": null,
+            "agentNote": null,
+            "informational": null,
+            "textInclude": []
+        },
+        "input": {
+            "aliases": {
+                "id": ["source_id", "sourceId"]
+            },
+            "casts": {},
+            "validators": []
+        }
+    },
     "external-data-sources-cdc-status-retrieve": {
         "name": "external-data-sources-cdc-status-retrieve",
         "kind": "http",

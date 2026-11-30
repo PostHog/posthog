@@ -415,6 +415,30 @@ tools:
                 aliases:
                     - source_id
                     - sourceId
+    external-data-sources-catalog-hints-create:
+        operation: external_data_sources_catalog_hints_create
+        enabled: true
+        feature_flag: warehouse-catalog-hints
+        scopes:
+            - external_data_source:write
+        annotations:
+            readOnly: false
+            destructive: false
+            idempotent: true
+        title: Send table and column descriptions taken from code
+        description: >
+            Store descriptions of a source's tables and columns that you took from the project's source code, such as
+            ORM models, enums and field comments. Call it right after the source is created: the tables do not need to
+            have synced. Name each table and column exactly as 'external-data-sources-db-schema' lists them, and leave
+            column_name empty to describe a whole table. State only what the code states, in one or two sentences, and
+            cite the file in code_path. Never copy values from .env files, fixtures or seed data. A description for a
+            table or column that already has one replaces it. A 400 stores nothing from the batch, and names each
+            refused description by its position in 'descriptions': fix or drop those and send the batch again.
+        param_overrides:
+            id:
+                aliases:
+                    - source_id
+                    - sourceId
     external-data-sources-cdc-status-retrieve:
         operation: external_data_sources_cdc_status_retrieve
         enabled: true
