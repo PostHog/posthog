@@ -314,12 +314,6 @@ export const urls = {
     instanceSettings: (): string => '/instance/settings',
     instanceMetrics: (): string => `/instance/metrics`,
     // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrations: (): string => '/instance/async_migrations',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsFuture: (): string => '/instance/async_migrations/future',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
-    asyncMigrationsSettings: (): string => '/instance/async_migrations/settings',
-    // nosemgrep: frontend-url-hyphen -- shipped app URL, existing links point here
     deadLetterQueue: (): string => '/instance/dead_letter_queue',
     materializedColumns: (): string => '/data-management/materialized-columns',
     unsubscribe: (): string => '/unsubscribe',
