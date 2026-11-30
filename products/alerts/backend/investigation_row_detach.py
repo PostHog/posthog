@@ -10,7 +10,7 @@ from products.alerts_platform.backend.facade.contracts import SourceKind
 def teams_with_row_linked_investigations() -> list[int]:
     # nosemgrep: idor-lookup-without-team (an operator command listing the teams it will visit; no request input)
     rows = InsightAlertInvestigation.objects.unscoped().filter(alert_configuration__isnull=False)
-    return sorted(set(rows.values_list("team_id", flat=True)))
+    return list(rows.order_by("team_id").values_list("team_id", flat=True).distinct())
 
 
 def detach_investigations_from_rows(team_id: int, *, batch_size: int, apply: bool) -> int:

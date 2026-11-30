@@ -61,6 +61,7 @@ READERS: dict[str, str] = {
     "products/alerts/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
     "products/logs/backend/legacy_row_switch_off.py": "F1 switches off legacy rows",
     "products/alerts/backend/legacy_history_copy.py": "G1 history copy",
+    "products/alerts/backend/investigation_row_detach.py": "G2 clears investigations' row link before rows go",
     "products/logs/backend/legacy_history_copy.py": "G1 history copy",
     "products/alerts/backend/platform_native_cleanup.py": "tells native alerts from copies by row existence (E2)",
     "products/alerts/backend/alert_comparison.py": "shadow comparison of row and copy checks (D4)",
@@ -78,7 +79,6 @@ READERS: dict[str, str] = {
     "posthog/temporal/ai/anomaly_investigation/workflow.py::_investigated_alert": (
         "investigation loads the row with its copy's settings (G3)"
     ),
-    "products/alerts/backend/platform_investigation.py": "investigation's row, with its copy's settings (G3)",
     "products/alerts/backend/activity_logging.py": "activity log of row edits (G2)",
     "products/logs/backend/activity_logging.py": "activity log of row edits (G2)",
     # The legacy evaluators, which stop when the source stacks shut down.
