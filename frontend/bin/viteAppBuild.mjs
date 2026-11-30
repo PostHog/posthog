@@ -59,6 +59,16 @@ function facadeKey(chunk, frontendDir) {
     return moduleKey(modulePath.split(path.sep).join('/'))
 }
 
+function assertRenamedChunksAreNamedOnlyByPlaceholder(graph, codeOf, renamedNames) {
+    for (const chunk of graph) {
+        for (const [name] of codeOf.get(chunk.fileName).matchAll(JS_FILE_NAME)) {
+            if (name !== chunk.fileName && renamedNames.has(name)) {
+                throw new Error(`vite app: ${chunk.fileName} names ${name} directly, not through its placeholder`)
+            }
+        }
+    }
+}
+
 export function planViteApp({ graph, importMapUrls, urlBase, frontendDir, signedInModules, readCode, fileSize }) {
     const byFileName = new Map(graph.map((chunk) => [chunk.fileName, chunk]))
     const toFileName = (url) => url.slice(urlBase.length)
@@ -73,14 +83,7 @@ export function planViteApp({ graph, importMapUrls, urlBase, frontendDir, signed
     const codeOf = new Map(
         graph.map((chunk) => [chunk.fileName, codeWithoutSourceMapComment(readCode(chunk.fileName))])
     )
-    for (const chunk of graph) {
-        for (const [name] of codeOf.get(chunk.fileName).matchAll(JS_FILE_NAME)) {
-            if (name !== chunk.fileName && renamedNames.has(name)) {
-                // The rename would leave this reference pointing at a file that no longer exists.
-                throw new Error(`vite app: ${chunk.fileName} names ${name} directly, not through its placeholder`)
-            }
-        }
-    }
+    assertRenamedChunksAreNamedOnlyByPlaceholder(graph, codeOf, renamedNames)
     const finalNameOf = new Map(
         renamed.map((chunk) => [chunk.fileName, finalFileName(chunk, codeOf.get(chunk.fileName))])
     )
@@ -110,8 +113,7 @@ export function planViteApp({ graph, importMapUrls, urlBase, frontendDir, signed
     const loggedOutBoot = LOGGED_OUT_BOOT.map((module) => chunkOfModule(module).fileName)
     const authenticatedShell = chunkOfModule(AUTHENTICATED_SHELL).fileName
 
-    // Vite orders the stylesheets of a chunk after those of the chunks it imports.
-    const stylesheets = (roots) => {
+    const stylesheetsInCascadeOrder = (roots) => {
         const css = []
         const seen = new Set()
         const visit = (fileName) => {
@@ -130,9 +132,9 @@ export function planViteApp({ graph, importMapUrls, urlBase, frontendDir, signed
         roots.forEach(visit)
         return css
     }
-    const eagerCss = stylesheets([entry.fileName])
-    const loggedOutCss = stylesheets(loggedOutBoot)
-    const authenticatedCss = stylesheets([...loggedOutBoot, authenticatedShell])
+    const eagerCss = stylesheetsInCascadeOrder([entry.fileName])
+    const loggedOutCss = stylesheetsInCascadeOrder(loggedOutBoot)
+    const authenticatedCss = stylesheetsInCascadeOrder([...loggedOutBoot, authenticatedShell])
 
     // Each root first, because its preload starts the fetch at preload-scan time, then the large chunks under it.
     const preloadJs = (roots, alreadyLoaded = new Set()) => {
@@ -207,6 +209,17 @@ export function signedInModuleKeys(frontendDir) {
     return signedIn
 }
 
+function withoutCssOnlyChunksViteDeleted(graph, outDir) {
+    return graph.filter((chunk) => fs.existsSync(path.join(outDir, chunk.fileName)))
+}
+
+/** The graph stays next to the esbuild metafile, where the bundle reports read it. */
+function moveBuildMetadataOutOfDist(outDir, frontendDir) {
+    fs.renameSync(path.join(outDir, CHUNK_GRAPH_FILE), path.join(frontendDir, CHUNK_GRAPH_FILE))
+    fs.rmSync(path.join(outDir, IMPORT_MAP_FILE))
+    fs.rmSync(path.join(outDir, '.vite'), { recursive: true, force: true })
+}
+
 /** Rewrites the output of `vite build --config vite.app.config.mts` in place. See the header of this file. */
 export function finishViteAppBuild(frontendDir) {
     const outDir = path.join(frontendDir, 'dist', VITE_APP_DIR)
@@ -222,8 +235,7 @@ export function finishViteAppBuild(frontendDir) {
         }
         return JSON.parse(fs.readFileSync(path.join(outDir, file), 'utf8'))
     }
-    // Vite deletes a chunk that held only CSS after the graph was recorded.
-    const graph = read(CHUNK_GRAPH_FILE).filter((chunk) => fs.existsSync(path.join(outDir, chunk.fileName)))
+    const graph = withoutCssOnlyChunksViteDeleted(read(CHUNK_GRAPH_FILE), outDir)
 
     const plan = planViteApp({
         graph,
@@ -257,10 +269,7 @@ export function finishViteAppBuild(frontendDir) {
         JSON.stringify({ ...plan.manifest, assetPrefix: URL_PREFIX, chunkMap: URL_PREFIX + chunkMapFile }, null, 2)
     )
 
-    // Build metadata that the app never requests. The graph stays next to the esbuild metafile for reports.
-    fs.renameSync(graphPath, path.join(frontendDir, 'vite-app-graph.json'))
-    fs.rmSync(path.join(outDir, IMPORT_MAP_FILE))
-    fs.rmSync(path.join(outDir, '.vite'), { recursive: true, force: true })
+    moveBuildMetadataOutOfDist(outDir, frontendDir)
 
     const megabytes = (bytes) => `${(bytes / 1e6).toFixed(2)} MB`
     console.info(

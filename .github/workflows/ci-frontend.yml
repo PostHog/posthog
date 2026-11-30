@@ -622,15 +622,18 @@ jobs:
             # keeps a failure here from failing the job: only staff can choose this build, and the
             # job's verdict is about the build that every user gets. `--if-present` skips a branch
             # that predates the script. The `bundle` script leaves out `build:products`, which the
-            # "Build products" step above already ran. The step deletes its output, because a master push measures
-            # dist/ again further down as the base for later PRs, and this build must not count in it.
+            # "Build products" step above already ran.
             - name: Build the app with Vite
               id: vite-app-build
               continue-on-error: true
               timeout-minutes: 5
-              run: |
-                  pnpm --filter=@posthog/frontend run --if-present build:vite-app:bundle
-                  rm -rf frontend/dist/vite frontend/vite-app-graph.json
+              run: pnpm --filter=@posthog/frontend run --if-present build:vite-app:bundle
+
+            # A master push measures dist/ again further down as the base for later PRs, and this build
+            # must not count in it. A separate always() step also removes the output of a failed build.
+            - name: Remove the Vite build output
+              if: always()
+              run: rm -rf frontend/dist/vite frontend/vite-app-graph.json
 
             # continue-on-error shows the step above as passed, so a broken build needs its own signal.
             - name: Warn when the Vite build fails

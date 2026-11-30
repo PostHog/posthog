@@ -51,15 +51,16 @@ VITE_APP_FALLBACK_COUNTER = Counter(
 
 @frozen
 class ViteApp:
-    # Every path is relative to JS_URL.
+    """
+    Every path is relative to JS_URL. The chunk map and the build's own code name files relative
+    to `asset_prefix`, the directory of the build.
+    """
+
     entry: str
-    # The directory of the build. The chunk map and the build's own code name files relative to it.
     asset_prefix: str
-    # import map: placeholder path -> file path
-    imports: dict[str, str]
+    file_by_placeholder: dict[str, str]
     logged_out_specifiers: frozenset[str]
-    # The stylesheets the page links before the entry runs, in cascade order.
-    eager_css_urls: tuple[str, ...]
+    eager_css_urls_in_cascade_order: tuple[str, ...]
     preload_js_urls: tuple[str, ...]
     authenticated_preload_js_urls: tuple[str, ...]
     preload_css_urls: tuple[str, ...]
@@ -67,7 +68,7 @@ class ViteApp:
     chunk_map: str
 
     def import_map_json(self, js_url: str, logged_out: bool = False) -> str:
-        imports = self.imports
+        imports = self.file_by_placeholder
         if logged_out:
             imports = {
                 specifier: path for specifier, path in imports.items() if specifier in self.logged_out_specifiers
@@ -77,9 +78,7 @@ class ViteApp:
         import_map = json.dumps(
             {"imports": {f"{js_url}/{specifier}": f"{js_url}/{path}" for specifier, path in imports.items()}}
         )
-        # The template renders this inside <script> with |safe, and js_url can follow the request
-        # origin (get_js_url), so "<" must never reach the page unescaped.
-        return import_map.replace("<", "\\u003c")
+        return _escape_for_inline_script(import_map)
 
     def template_context(self, js_url: str, is_authenticated: bool) -> dict[str, Any]:
         """The keys of the app shell template that this build fills. See frontend/src/index.html."""
@@ -90,15 +89,23 @@ class ViteApp:
             "vite_app_boot": {
                 "entry": self.entry,
                 "assetPrefix": self.asset_prefix,
-                "eagerCss": self.eager_css_urls,
+                "eagerCss": self.eager_css_urls_in_cascade_order,
                 "chunkMap": self.chunk_map,
             },
             "stable_chunks_importmap": self.import_map_json(js_url, logged_out=not is_authenticated),
             "preload_js_urls": tuple(dict.fromkeys(preload_js)),
             # The boot script links the eager stylesheets. The page only preloads them here.
             "preload_css_url": "",
-            "stable_preload_css_urls": tuple(dict.fromkeys([*self.eager_css_urls, *preload_css])),
+            "stable_preload_css_urls": tuple(dict.fromkeys([*self.eager_css_urls_in_cascade_order, *preload_css])),
         }
+
+
+def _escape_for_inline_script(json_text: str) -> str:
+    """
+    The template renders the import map inside <script> with |safe, and js_url can follow the
+    request origin (get_js_url), so "<" must never reach the page unescaped.
+    """
+    return json_text.replace("<", "\\u003c")
 
 
 def read_vite_app_manifest(manifest_path: Path) -> Optional[ViteApp]:
@@ -138,9 +145,9 @@ def read_vite_app_manifest(manifest_path: Path) -> Optional[ViteApp]:
         return ViteApp(
             entry=entry,
             asset_prefix=asset_prefix,
-            imports=imports,
+            file_by_placeholder=imports,
             logged_out_specifiers=frozenset(url_lists["loggedOutImports"]),
-            eager_css_urls=tuple(url_lists["eagerCss"]),
+            eager_css_urls_in_cascade_order=tuple(url_lists["eagerCss"]),
             preload_js_urls=tuple(url_lists["js"]),
             authenticated_preload_js_urls=tuple(url_lists["authenticatedJs"]),
             preload_css_urls=tuple(url_lists["css"]),
@@ -189,6 +196,11 @@ def _wants_vite_app(request: HttpRequest) -> bool:
     return _may_choose(request) and request.COOKIES.get(FRONTEND_BUILD_COOKIE) == VITE_BUILD
 
 
+def _page_fell_back(request: HttpRequest) -> bool:
+    """A page that fell back gets the default build, so the chunk that failed cannot fail it again."""
+    return request.GET.get(STABLE_CHUNKS_PARAM) == "fallback"
+
+
 def app_build_for_request(request: HttpRequest) -> tuple[Optional[ViteApp], Optional[StableChunks]]:
     """
     Which build the app shell boots: the Vite build, the stable chunk build, or (when both are None)
@@ -196,8 +208,7 @@ def app_build_for_request(request: HttpRequest) -> tuple[Optional[ViteApp], Opti
     """
     if _wants_vite_app(request):
         authenticated = str(_is_authenticated(request)).lower()
-        # A page that fell back gets the default build, so the chunk that failed cannot fail it again.
-        if request.GET.get(STABLE_CHUNKS_PARAM) == "fallback":
+        if _page_fell_back(request):
             VITE_APP_FALLBACK_COUNTER.labels(authenticated=authenticated).inc()
             return None, None
         vite_app = _resolve_vite_app()
