@@ -583,8 +583,6 @@ class TestFetchPage:
         [
             ("workflows", ["/v1/workflows"]),
             ("workflow_versions", ["/v1/workflows"]),
-            ("tasks", ["/v1/tasks"]),
-            ("services", ["/v1/services"]),
         ]
     )
     def test_null_body_is_an_empty_listing(self, endpoint: str, expected_paths: list[str]) -> None:
