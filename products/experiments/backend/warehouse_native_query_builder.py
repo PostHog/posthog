@@ -372,7 +372,7 @@ ORDER BY 3 DESC"""
     def explain_error(self, statement: str, message: str) -> str:
         """The message of a BigQuery error on `statement`, worded for the person who wrote the queries in it. The
         position in the message points into the statement, which they never see, so it becomes a position in their
-        query. A position outside their queries says so, because then the statement itself is wrong."""
+        query, or its end. A position outside their queries says so, because then the statement itself is wrong."""
         message = _CLIENT_ERROR_DETAILS.sub("", message).strip()
         queries = self._embedded_queries(statement)
 
@@ -382,6 +382,9 @@ ORDER BY 3 DESC"""
                 if query.first_line <= line <= query.last_line:
                     # A customer's query starts on its own line, without indentation, so the column holds.
                     return f"at [{line - query.first_line + 1}:{column}] of the {query.label}"
+                if line == query.last_line + 1:
+                    # A query that stops short, such as one that ends in WHERE, fails on the line that closes it.
+                    return f"at the end of the {query.label}"
             return f"{match.group(0)} of the statement PostHog built around your queries"
 
         return _STATEMENT_POSITION.sub(in_customer_query, message)
