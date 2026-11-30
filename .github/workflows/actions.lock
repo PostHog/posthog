@@ -64,8 +64,6 @@ workflows:
     '.github/workflows/ci-clickhouse-util-udfs.yml':
         - 'actions/checkout@v6.0.2'
         - 'actions/setup-go@v6.4.0'
-    '.github/workflows/ci-depot-action-mirrors.yml':
-        - 'actions/checkout@v6.0.2'
     '.github/workflows/ci-dev-setup.yml':
         - 'actions/checkout@v6.0.2'
         - 'flox/install-flox-action@v2.7.0'

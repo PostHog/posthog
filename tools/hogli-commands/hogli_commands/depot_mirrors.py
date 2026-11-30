@@ -4,7 +4,7 @@ A mirror equals its canonical action plus the delta recorded in `.depot/mirror-d
 or equals it exactly when no delta is recorded. A change made in only one copy changes the delta, so
 the check fails until someone makes the change in both copies or records the new delta with `--record`.
 
-`.github/workflows/ci-depot-action-mirrors.yml` runs this file with the runner's python3 before any
+The required `.github/workflows/shellcheck.yml` job runs this file with the runner's python3 before any
 dependency install, and `hogli ci:preflight` imports it, so it must stay standard library only.
 """
 

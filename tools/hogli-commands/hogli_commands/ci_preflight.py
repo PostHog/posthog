@@ -447,8 +447,7 @@ DIFF_CHECKS: list[DiffCheck] = [
 ]
 
 
-# A change under these paths can fail .github/workflows/ci-depot-action-mirrors.yml, which runs
-# the same depot_mirrors check. Running it here lands the failure pre-push instead of in CI.
+# A change under these paths can fail the depot_mirrors step of .github/workflows/shellcheck.yml. Running it here lands the failure pre-push instead of in CI.
 DEPOT_MIRROR_TRIGGERS = [".github/actions/**", ".depot/**", "tools/hogli-commands/hogli_commands/depot_mirrors.py"]
 
 
