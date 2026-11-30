@@ -9,6 +9,7 @@ import { AfterClickingAnswers } from './AfterClickingAnswers'
 import { AfterClickingNotice } from './AfterClickingNotice'
 import { AfterClickingScanConfirm } from './AfterClickingScanConfirm'
 import { SCAN_QUESTION, afterClickingScanLogic, scanDisabledReason } from './afterClickingScanLogic'
+import { AfterClickingSkips } from './AfterClickingSkips'
 
 const RECENT_SESSIONS_WAIT = "Sessions from the last day aren't scanned yet, because they may still be recording."
 
@@ -90,9 +91,9 @@ export function AfterClickingScanPanel(): JSX.Element {
             return (
                 <AfterClickingNotice title="The scan didn't finish">
                     <span className="text-secondary text-sm">
-                        {`Replay vision couldn't scan ${pluralize(state.sessionIds.length, 'session', 'sessions')}.`}
+                        {`Replay vision couldn't scan ${pluralize(state.failed, 'session', 'sessions')}.`}
                     </span>
-                    {scanButton('Try again', () => askToScan(state.sessionIds))}
+                    <AfterClickingSkips skipped={state.skipped} />
                 </AfterClickingNotice>
             )
     }

@@ -1,6 +1,4 @@
-import { useActions, useValues } from 'kea'
-
-import { LemonButton, LemonTag, Link } from '@posthog/lemon-ui'
+import { LemonTag, Link } from '@posthog/lemon-ui'
 
 import { pluralize } from 'lib/utils/strings'
 import { urls } from 'scenes/urls'
@@ -8,19 +6,8 @@ import { urls } from 'scenes/urls'
 import { VERDICT_LABEL } from 'products/replay_vision/frontend/utils/observation'
 
 import { AfterClickingNotice } from './AfterClickingNotice'
-import {
-    SCAN_QUESTION,
-    SessionAnswer,
-    SkipReason,
-    afterClickingScanLogic,
-    scanDisabledReason,
-} from './afterClickingScanLogic'
-
-const SKIP_REASONS: Record<SkipReason, string> = {
-    skipped_limit: 'because too many scans were running at once.',
-    skipped_quota: "because your organization's Replay vision credits for this period are used up.",
-    skipped_scanner_limit: 'because this question reached its credit limit for this period.',
-}
+import { SCAN_QUESTION, SessionAnswer, SkippedSessions } from './afterClickingScanLogic'
+import { AfterClickingSkips } from './AfterClickingSkips'
 
 export function AfterClickingAnswers({
     answers,
@@ -29,14 +16,10 @@ export function AfterClickingAnswers({
     footnote,
 }: {
     answers: SessionAnswer[]
-    skipped: Partial<Record<SkipReason, string[]>>
+    skipped: SkippedSessions
     withoutAnswer: number
     footnote: string
 }): JSX.Element {
-    const { currentTeam } = useValues(afterClickingScanLogic)
-    const { askToScan } = useActions(afterClickingScanLogic)
-    const rest = skipped.skipped_limit ?? []
-
     return (
         <AfterClickingNotice title={SCAN_QUESTION}>
             {answers.map(({ sessionId, verdict, reasoning }) => (
@@ -48,25 +31,7 @@ export function AfterClickingAnswers({
                     </Link>
                 </div>
             ))}
-            {(Object.keys(SKIP_REASONS) as SkipReason[]).map((reason) => {
-                const count = skipped[reason]?.length ?? 0
-                return count > 0 ? (
-                    <span key={reason} className="text-secondary text-sm">
-                        {`${pluralize(count, 'session', 'sessions')} ${count === 1 ? "wasn't" : "weren't"} scanned ${SKIP_REASONS[reason]}`}
-                    </span>
-                ) : null
-            })}
-            {rest.length > 0 && (
-                <LemonButton
-                    type="secondary"
-                    size="small"
-                    onClick={() => askToScan(rest)}
-                    disabledReason={scanDisabledReason(currentTeam)}
-                    data-attr="email-impact-scan-rest"
-                >
-                    {`Scan ${pluralize(rest.length, 'remaining session', 'remaining sessions')}`}
-                </LemonButton>
-            )}
+            <AfterClickingSkips skipped={skipped} />
             {withoutAnswer > 0 && (
                 <span className="text-secondary text-sm">{`No answer for ${pluralize(withoutAnswer, 'session', 'sessions')}.`}</span>
             )}

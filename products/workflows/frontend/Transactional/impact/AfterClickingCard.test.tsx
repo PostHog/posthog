@@ -2,7 +2,7 @@ import { MOCK_DEFAULT_TEAM } from 'lib/api.mock'
 
 import '@testing-library/jest-dom'
 
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import posthog from 'posthog-js'
 
@@ -83,8 +83,7 @@ interface FakeReplayVision {
     answers: Map<string, string>
     skipOutcome: ScanOutcomeEnumApi
     quota: [number, unknown]
-    failedObservations: Set<string>
-    retried: string[]
+    quotaGate: Promise<void>
 }
 
 function finished(scan: ObservationRequestApi, answer: string): ObservationRequestApi {
@@ -132,15 +131,9 @@ function ended(
     return {
         ...done,
         sessions: done.sessions.map((session, index) =>
-            endStates[index] === 'succeeded'
+            endStates[index] === 'succeeded' || endStates[index] === undefined
                 ? session
-                : {
-                      ...session,
-                      scan_outcome: 'started',
-                      state: endStates[index],
-                      observation_id: `observation-${session.session_id}`,
-                      scanner_result: null,
-                  }
+                : { ...session, scan_outcome: 'started', state: endStates[index], scanner_result: null }
         ),
     }
 }
@@ -176,8 +169,7 @@ describe('AfterClickingCard', () => {
             answers: new Map(),
             skipOutcome: 'skipped_limit',
             quota: [200, QUOTA],
-            failedObservations: new Set(),
-            retried: [],
+            quotaGate: Promise.resolve(),
         }
         useMocks({
             get: {
@@ -222,7 +214,10 @@ describe('AfterClickingCard', () => {
                         { sessions: sessions.slice(0, 200), has_more: sessions.length > 200 || sendCapReached },
                     ]
                 },
-                '/api/projects/:team_id/vision/quota/': () => vision.quota,
+                '/api/projects/:team_id/vision/quota/': async () => {
+                    await vision.quotaGate
+                    return vision.quota
+                },
                 '/api/projects/:team_id/vision/requests/:id/': async ({ params }) => {
                     vision.polls += 1
                     await vision.pollGate
@@ -251,13 +246,6 @@ describe('AfterClickingCard', () => {
                 },
             },
             post: {
-                '/api/projects/:team_id/vision/observations/:id/retry/': ({ params }) => {
-                    if (!vision.failedObservations.delete(params.id as string)) {
-                        return [400, { detail: 'Only failed or ineligible observations can be retried.' }]
-                    }
-                    vision.retried.push(params.id as string)
-                    return [202, {}]
-                },
                 '/api/projects/:team_id/vision/requests/': async ({ request }) => {
                     const body = (await request.json()) as CreateObservationRequestApi
                     if (body.session_ids.length === 0) {
@@ -286,16 +274,12 @@ describe('AfterClickingCard', () => {
                         vision.lostCreateAnswers -= 1
                         return [504, {}]
                     }
-                    if (vision.startsRunning) {
-                        return [existing ? 200 : 202, scan]
-                    }
-                    const done = ended(scan, vision.endStates, vision.answers.get(scan.id) ?? ANSWER)
-                    for (const session of done.sessions) {
-                        if (session.state === 'failed' && session.observation_id) {
-                            vision.failedObservations.add(session.observation_id)
-                        }
-                    }
-                    return [existing ? 200 : 202, done]
+                    return [
+                        existing ? 200 : 202,
+                        vision.startsRunning
+                            ? scan
+                            : ended(scan, vision.endStates, vision.answers.get(scan.id) ?? ANSWER),
+                    ]
                 },
             },
         })
@@ -335,7 +319,12 @@ describe('AfterClickingCard', () => {
 
     async function scan(user: Pick<typeof userEvent, 'click'> = userEvent): Promise<void> {
         await user.click(await screen.findByText('Scan sessions'))
-        await user.click(await screen.findByText(/^Scan \d+\ssessions?$/))
+        await screen.findByText(/^Your organization has /)
+        await user.click(confirmButton())
+    }
+
+    function confirmButton(): HTMLElement {
+        return document.querySelector('[data-attr="email-impact-scan-confirm"]') as HTMLElement
     }
 
     async function selectPeriod(label: string): Promise<void> {
@@ -377,24 +366,27 @@ describe('AfterClickingCard', () => {
         expect(await screen.findByText(/^Replay vision watches 2 of the sessions people started/)).toBeInTheDocument()
     })
 
-    it('retries the failed sessions of a scan where every session failed or was lost', async () => {
-        vision.endStates = ['failed', 'lost']
-        renderTab(REPLAY_ON)
+    test.each([
+        { endStates: ['failed', 'lost'] as RequestSessionStateEnumApi[], failed: '2 sessions', skips: null },
+        {
+            endStates: ['failed'] as RequestSessionStateEnumApi[],
+            failed: '1 session',
+            skips: "1 session wasn't scanned because too many scans were running at once.",
+        },
+    ])(
+        'shows a scan where every started session failed with $endStates, its skips, and no retry',
+        async ({ endStates, failed, skips }) => {
+            vision.endStates = endStates
+            renderTab(REPLAY_ON)
 
-        await scan()
-        expect(await screen.findByText("Replay vision couldn't scan 2 sessions.")).toBeInTheDocument()
-        vision.endStates = null
-        await userEvent.click(screen.getByText('Try again'))
-        await userEvent.click(await screen.findByText(/^Scan 2\ssessions$/))
+            await scan()
 
-        expect(await screen.findByText(ANSWER)).toBeInTheDocument()
-        expect(vision.retried).toEqual(['observation-session-b'])
-        expect(vision.bodies.map(({ session_ids }) => session_ids)).toEqual([
-            ['session-b', 'session-a'],
-            ['session-b', 'session-a'],
-        ])
-        expect(vision.scansByKey.size).toBe(2)
-    })
+            expect(await screen.findByText(`Replay vision couldn't scan ${failed}.`)).toBeInTheDocument()
+            expect(screen.queryByText(/wasn't scanned/)?.textContent?.replace(/\s/g, ' ') ?? null).toBe(skips)
+            expect(screen.queryByText('Scan 1 remaining session') !== null).toBe(skips !== null)
+            expect(screen.queryByText('Try again')).not.toBeInTheDocument()
+        }
+    )
 
     it('shows the answers of a scan where some sessions failed', async () => {
         vision.endStates = ['succeeded', 'failed']
@@ -444,34 +436,61 @@ describe('AfterClickingCard', () => {
             case: 'enough credits',
             quota: [200, QUOTA] as [number, unknown],
             shows: 'Your organization has 1,000 credits left this period.',
+            confirmable: true,
         },
         {
             case: 'fewer credits than the cost',
             quota: [200, { ...QUOTA, remaining: 5 }] as [number, unknown],
             shows: "Your organization has 5 credits left this period. Sessions past that aren't scanned.",
+            confirmable: true,
         },
         {
             case: 'no spend limit',
             quota: [200, { ...QUOTA, credit_limit: null, remaining: null }] as [number, unknown],
-            shows: null,
+            shows: 'Your organization has no spend limit for Replay vision.',
+            confirmable: true,
         },
         {
             case: 'a failed quota request',
             quota: [500, {}] as [number, unknown],
             shows: "Your organization's remaining credits couldn't load.",
+            confirmable: false,
         },
-    ])('shows the cost before a scan starts with $case', async ({ quota, shows }) => {
+    ])('shows the cost before a scan starts with $case', async ({ quota, shows, confirmable }) => {
         vision.quota = quota
         renderTab(REPLAY_ON)
 
         await userEvent.click(await screen.findByText('Scan sessions'))
 
         expect(await screen.findByText('This scan costs at most 10 credits (≈ $0.10).')).toBeInTheDocument()
-        await waitFor(() => expect(screen.queryByText(/^Checking/)).not.toBeInTheDocument())
-        expect(screen.queryByText(/^Your organization/)?.textContent ?? null).toBe(shows)
+        expect(await screen.findByText(shows)).toBeInTheDocument()
+        expect(confirmButton().getAttribute('aria-disabled') === 'true').toBe(!confirmable)
         await userEvent.click(screen.getByText('Cancel'))
         expect(await screen.findByText(READY)).toBeInTheDocument()
         expect(vision.bodies).toEqual([])
+    })
+
+    it('keeps the scan from starting until the credits load, and reloads them after a failure', async () => {
+        let answerQuota = (): void => {}
+        vision.quotaGate = new Promise((resolve) => {
+            answerQuota = resolve
+        })
+        vision.quota = [500, {}]
+        renderTab(REPLAY_ON)
+
+        await userEvent.click(await screen.findByText('Scan sessions'))
+        expect(await screen.findByText("Checking your organization's credits…")).toBeInTheDocument()
+        expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
+        answerQuota()
+        expect(await screen.findByText("Your organization's remaining credits couldn't load.")).toBeInTheDocument()
+        expect(confirmButton()).toHaveAttribute('aria-disabled', 'true')
+        vision.quota = [200, QUOTA]
+        await userEvent.click(screen.getByText('Reload credits'))
+
+        expect(await screen.findByText('Your organization has 1,000 credits left this period.')).toBeInTheDocument()
+        expect(vision.bodies).toEqual([])
+        await userEvent.click(confirmButton())
+        expect(await screen.findByText(ANSWER)).toBeInTheDocument()
     })
 
     test.each([

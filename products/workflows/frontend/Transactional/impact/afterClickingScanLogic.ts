@@ -13,7 +13,6 @@ import { transactionalEmailLogImpactSessionsRetrieve } from 'products/messaging/
 import type { TransactionalEmailImpactSessionsApi } from 'products/messaging/frontend/generated/api.schemas'
 import {
     environmentVisionQuotaRetrieve,
-    visionObservationsRetryCreate,
     visionRequestsCreate,
     visionRequestsRetrieve,
 } from 'products/replay_vision/frontend/generated/api'
@@ -45,6 +44,8 @@ export type SessionAnswer = { sessionId: string; verdict: MonitorVerdict; reason
 
 export type SkipReason = 'skipped_limit' | 'skipped_quota' | 'skipped_scanner_limit'
 
+export type SkippedSessions = Partial<Record<SkipReason, string[]>>
+
 export type CreditsLeft =
     | { kind: 'loading' }
     | { kind: 'unavailable' }
@@ -58,14 +59,9 @@ export type AfterClickingScanState =
     | { kind: 'ready'; sessionCount: number; hasMore: boolean }
     | { kind: 'confirm'; sessionIds: string[]; credits: number; creditsLeft: CreditsLeft }
     | { kind: 'scanning'; done: number; total: number }
-    | {
-          kind: 'finished'
-          answers: SessionAnswer[]
-          skipped: Partial<Record<SkipReason, string[]>>
-          withoutAnswer: number
-      }
+    | { kind: 'finished'; answers: SessionAnswer[]; skipped: SkippedSessions; withoutAnswer: number }
     | { kind: 'scan-error'; message: string }
-    | { kind: 'every-session-failed'; sessionIds: string[] }
+    | { kind: 'every-session-failed'; failed: number; skipped: SkippedSessions }
 
 export function scanDisabledReason(currentTeam: TeamPublicType | TeamType | null): string | null {
     return currentTeam?.project_id && currentTeam.id !== currentTeam.project_id
@@ -108,26 +104,26 @@ function scanRequestsState(requests: ObservationRequestApi[]): AfterClickingScan
         return { kind: 'scanning', done: done.length, total: started.length }
     }
     const sessions = latestSessions(requests)
-    const started = sessions.filter((session) => session.state !== 'skipped')
-    if (started.length > 0 && started.every((session) => session.state === 'failed' || session.state === 'lost')) {
-        return { kind: 'every-session-failed', sessionIds: started.map((session) => session.session_id) }
-    }
-    const answers = sessions.map(sessionAnswer).filter((answer): answer is SessionAnswer => answer !== null)
-    const skipped: Partial<Record<SkipReason, string[]>> = {}
+    const skipped: SkippedSessions = {}
     for (const session of sessions) {
         if (session.state === 'skipped' && isSkipReason(session.scan_outcome)) {
             skipped[session.scan_outcome] = [...(skipped[session.scan_outcome] ?? []), session.session_id]
         }
     }
+    const started = sessions.filter((session) => session.state !== 'skipped')
+    if (started.length > 0 && started.every((session) => session.state === 'failed' || session.state === 'lost')) {
+        return { kind: 'every-session-failed', failed: started.length, skipped }
+    }
+    const answers = sessions.map(sessionAnswer).filter((answer): answer is SessionAnswer => answer !== null)
     const skippedCount = Object.values(skipped).reduce((count, ids) => count + ids.length, 0)
     return { kind: 'finished', answers, skipped, withoutAnswer: sessions.length - answers.length - skippedCount }
 }
 
 function creditsLeft(quota: VisionQuotaApi | 'unavailable' | null, quotaLoading: boolean): CreditsLeft {
-    if (quotaLoading) {
+    if (quotaLoading || quota === null) {
         return { kind: 'loading' }
     }
-    if (!quota || quota === 'unavailable' || quota.awaiting_billing_sync) {
+    if (quota === 'unavailable' || quota.awaiting_billing_sync) {
         return { kind: 'unavailable' }
     }
     return quota.remaining === null ? { kind: 'uncapped' } : { kind: 'left', credits: quota.remaining }
@@ -364,22 +360,13 @@ export const afterClickingScanLogic = kea<afterClickingScanLogicType>([
     }),
     listeners(({ actions, values, props, cache }) => ({
         askToScan: () => actions.loadQuota(),
-        startScan: async ({ sessionIds }, breakpoint) => {
+        startScan: ({ sessionIds }) => {
             cache.scanKey = uuid()
             // pinned: analytics event name - renaming breaks dashboards
             posthog.capture('transactional email impact scan started', {
                 sessions: sessionIds.length,
                 days: props.days,
             })
-            const retried = latestSessions(values.scanRequests).filter(
-                (session) => sessionIds.includes(session.session_id) && session.state === 'failed'
-            )
-            await Promise.allSettled(
-                retried.flatMap(({ observation_id }) =>
-                    observation_id ? [visionObservationsRetryCreate(String(values.currentTeamId), observation_id)] : []
-                )
-            )
-            breakpoint()
             actions.scanSessions()
         },
         scanSessions: async (_, breakpoint) => {

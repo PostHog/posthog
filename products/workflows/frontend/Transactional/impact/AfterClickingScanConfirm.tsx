@@ -9,14 +9,17 @@ import { formatCreditCount, formatCredits } from 'products/replay_vision/fronten
 import { AfterClickingNotice } from './AfterClickingNotice'
 import { CreditsLeft, afterClickingScanLogic } from './afterClickingScanLogic'
 
-function creditsLeftCopy(creditsLeft: CreditsLeft, credits: number): string | null {
+const CHECKING = "Checking your organization's credits…"
+const UNAVAILABLE = "Your organization's remaining credits couldn't load."
+
+function creditsLeftCopy(creditsLeft: CreditsLeft, credits: number): string {
     switch (creditsLeft.kind) {
         case 'loading':
-            return "Checking your organization's credits…"
+            return CHECKING
         case 'unavailable':
-            return "Your organization's remaining credits couldn't load."
+            return UNAVAILABLE
         case 'uncapped':
-            return null
+            return 'Your organization has no spend limit for Replay vision.'
         case 'left':
             return `Your organization has ${formatCreditCount(creditsLeft.credits)} left this period.${
                 creditsLeft.credits < credits ? " Sessions past that aren't scanned." : ''
@@ -33,23 +36,39 @@ export function AfterClickingScanConfirm({
     credits: number
     creditsLeft: CreditsLeft
 }): JSX.Element {
-    const { startScan, cancelScan } = useActions(afterClickingScanLogic)
+    const { startScan, cancelScan, loadQuota } = useActions(afterClickingScanLogic)
     const sessions = pluralize(sessionIds.length, 'session', 'sessions')
-    const left = creditsLeftCopy(creditsLeft, credits)
 
     return (
         <AfterClickingNotice title={`Scan ${sessions}?`}>
             <span className="text-secondary text-sm">{`This scan costs at most ${formatCredits(credits)}.`}</span>
-            {left && <span className="text-secondary text-sm">{left}</span>}
+            <span className="text-secondary text-sm">{creditsLeftCopy(creditsLeft, credits)}</span>
             <div className="flex gap-2">
                 <LemonButton
                     type="primary"
                     size="small"
                     onClick={() => startScan(sessionIds)}
+                    disabledReason={
+                        creditsLeft.kind === 'loading'
+                            ? CHECKING
+                            : creditsLeft.kind === 'unavailable'
+                              ? UNAVAILABLE
+                              : null
+                    }
                     data-attr="email-impact-scan-confirm"
                 >
                     {`Scan ${sessions}`}
                 </LemonButton>
+                {creditsLeft.kind === 'unavailable' && (
+                    <LemonButton
+                        type="secondary"
+                        size="small"
+                        onClick={() => loadQuota()}
+                        data-attr="email-impact-scan-reload-credits"
+                    >
+                        Reload credits
+                    </LemonButton>
+                )}
                 <LemonButton
                     type="secondary"
                     size="small"
