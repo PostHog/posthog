@@ -246,16 +246,14 @@ export async function pollForResults(
                 await api.queryStatus.get(
                     queryId,
                     true,
-                    methodOptions?.parseJSON || onResultPollTiming
-                        ? {
-                              parseJSON: methodOptions?.parseJSON,
-                              onRequestTiming: onResultPollTiming
-                                  ? (timing) => {
-                                        pollTiming = timing
-                                    }
-                                  : undefined,
-                          }
-                        : undefined,
+                    {
+                        parseJSON: methodOptions?.parseJSON,
+                        onRequestTiming:
+                            onResultPollTiming &&
+                            ((timing) => {
+                                pollTiming = timing
+                            }),
+                    },
                     teamId
                 )
             ).query_status
