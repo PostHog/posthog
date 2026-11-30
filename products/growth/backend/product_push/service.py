@@ -19,7 +19,7 @@ import structlog
 from posthog.dataclasses import frozen
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
-from posthog.models.organization import Organization
+from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.product_intent.product_intent import ACTIVATION_CHECK_PRODUCT_KEYS, ProductIntent
 from posthog.ph_client import ph_scoped_capture
 
@@ -27,6 +27,7 @@ from products.growth.backend.models import ProductPushCampaign
 from products.growth.backend.product_push.cadence import (
     COOLDOWN_DAYS,
     GRACE_PERIOD_DAYS,
+    LOGIN_RECENCY_DAYS,
     campaign_ends_at,
     is_cooldown_over,
     is_grace_period_over,
@@ -133,11 +134,13 @@ def org_adopted_product(organization_id: str, product_key: str, since: datetime)
 def get_eligible_organization_queryset(now: datetime) -> QuerySet[Organization]:
     """Organizations that may start a campaign right now.
 
-    Past the signup grace period, no active campaign, out of the between-campaigns
-    cooldown — or holding a due dated TAM pin, which overrides grace and cooldown.
+    A member logged in within LOGIN_RECENCY_DAYS and the org has no active campaign.
+    The org is also past the signup grace period and out of the between-campaigns
+    cooldown, or it holds a due dated TAM pin, which overrides grace and cooldown.
     """
     grace_cutoff = now - timedelta(days=GRACE_PERIOD_DAYS)
     cooldown_cutoff = now - timedelta(days=COOLDOWN_DAYS)
+    login_cutoff = now - timedelta(days=LOGIN_RECENCY_DAYS)
 
     active = ProductPushCampaign.objects.filter(
         organization_id=OuterRef("id"), status=ProductPushCampaign.Status.ACTIVE
@@ -150,10 +153,19 @@ def get_eligible_organization_queryset(now: datetime) -> QuerySet[Organization]:
         scheduled_for__lte=now.date(),
     )
 
+    recent_login = OrganizationMembership.objects.filter(
+        organization_id=OuterRef("id"), user__last_login__gte=login_cutoff
+    )
+
     return (
         Organization.objects.exclude(for_internal_metrics=True)
-        .annotate(has_active=Exists(active), has_recent_end=Exists(recently_ended), has_due_pin=Exists(due_pin))
-        .filter(has_active=False)
+        .annotate(
+            has_active=Exists(active),
+            has_recent_end=Exists(recently_ended),
+            has_due_pin=Exists(due_pin),
+            has_recent_login=Exists(recent_login),
+        )
+        .filter(has_active=False, has_recent_login=True)
         .filter(Q(created_at__lte=grace_cutoff, has_recent_end=False) | Q(has_due_pin=True))
     )
 
