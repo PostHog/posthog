@@ -320,6 +320,7 @@ def test_query_with_columns_removes_columns_by_type(types, row, expected):
     assert rows == [expected]
 
 
+@pytest.mark.usefixtures("clickhouse_database")
 @pytest.mark.parametrize(
     "raw_day_number_hex,expected",
     [
@@ -339,6 +340,7 @@ def test_sync_execute_decodes_date32_outside_driver_default_range(raw_day_number
     assert len(DateColumn.date_lut) == lookup_size
 
 
+@pytest.mark.usefixtures("clickhouse_database")
 @pytest.mark.parametrize(
     "select_expression,expected",
     [
