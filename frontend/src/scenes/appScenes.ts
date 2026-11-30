@@ -45,7 +45,6 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.EventDefinitionEdit]: () => import('./data-management/definition/DefinitionEdit'),
     [Scene.EventDefinition]: () => import('./data-management/definition/DefinitionView'),
     [Scene.Experiment]: () => import('./experiments/Experiment'),
-    [Scene.ExperimentsSharedMetric]: () => import('./experiments/SharedMetrics/SharedMetric'),
     [Scene.ExploreEvents]: () => import('./activity/explore/EventsScene'),
     [Scene.ExploreSessions]: () => import('./activity/explore/SessionsScene'),
     [Scene.ExploreFlagCalls]: () => import('./activity/explore/FlagCallsScene'),
@@ -116,6 +115,7 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.Settings]: () => import('./settings/SettingsScene'),
     [Scene.IdentityProviderConfig]: () =>
         import('./settings/organization/IdentityProviderConfig/IdentityProviderConfigScene'),
+    [Scene.OAuthApplication]: () => import('./settings/organization/OAuthApplication/OAuthApplicationScene'),
     [Scene.Signup]: () => import('./authentication/auth/Auth'),
     [Scene.Site]: () => import('./sites/Site'),
     [Scene.StartupProgram]: () => import('./startups/StartupProgram'),
@@ -134,6 +134,7 @@ export const appScenes: Record<Scene | string, () => any> = {
     [Scene.CodeLoopLink]: () => import('./code-canvas/CodeLoopLink'),
     [Scene.VercelConnect]: () => import('./authentication/vercel/VercelConnect'),
     [Scene.VercelLinkError]: () => import('./authentication/vercel/VercelLinkError'),
+    [Scene.ToolbarOAuthError]: () => import('./authentication/toolbar/ToolbarOAuthError'),
     [Scene.AgenticAccountMismatch]: () => import('./authentication/account/AgenticAccountMismatch'),
     [Scene.VerifyEmail]: () => import('./authentication/verify-email/VerifyEmail'),
     [Scene.WebAnalyticsWebVitals]: () => import('./web-analytics/WebAnalyticsScene'),

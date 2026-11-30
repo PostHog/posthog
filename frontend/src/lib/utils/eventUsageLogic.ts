@@ -10,7 +10,6 @@ import { retryImport } from 'lib/utils/retryImport'
 import { BillingUsageInteractionProps } from 'scenes/billing/types'
 import type { ExperimentWizardStepNavigation } from 'scenes/experiments/ExperimentWizard/experimentWizardLogic'
 import type { ExposureSource } from 'scenes/experiments/exposureContract'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
 import { SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 import { userLogic } from 'scenes/userLogic'
 
@@ -67,6 +66,7 @@ import {
 } from '~/types'
 
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
 import type { Realm, UserType } from '../../types'
