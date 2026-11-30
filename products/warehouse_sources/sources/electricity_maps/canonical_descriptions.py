@@ -92,6 +92,41 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
             "updatedAt": "When Electricity Maps last updated the forecast.",
         },
     },
+    "power_breakdown_forecast": {
+        "description": "Latest hourly forecast of the origin of electricity in a zone: production, consumption, "
+        "import and export flows by source, in megawatts (MW). Each sync replaces the table with the "
+        "forecast Electricity Maps has most recently published.",
+        "docs_url": "https://app.electricitymaps.com/docs/api",
+        "columns": {
+            "zone": "Identifier of the electricity grid zone, e.g. `DE` or `DK-DK1`.",
+            "datetime": "UTC start of the future hour this forecast applies to.",
+            "updatedAt": "When Electricity Maps last updated this forecast point.",
+            "createdAt": "When Electricity Maps first created this forecast point.",
+            "powerConsumptionBreakdown": "Forecasted electricity consumed in the zone by production type, in MW.",
+            "powerProductionBreakdown": "Forecasted electricity produced in the zone by production type, in MW.",
+            "powerImportBreakdown": "Forecasted electricity imports at the zone border, by neighbouring zone, in MW.",
+            "powerExportBreakdown": "Forecasted electricity exports at the zone border, by neighbouring zone, in MW.",
+            "fossilFreePercentage": "Forecasted share of consumed power from fossil-free sources, in percent.",
+            "renewablePercentage": "Forecasted share of consumed power from renewable sources, in percent.",
+            "powerConsumptionTotal": "Forecasted total power consumed in the zone, in MW.",
+            "powerProductionTotal": "Forecasted total power produced in the zone, in MW.",
+        },
+    },
+    "carbon_intensity_fossil_only": {
+        "description": "Hourly carbon intensity of the fossil-fuel share of electricity in a zone, in grams of "
+        "CO2 equivalent per kilowatt-hour (gCO2eq/kWh).",
+        "docs_url": "https://app.electricitymaps.com/docs/api",
+        "columns": {
+            "zone": "Identifier of the electricity grid zone, e.g. `DE` or `DK-DK1`.",
+            "value": "Carbon intensity of fossil-fuel electricity for this hour, in gCO2eq/kWh.",
+            "datetime": "UTC start of the hour this measurement covers.",
+            "updatedAt": "When Electricity Maps last updated this data point.",
+            "createdAt": "When Electricity Maps first created this data point.",
+            "emissionFactorType": "Type of emission factors used to compute the intensity: `lifecycle` or `direct`.",
+            "isEstimated": "Whether this value is an estimate rather than measured data.",
+            "estimationMethod": "Model used to produce the estimate, or null for measured data.",
+        },
+    },
     "zones": {
         "description": "Electricity Maps zones, with names, countries and parent zones, for resolving "
         "the zone identifiers on other Electricity Maps tables.",
