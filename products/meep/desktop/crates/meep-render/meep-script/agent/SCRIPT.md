@@ -103,15 +103,15 @@ These reads use the signed-in workspace’s replica. Load them during `init` and
 
 Call `topic_command` from a View button. Meep shows the requested change in a native confirmation dialog. The result is `{ queued: false }` if the person cancels and `{ queued: true, topic }` if Meep queues the change for sync. Include the topic ID and one of the following command objects.
 
-| Command object | Effect |
-| --- | --- |
-| `{ kind: 'CreateTopic', name, mission }` | Creates a topic. Meep assigns the ID. Omit the `topic` argument. |
-| `{ kind: 'RenameTopic', name }` | Renames a topic. |
-| `{ kind: 'SetMission', mission }` | Updates the topic’s mission. |
-| `{ kind: 'ArchiveTopic' }` or `{ kind: 'UnarchiveTopic' }` | Moves a topic into or out of the archive. |
-| `{ kind: 'AddTask', id, title }` | Adds a task to the board. Pass a new UUID for `id`. |
-| `{ kind: 'MoveTask', task, column }` | Moves a task to `Todo`, `InProgress`, `NeedsYou`, or `Done`. |
-| `{ kind: 'ArchiveThread', thread }` | Archives an inbox conversation. |
+| Command object                                             | Effect                                                           |
+| ---------------------------------------------------------- | ---------------------------------------------------------------- |
+| `{ kind: 'CreateTopic', name, mission }`                   | Creates a topic. Meep assigns the ID. Omit the `topic` argument. |
+| `{ kind: 'RenameTopic', name }`                            | Renames a topic.                                                 |
+| `{ kind: 'SetMission', mission }`                          | Updates the topic’s mission.                                     |
+| `{ kind: 'ArchiveTopic' }` or `{ kind: 'UnarchiveTopic' }` | Moves a topic into or out of the archive.                        |
+| `{ kind: 'AddTask', id, title }`                           | Adds a task to the board. Pass a new UUID for `id`.              |
+| `{ kind: 'MoveTask', task, column }`                       | Moves a task to `Todo`, `InProgress`, `NeedsYou`, or `Done`.     |
+| `{ kind: 'ArchiveThread', thread }`                        | Archives an inbox conversation.                                  |
 
 ```js
 await host.call('meep', 'topic_command', {
