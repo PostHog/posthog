@@ -1012,9 +1012,7 @@ export function captureInboxInterviewInvite(action: 'shown' | 'clicked' | 'dismi
 }
 
 /**
- * The setup-complete panel told a quick-setup project that PR generation is off. Followed by
- * `clicked` and an `Inbox settings changed` event for `autostart_enabled`, this shows whether people
- * who missed the default turn pull requests on.
+ * Quick-setup PR generation notice. Its outcome is `Inbox settings changed` for `autostart_enabled`.
  */
 export function captureInboxPrGenerationNotice(action: 'shown' | 'clicked'): void {
     const event = {
