@@ -102,7 +102,6 @@ class SesV2Fake {
             region: 'us-east-1',
             endpoint: this.endpoint,
             credentials: { accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'example-secret' },
-            maxAttempts: 1,
         })
     }
 

@@ -2,13 +2,13 @@ import { LookupAnswer, lookupAnswers, loopbackAddresses } from '~/tests/helpers/
 
 import { IncomingMessage, RequestListener, ServerResponse, createServer } from 'node:http'
 import { createServer as createTlsServer } from 'node:https'
-import { AddressInfo, Server, Socket } from 'node:net'
+import { AddressInfo, Server, Socket, createServer as createTcpServer } from 'node:net'
 import tls from 'node:tls'
 import { register } from 'prom-client'
 
 import { ENDPOINT_THAT_REFUSES_CONNECTIONS, attachmentFile, sesTransportFor } from '~/cdp/_tests/email-delivery-fakes'
 
-import { SesTransport } from './ses-transport'
+import { SesClientOptions, SesSendOutcome, SesTransport } from './ses-transport'
 
 const SDK_SOCKETS_PER_HOST = 50
 const SENDS_QUEUED_FOR_A_SOCKET_GIVE_UP_MS = 10_000
@@ -73,21 +73,6 @@ const notFound: LookupAnswer = (_options, callback) =>
         })
     )
 
-type RetryToken = { getRetryCount: () => number; getRetryDelay: () => number }
-
-const retriesTwice = {
-    acquireInitialRetryToken: (): Promise<RetryToken> => Promise.resolve(retryToken(0)),
-    refreshRetryTokenForRetry: (token: RetryToken): Promise<RetryToken> =>
-        token.getRetryCount() < 2
-            ? Promise.resolve(retryToken(token.getRetryCount() + 1))
-            : Promise.reject(new Error('no retries left')),
-    recordSuccess: () => {},
-}
-
-function retryToken(retryCount: number): RetryToken {
-    return { getRetryCount: () => retryCount, getRetryDelay: () => 0 }
-}
-
 describe('SesTransport', () => {
     let transport: SesTransport | undefined
     let peer: Server | undefined
@@ -130,9 +115,21 @@ describe('SesTransport', () => {
         return { endpoint: `${protocol}://127.0.0.1:${port}`, connections }
     }
 
-    it.each(['http', 'https'] as const)(
-        'over %s, opens a connection for each email with files in flight, also past the sockets the SDK keeps per host',
-        async (protocol) => {
+    const sends = {
+        'an email': () => ({ email }),
+        'an email with files': () => withFiles,
+    }
+    const sendKinds = Object.keys(sends) as (keyof typeof sends)[]
+    const eachProtocolAndSend = (['http', 'https'] as const).flatMap((protocol) =>
+        sendKinds.map((kind) => [protocol, kind] as const)
+    )
+
+    const outcomeName = (outcome: SesSendOutcome): string =>
+        outcome.kind === 'not_sent' ? `not_sent:${outcome.reason}` : outcome.kind
+
+    it.each(eachProtocolAndSend)(
+        'over %s, opens a connection for each of %s in flight, also past the sockets the SDK keeps per host',
+        async (protocol, kind) => {
             const inFlight = SDK_SOCKETS_PER_HOST + 1
             const held: ServerResponse[] = []
             let heldAtOnce = 0
@@ -144,11 +141,8 @@ describe('SesTransport', () => {
                 }
             })
             transport = sesTransportFor({ endpoint: ses.endpoint })
-            const deadline = AbortSignal.timeout(SENDS_QUEUED_FOR_A_SOCKET_GIVE_UP_MS)
 
-            const outcomes = await Promise.all(
-                Array.from({ length: inFlight }, () => transport!.send({ email, files, deadline }))
-            )
+            const outcomes = await Promise.all(Array.from({ length: inFlight }, () => transport!.send(sends[kind]())))
 
             expect({
                 heldAtOnce,
@@ -159,15 +153,15 @@ describe('SesTransport', () => {
         SENDS_QUEUED_FOR_A_SOCKET_GIVE_UP_MS * 2
     )
 
-    it.each(['http', 'https'] as const)(
-        'over %s, sends each email with files on a new connection, also after the last send closed',
-        async (protocol) => {
+    it.each(eachProtocolAndSend)(
+        'over %s, sends each of %s on a new connection, also after the last send closed',
+        async (protocol, kind) => {
             let answered = 0
             const ses = await sesPeer(protocol, (_request, response) => answerAccepted(response, `m-${++answered}`))
             transport = sesTransportFor({ endpoint: ses.endpoint })
 
-            const first = await transport.send(withFiles)
-            const second = await transport.send(withFiles)
+            const first = await transport.send(sends[kind]())
+            const second = await transport.send(sends[kind]())
 
             expect({ outcomes: [first.kind, second.kind], connections: ses.connections.size }).toEqual({
                 outcomes: ['accepted', 'accepted'],
@@ -176,12 +170,14 @@ describe('SesTransport', () => {
         }
     )
 
-    it.each([
+    const endingsAfterTheRequest = [
         ['closes the connection', (socket: Socket): void => void socket.destroy()],
         ['resets the connection', (socket: Socket): void => void socket.resetAndDestroy()],
-    ])(
-        'when SES reads the request and %s, sends an email with files once and counts it as possibly sent, also when the caller passes a retry strategy',
-        async (_name, endTheConnection) => {
+    ] as const
+
+    it.each(endingsAfterTheRequest.flatMap(([ending, end]) => sendKinds.map((kind) => [ending, kind, end] as const)))(
+        'when SES reads the request and %s, sends %s once and counts it as possibly sent',
+        async (_ending, kind, endTheConnection) => {
             let requests = 0
             const port = await listen(
                 createServer((request) => {
@@ -192,55 +188,85 @@ describe('SesTransport', () => {
                     })
                 })
             )
-            const options = {
-                region: 'us-east-1',
-                endpoint: `http://127.0.0.1:${port}`,
-                credentials: { accessKeyId: 'fake-ses', secretAccessKey: 'fake-ses' },
-                retryStrategy: retriesTwice,
-            }
-            transport = new SesTransport(options)
+            transport = sesTransportFor({ endpoint: `http://127.0.0.1:${port}` })
+            const labels = { result: 'may_have_sent' }
+            const before = await metricValue('cdp_ses_send_results_total', labels)
 
-            const outcome = await transport.send(withFiles)
+            const outcome = await transport.send(sends[kind]())
 
-            expect({ outcome: outcome.kind, requests }).toEqual({ outcome: 'unknown', requests: 1 })
+            expect({
+                outcome: outcome.kind,
+                requests,
+                counted: (await metricValue('cdp_ses_send_results_total', labels)) - before,
+            }).toEqual({ outcome: 'unknown', requests: 1, counted: 1 })
         }
     )
 
-    it.each([
-        ['SES refuses the connection', (): string => ENDPOINT_THAT_REFUSES_CONNECTIONS, 'ECONNREFUSED'],
+    const sesHostThatClosesEveryHandshake = async (): Promise<string> => {
+        const port = await listen(createTcpServer((socket) => socket.destroy()))
+        return `https://127.0.0.1:${port}`
+    }
+
+    const failuresBeforeTheRequestLeaves: [string, () => Promise<SesClientOptions>, string][] = [
+        [
+            'SES refuses the connection',
+            () => Promise.resolve({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS }),
+            'ECONNREFUSED',
+        ],
         [
             'every address of the SES host refuses the connection',
-            (): string => {
+            () => {
                 lookupAnswers('ses.example.test', loopbackAddresses('127.0.0.1', '127.0.0.2'))
-                return 'http://ses.example.test:1'
+                return Promise.resolve({ endpoint: 'http://ses.example.test:1' })
             },
             'ECONNREFUSED 127.0.0.2:1',
         ],
         [
             'the SES host does not resolve',
-            (): string => {
+            () => {
                 lookupAnswers('ses.invalid', notFound)
-                return 'http://ses.invalid'
+                return Promise.resolve({ endpoint: 'http://ses.invalid' })
             },
             'ENOTFOUND',
         ],
-        ['the kernel finds no route for the connection', (): string => 'https://255.255.255.255', 'ENETUNREACH'],
-    ])(
-        'when %s, counts a send with files as before_connect with the reason, because it never reached SES',
-        async (_name, endpoint, reason) => {
-            transport = sesTransportFor({ endpoint: endpoint() })
-            const labels = { result: 'before_connect' }
+        [
+            'the kernel finds no route for the connection',
+            () => Promise.resolve({ endpoint: 'https://255.255.255.255' }),
+            'ENETUNREACH',
+        ],
+        [
+            'SES closes the connection during the TLS handshake',
+            async () => ({ endpoint: await sesHostThatClosesEveryHandshake() }),
+            'secure TLS connection',
+        ],
+        [
+            'the SES client gets no credentials',
+            () =>
+                Promise.resolve({
+                    endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS,
+                    credentials: () => Promise.reject(new Error('the credential provider failed')),
+                }),
+            'the credential provider failed',
+        ],
+    ]
+
+    it.each(failuresBeforeTheRequestLeaves.flatMap((row) => sendKinds.map((kind) => [kind, ...row] as const)))(
+        'counts %s as never reaching SES with the reason, when %s',
+        async (kind, _name, options, reason) => {
+            transport = sesTransportFor({ endpoint: '' }, await options())
+            const labels = { result: 'never_reached_ses' }
             const before = await metricValue('cdp_ses_send_results_total', labels)
 
-            const outcome = await transport.send(withFiles)
+            const outcome = await transport.send(sends[kind]())
 
             expect({
-                outcome: outcome.kind === 'not_sent' ? outcome.reason : outcome.kind,
+                outcome: outcomeName(outcome),
                 message: 'message' in outcome ? outcome.message : undefined,
                 counted: (await metricValue('cdp_ses_send_results_total', labels)) - before,
-            }).toEqual({ outcome: 'before_connect', message: expect.stringContaining(reason), counted: 1 })
+            }).toEqual({ outcome: 'not_sent:never_reached_ses', message: expect.stringContaining(reason), counted: 1 })
         }
     )
+
     const answerSesError = (response: ServerResponse, status: number, errorType: string): void => {
         response
             .writeHead(status, {
@@ -251,85 +277,45 @@ describe('SesTransport', () => {
             .end(JSON.stringify({ message: errorType }))
     }
 
-    const SES = ['127.0.0.1']
-    const NOTHING_LISTENS = ['127.0.0.2', '127.0.0.3']
-    const internalFailure = [500, 'InternalFailure'] as const
-    const throttle = [429, 'TooManyRequestsException'] as const
-    const throttledRetryOfAPossiblySentEmail = {
-        kind: 'unknown',
-        message:
-            'SES throttled a retry after an earlier attempt that may have sent the email, so it is not sent again.',
-    }
-
-    it.each([
+    const sesAnswers: [string, number, string, Record<string, unknown>][] = [
+        ['500', 500, 'InternalFailure', { kind: 'unknown', message: 'InternalFailure' }],
         [
-            'answers 500, then throttles both retries',
-            [SES],
-            [internalFailure, throttle, throttle],
-            throttledRetryOfAPossiblySentEmail,
-            1,
-        ],
-        [
-            'answers 500, every address refuses the next connection, then SES throttles the last retry',
-            [SES, NOTHING_LISTENS, SES],
-            [internalFailure, throttle],
-            throttledRetryOfAPossiblySentEmail,
-            1,
-        ],
-        [
-            'every address refuses the first connection, then SES throttles both retries',
-            [NOTHING_LISTENS, SES],
-            [throttle, throttle],
+            'a throttle',
+            429,
+            'TooManyRequestsException',
             {
                 kind: 'not_sent',
                 reason: 'throttled',
                 errorName: 'TooManyRequestsException',
                 message: 'TooManyRequestsException',
             },
-            0,
         ],
-    ])(
-        'when %s, an email without files ends as the attempts that may have reached SES say',
-        async (_name, addressesForEachLookup, answers, expectedOutcome, countedAsMayHaveSent) => {
-            const requests: number[] = []
+        [
+            'a refusal it does not name in its API',
+            403,
+            'AccessDeniedException',
+            { kind: 'refused', errorName: 'AccessDeniedException', message: 'AccessDeniedException' },
+        ],
+    ]
+
+    it.each(sesAnswers.flatMap((row) => sendKinds.map((kind) => [kind, ...row] as const)))(
+        'ends %s after one request when SES answers %s',
+        async (kind, _name, status, errorType, expectedOutcome) => {
+            let requests = 0
             const port = await listen(
                 createServer((request, response) => {
                     request.resume()
                     request.on('end', () => {
-                        const [status, errorType] = answers[requests.length]
-                        requests.push(status)
+                        requests++
                         answerSesError(response, status, errorType)
                     })
                 })
             )
-            let lookups = 0
-            lookupAnswers('ses.example.test', (options, callback) =>
-                loopbackAddresses(...addressesForEachLookup[Math.min(lookups++, addressesForEachLookup.length - 1)])(
-                    options,
-                    callback
-                )
-            )
-            const options = {
-                region: 'us-east-1',
-                endpoint: `http://ses.example.test:${port}`,
-                credentials: { accessKeyId: 'fake-ses', secretAccessKey: 'fake-ses' },
-                retryStrategy: retriesTwice,
-            }
-            transport = new SesTransport(options)
-            const labels = { result: 'may_have_sent' }
-            const before = await metricValue('cdp_ses_send_results_total', labels)
+            transport = sesTransportFor({ endpoint: `http://127.0.0.1:${port}` })
 
-            const outcome = await transport.send({ email })
+            const outcome = await transport.send(sends[kind]())
 
-            expect({
-                outcome,
-                answered: requests,
-                counted: (await metricValue('cdp_ses_send_results_total', labels)) - before,
-            }).toEqual({
-                outcome: expectedOutcome,
-                answered: answers.map(([status]) => status),
-                counted: countedAsMayHaveSent,
-            })
+            expect({ outcome, requests }).toEqual({ outcome: expectedOutcome, requests: 1 })
         }
     )
 })

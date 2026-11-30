@@ -758,7 +758,6 @@ describe('EmailService', () => {
             // the transport layer). SendingPausedException is *not* retryable —
             // it signals a reputation/account-state issue that needs operator
             // attention, not a 500ms reschedule.
-            // The SDK retries a throttle by itself before it gives up, so SES throttles every attempt here.
             const tooManyRequests: FakeSesFault = {
                 status: 429,
                 type: 'TooManyRequestsException',
@@ -827,9 +826,9 @@ describe('EmailService', () => {
                 [
                     'an error name SES does not document',
                     { status: 500, type: 'InternalFailure', message: 'Internal failure' },
-                    'other',
+                    'may_have_sent',
                 ],
-                ['a dropped connection', 'drop-connection', 'other'],
+                ['a dropped connection', 'drop-connection', 'may_have_sent'],
             ])('fails the job without a resend when SES answers %s, and counts it', async (_name, fault, counted) => {
                 const before = await metricValue('cdp_ses_send_results_total', { result: counted })
                 ses.failWith(fault)
@@ -855,7 +854,7 @@ describe('EmailService', () => {
                 })
             })
 
-            it('fails the job when SES records the email and answers 500, after the SDK sent it on each of its attempts', async () => {
+            it('fails the job without a resend when SES records the email and answers 500', async () => {
                 ses.failWith({ acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } })
 
                 const result = await service.executeSendEmail(invocation)
@@ -863,48 +862,9 @@ describe('EmailService', () => {
                 expect({ finished: result.finished, error: result.error, sent: ses.sent.length }).toEqual({
                     finished: true,
                     error: 'Failed to send email via SES: Internal failure',
-                    sent: 3,
+                    sent: 1,
                 })
             })
-
-            it.each<[string, FakeSesFault]>([
-                ['drops the answer', 'accept-then-drop-connection'],
-                [
-                    'answers 500',
-                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
-                ],
-            ])(
-                'fails the job without a resend when SES records the email, %s, then throttles the retry',
-                async (_name, firstAnswer) => {
-                    ses.failInTurn(firstAnswer, tooManyRequests)
-                    service.sesTransport = sesTransportFor(ses, { maxAttempts: 2 })
-                    const before = await metricValue('cdp_ses_send_results_total', { result: 'may_have_sent' })
-                    const throttledBefore = await metricValue('cdp_ses_send_results_total', { result: 'throttled' })
-
-                    const result = await service.executeSendEmail(invocation)
-
-                    expect({
-                        finished: result.finished,
-                        rescheduledAt: result.invocation.queueScheduledAt,
-                        error: result.error,
-                        failed: result.metrics.map((metric) => metric.metric_name),
-                        counted:
-                            (await metricValue('cdp_ses_send_results_total', { result: 'may_have_sent' })) - before,
-                        countedThrottled:
-                            (await metricValue('cdp_ses_send_results_total', { result: 'throttled' })) -
-                            throttledBefore,
-                        sent: ses.sent.length,
-                    }).toEqual({
-                        finished: true,
-                        rescheduledAt: invocation.queueScheduledAt,
-                        error: 'Failed to send email via SES: SES throttled a retry after an earlier attempt that may have sent the email, so it is not sent again.',
-                        failed: ['email_failed'],
-                        counted: 1,
-                        countedThrottled: 0,
-                        sent: 1,
-                    })
-                }
-            )
 
             it.each(throttleCases)('counts an SES send that fails with %s as throttled', async (_name, fault) => {
                 const labels = { result: 'throttled' }
@@ -3264,12 +3224,6 @@ describe('EmailService', () => {
                         })
                     },
                 ],
-                [
-                    'SES refuses the connection',
-                    (emailService: EmailService) => {
-                        emailService.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })
-                    },
-                ],
             ])(
                 'when %s, retries the send later and delivers it with its files once',
                 async (_name, fault: (emailService: EmailService) => void) => {
@@ -3298,26 +3252,105 @@ describe('EmailService', () => {
                 }
             )
 
-            it.each<[string, FakeSesFault, number, number]>([
-                ['SES receives the request and does not answer past the deadline', 'no-answer', 0, 1],
-                ['SES answers 200 and its body stalls past the deadline', 'stalled-body', 0, 1],
-                ['the connection drops after the request went out', 'drop-connection', 0, 0],
-                [
-                    'SES records the email and answers 500',
-                    { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
-                    1,
-                    0,
-                ],
-                ['SES records the email and drops the connection', 'accept-then-drop-connection', 1, 0],
-                [
-                    'SES answers 500 without recording the email',
-                    { status: 500, type: 'InternalFailure', message: 'Internal failure' },
-                    0,
-                    0,
-                ],
-            ])(
-                'when %s once, fails the send without a retry, because SES may have sent it',
-                async (_name, fault, timesSesRecordedIt, countedAsMayHaveSent) => {
+            const sendKinds = {
+                'a workflow email with files': { files: true, transactional: false },
+                'a workflow email': { files: false, transactional: false },
+                'a transactional email': { files: false, transactional: true },
+            }
+            type SendKind = keyof typeof sendKinds
+            const sendAs = (kind: SendKind): void => {
+                if (!sendKinds[kind].files) {
+                    send([])
+                }
+                if (sendKinds[kind].transactional) {
+                    sendAsTransactionalEmail()
+                }
+            }
+            const attachmentsOf = (kind: SendKind): ReturnType<(typeof deliveredFiles)[number]>[] =>
+                sendKinds[kind].files ? deliveredFiles.map((file) => file()) : []
+            const statusesOf = (kind: SendKind, status: Record<string, any>): Record<string, any>[] =>
+                sendKinds[kind].transactional ? [status] : []
+            const eachSendKind = <Row extends readonly unknown[]>(
+                rows: Row[],
+                appliesTo: (row: Row, kind: SendKind) => boolean = () => true
+            ): [SendKind, ...Row][] =>
+                rows.flatMap((row) =>
+                    (Object.keys(sendKinds) as SendKind[])
+                        .filter((kind) => appliesTo(row, kind))
+                        .map((kind): [SendKind, ...Row] => [kind, ...row])
+                )
+
+            it.each(
+                eachSendKind<[string, (emailService: EmailService) => void]>([
+                    [
+                        'SES refuses the connection',
+                        (emailService) => {
+                            emailService.sesTransport = sesTransportFor({ endpoint: ENDPOINT_THAT_REFUSES_CONNECTIONS })
+                        },
+                    ],
+                    [
+                        'the SES client gets no credentials',
+                        (emailService) => {
+                            emailService.sesTransport = sesTransportFor(ses, {
+                                credentials: () => Promise.reject(new Error('the credential provider failed')),
+                            })
+                        },
+                    ],
+                ])
+            )('retries %s later and SES accepts it once, when %s', async (kind, _name, fault) => {
+                sendAs(kind)
+                const emailService = sender()
+                const ownTransport = emailService.sesTransport
+                fault(emailService)
+
+                const retry = await emailService.executeSendEmail(invocation)
+                expect({
+                    finished: retry.finished,
+                    error: retry.error,
+                    retryLater: retry.invocation.queueScheduledAt!.toMillis() > Date.now(),
+                    delivered: deliveredTo(ses, recipient),
+                }).toEqual({ finished: false, error: undefined, retryLater: true, delivered: [] })
+
+                emailService.sesTransport = ownTransport
+                const result = await emailService.executeSendEmail(retry.invocation)
+
+                expect({
+                    finished: result.finished,
+                    error: result.error,
+                    delivered: deliveredTo(ses, recipient),
+                    statuses: await recordedEmailStatuses(),
+                }).toEqual({
+                    finished: true,
+                    error: undefined,
+                    delivered: [{ to: [expect.stringContaining(recipient)], attachments: attachmentsOf(kind) }],
+                    statuses: statusesOf(kind, expect.objectContaining({ status: 'sent' })),
+                })
+            })
+
+            it.each(
+                eachSendKind<[string, FakeSesFault, number]>(
+                    [
+                        ['SES receives the request and does not answer past the deadline', 'no-answer', 0],
+                        ['SES answers 200 and its body stalls past the deadline', 'stalled-body', 0],
+                        ['the connection drops after the request went out', 'drop-connection', 0],
+                        [
+                            'SES records the email and answers 500',
+                            { acceptedThen: { status: 500, type: 'InternalFailure', message: 'Internal failure' } },
+                            1,
+                        ],
+                        ['SES records the email and drops the connection', 'accept-then-drop-connection', 1],
+                        [
+                            'SES answers 500 without recording the email',
+                            { status: 500, type: 'InternalFailure', message: 'Internal failure' },
+                            0,
+                        ],
+                    ],
+                    ([, fault], kind) => sendKinds[kind].files || (fault !== 'no-answer' && fault !== 'stalled-body')
+                )
+            )(
+                'fails %s without a retry when %s once, because SES may have sent it',
+                async (kind, _name, fault, timesSesRecordedIt) => {
+                    sendAs(kind)
                     const emailService = sender({ attachmentSendDeadlineMs: 1000 })
                     ses.failOnce(fault)
                     const labels = { result: 'may_have_sent' }
@@ -3331,12 +3364,14 @@ describe('EmailService', () => {
                         failed: result.metrics.some((metric) => metric.metric_name === 'email_failed'),
                         timesSesRecordedIt: deliveredTo(ses, recipient).length,
                         countedAsMayHaveSent: (await metricValue('cdp_ses_send_results_total', labels)) - before,
+                        statuses: await recordedEmailStatuses(),
                     }).toEqual({
                         finished: true,
                         error: expect.stringMatching(/^Failed to send email via SES: /),
                         failed: true,
                         timesSesRecordedIt,
-                        countedAsMayHaveSent,
+                        countedAsMayHaveSent: 1,
+                        statuses: statusesOf(kind, failedEmailStatus('provider_error')),
                     })
                 }
             )
