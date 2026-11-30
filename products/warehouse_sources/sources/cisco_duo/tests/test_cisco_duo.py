@@ -295,6 +295,15 @@ class TestListV1Rows:
         assert result.params("offset") == ["0", "100"]
         assert result.saved_states == [CiscoDuoResumeConfig(offset=100)]
 
+    def test_interrupted_run_commits_the_next_offset_with_the_page(self):
+        result = _driver().run(
+            "tokens", [self._page([{"token_id": "t1"}], next_offset=100), ScriptedResponse(status=401, json={})]
+        )
+
+        assert result.raised is not None
+        assert result.items == [[{"token_id": "t1"}]]
+        assert result.committed_states == [CiscoDuoResumeConfig(offset=100)]
+
     def test_resume_starts_from_saved_offset(self):
         result = _driver().run(
             "users", [self._page([{"user_id": "u3"}])], resume_state=CiscoDuoResumeConfig(offset=200)

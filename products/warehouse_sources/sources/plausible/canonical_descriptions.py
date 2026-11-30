@@ -127,6 +127,15 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         "docs_url": _DOCS_URL,
         "columns": {**_STANDARD_METRIC_COLUMNS, "browser": "The visitor's browser."},
     },
+    "browser_versions": {
+        "description": "Daily traffic metrics broken down by browser and browser version.",
+        "docs_url": _DOCS_URL,
+        "columns": {
+            **_STANDARD_METRIC_COLUMNS,
+            "browser": "The visitor's browser.",
+            "browser_version": "The version number of the visitor's browser.",
+        },
+    },
     "operating_systems": {
         "description": "Daily traffic metrics broken down by operating system.",
         "docs_url": _DOCS_URL,

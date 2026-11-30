@@ -340,6 +340,43 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         self.assertTrue(mock_get.call_args.args[0].endswith("/api/v2/billing/products/catalog/"))
 
     @patch("ee.billing.billing_manager.http_session.get")
+    def test_usage_returns_the_published_permission_message(self, mock_get):
+        message = "Ask an organization owner to grant billing access."
+        mock_get.return_value = _response(
+            {"detail": "Internal entitlement check", "extra": {"public_message": message, "context": "internal"}},
+            403,
+        )
+
+        response = self.client.get(self._url("usage/"))
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(
+            response.json(),
+            {
+                "type": "authentication_error",
+                "code": "permission_denied",
+                "detail": message,
+                "attr": None,
+            },
+        )
+
+    @patch("ee.billing.billing_manager.http_session.get")
+    def test_published_usage_guidance_preserves_the_code_used_by_the_page(self, mock_get):
+        message = "Select fewer projects."
+        mock_get.return_value = _response(
+            {
+                "code": "usage_breakdown_too_large",
+                "detail": "Internal diagnostic",
+                "extra": {"public_message": message},
+            },
+            400,
+        )
+        response = self.client.get(self._url("usage/timeseries/?start_date=2026-09-01&end_date=2026-09-14"))
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertEqual(response.json()["code"], "usage_breakdown_too_large")
+        self.assertEqual(response.json()["detail"], message)
+
+    @patch("ee.billing.billing_manager.http_session.get")
     def test_billings_refusals_come_back_as_the_matching_errors(self, mock_get):
         mock_get.return_value = _response({"detail": "No product time_travel."}, 404)
         response = self.client.get(self._url("products/time_travel/"))
@@ -347,6 +384,7 @@ class TestOrganizationBillingAPI(OrganizationBillingTestMixin, APILicensedTest):
         mock_get.return_value = _response({"detail": "This resource needs the billing:full_access entitlement."}, 403)
         response = self.client.get(self._url("usage/"))
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        self.assertEqual(response.json()["detail"], "You do not have access to Billing for this organization.")
 
         # A failure inside billing is not the caller's to fix, so it never reads as a bad request.
         mock_get.return_value = _response({"type": "server_error", "code": "response_invalid"}, 500)

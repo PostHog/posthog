@@ -8,14 +8,12 @@ import { FEATURE_FLAGS } from 'lib/constants'
 import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 import posthog from 'lib/posthog-typed'
 import { removeProjectIdIfPresent } from 'lib/utils/kea-router'
-import { autoRunMaxPrompt } from 'scenes/max/maxPrompt'
+import { openAiPrompt } from 'lib/utils/openAiPrompt'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 import { userLogic } from 'scenes/userLogic'
 
-import { sidePanelStateLogic } from '~/layout/navigation-3000/sidepanel/sidePanelStateLogic'
 import { HogQLQueryResponse, NodeKind } from '~/queries/schema/schema-general'
-import { SidePanelTab } from '~/types'
 
 import type { FeatureFlagsSet } from '../../../../frontend/src/lib/logic/featureFlagLogic'
 import { mcpAnalyticsSessionsActivityOverview } from '../generated/api'
@@ -331,7 +329,7 @@ export const mcpSetupModeLogic = kea<mcpSetupModeLogicType>([
         askPostHogAI: ({ prompt }) => {
             // The side panel opens under the fullscreen setup mode, so close setup mode first.
             actions.exitSetupMode('ask_ai')
-            sidePanelStateLogic.actions.openSidePanel(SidePanelTab.Max, autoRunMaxPrompt(prompt))
+            void openAiPrompt(prompt)
         },
         goToUsefulStep: () => {
             router.actions.replace(values.location.pathname, { ...values.searchParams, [SETUP_STEP_PARAM]: 'useful' })

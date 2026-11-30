@@ -38,6 +38,7 @@ export interface observationLabelLogicValues {
     feedbackSynced: boolean
     label: ReplayObservationLabelApi | null
     saveFailed: boolean
+    savesInFlight: number
     saving: boolean
 }
 
@@ -56,14 +57,17 @@ export interface observationLabelLogicActions {
         feedback: string
         isCorrect: boolean
     }
+    saveSettled: () => {
+        value: true
+    }
+    saveStarted: () => {
+        value: true
+    }
     setFeedbackDraft: (feedback: string) => {
         feedback: string
     }
     setSaveFailed: (saveFailed: boolean) => {
         saveFailed: boolean
-    }
-    setSaving: (saving: boolean) => {
-        saving: boolean
     }
 }
 
@@ -72,6 +76,7 @@ export interface observationLabelLogicMeta {
     key: string
     __keaTypeGenInternalSelectorTypes: {
         feedbackSynced: (feedbackDraft: string, label: ReplayObservationLabelApi | null) => boolean
+        saving: (savesInFlight: number) => boolean
     }
 }
 
@@ -92,7 +97,8 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
         rate: (isCorrect: boolean, feedback: string) => ({ isCorrect, feedback }),
         clearRating: true,
         labelUpdated: (label: ReplayObservationLabelApi | null) => ({ label }),
-        setSaving: (saving: boolean) => ({ saving }),
+        saveStarted: true,
+        saveSettled: true,
         setSaveFailed: (saveFailed: boolean) => ({ saveFailed }),
         setFeedbackDraft: (feedback: string) => ({ feedback }),
     }),
@@ -104,10 +110,12 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 labelUpdated: (_, { label }) => label,
             },
         ],
-        saving: [
-            false,
+        // Counted rather than epoch-checked, because an adopted remote label also bumps the epoch and would leave saving stuck on.
+        savesInFlight: [
+            0,
             {
-                setSaving: (_, { saving }) => saving,
+                saveStarted: (count) => count + 1,
+                saveSettled: (count) => count - 1,
             },
         ],
         saveFailed: [
@@ -137,6 +145,7 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             (feedbackDraft: string, label: ReplayObservationLabelApi | null): boolean =>
                 normalizeFeedback(feedbackDraft) === normalizeFeedback(label?.feedback),
         ],
+        saving: [(s) => [s.savesInFlight], (savesInFlight: number): boolean => savesInFlight > 0],
     }),
 
     propsChanged(({ actions, props, values, cache }, oldProps) => {
@@ -181,7 +190,9 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             if (!teamId) {
                 return
             }
-            actions.setSaving(true)
+            // A remount shares this instance's action types, so a late settlement would decrement the new count.
+            const disposables = cache.disposables
+            actions.saveStarted()
             try {
                 const label = await visionObservationsLabelCreate(String(teamId), props.observationId, {
                     is_correct: isCorrect,
@@ -197,7 +208,9 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 actions.setSaveFailed(true)
                 lemonToast.error(`Failed to save rating${error.detail ? `: ${error.detail}` : ''}`)
             } finally {
-                actions.setSaving(false)
+                if (!disposables.isDisposed) {
+                    actions.saveSettled()
+                }
             }
         },
 
@@ -209,7 +222,8 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
             if (!teamId) {
                 return
             }
-            actions.setSaving(true)
+            const disposables = cache.disposables
+            actions.saveStarted()
             try {
                 await visionObservationsLabelDestroy(String(teamId), props.observationId)
                 if ((cache.labelEpoch ?? 0) !== epoch) {
@@ -221,7 +235,9 @@ export const observationLabelLogic = kea<observationLabelLogicType>([
                 actions.setSaveFailed(true)
                 lemonToast.error(`Failed to remove rating${error.detail ? `: ${error.detail}` : ''}`)
             } finally {
-                actions.setSaving(false)
+                if (!disposables.isDisposed) {
+                    actions.saveSettled()
+                }
             }
         },
     })),
