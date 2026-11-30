@@ -481,3 +481,23 @@ export const scopesArrayToObject = (scopes: string[]): Record<string, string> =>
 export const scopesObjectToArray = (scopesObj: Record<string, string>): string[] => {
     return Object.entries(scopesObj).map(([key, action]) => `${key}:${action}`)
 }
+
+// The scopes array with each key set to its level. Writing some objects also writes another one,
+// such as the feature flag a survey targets, so a write auto-selects the scope its ScopeDoc requires
+// and the key works out of the box. Only these toggle actions do it, not every scopes change, so the
+// extra scope stays visible and removable if the key only manages plain surveys.
+export const withScopeLevels = (scopes: string[], levels: [string, ScopeAccessLevel][]): string[] => {
+    const scopesObject = scopesArrayToObject(scopes)
+    for (const [key, level] of levels) {
+        if (level === 'none') {
+            delete scopesObject[key]
+        } else {
+            scopesObject[key] = level
+        }
+        const required = level === 'write' ? SCOPE_DOCS[key]?.writeRequires?.scope.split(':') : undefined
+        if (required && scopesObject[required[0]] !== 'write') {
+            scopesObject[required[0]] = required[1] as ScopeAccessLevel
+        }
+    }
+    return scopesObjectToArray(scopesObject)
+}

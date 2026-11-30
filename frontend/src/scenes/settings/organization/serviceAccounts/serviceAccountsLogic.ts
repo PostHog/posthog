@@ -14,8 +14,10 @@ import {
 import { forms } from 'kea-forms'
 import type { DeepPartial, DeepPartialMap, FieldName, ValidationErrorType } from 'kea-forms'
 import { loaders } from 'kea-loaders'
-import { actionToUrl, router, urlToAction } from 'kea-router'
+import { router } from 'kea-router'
 import posthog from 'posthog-js'
+
+import { urls } from 'scenes/urls'
 
 import { serviceAccountsCreate, serviceAccountsList } from '~/generated/core/api'
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
@@ -56,7 +58,6 @@ export interface serviceAccountsLogicValues {
         ValidationErrorType
     >
     search: string
-    selectedAccountId: string | null
     showNewAccountErrors: boolean
 }
 
@@ -87,9 +88,6 @@ export interface serviceAccountsLogicActions {
         values?: {
             name: string
         }
-    }
-    selectAccount: (id: string | null) => {
-        id: string | null
     }
     setCreating: (creating: boolean) => {
         creating: boolean
@@ -163,7 +161,6 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
     actions({
         setSearch: (search: string) => ({ search }),
         setCreating: (creating: boolean) => ({ creating }),
-        selectAccount: (id: string | null) => ({ id }),
         accountCreated: (account: ServiceAccountApi) => ({ account }),
         accountCreationFailed: true,
     }),
@@ -207,7 +204,6 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
     reducers({
         search: ['', { setSearch: (_, { search }) => search }],
         creating: [false, { setCreating: (_, { creating }) => creating, accountCreated: () => false }],
-        selectedAccountId: [null as string | null, { selectAccount: (_, { id }) => id }],
         loadFailed: [
             false,
             { loadAccounts: () => false, loadAccountsSuccess: () => false, loadAccountsFailure: () => true },
@@ -233,31 +229,11 @@ export const serviceAccountsLogic: LogicWrapper<serviceAccountsLogicType> = kea<
         },
         accountCreated: ({ account }) => {
             actions.loadAccounts()
-            actions.selectAccount(account.id)
+            router.actions.push(urls.serviceAccount(account.id))
             posthog.capture('service account created')
         },
         accountCreationFailed: () => {
             posthog.capture('service account creation failed')
-        },
-        selectAccount: ({ id }) => {
-            if (id) {
-                posthog.capture('service account details viewed')
-            }
-        },
-    })),
-    actionToUrl({
-        selectAccount: ({ id }) => [
-            router.values.location.pathname,
-            { ...router.values.searchParams, service_account: id || undefined },
-            router.values.hashParams,
-        ],
-    }),
-    urlToAction(({ actions, values }) => ({
-        '*': (_, search) => {
-            const id = typeof search.service_account === 'string' ? search.service_account : null
-            if (id !== values.selectedAccountId) {
-                actions.selectAccount(id)
-            }
         },
     })),
     afterMount(({ actions }) => {

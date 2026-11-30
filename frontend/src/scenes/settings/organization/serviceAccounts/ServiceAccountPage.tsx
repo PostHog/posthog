@@ -1,28 +1,48 @@
 import { useActions, useValues } from 'kea'
 
-import { LemonBanner, LemonModal, LemonSkeleton, LemonTable, LemonTag } from '@posthog/lemon-ui'
+import { IconPlus } from '@posthog/icons'
+import { LemonBanner, LemonButton, LemonSkeleton, LemonTable, LemonTag } from '@posthog/lemon-ui'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { IconKey } from 'lib/lemon-ui/icons'
 import { organizationLogic } from 'scenes/organizationLogic'
+import { urls } from 'scenes/urls'
 
 import type { ServiceAccountAPIKeyApi } from '~/generated/core/api.schemas'
+import { SceneContent } from '~/layout/scenes/components/SceneContent'
+import { SceneTitleSection } from '~/layout/scenes/components/SceneTitleSection'
 
+import { CreateServiceAccountKeyModal } from './CreateServiceAccountKeyModal'
 import { ServiceAccountLogicProps, serviceAccountLogic } from './serviceAccountLogic'
-import { serviceAccountsLogic } from './serviceAccountsLogic'
 
-export function ServiceAccountDetailsModal(props: ServiceAccountLogicProps): JSX.Element {
+export function ServiceAccountPage(props: ServiceAccountLogicProps): JSX.Element {
     const logic = serviceAccountLogic(props)
-    const { account, accountLoading, accountLoadFailed, apiKeys, apiKeysLoading, keysLoadFailed } = useValues(logic)
-    const { loadAccount, loadApiKeys } = useActions(logic)
-    const { selectAccount } = useActions(serviceAccountsLogic({ organizationId: props.organizationId }))
+    const {
+        account,
+        accountLoading,
+        accountLoadFailed,
+        apiKeys,
+        apiKeysLoading,
+        keysLoadFailed,
+        createKeyDisabledReason,
+    } = useValues(logic)
+    const { loadAccount, loadApiKeys, startKeyCreation } = useActions(logic)
     const { currentOrganization } = useValues(organizationLogic)
     return (
-        <LemonModal isOpen onClose={() => selectAccount(null)} title={account?.name ?? 'Service account'} width={800}>
+        <SceneContent className="pb-8">
+            <SceneTitleSection
+                name={account?.name ?? 'Service account'}
+                resourceType={{ type: 'service_account', forceIcon: <IconKey /> }}
+                forceBackTo={{
+                    key: 'service-accounts',
+                    name: 'Service accounts',
+                    path: urls.settings('organization-service-accounts'),
+                }}
+            />
             <div className="space-y-4">
                 {accountLoadFailed && !accountLoading ? (
                     <LemonBanner type="error" action={{ children: 'Retry', onClick: loadAccount }}>
-                        Couldn't load this service account. It may no longer be available. Try again or close this
-                        dialog.
+                        Couldn't load this service account. It may no longer be available. Try again.
                     </LemonBanner>
                 ) : account === null ? (
                     <LemonSkeleton className="h-16" />
@@ -36,7 +56,18 @@ export function ServiceAccountDetailsModal(props: ServiceAccountLogicProps): JSX
                         <div className="text-muted">
                             Created <TZLabel time={account.created_at} />
                         </div>
-                        <h4>API keys</h4>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <h2 className="m-0">API keys</h2>
+                            <LemonButton
+                                type="primary"
+                                icon={<IconPlus />}
+                                onClick={startKeyCreation}
+                                disabledReason={createKeyDisabledReason}
+                                data-attr="service-account-key-create"
+                            >
+                                Create API key
+                            </LemonButton>
+                        </div>
                         <p>
                             Keys authenticate as this service account. Each key can limit its API scopes and project
                             access. Only masked values are shown.
@@ -117,6 +148,7 @@ export function ServiceAccountDetailsModal(props: ServiceAccountLogicProps): JSX
                     </>
                 )}
             </div>
-        </LemonModal>
+            <CreateServiceAccountKeyModal {...props} />
+        </SceneContent>
     )
 }

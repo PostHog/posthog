@@ -7,6 +7,8 @@ import { mswDecorator } from '~/mocks/browser'
 
 import { userEvent } from 'storybook/test'
 
+import { QuillServiceAccountPage } from './QuillServiceAccountPage'
+import { ServiceAccountPage } from './ServiceAccountPage'
 import { ServiceAccountsTable } from './ServiceAccountsTable'
 
 const account = {
@@ -52,9 +54,7 @@ type Story = StoryObj<typeof ServiceAccountsTable>
 
 export const List: Story = {}
 export const Details: Story = {
-    play: async ({ canvasElement }) => {
-        await userEvent.click(await within(canvasElement).findByText(account.name))
-    },
+    render: () => <ServiceAccountPage organizationId="test-organization" accountId={account.id} />,
 }
 export const Create: Story = {
     play: async ({ canvasElement }) => {
@@ -63,8 +63,8 @@ export const Create: Story = {
 }
 export const QuillList: Story = { parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
 export const QuillDetails: Story = {
-    ...Details,
-    parameters: { ...Details.parameters, featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
+    render: () => <QuillServiceAccountPage organizationId="test-organization" accountId={account.id} />,
+    parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] },
 }
 export const QuillCreate: Story = { ...Create, parameters: { featureFlags: [FEATURE_FLAGS.TODAY_RAIL_NAV] } }
 export const Empty: Story = {
@@ -78,4 +78,17 @@ export const LoadError: Story = {
             get: { '/api/organizations/:organization_id/service_accounts/': [500, { detail: 'Unavailable' }] },
         }),
     ],
+}
+
+export const CreateKey: Story = {
+    ...Details,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Create API key' }))
+    },
+}
+export const QuillCreateKey: Story = {
+    ...QuillDetails,
+    play: async ({ canvasElement }) => {
+        await userEvent.click(await within(canvasElement).findByRole('button', { name: 'Create API key…' }))
+    },
 }

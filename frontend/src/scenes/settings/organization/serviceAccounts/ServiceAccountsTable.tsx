@@ -5,18 +5,19 @@ import { LemonBanner, LemonButton, LemonInput, LemonSkeleton, LemonTable, LemonT
 
 import { TZLabel } from 'lib/components/TZLabel'
 import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
+import { Link } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 import { CreateServiceAccountModal } from './CreateServiceAccountModal'
 import { QuillServiceAccountsTable } from './QuillServiceAccountsTable'
-import { ServiceAccountDetailsModal } from './ServiceAccountDetailsModal'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
 
 export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
-    const { accounts, filteredAccounts, accountsLoading, loadFailed, search, selectedAccountId } = useValues(logic)
-    const { loadAccounts, setSearch, setCreating, selectAccount } = useActions(logic)
+    const { accounts, filteredAccounts, accountsLoading, loadFailed, search } = useValues(logic)
+    const { loadAccounts, setSearch, setCreating } = useActions(logic)
     const todayRailNav = useFeatureFlag('TODAY_RAIL_NAV')
 
     if (todayRailNav) {
@@ -62,13 +63,9 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                             title: 'Name',
                             key: 'name',
                             render: (_, account) => (
-                                <LemonButton
-                                    type="tertiary"
-                                    onClick={() => selectAccount(account.id)}
-                                    data-attr="service-account-open"
-                                >
+                                <Link to={urls.serviceAccount(account.id)} data-attr="service-account-open">
                                     <span className="block truncate max-w-60 font-semibold">{account.name}</span>
-                                </LemonButton>
+                                </Link>
                             ),
                         },
                         {
@@ -89,9 +86,6 @@ export function ServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Elem
                 />
             )}
             <CreateServiceAccountModal {...props} />
-            {selectedAccountId && (
-                <ServiceAccountDetailsModal organizationId={props.organizationId} accountId={selectedAccountId} />
-            )}
         </div>
     )
 }

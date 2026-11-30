@@ -1,5 +1,8 @@
+import { router } from 'kea-router'
 import { expectLogic } from 'kea-test-utils'
 import posthog from 'posthog-js'
+
+import { urls } from 'scenes/urls'
 
 import { useMocks } from '~/mocks/jest'
 import { initKeaTests } from '~/test/init'
@@ -67,19 +70,6 @@ describe('serviceAccountsLogic', () => {
         await expectLogic(logic, () => logic.actions.submitNewAccount()).toDispatchActions(['submitNewAccountSuccess'])
         expect(bodies).toEqual([{ name: 'Build runner' }, { name: 'Build runner' }])
         expect(logic.values.creating).toBe(false)
-        expect(logic.values.selectedAccountId).toBe(account.id)
-        expect(router.values.searchParams.service_account).toBe(account.id)
-        logic.actions.selectAccount(null)
-        expect(router.values.searchParams.service_account).toBeUndefined()
-    })
-
-    it('restores selection from a detail link and browser navigation', () => {
-        useMocks({ get: { '/api/organizations/:organization_id/service_accounts/': { results: [], next: null } } })
-        router.actions.push(`/settings/organization-members?service_account=${account.id}#service-accounts`)
-        const logic = serviceAccountsLogic({ organizationId: 'org-one' })
-        logic.mount()
-        expect(logic.values.selectedAccountId).toBe(account.id)
-        router.actions.push('/settings/organization-members#service-accounts')
-        expect(logic.values.selectedAccountId).toBeNull()
+        expect(router.values.location.pathname).toEqual(expect.stringContaining(urls.serviceAccount(account.id)))
     })
 })

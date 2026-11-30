@@ -6,30 +6,27 @@ import { IconPlus } from '@posthog/icons'
 import { Badge, Button, DataTable, InputGroup, InputGroupInput, Skeleton, Text } from '@posthog/quill'
 
 import { TZLabel } from 'lib/components/TZLabel'
+import { Link } from 'lib/lemon-ui/Link'
+import { urls } from 'scenes/urls'
 
 import type { ServiceAccountApi } from '~/generated/core/api.schemas'
 
 import { QuillCreateServiceAccountModal } from './QuillCreateServiceAccountModal'
-import { QuillServiceAccountDetailsModal } from './QuillServiceAccountDetailsModal'
 import { ServiceAccountsLogicProps, serviceAccountsLogic } from './serviceAccountsLogic'
 
 export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX.Element {
     const logic = serviceAccountsLogic(props)
-    const { accounts, filteredAccounts, accountsLoading, loadFailed, search, selectedAccountId } = useValues(logic)
-    const { loadAccounts, setSearch, setCreating, selectAccount } = useActions(logic)
+    const { accounts, filteredAccounts, accountsLoading, loadFailed, search } = useValues(logic)
+    const { loadAccounts, setSearch, setCreating } = useActions(logic)
     const columns = useMemo<ColumnDef<ServiceAccountApi>[]>(
         () => [
             {
                 accessorKey: 'name',
                 header: 'Name',
                 cell: ({ row }) => (
-                    <Button
-                        variant="link-foreground"
-                        onClick={() => selectAccount(row.original.id)}
-                        data-attr="service-account-open"
-                    >
+                    <Link to={urls.serviceAccount(row.original.id)} data-attr="service-account-open">
                         <span className="block truncate max-w-60 font-semibold">{row.original.name}</span>
-                    </Button>
+                    </Link>
                 ),
             },
             {
@@ -47,7 +44,7 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 cell: ({ row }) => <TZLabel time={row.original.created_at} />,
             },
         ],
-        [selectAccount]
+        []
     )
 
     return (
@@ -96,9 +93,6 @@ export function QuillServiceAccountsTable(props: ServiceAccountsLogicProps): JSX
                 </div>
             )}
             <QuillCreateServiceAccountModal {...props} />
-            {selectedAccountId && (
-                <QuillServiceAccountDetailsModal organizationId={props.organizationId} accountId={selectedAccountId} />
-            )}
         </div>
     )
 }
