@@ -995,10 +995,16 @@ def _reads_tables_the_walk_cannot_name(
         found = False
 
         def visit_call(self, node: ast.Call) -> None:
-            # The resolver expands these into a stored action's or insight's HogQL, which can read any table.
-            if node.name in ("matchesAction", "matchesInsight"):
+            # The resolver expands these into a stored action's, insight's or cohort's HogQL, which can read any table.
+            if node.name in ("matchesAction", "matchesInsight", "cohort"):
                 self.found = True
             super().visit_call(node)
+
+        def visit_compare_operation(self, node: ast.CompareOperation) -> None:
+            # With inline cohort calculation, a cohort's stored filters are expanded into the query.
+            if node.op in (ast.CompareOperationOp.InCohort, ast.CompareOperationOp.NotInCohort):
+                self.found = True
+            super().visit_compare_operation(node)
 
     class _ReadFinder(_ExpandingCallFinder):
         def visit_select_query(self, node: ast.SelectQuery) -> None:

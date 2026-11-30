@@ -740,6 +740,16 @@ class TestDeniedTableError(BaseTest):
                 True,
             ),
             (
+                "cohort_match_in_the_definition",
+                "none",
+                "SELECT event AS name FROM events WHERE person_id IN COHORT 1",
+                False,
+                [],
+                None,
+                False,
+                True,
+            ),
+            (
                 "action_match_in_the_definition",
                 "none",
                 "SELECT event AS name FROM events WHERE matchesAction(1)",
