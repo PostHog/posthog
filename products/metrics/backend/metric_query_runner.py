@@ -581,17 +581,30 @@ def _active_since_expr(date_from: dt.datetime | None) -> ast.Expr:
     )
 
 
+def _inf_expr() -> ast.Expr:
+    return parse_expr("assumeNotNull(toFloat('inf'))")
+
+
 def _metric_names_expr(metric_name: str | Sequence[str]) -> ast.Expr:
     return metric_name_expr((metric_name,) if isinstance(metric_name, str) else tuple(metric_name))
 
 
 def series_label_keys_query(
-    metric_names: Sequence[str], filters: Sequence[MetricFilter], date_from: dt.datetime
+    metric_names: Sequence[str],
+    filters: Sequence[MetricFilter],
+    date_from: dt.datetime,
+    *,
+    bucket_name: str | None = None,
 ) -> ast.SelectQuery:
     """Return one hash of the full label set for each series of `metric_names`.
 
     Series of different names or types that carry the same labels get the same key.
     Like the series fingerprint, the key leaves out `posthog.original_timestamp`.
+
+    With `bucket_name`, the series of that name are classic histogram buckets: their key also
+    leaves out `le`, so every bucket of one histogram gets the key of its folded rows, and the
+    `le` column gives each bucket's upper edge. `le` is NULL for other series and for a value
+    that is not a number.
     """
     query = parse_select(
         """
@@ -601,7 +614,8 @@ def series_label_keys_query(
                     service_name,
                     arraySort(arrayZip(mapKeys(resource_attributes), mapValues(resource_attributes))),
                     arraySort(arrayFilter(
-                        pair -> tupleElement(pair, 1) != 'posthog.original_timestamp',
+                        pair -> tupleElement(pair, 1) != 'posthog.original_timestamp'
+                            AND NOT (metric_name = {bucket_name} AND tupleElement(pair, 1) = 'le'),
                         arrayZip(mapKeys(attributes), mapValues(attributes))
                     ))
                 ))) AS label_key
@@ -613,11 +627,29 @@ def series_label_keys_query(
         """,
         placeholders={
             "metric_name": _metric_names_expr(metric_names),
+            "bucket_name": ast.Constant(value=bucket_name or ""),
             "active_since": _active_since_expr(date_from),
             "filters": filters_expr(filters),
         },
     )
     assert isinstance(query, ast.SelectQuery)
+    if bucket_name is not None:
+        # Capture writes `le` in Go's shortest float format, so the overflow bucket is `+Inf`.
+        query.select.append(
+            ast.Alias(
+                alias="le",
+                expr=parse_expr(
+                    """
+                        any(if(
+                            metric_name = {bucket_name},
+                            if(arrayElement(attributes, 'le') = '+Inf', {inf}, toFloat(arrayElement(attributes, 'le'))),
+                            NULL
+                        ))
+                    """,
+                    placeholders={"bucket_name": ast.Constant(value=bucket_name), "inf": _inf_expr()},
+                ),
+            )
+        )
     return query
 
 
@@ -958,11 +990,26 @@ class MetricQueryRunner:
             return None
         return f"{self.metric_name}_count"
 
+    @cached_property
+    def _classic_bucket_name(self) -> str | None:
+        """The `_bucket` series of a Prometheus classic histogram with this name, for `histogram_quantile`.
+
+        For the same reason as `_classic_count_name`, the bucket counts of a histogram that capture
+        could not convert are only in the `<name>_bucket` rows.
+        """
+        if self.aggregation != "histogram_quantile" or self.metric_type not in (None, MetricType.HISTOGRAM.value):
+            return None
+        return f"{self.metric_name}_bucket"
+
+    @property
+    def _classic_component_name(self) -> str | None:
+        return self._classic_count_name or self._classic_bucket_name
+
     @property
     def _series_metric_names(self) -> tuple[str, ...]:
-        if self._classic_count_name is None:
+        if self._classic_component_name is None:
             return (self.metric_name,)
-        return (self.metric_name, self._classic_count_name)
+        return (self.metric_name, self._classic_component_name)
 
     def _type_filter_expr(self) -> ast.Expr:
         if self.counter_column == "count" and self.metric_type is None:
@@ -973,9 +1020,9 @@ class MetricQueryRunner:
             )
         else:
             native = type_filter_expr(self.metric_type)
-        if self._classic_count_name is None:
+        if self._classic_component_name is None:
             return native
-        # Capture writes the classic `_count` component as a `sum` row.
+        # Capture writes the classic `_count` and `_bucket` components as `sum` rows.
         return parse_expr(
             "if(metric_name = {name}, {native}, metric_type = 'sum')",
             placeholders={"name": ast.Constant(value=self.metric_name), "native": native},
@@ -1268,24 +1315,24 @@ class MetricQueryRunner:
                             aggregation_temporality,
                             histogram_bounds,
                             metric_type,
-                            arrayMap(x -> toFloat(x), histogram_counts) AS counts_f,
-                            toFloat(arraySum(histogram_counts)) AS observation_count,
-                            lagInFrame(arrayMap(x -> toFloat(x), histogram_counts)) OVER (
-                                PARTITION BY {series_key}
+                            counts_f,
+                            toFloat(arraySum(counts_f)) AS observation_count,
+                            lagInFrame(counts_f) OVER (
+                                PARTITION BY series_key
                                 ORDER BY timestamp ASC
                                 ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING
                             ) AS prev_counts,
                             lagInFrame(histogram_bounds) OVER (
-                                PARTITION BY {series_key}
+                                PARTITION BY series_key
                                 ORDER BY timestamp ASC
                                 ROWS BETWEEN 1 PRECEDING AND 1 PRECEDING
                             ) AS prev_bounds,
                             leadInFrame(toNullable(observation_count)) OVER (
-                                PARTITION BY {series_key}
+                                PARTITION BY series_key
                                 ORDER BY timestamp ASC
                                 ROWS BETWEEN 1 FOLLOWING AND 1 FOLLOWING
                             ) AS next_count
-                        FROM {points}
+                        FROM {histogram_points}
                     )
                 ) AS s
                 WHERE sample_timestamp >= {date_from}
@@ -1295,22 +1342,123 @@ class MetricQueryRunner:
             """,
             placeholders={
                 "interval": _interval_expr(self.interval),
-                "series_key": _series_key_expr(),
-                "points": self._points_query(
-                    (
-                        "timestamp",
-                        "series_fingerprint",
-                        "aggregation_temporality",
-                        "histogram_bounds",
-                        "histogram_counts",
-                        "metric_type",
-                    ),
-                    point_filters=(parse_expr("notEmpty(histogram_counts)"),),
-                ),
+                "histogram_points": self._histogram_points_query(),
                 "date_from": ast.Constant(value=self.date_from),
                 "row_limit": ast.Constant(value=_ROW_LIMIT),
             },
         )
         assert isinstance(query, ast.SelectQuery)
         self._splice_group_columns(query)
+        return query
+
+    def _histogram_points_query(self) -> ast.SelectQuery:
+        """Return `(timestamp, series_fingerprint, aggregation_temporality, histogram_bounds, metric_type, counts_f,
+        series_key)` per distribution.
+
+        Deltas are taken within one `series_key`. With classic `_bucket` rows, the cumulative explicit
+        histograms of one label set form one sequence. At each timestamp, its distribution is
+        assembled from the cumulative count at each `le` edge, taken from the folded row, the
+        `_bucket` rows, or both: a sender can split one histogram across requests, so capture
+        folds part of the buckets and keeps the rest as rows.
+        """
+        columns = ["timestamp", "series_fingerprint", "aggregation_temporality", "histogram_bounds", "metric_type"]
+        if self._classic_bucket_name is None:
+            query = parse_select(
+                """
+                    SELECT
+                        timestamp,
+                        series_fingerprint,
+                        aggregation_temporality,
+                        histogram_bounds,
+                        metric_type,
+                        arrayMap(x -> toFloat(x), histogram_counts) AS counts_f,
+                        {series_key} AS series_key
+                    FROM {points}
+                """,
+                placeholders={
+                    "series_key": _series_key_expr(),
+                    "points": self._points_query(
+                        (*columns, "histogram_counts"),
+                        point_filters=(parse_expr("notEmpty(histogram_counts)"),),
+                    ),
+                },
+            )
+            assert isinstance(query, ast.SelectQuery)
+            return query
+
+        # A delta, exponential, or unlabelled series keeps its own fingerprint as its key and its row as
+        # its distribution. A bucket without a `metric_series` row has no known `le`, so it is dropped.
+        # A label set's distribution needs its `+Inf` count and counts that grow with `le`, as capture
+        # requires before it folds, so a timestamp with a bucket missing or inconsistent is skipped.
+        query = parse_select(
+            """
+                SELECT
+                    timestamp,
+                    argMax(point_fingerprint, fingerprint_rank) AS series_fingerprint,
+                    any(point_temporality) AS aggregation_temporality,
+                    any(point_type) AS metric_type,
+                    arraySort(arrayFlatten(groupArray(point_pairs))) AS sorted_pairs,
+                    arrayFilter(
+                        (pair, i) -> i = length(sorted_pairs)
+                            OR tupleElement(arrayElement(sorted_pairs, i + 1), 1) != tupleElement(pair, 1),
+                        sorted_pairs,
+                        arrayEnumerate(sorted_pairs)
+                    ) AS pairs,
+                    arrayMap(pair -> tupleElement(pair, 2), pairs) AS cumulative,
+                    arrayPushFront(arrayPopBack(cumulative), 0.0) AS previous_cumulative,
+                    if(classic, arrayPopBack(arrayMap(pair -> tupleElement(pair, 1), pairs)), any(point_bounds))
+                        AS histogram_bounds,
+                    if(classic, arrayMap((c, p) -> c - p, cumulative, previous_cumulative), any(point_counts))
+                        AS counts_f,
+                    series_key
+                FROM (
+                    SELECT
+                        p.timestamp AS timestamp,
+                        p.series_fingerprint AS point_fingerprint,
+                        p.aggregation_temporality AS point_temporality,
+                        p.metric_name = {bucket_name} AS is_bucket,
+                        if(is_bucket, 'histogram', p.metric_type) AS point_type,
+                        p.histogram_bounds AS point_bounds,
+                        arrayMap(x -> toFloat(x), p.histogram_counts) AS point_counts,
+                        ifNull(k.label_key, 0) != 0
+                            AND point_type = 'histogram'
+                            AND point_temporality = 'cumulative' AS classic,
+                        if(classic, cityHash64(tuple(k.label_key, 'histogram')), p.series_fingerprint) AS series_key,
+                        multiIf(
+                            is_bucket, [tuple(assumeNotNull(k.le), p.value)],
+                            classic, arrayZip(
+                                arrayPushBack(p.histogram_bounds, {inf}),
+                                arrayCumSum(arrayMap(x -> assumeNotNull(toFloat(x)), p.histogram_counts))
+                            ),
+                            []
+                        ) AS point_pairs,
+                        tuple(NOT is_bucket, ifNull(k.le, 0.0)) AS fingerprint_rank
+                    FROM {points} AS p
+                    LEFT JOIN {label_keys} AS k ON p.series_fingerprint = k.series_fingerprint
+                    WHERE NOT is_bucket OR (ifNull(k.label_key, 0) != 0 AND isNotNull(k.le) AND NOT isNaN(k.le))
+                )
+                GROUP BY timestamp, series_key, classic
+                HAVING NOT classic OR (
+                    tupleElement(arrayElement(pairs, -1), 1) = {inf}
+                    AND arrayAll((c, p) -> c >= p, cumulative, previous_cumulative)
+                )
+            """,
+            placeholders={
+                "bucket_name": ast.Constant(value=self._classic_bucket_name),
+                "inf": _inf_expr(),
+                "points": self._points_query(
+                    (*columns, "metric_name", "histogram_counts", "value"),
+                    point_filters=(
+                        parse_expr(
+                            "metric_name = {bucket_name} OR notEmpty(histogram_counts)",
+                            placeholders={"bucket_name": ast.Constant(value=self._classic_bucket_name)},
+                        ),
+                    ),
+                ),
+                "label_keys": series_label_keys_query(
+                    self._series_metric_names, self.filters, self.scan_from, bucket_name=self._classic_bucket_name
+                ),
+            },
+        )
+        assert isinstance(query, ast.SelectQuery)
         return query
