@@ -170,8 +170,8 @@ describe('LiquidRenderer', () => {
             ['values that are not strings', { count: 3, flag: true, none: null, list: [1, null] }],
             ['tags the email editor encoded', '{{ event.properties[&quot;$current_url&quot;] }}'],
             [
-                'a liquid block with non-breaking space blank lines up to the statement limit',
-                `{% liquid\n${'assign x = 1\n'.repeat(9_999)}\u00A0\n%}`,
+                'a liquid block with non-breaking space blank lines and a closing trim marker up to the statement limit',
+                `{% liquid\n${'assign x = 1\n'.repeat(9_999)}\u00A0\n-%}`,
             ],
             ['a raw block with literal braces beyond the tag limit', `{% raw %}${'{{x}}'.repeat(10_001)}{% endraw %}`],
             [
@@ -204,6 +204,10 @@ describe('LiquidRenderer', () => {
                 { body: `{{ "}}" ${'a '.repeat(100_001)}}}` },
             ],
             ['a single block tag over the tag content budget', { body: `{% assign x = ${'a '.repeat(100_001)}%}` }],
+            [
+                'active tags following an endraw tag with trailing arguments',
+                { body: `{% raw %}{% endraw extra %}${'{{x}}'.repeat(10_001)}` },
+            ],
         ])('stops on %s across the values that share a budget', (_name, value) => {
             const budget = new LiquidCheckBudget()
             expect(() => Object.values(value).forEach((v) => findLiquidTemplateError(v, budget))).toThrow(

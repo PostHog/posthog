@@ -12,7 +12,7 @@ import { HogFlowAction } from '~/cdp/schema/hogflow'
 import { template as emailHogTemplate } from '~/cdp/templates/_destinations/email/email.template'
 import { createInvocationResult } from '~/cdp/utils/invocation-utils'
 import { PosthogJwtAudience } from '~/cdp/utils/jwt-utils'
-import { LiquidRenderer } from '~/cdp/utils/liquid'
+import { LIQUID_RENDER_LIMIT_MS, LiquidRenderer } from '~/cdp/utils/liquid'
 import { ScopedServiceJwt } from '~/cdp/utils/scoped-service-jwt'
 import { workflowStepDispatchKeyFromInvocation } from '~/cdp/utils/workflow-step-dispatch-key'
 import { IngestionOutputs } from '~/common/outputs/ingestion-outputs'
@@ -376,7 +376,7 @@ describe('HogFunctionHandler', () => {
             expect(invocation.state.currentAction?.renderTimeoutAttempts).toBeUndefined()
         })
 
-        it('retries a secret input that ran out of render time without logging its template', async () => {
+        it('retries a secret input that ran out of render time with a redacted retry log', async () => {
             const secretTemplate = await insertHogFunctionTemplate(hub.postgres, {
                 id: `template-test-secret-liquid-timeout-${team.id}`,
                 name: 'Secret Liquid Timeout Template',
@@ -385,18 +385,23 @@ describe('HogFunctionHandler', () => {
             })
             action.config.template_id = secretTemplate.template_id
             action.config.inputs = {
-                token: {
-                    value: '{% assign hunter2 = (1..100) %}{% for i in hunter2 %}{% for j in hunter2 %}{% for k in hunter2 %}{% for l in hunter2 %}{% endfor %}{% endfor %}{% endfor %}{% endfor %}',
-                    templating: 'liquid',
-                },
+                token: { value: '{{ hunter2 }}', templating: 'liquid' },
             }
+            let now = 1_000
+            jest.spyOn(performance, 'now').mockImplementation(() => {
+                now += LIQUID_RENDER_LIMIT_MS + 1
+                return now
+            })
 
             const [handlerResult, error, invocationResult] = await runStep()
 
             expect(error).toBeUndefined()
             expect(handlerResult?.scheduledAt).toBeDefined()
-            expect(invocationResult.logs.map((l) => l.message).join('\n')).toContain('Retrying in 10s')
-            expect(invocationResult.logs.map((l) => l.message).join('\n')).not.toContain('hunter2')
+            const logs = invocationResult.logs.map((l) => l.message).join('\n')
+            expect(logs).toContain(
+                'Liquid template in secret input token could not be rendered (template render limit exceeded). Retrying in 10s'
+            )
+            expect(logs).not.toContain('hunter2')
         })
     })
 

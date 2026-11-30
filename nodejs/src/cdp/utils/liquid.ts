@@ -1,4 +1,15 @@
-import { Context, Emitter, Liquid, Tag, TagToken, Template, TopLevelToken } from 'liquidjs'
+import {
+    Context,
+    Emitter,
+    Liquid,
+    NormalizedFullOptions,
+    Tag,
+    TagToken,
+    Template,
+    TokenKind,
+    Tokenizer,
+    TopLevelToken,
+} from 'liquidjs'
 
 import { rowScopedTriggerTypeForEvent } from '../schema/hogflow'
 import { HogFunctionInvocationGlobalsWithInputs } from '../types'
@@ -26,12 +37,7 @@ const LIQUID_TAG_CLOSERS: Record<string, string> = { '{': '}}', '%': '%}' }
 const LIQUID_UNBOUNDED_FILTERS = ['where_exp', 'find_exp', 'find_index_exp', 'reject_exp', 'group_by_exp']
 
 export const EMAIL_BODY_TAG_LIMIT = 10_000
-// Caps expression parsing inside {{ ... }} and {% ... %} without shrinking the 5 MB limit for literal email HTML.
 const LIQUID_TAG_CONTENT_LIMIT_CHARS = 200_000
-
-const LIQUID_BLOCK_OPENER = /-?[\s\u180E]*liquid/y
-const RAW_BLOCK_OPENER = /-?[\s\u180E]*raw[\s\u180E]*-?%\}/y
-const RAW_BLOCK_CLOSER = /\{%-?[\s\u180E]*endraw[\s\u180E]*-?%\}/g
 
 const countStatementLines = (body: string, max?: number): number => {
     let count = 0
@@ -53,94 +59,47 @@ const countStatementLines = (body: string, max?: number): number => {
     return count
 }
 
-// Mirrors LiquidJS's readOutputToken: output tags skip quoted strings when looking for `}}`, whereas `{% ... %}` stops at the first `%}`.
-const findOutputTagClose = (parsed: string, start: number): number => {
-    let i = start
-    while (i < parsed.length) {
-        const code = parsed.charCodeAt(i)
-        if (code === 34 || code === 39) {
-            i++
-            let escaped = false
-            while (i < parsed.length) {
-                const c = parsed.charCodeAt(i)
-                i++
-                if (c === code && !escaped) {
-                    break
-                }
-                escaped = !escaped && c === 92
-            }
-            continue
-        }
-        if (code === 125 && parsed.charCodeAt(i + 1) === 125) {
-            return i
-        }
-        i++
-    }
-    return -1
-}
-
 const measureDecodedLiquidTags = (
-    parsed: string,
+    decoded: string,
+    options: NormalizedFullOptions,
     maxTags?: number,
-    maxTagChars?: number
+    maxTagChars?: number,
+    stopOnSyntaxError = false
 ): { tags: number; tagChars: number } => {
+    const tokenizer = new Tokenizer(decoded, options.operators)
     let tags = 0
     let tagChars = 0
-    for (let at = parsed.indexOf('{'); at !== -1; at = parsed.indexOf('{', at + 1)) {
-        const next = parsed[at + 1]
-        if (next !== '{' && next !== '%') {
+    while (!tokenizer.end()) {
+        let token: TopLevelToken
+        try {
+            token = tokenizer.readTopLevelToken(options)
+        } catch (error) {
+            if (stopOnSyntaxError) {
+                return { tags, tagChars }
+            }
+            throw error
+        }
+        if (token.kind === TokenKind.HTML) {
             continue
         }
         tags++
-        if (maxTags !== undefined && tags >= maxTags) {
+        tagChars += token.end - token.begin
+        if ((maxTags !== undefined && tags >= maxTags) || (maxTagChars !== undefined && tagChars >= maxTagChars)) {
             return { tags, tagChars }
         }
-        if (next === '{') {
-            const close = findOutputTagClose(parsed, at + 2)
-            if (close === -1) {
-                break
-            }
-            tagChars += close - (at + 2)
-            if (maxTagChars !== undefined && tagChars >= maxTagChars) {
-                return { tags, tagChars }
-            }
-            at = close + 1
-            continue
-        }
-        RAW_BLOCK_OPENER.lastIndex = at + 2
-        if (RAW_BLOCK_OPENER.test(parsed)) {
-            RAW_BLOCK_CLOSER.lastIndex = RAW_BLOCK_OPENER.lastIndex
-            const closeMatch = RAW_BLOCK_CLOSER.exec(parsed)
-            at = closeMatch ? RAW_BLOCK_CLOSER.lastIndex - 1 : parsed.length
-            continue
-        }
-        const close = parsed.indexOf('%}', at + 2)
-        if (close === -1) {
-            LIQUID_BLOCK_OPENER.lastIndex = at + 2
-            if (LIQUID_BLOCK_OPENER.test(parsed)) {
-                const remaining = maxTags === undefined ? undefined : maxTags - tags
-                tags += countStatementLines(parsed.slice(LIQUID_BLOCK_OPENER.lastIndex), remaining)
-            }
-            break
-        }
-        tagChars += close - (at + 2)
-        if (maxTagChars !== undefined && tagChars >= maxTagChars) {
-            return { tags, tagChars }
-        }
-        LIQUID_BLOCK_OPENER.lastIndex = at + 2
-        if (LIQUID_BLOCK_OPENER.test(parsed)) {
+        if (token.kind === TokenKind.Tag && (token as TagToken).name === 'liquid') {
             const remaining = maxTags === undefined ? undefined : maxTags - tags
-            tags += countStatementLines(parsed.slice(LIQUID_BLOCK_OPENER.lastIndex, close), remaining)
+            tags += countStatementLines((token as TagToken).args, remaining)
             if (maxTags !== undefined && tags >= maxTags) {
                 return { tags, tagChars }
             }
         }
-        at = close + 1
     }
     return { tags, tagChars }
 }
 
-export const countLiquidTags = (template: string): number => measureDecodedLiquidTags(decodeLiquidTags(template)).tags
+export const countLiquidTags = (template: string): number =>
+    measureDecodedLiquidTags(decodeLiquidTags(template), LiquidRenderer.parseOptions(), undefined, undefined, true).tags
 
 export class LiquidRenderBudget {
     private usedMs = 0
@@ -400,6 +359,10 @@ export class LiquidRenderer {
         return (this._plainTextLiquid ??= createLiquid(undefined))
     }
 
+    static parseOptions(): NormalizedFullOptions {
+        return this.liquid.options
+    }
+
     static parseDecoded(decoded: string): void {
         this.liquid.parse(decoded)
     }
@@ -486,7 +449,12 @@ export class LiquidCheckBudget {
     }
 
     chargeTags(decoded: string): void {
-        const { tags, tagChars } = measureDecodedLiquidTags(decoded, this.tags + 1, this.tagChars + 1)
+        const { tags, tagChars } = measureDecodedLiquidTags(
+            decoded,
+            LiquidRenderer.parseOptions(),
+            this.tags + 1,
+            this.tagChars + 1
+        )
         this.tags -= tags
         this.tagChars -= tagChars
         if (this.tags < 0 || this.tagChars < 0) {
@@ -526,10 +494,13 @@ export const findLiquidTemplateError = (
                 )
             }
             const decoded = decodeLiquidTags(value)
-            budget.chargeTags(decoded)
             try {
+                budget.chargeTags(decoded)
                 LiquidRenderer.parseDecoded(decoded)
             } catch (error) {
+                if (error instanceof LiquidCheckBudgetExceeded) {
+                    throw error
+                }
                 const message = error instanceof Error ? error.message : String(error)
                 return formatTemplateError(path, message)
             }
