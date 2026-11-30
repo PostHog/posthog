@@ -73,7 +73,7 @@ async function follow(ctx: Context, id: string, pollFirst: boolean): Promise<Run
     const { runtime } = ctx
     const resumable = resumableQueryId(id)
     const limited = resumable !== undefined && !(ctx.mode.agent === undefined && (runtime.stdoutIsTTY || ctx.mode.isCI))
-    const spinner = ctx.prompts?.spinner(
+    const spinner = await ctx.prompts?.spinner(
         resumable ? `Waiting for query ${resumable} to finish` : 'Waiting for the query to finish',
         'chart'
     )

@@ -1,7 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { z } from 'zod'
 
-import { logo, strip } from '@/brand/draw'
+import { strip } from '@/brand/draw'
+import { logo } from '@/brand/logo'
 import { EXIT_SUCCESS, EXIT_USAGE } from '@/core/errors'
 import { VERSION } from '@/version'
 

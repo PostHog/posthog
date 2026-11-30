@@ -98,7 +98,7 @@ function fakePrompts(answers: string[]): Prompts {
         password: (message) => next(message),
         confirm: async (message) => (await next(message)) === 'yes',
         note: () => {},
-        spinner: () => ({ stop: () => {}, error: () => {} }),
+        spinner: async () => ({ stop: () => {}, error: () => {} }),
     }
 }
 

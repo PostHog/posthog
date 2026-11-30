@@ -25,7 +25,7 @@ import type {
 } from '@posthog/mcp/src/cli/library-types'
 
 import { queryTerminalBackground } from '@/brand/background'
-import type { Background, ColorDepth } from '@/brand/draw'
+import type { Background } from '@/brand/draw'
 import { BUILD_DATE, VERSION } from '@/version'
 
 import { HogError } from './errors'
@@ -80,7 +80,7 @@ export interface Runtime {
     stdoutIsTTY: boolean
     stdoutHasColors: boolean
     // 24 for millions of colors, 8 for 256, 4 for 16, 1 for none. The PostHog logo needs 24.
-    stdoutColorDepth: ColorDepth
+    stdoutColorDepth: number
     stdoutColumns: number | undefined
     // Asks the terminal whether its background is dark or light, for drawing the logo in the version
     // that shows on it. Undefined when the terminal doesn't say.
@@ -339,6 +339,10 @@ async function isMusl(): Promise<boolean> {
 export function processRuntime(): Runtime {
     // getColorDepth reads NO_COLOR, FORCE_COLOR, COLORTERM and TERM.
     const colorDepth = process.stdout.isTTY === true ? process.stdout.getColorDepth() : 1
+    // The background doesn't change while hog runs, so a run asks the terminal at most once.
+    let background: Promise<Background | undefined> | undefined
+    const terminalBackground = (): Promise<Background | undefined> =>
+        (background ??= queryTerminalBackground(process.env.COLORFGBG))
     return {
         env: process.env,
         platform: process.platform,
@@ -358,7 +362,7 @@ export function processRuntime(): Runtime {
         stdoutHasColors: process.stdout.isTTY === true && process.stdout.hasColors(),
         stdoutColorDepth: colorDepth,
         stdoutColumns: process.stdout.columns || undefined,
-        terminalBackground: queryTerminalBackground,
+        terminalBackground,
         writeStdout: (text) => {
             process.stdout.write(text)
         },
@@ -440,7 +444,7 @@ export function processRuntime(): Runtime {
                 return false
             }
         },
-        prompts: clackPrompts(colorDepth),
+        prompts: clackPrompts(colorDepth, terminalBackground),
         secrets: bunSecrets(FROM_SOURCE ? 'com.posthog.hog.dev' : 'com.posthog.hog'),
         telemetryToken: DEFAULT_TELEMETRY_TOKEN,
         sendTelemetryInBackground: async (body) => {

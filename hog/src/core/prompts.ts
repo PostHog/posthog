@@ -1,7 +1,7 @@
 import * as clack from '@clack/prompts'
 import { styleText } from 'node:util'
 
-import { canDrawColors, type ColorDepth, spinnerFrames } from '@/brand/draw'
+import { type Background, canDrawColors, spinnerFrames, type SpinnerStyle } from '@/brand/draw'
 
 import { EXIT_CANCELLED, HogError } from './errors'
 
@@ -12,10 +12,6 @@ export interface Choice<Value extends string> {
 }
 
 export type Validate = (value: string) => string | undefined
-
-// `strip` rotates the logo's colors, for waiting on a person or a transfer. `chart` is a tiny bar
-// chart, for waiting on a query.
-export type SpinnerStyle = 'strip' | 'chart'
 
 export interface Spinner {
     stop(message: string): void
@@ -38,7 +34,8 @@ export interface Prompts {
     password(message: string, options?: { validate?: Validate }): Promise<string>
     confirm(message: string, options?: { initialValue?: boolean }): Promise<boolean>
     note(message: string, title: string): void
-    spinner(message: string, style?: SpinnerStyle): Spinner
+    // Async because the frames use the strip's colors, whose last one depends on the background.
+    spinner(message: string, style?: SpinnerStyle): Promise<Spinner>
 }
 
 const cancelled = (): HogError => new HogError('cancelled', 'Cancelled.', undefined, EXIT_CANCELLED)
@@ -52,7 +49,7 @@ function answer<Value>(value: Value): Exclude<Value, symbol> {
 
 const SPINNER_DELAY_MS: Record<SpinnerStyle, number> = { strip: 160, chart: 90 }
 
-export function clackPrompts(colorDepth: ColorDepth): Prompts {
+export function clackPrompts(colorDepth: number, terminalBackground: () => Promise<Background | undefined>): Prompts {
     return {
         async select<Value extends string>(
             message: string,
@@ -105,10 +102,10 @@ export function clackPrompts(colorDepth: ColorDepth): Prompts {
         note(message, title) {
             clack.note(message, title)
         },
-        spinner(message, style = 'strip') {
+        async spinner(message, style = 'strip') {
             const spin = canDrawColors(colorDepth)
                 ? clack.spinner({
-                      frames: spinnerFrames(style, colorDepth),
+                      frames: spinnerFrames(style, colorDepth, await terminalBackground()),
                       delay: SPINNER_DELAY_MS[style],
                       // The frames carry their own colors.
                       styleFrame: (frame) => frame,

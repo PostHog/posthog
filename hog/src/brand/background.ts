@@ -4,15 +4,15 @@ import type { Background } from './draw'
 // answers DA1, and answers in order, so once its answer arrives the background answer has come or
 // never will. A terminal that never answers OSC 11 so costs one round trip, and no late answer is
 // left for the shell to print.
-export const BACKGROUND_QUERY = '\x1b]11;?\x1b\\\x1b[c'
-export const BACKGROUND_TIMEOUT_MS = 250
+const BACKGROUND_QUERY = '\x1b]11;?\x1b\\\x1b[c'
+const BACKGROUND_TIMEOUT_MS = 250
 
 // oxlint-disable-next-line no-control-regex -- the answers start with ESC
 const OSC_11_REPLY = /\x1b\]11;rgb:([0-9a-f]{1,4})\/([0-9a-f]{1,4})\/([0-9a-f]{1,4})/i
 // oxlint-disable-next-line no-control-regex -- the answers start with ESC
 const DA1_REPLY = /\x1b\[\?[0-9;]*c/
 
-export interface BackgroundReply {
+interface BackgroundReply {
     done: boolean
     background: Background | undefined
 }
@@ -43,8 +43,8 @@ export function backgroundFromColorFgBg(value: string | undefined): Background |
 }
 
 // Reads stdin in raw mode for the answer, then puts stdin back as it was.
-export async function queryTerminalBackground(): Promise<Background | undefined> {
-    const fromEnv = backgroundFromColorFgBg(process.env.COLORFGBG)
+export async function queryTerminalBackground(colorFgBg: string | undefined): Promise<Background | undefined> {
+    const fromEnv = backgroundFromColorFgBg(colorFgBg)
     if (fromEnv) {
         return fromEnv
     }

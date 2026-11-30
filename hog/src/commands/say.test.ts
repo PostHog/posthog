@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 
-import { bubble, logo } from '@/brand/draw'
+import { logo } from '@/brand/logo'
 import { EXIT_SUCCESS } from '@/core/errors'
 import { runHog, type FakeRuntimeOptions } from '@/testing'
 
@@ -26,7 +26,7 @@ describe('hog say', () => {
     ] satisfies [string, FakeRuntimeOptions][])('%s gets the bubble alone', async (_name, options) => {
         const result = await runHog(['say', 'Hello', 'there'], options)
 
-        expect(result.stdout).toBe(`${bubble(['Hello there']).join('\n')}\n`)
+        expect(result.stdout).toBe('╭─────────────╮\n│ Hello there │\n╰─────────────╯\n')
     })
 
     test('wraps long text at 40 columns', async () => {

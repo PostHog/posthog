@@ -130,7 +130,7 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
     const notes = joinBlocks([...contextLines(out, result), nextBlock(out, result)])
 
     if (result.status === 'connected') {
-        const logo = context.loggedIn ? out.logo() : undefined
+        const logo = out.logo()
         if (logo) {
             out.line(logo.join('\n'))
             out.line()
@@ -159,7 +159,6 @@ function printSetup(out: Output, result: SetupResult, ranSteps: boolean): void {
 
 export default defineCommand({
     description: 'Set up PostHog in this folder, one step at a time',
-    logo: true,
     args: {
         action: {
             description: '`status` shows the current step and changes nothing',
@@ -226,6 +225,8 @@ export default defineCommand({
     agent({ result, out }) {
         out.json(agentResult(result), { first: AGENT_LEADING_KEYS })
     },
+
+    logo: (result) => result.status === 'connected' && result.context.loggedIn,
 
     // The agent does `run` and `read` itself, so only an approval waits on the person.
     exitCode: (result) => (result.next.kind === 'wait' ? EXIT_NEEDS_PERSON : EXIT_SUCCESS),

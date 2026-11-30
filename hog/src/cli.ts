@@ -3,7 +3,6 @@ import { win32 } from 'node:path'
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
 import { z } from 'zod'
 
-import { beside } from '@/brand/draw'
 import { COMMANDS } from '@/commands'
 import feedback from '@/commands/feedback'
 import { SHORTCUTS } from '@/commands/shortcuts'
@@ -76,10 +75,13 @@ function overview(out: Output): string {
             `${out.style(heading, 'bold')}\n` +
             commands.map(([usage, text]) => `  ${out.style(`hog ${usage}`.padEnd(width), 'bold')}${text}`).join('\n')
     )
-    const logo = out.logo()
-    const title = logo
-        ? beside(logo, [`${out.style('hog', 'bold')} ${VERSION}`, 'The PostHog command line'], 1).join('\n')
-        : `hog ${VERSION}, the PostHog command line`
+    // Beside the logo, the title starts on its second line.
+    const beside = ['', `${out.style('hog', 'bold')} ${VERSION}`, 'The PostHog command line']
+    const title =
+        out
+            .logo()
+            ?.map((row, index) => (beside[index] ? `${row}   ${beside[index]}` : row))
+            .join('\n') ?? `hog ${VERSION}, the PostHog command line`
     return (
         [
             title,
@@ -300,7 +302,7 @@ function createProgram(runtime: Runtime, mode: Mode, state: RunState, telemetry:
 
             const render = mode.format === 'json' ? node.agent : node.human
             if (render && !globals.raw) {
-                const view = node.logo && render === node.human ? await Output.forBrand(runtime, mode) : out
+                const view = node.logo?.(result as never) ? await Output.forBrand(runtime, mode, 'logo') : out
                 render({ result, out: view, args, options })
             } else if (result !== undefined) {
                 out.json(globals.raw && node.raw ? node.raw(result) : result)
@@ -647,7 +649,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
         if (mode.format === 'json') {
             program.outputHelp()
         } else {
-            runtime.writeStdout(overview(await Output.forBrand(runtime, mode)))
+            runtime.writeStdout(overview(await Output.forBrand(runtime, mode, 'logo')))
         }
         return EXIT_SUCCESS
     }
@@ -667,7 +669,7 @@ export async function run(argv: readonly string[], baseRuntime: Runtime): Promis
             }
         }
         // Scripts read the version alone. The strip is only for a person at a terminal.
-        const strip = (await Output.forBrand(runtime, mode)).strip()
+        const strip = (await Output.forBrand(runtime, mode, 'strip')).strip()
         runtime.writeStdout(strip ? `${strip} hog ${VERSION}\n` : `${VERSION}\n`)
         return EXIT_SUCCESS
     }

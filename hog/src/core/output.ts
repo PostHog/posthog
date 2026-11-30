@@ -1,9 +1,9 @@
 import Table from 'cli-table3'
 import { styleText } from 'node:util'
 
-import { type Background, canDrawColors, logo, strip } from '@/brand/draw'
+import { canDrawColors, strip } from '@/brand/draw'
 
-import type { Mode } from './agent'
+import { type Mode, personAtTerminal } from './agent'
 import { type HogError, SERVER_DETAIL_HIDDEN, withServerDetail } from './errors'
 import type { Runtime } from './runtime'
 
@@ -61,37 +61,43 @@ const STATUS_MARKS: Record<NonNullable<Report['status']>, { mark: string; styles
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}([T ]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/
 
-// Brand drawings are for a person at a terminal: never for agents, pipes or -o json, and not with
-// NO_COLOR.
-function brandShows(runtime: Runtime, mode: Mode): boolean {
-    return mode.color && mode.format === 'text' && mode.agent === undefined && runtime.stdoutIsTTY
+// What a brand view draws, worked out once by `forBrand`.
+interface Brand {
+    strip?: string
+    logo?: string[]
 }
 
 export class Output {
     constructor(
         private readonly runtime: Runtime,
         private readonly mode: Mode,
-        // Set only by `forBrand`, which asks the terminal for it.
-        private readonly background?: Background
+        private readonly brand: Brand = {}
     ) {}
 
-    // An Output that can draw the PostHog logo, for views that show it. Only then does hog ask the
-    // terminal for its background, because the question costs a round trip to the terminal.
-    static async forBrand(runtime: Runtime, mode: Mode): Promise<Output> {
-        const asks = brandShows(runtime, mode) && canDrawColors(runtime.stdoutColorDepth)
-        return new Output(runtime, mode, asks ? await runtime.terminalBackground() : undefined)
+    // An Output whose `strip()` or `logo()` draws, for a person at a color terminal that can show it.
+    // Only then does hog ask the terminal for its background, which costs a round trip, and only then
+    // does the logo's data load.
+    static async forBrand(runtime: Runtime, mode: Mode, draws: 'strip' | 'logo'): Promise<Output> {
+        const depth = runtime.stdoutColorDepth
+        const deepEnough = draws === 'logo' ? depth >= 24 : canDrawColors(depth)
+        if (!mode.color || !personAtTerminal(mode, runtime) || !deepEnough) {
+            return new Output(runtime, mode)
+        }
+        const background = await runtime.terminalBackground()
+        if (draws === 'strip') {
+            return new Output(runtime, mode, { strip: strip(depth, background) })
+        }
+        // A terminal that doesn't name its background gets no logo, rather than one that may vanish on it.
+        const logo = background ? (await import('@/brand/logo')).logo(background) : undefined
+        return new Output(runtime, mode, { logo })
     }
 
     strip(): string | undefined {
-        const depth = this.runtime.stdoutColorDepth
-        return brandShows(this.runtime, this.mode) && canDrawColors(depth) ? strip(depth, this.background) : undefined
+        return this.brand.strip
     }
 
-    // The logomark, 5 lines tall. It needs millions of colors and a background the terminal named, so
-    // it never draws in a version that vanishes on the background.
     logo(): string[] | undefined {
-        const fullColor = this.runtime.stdoutColorDepth >= 24
-        return brandShows(this.runtime, this.mode) && fullColor && this.background ? logo(this.background) : undefined
+        return this.brand.logo
     }
 
     style(text: string, ...styles: Style[]): string {

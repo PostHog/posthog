@@ -1,5 +1,15 @@
-// Written by scripts/build-logo.py from the PostHog logomark. Run it again instead of editing this file.
-// Each cell is a quadrant block, its foreground color and its background color, or null for the terminal's own.
+// The PostHog logomark in 5 lines of quadrant blocks. Its outline, with every covered cell as █:
+//
+//     ▐█▄ ██▄ ██▄
+//     ▐███████████▖
+//     ▐████████████▙▖
+//     ▐████████████▛▜▙▖
+//     ▐█████████████████▘
+//
+// Each cell is a quadrant block, its foreground color and its background color, or null for the
+// terminal's own. `light` has the logomark's own colors. `dark` has the same cells in creams, because
+// the black head would vanish on a dark terminal: each column in its own band, lighter from left to
+// right, and the head the lightest. At this size the snout is the single ▘ at the end of the last line.
 
 export type LogoCell = readonly [glyph: string, foreground: string | null, background: string | null]
 
