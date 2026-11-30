@@ -13,6 +13,7 @@ from products.slack_app.backend.models import SlackChannel
 from products.slack_app.backend.services.channel_metadata import (
     GROUP_LOOKUP_RETRY_SECONDS,
     METADATA_REFRESH_SECONDS,
+    ChannelRefresh,
     OwnerGroup,
     parse_owner_groups,
     refresh_channel_metadata,
@@ -66,7 +67,9 @@ class TestRefreshChannelMetadata:
             }
         )
 
-        assert refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01") == ChannelRefresh.STORED
+        )
 
         channel = SlackChannel.objects.get(slack_workspace_id="T01", slack_channel_id="C01")
         assert (channel.topic, channel.purpose) == ("Replays and <!subteam^S0123|@team-replay>", "Session replay R&D")
@@ -85,7 +88,9 @@ class TestRefreshChannelMetadata:
             {"is_channel": True, "topic": {"value": "Owned by <!subteam^S0123>"}}, missing_scopes=missing_scopes
         )
 
-        assert refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01") == ChannelRefresh.STORED
+        )
 
         channel = SlackChannel.objects.get(slack_channel_id="C01")
         assert channel.owner_groups == [{"id": "S0123", "handle": expected_handle}]
@@ -100,7 +105,9 @@ class TestRefreshChannelMetadata:
         slack = _slack({"is_channel": True, "topic": {"value": "Owned by <!subteam^S0123>"}})
         slack.client.usergroups_list.side_effect = TimeoutError()
 
-        assert refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01") == ChannelRefresh.STORED
+        )
 
         assert SlackChannel.objects.get(slack_channel_id="C01").owner_groups == [
             {"id": "S0123", "handle": "team-replay"}
@@ -122,7 +129,10 @@ class TestRefreshChannelMetadata:
             if read_in_flight:
                 cache.set("slack_app_usergroup_handles:T01:read", 1, timeout=60)
 
-            assert refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+            assert (
+                refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+                == ChannelRefresh.STORED
+            )
             traveller.shift(timedelta(seconds=GROUP_LOOKUP_RETRY_SECONDS + 60))
 
             assert (cache.get(slot) is None) == retries_soon
@@ -152,7 +162,10 @@ class TestRefreshChannelMetadata:
         ],
     )
     def test_skips_channels_whose_page_the_organization_must_not_read(self, channel: dict) -> None:
-        assert not refresh_channel_metadata(_slack(channel), slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(_slack(channel), slack_workspace_id="T01", slack_channel_id="C01")
+            != ChannelRefresh.STORED
+        )
         assert not SlackChannel.objects.filter(slack_channel_id="C01").exists()
 
     def test_a_channel_that_turned_private_loses_its_stored_description(self) -> None:
@@ -170,10 +183,13 @@ class TestRefreshChannelMetadata:
     def test_an_archived_channel_keeps_its_description(self) -> None:
         SlackChannel.objects.create(slack_workspace_id="T01", slack_channel_id="C01", topic="Replays")
 
-        assert not refresh_channel_metadata(
-            _slack({"is_channel": True, "is_archived": True, "topic": {"value": "Old"}}),
-            slack_workspace_id="T01",
-            slack_channel_id="C01",
+        assert (
+            refresh_channel_metadata(
+                _slack({"is_channel": True, "is_archived": True, "topic": {"value": "Old"}}),
+                slack_workspace_id="T01",
+                slack_channel_id="C01",
+            )
+            == ChannelRefresh.ARCHIVED
         )
 
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == "Replays"
@@ -188,7 +204,10 @@ class TestRefreshChannelMetadata:
 
         slack.client.conversations_info.side_effect = turned_off_meanwhile
 
-        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+            == ChannelRefresh.OPTED_OUT
+        )
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
 
     def test_a_channel_that_turned_the_notes_off_is_not_read(self) -> None:
@@ -197,7 +216,9 @@ class TestRefreshChannelMetadata:
         )
         slack = _slack({"is_channel": True, "topic": {"value": "Replays"}})
 
-        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01") != ChannelRefresh.STORED
+        )
         slack.client.conversations_info.assert_not_called()
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
 
@@ -211,7 +232,10 @@ class TestRefreshChannelMetadata:
         SlackChannel.objects.create(slack_workspace_id="T01", slack_channel_id="C01", topic="Replays")
         slack_error = SlackApiError(error, response={"ok": False, "error": error})
 
-        assert not refresh_channel_metadata(_slack(error=slack_error), slack_workspace_id="T01", slack_channel_id="C01")
+        assert (
+            refresh_channel_metadata(_slack(error=slack_error), slack_workspace_id="T01", slack_channel_id="C01")
+            != ChannelRefresh.STORED
+        )
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == expected_topic
 
 

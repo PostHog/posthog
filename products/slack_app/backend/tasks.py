@@ -26,7 +26,7 @@ from products.slack_app.backend.logic.interview_recruitment import (
     linked_posthog_user,
     offer_frustration_invite,
 )
-from products.slack_app.backend.services.channel_metadata import refresh_channel_metadata
+from products.slack_app.backend.services.channel_metadata import ChannelRefresh, refresh_channel_metadata
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration, with_teams
 from products.slack_app.backend.slack_link_unfurl import add_artifact_image_to_unfurl, start_unfurl_charts
 from products.slack_app.backend.temporal.types import SlackUnfurlChartRequest
@@ -87,9 +87,10 @@ def refresh_slack_channel_metadata(*, team_id: int, integration_id: int, slack_c
     if not is_slack_app_channel_context_enabled(integration):
         return
     slack = SlackIntegration(integration, source="slack_app_channel_metadata")
-    if refresh_channel_metadata(
+    refresh = refresh_channel_metadata(
         slack, slack_workspace_id=integration.integration_id, slack_channel_id=slack_channel_id
-    ):
+    )
+    if refresh == ChannelRefresh.STORED:
         enroll_channel(slack, integration, slack_channel_id)
 
 

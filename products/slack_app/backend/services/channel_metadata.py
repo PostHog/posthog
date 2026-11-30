@@ -7,6 +7,7 @@ team before any summary of its messages exists.
 import re
 import html
 import dataclasses
+from enum import StrEnum
 
 from django.core.cache import cache
 from django.db import transaction
@@ -35,6 +36,18 @@ LOOKUP_RETRY_SECONDS = 15 * 60
 ACCESS_LOST_ERRORS = frozenset({"channel_not_found", "missing_scope", "not_in_channel"})
 # Slack writes a user group tag as `<!subteam^S0123|@team-replay>`, and older clients leave out the label.
 _SUBTEAM_RE = re.compile(r"<!subteam\^(S[A-Z0-9]+)(?:\|@?([^>]*))?>")
+
+
+class ChannelRefresh(StrEnum):
+    """What a refresh did with a channel."""
+
+    STORED = "stored"
+    ARCHIVED = "archived"
+    # The channel turned private or shared, or the app lost access, so its description was cleared.
+    REMOVED = "removed"
+    OPTED_OUT = "opted_out"
+    # Slack could not answer now. The stored description stays as it was.
+    UNAVAILABLE = "unavailable"
 
 
 @frozen
@@ -149,8 +162,10 @@ def schedule_channel_metadata_refresh(
                 logger.warning("slack_app_channel_metadata_slot_release_failed", integration_id=integration.id)
 
 
-def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str, slack_channel_id: str) -> bool:
-    """Store the channel's topic, purpose and owner groups. Returns whether it stored them.
+def refresh_channel_metadata(
+    slack: SlackIntegration, *, slack_workspace_id: str, slack_channel_id: str
+) -> ChannelRefresh:
+    """Store the channel's topic, purpose and owner groups, and say what it did.
 
     Only public channels that are not shared beyond this workspace qualify, because their context page is
     readable by the whole organization. A channel that turned the notes off is not read at all, and an archived
@@ -158,23 +173,23 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
     """
     channel_row = SlackChannel.objects.filter(slack_workspace_id=slack_workspace_id, slack_channel_id=slack_channel_id)
     if channel_row.filter(context_opted_out_at__isnull=False).exists():
-        return False
+        return ChannelRefresh.OPTED_OUT
     lookup = lookup_channel_info(slack, slack_channel_id)
     channel = lookup.channel
     if channel is None:
         if lookup.error in ACCESS_LOST_ERRORS:
             # The day's slot stays taken: asking again tomorrow is soon enough for a channel the app can't read.
             clear_stored_description(slack_workspace_id, slack_channel_id)
-        else:
-            # A rate limit or a network error: let a mention try again after a short wait, not on the next message.
-            cache.set(_refresh_slot_key(slack.integration.id, slack_channel_id), 1, timeout=LOOKUP_RETRY_SECONDS)
-        return False
+            return ChannelRefresh.REMOVED
+        # A rate limit or a network error: let a mention try again after a short wait, not on the next message.
+        cache.set(_refresh_slot_key(slack.integration.id, slack_channel_id), 1, timeout=LOOKUP_RETRY_SECONDS)
+        return ChannelRefresh.UNAVAILABLE
     if not channel.get("is_channel") or channel.get("is_private") or is_shared_channel(channel):
         # A channel that was public can turn private or shared, so its old description must not stay readable.
         clear_stored_description(slack_workspace_id, slack_channel_id)
-        return False
+        return ChannelRefresh.REMOVED
     if channel.get("is_archived"):
-        return False
+        return ChannelRefresh.ARCHIVED
 
     # Slack escapes &, < and > in this text. Tags are read before unescaping, so an escaped `&lt;` cannot form one.
     raw_topic = str((channel.get("topic") or {}).get("value") or "")
@@ -191,7 +206,7 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
     with transaction.atomic():
         # Someone can turn the notes off while Slack answers, so the opt-out is checked again under the row lock.
         if channel_row.select_for_update().filter(context_opted_out_at__isnull=False).first() is not None:
-            return False
+            return ChannelRefresh.OPTED_OUT
         SlackChannel.objects.update_or_create(
             slack_workspace_id=slack_workspace_id,
             slack_channel_id=slack_channel_id,
@@ -204,4 +219,4 @@ def refresh_channel_metadata(slack: SlackIntegration, *, slack_workspace_id: str
         )
     if not lookup_answered:
         cache.set(_refresh_slot_key(slack.integration.id, slack_channel_id), 1, timeout=GROUP_LOOKUP_RETRY_SECONDS)
-    return True
+    return ChannelRefresh.STORED

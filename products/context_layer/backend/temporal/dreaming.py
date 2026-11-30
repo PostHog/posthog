@@ -23,6 +23,7 @@ from django.utils import timezone
 import structlog
 import temporalio.common
 import temporalio.workflow
+import temporalio.exceptions
 from asgiref.sync import sync_to_async
 from temporalio import activity
 from temporalio.common import WorkflowIDReusePolicy
@@ -30,6 +31,11 @@ from temporalio.common import WorkflowIDReusePolicy
 from posthog.dataclasses import frozen
 from posthog.models.team.team import Team
 from posthog.ph_client import ph_scoped_capture
+from posthog.slack.context_channels import (
+    SYNC_SLACK_CONTEXT_CHANNELS_ACTIVITY,
+    SlackContextChannel,
+    SyncSlackContextChannelsInput,
+)
 from posthog.temporal.common.base import PostHogWorkflow
 from posthog.temporal.common.client import sync_connect
 from posthog.temporal.oauth import CONTEXT_LAYER_INTERNAL_SCOPE, MCP_READ_SCOPES
@@ -48,6 +54,8 @@ FAILURE_STREAK_PAUSE_THRESHOLD = 3
 SKILLS_DIR = Path(__file__).parent.parent.parent / "skills"
 COORDINATOR_DISTINCT_ID = "context-layer-coordinator"
 COMPLETED_TASK_RECOVERY_WINDOW = dt.timedelta(days=7)
+# Marks executions that read Slack channels before dispatch, so older histories replay without that activity.
+SLACK_CHANNELS_PATCH = "context-layer-slack-channels-2026-11"
 
 
 def _capture_lane_event(distinct_id: str, event: str, properties: dict[str, str | int]) -> None:
@@ -70,6 +78,8 @@ class DreamCoordinatorOutput:
 @frozen
 class DispatchDreamRunInput:
     organization_id: str
+    # Read by the slack_app activity just before dispatch. Empty for an organization without enrolled channels.
+    slack_channels: tuple[SlackContextChannel, ...] = ()
 
 
 @frozen
@@ -178,6 +188,9 @@ async def dispatch_dream_run(input: DispatchDreamRunInput) -> DispatchDreamRunOu
     from products.context_layer.backend.enablement import (  # noqa: PLC0415 — avoids the enablement/Temporal import cycle
         import_channel_context,
     )
+    from products.context_layer.backend.slack_channels import (  # noqa: PLC0415 — keeps the Slack client off the Temporal import path
+        import_slack_channels,
+    )
     from products.tasks.backend.facade.agents import (  # noqa: PLC0415 because the heavy sandbox stack should load only when a dream dispatches
         CustomPromptSandboxContext,
         create_task_and_trigger,
@@ -189,6 +202,15 @@ async def dispatch_dream_run(input: DispatchDreamRunInput) -> DispatchDreamRunOu
 
     try:
         await sync_to_async(import_channel_context, thread_sensitive=False)(input.organization_id)
+        try:
+            await sync_to_async(import_slack_channels, thread_sensitive=False)(
+                input.organization_id, input.slack_channels
+            )
+        except Exception:
+            # Slack pages only add to what the dream reads, so a Slack or wiki failure here must not cancel the dream.
+            logger.warning(
+                "context_layer.dreaming.slack_import_failed", organization_id=input.organization_id, exc_info=True
+            )
         # Read the previous night's stamp before _record_dispatch_success
         # overwrites it: it starts the activity window this dream reviews.
         previous_dream_started_at = target.config.last_dream_started_at
@@ -286,15 +308,7 @@ class ContextLayerDreamCoordinatorWorkflow(PostHogWorkflow):
         # activity's try, or the server-enforced activity timeout) can't sink
         # the other orgs' dreams; each unstamped lane requalifies tomorrow.
         results = await asyncio.gather(
-            *(
-                temporalio.workflow.execute_activity(
-                    dispatch_dream_run,
-                    DispatchDreamRunInput(organization_id=organization_id),
-                    start_to_close_timeout=dt.timedelta(minutes=2),
-                    retry_policy=temporalio.common.RetryPolicy(maximum_attempts=1),
-                )
-                for organization_id in candidates
-            ),
+            *(_dream(organization_id) for organization_id in candidates),
             return_exceptions=True,
         )
         dispatched = 0
@@ -319,12 +333,40 @@ class ContextLayerDreamCoordinatorWorkflow(PostHogWorkflow):
 class ContextLayerBootstrapDreamWorkflow(PostHogWorkflow):
     @temporalio.workflow.run
     async def run(self, input: DispatchDreamRunInput) -> DispatchDreamRunOutput:
-        return await temporalio.workflow.execute_activity(
-            dispatch_dream_run,
-            input,
-            start_to_close_timeout=dt.timedelta(minutes=2),
-            retry_policy=temporalio.common.RetryPolicy(maximum_attempts=1),
+        return await _dream(input.organization_id)
+
+
+async def _dream(organization_id: str) -> DispatchDreamRunOutput:
+    slack_channels: tuple[SlackContextChannel, ...] = ()
+    if temporalio.workflow.patched(SLACK_CHANNELS_PATCH):
+        slack_channels = await _read_slack_channels(organization_id)
+    return await temporalio.workflow.execute_activity(
+        dispatch_dream_run,
+        DispatchDreamRunInput(organization_id=organization_id, slack_channels=slack_channels),
+        start_to_close_timeout=dt.timedelta(minutes=2),
+        retry_policy=temporalio.common.RetryPolicy(maximum_attempts=1),
+    )
+
+
+async def _read_slack_channels(organization_id: str) -> tuple[SlackContextChannel, ...]:
+    """The organization's enrolled Slack channels, read by the slack_app activity, which runs on this queue."""
+    try:
+        channels = await temporalio.workflow.execute_activity(
+            SYNC_SLACK_CONTEXT_CHANNELS_ACTIVITY,
+            SyncSlackContextChannelsInput(organization_id=organization_id),
+            result_type=list[SlackContextChannel],
+            # The schedule bound also ends the wait when no worker hosts the activity.
+            schedule_to_close_timeout=dt.timedelta(minutes=10),
+            start_to_close_timeout=dt.timedelta(minutes=5),
+            retry_policy=temporalio.common.RetryPolicy(maximum_attempts=2),
         )
+    except temporalio.exceptions.ActivityError:
+        # Slack pages only add to what the dream reads, so a failed read must not cancel the dream.
+        temporalio.workflow.logger.warning(
+            "context-layer slack channel read failed", extra={"organization_id": organization_id}
+        )
+        return ()
+    return tuple(channels)
 
 
 def trigger_bootstrap_dream(organization_id: str) -> None:
