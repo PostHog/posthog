@@ -9113,7 +9113,7 @@ class TestExperimentRunningTimeCalculation(_HoistFlagConfigClientMixin, APILicen
         self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.json())
         return response.json()
 
-    def test_create_with_legacy_parameters_does_not_populate_running_time_calculation(self):
+    def test_create_with_legacy_parameters_populates_only_the_effect(self):
         created = self._create_experiment(
             parameters={
                 "minimum_detectable_effect": 25,
@@ -9123,11 +9123,10 @@ class TestExperimentRunningTimeCalculation(_HoistFlagConfigClientMixin, APILicen
             }
         )
 
-        # Legacy calculator keys in `parameters` are no longer mirrored into the canonical field.
-        self.assertEqual(created["running_time_calculation"], {})
+        self.assertEqual(created["running_time_calculation"], {"minimum_detectable_effect": 25})
 
         experiment = Experiment.objects.get(pk=created["id"])
-        self.assertEqual(experiment.running_time_calculation, {})
+        self.assertEqual(experiment.running_time_calculation, {"minimum_detectable_effect": 25})
 
     def test_create_with_running_time_calculation_does_not_touch_parameters(self):
         created = self._create_experiment(

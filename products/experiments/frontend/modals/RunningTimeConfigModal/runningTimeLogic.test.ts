@@ -223,6 +223,11 @@ describe('runningTimeLogic', () => {
                 changes: { parameters: { minimum_detectable_effect: 10 } },
                 expected: 10,
             },
+            {
+                name: 'an effect that is not positive falls through to the default',
+                changes: { parameters: { minimum_detectable_effect: 0 } },
+                expected: 30,
+            },
         ])('$name', async ({ changes, expected }) => {
             runningTimeTargetMock.mockResolvedValue({
                 recommended_sample_size: 2000,

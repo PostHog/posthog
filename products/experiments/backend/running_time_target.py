@@ -363,9 +363,13 @@ def planned_minimum_detectable_effect(experiment: Experiment, team_config: TeamE
 
 
 def valid_minimum_detectable_effect(value: object) -> float | None:
-    if isinstance(value, int | float) and not isinstance(value, bool) and value > 0:
+    if not isinstance(value, int | float) or isinstance(value, bool) or value <= 0:
+        return None
+    try:
         return float(value)
-    return None
+    except OverflowError:
+        # The JSON fields store integers of any size, and one past the float range must not fail the request.
+        return None
 
 
 def is_manual_running_time(experiment: Experiment) -> bool:

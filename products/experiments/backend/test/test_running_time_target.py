@@ -309,6 +309,7 @@ class TestPlannedMinimumDetectableEffect:
                 12,
             ),
             ("parameters_not_positive", {}, {"minimum_detectable_effect": 0}, 20, 20),
+            ("parameters_past_the_float_range", {}, {"minimum_detectable_effect": 10**400}, 20, 20),
             ("team_default", {}, {}, 20, 20),
             ("product_default", {}, {}, None, 30),
         ]

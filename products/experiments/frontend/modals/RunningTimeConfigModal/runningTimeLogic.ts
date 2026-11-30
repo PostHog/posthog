@@ -40,6 +40,7 @@ import {
     daysFromToday,
     rescaleSampleSize,
     RunningTimeOutlook,
+    validMinimumDetectableEffect,
 } from './calculations'
 
 export interface RunningTimeLogicProps {
@@ -422,8 +423,8 @@ export const runningTimeLogic = kea<runningTimeLogicType>([
                 return {
                     mode: isPreLaunch || isManualMode ? 'manual' : 'automatic',
                     mde:
-                        experiment?.running_time_calculation?.minimum_detectable_effect ??
-                        experiment?.parameters?.minimum_detectable_effect ??
+                        validMinimumDetectableEffect(experiment?.running_time_calculation?.minimum_detectable_effect) ??
+                        validMinimumDetectableEffect(experiment?.parameters?.minimum_detectable_effect) ??
                         defaultMinimumDetectableEffect,
                     metricType: (exposureEstimateConfig?.manualMetricType as ManualCalculatorMetricType) ?? 'funnel',
                     baselineValue: exposureEstimateConfig?.manualBaselineValue ?? 5,
