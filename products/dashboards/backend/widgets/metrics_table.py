@@ -6,7 +6,6 @@ from typing import Any
 
 from django.utils import timezone
 
-
 from posthog.clickhouse.query_tagging import Feature, Product, tags_context
 from posthog.models.team import Team
 from posthog.models.user import User

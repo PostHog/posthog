@@ -191,24 +191,21 @@ describe('TraceDrawer', () => {
     it.each([
         { access: AccessControlLevel.Viewer, shows: true },
         { access: AccessControlLevel.None, shows: false },
-    ])(
-        'with metrics access: $access, shows the Metrics tab: $shows',
-        ({ access, shows }) => {
-            window.POSTHOG_APP_CONTEXT = {
-                ...window.POSTHOG_APP_CONTEXT,
-                resource_access_control: {
-                    ...window.POSTHOG_APP_CONTEXT?.resource_access_control,
-                    [AccessControlResourceType.Metrics]: access,
-                },
-            } as AppContext
-            renderDrawer({ spans: [makeSpan({ trace_id: 'abc123', span_id: 'span-1', is_root_span: true })] })
+    ])('with metrics access: $access, shows the Metrics tab: $shows', ({ access, shows }) => {
+        window.POSTHOG_APP_CONTEXT = {
+            ...window.POSTHOG_APP_CONTEXT,
+            resource_access_control: {
+                ...window.POSTHOG_APP_CONTEXT?.resource_access_control,
+                [AccessControlResourceType.Metrics]: access,
+            },
+        } as AppContext
+        renderDrawer({ spans: [makeSpan({ trace_id: 'abc123', span_id: 'span-1', is_root_span: true })] })
 
-            const tabBar = within(
-                document.querySelector('[data-attr="tracing-inspector-tabs"] [role="tablist"]') as HTMLElement
-            )
-            expect(tabBar.queryByText('Metrics') !== null).toBe(shows)
-        }
-    )
+        const tabBar = within(
+            document.querySelector('[data-attr="tracing-inspector-tabs"] [role="tablist"]') as HTMLElement
+        )
+        expect(tabBar.queryByText('Metrics') !== null).toBe(shows)
+    })
 
     // Fails when a click on the tab already on screen sends the tab event. The span has no query, so the chosen
     // Query tab falls back to Attributes, and a click on Attributes changes nothing the person sees. The click on

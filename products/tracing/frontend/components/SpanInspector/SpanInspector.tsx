@@ -1,9 +1,7 @@
-
 import { LemonTabs } from '@posthog/lemon-ui'
 
 import { CodeSnippet, Language } from 'lib/components/CodeSnippet'
 import { JSONViewer } from 'lib/components/JSONViewer'
-import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { canViewMetrics } from 'products/metrics/frontend/metricsAccess'
 

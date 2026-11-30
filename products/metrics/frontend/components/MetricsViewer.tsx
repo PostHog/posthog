@@ -2,7 +2,6 @@ import { useActions, useMountedLogic, useValues } from 'kea'
 import { useEffect } from 'react'
 
 import { AddToDashboardModal } from 'lib/components/AddToDashboard/AddToDashboardModal'
-import { useFeatureFlag } from 'lib/hooks/useFeatureFlag'
 import { NewDashboardModal } from 'scenes/dashboard/NewDashboardModal'
 import { teamLogic } from 'scenes/teamLogic'
 
