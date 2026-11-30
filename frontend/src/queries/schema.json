@@ -64244,7 +64244,7 @@
                     "type": "string"
                 }
             },
-            "required": ["distinct_id", "email", "first_name", "id", "type", "uuid"],
+            "required": ["distinct_id", "email", "first_name", "id", "uuid"],
             "type": "object"
         },
         "UserTypeEnumApi": {

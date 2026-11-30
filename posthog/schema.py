@@ -9310,7 +9310,7 @@ class UserBasicType(BaseModel):
     is_email_verified: Any | None = None
     last_name: str | None = None
     role_at_organization: str | None = None
-    type: UserTypeEnumApi
+    type: UserTypeEnumApi | None = None
     uuid: str
 
 
