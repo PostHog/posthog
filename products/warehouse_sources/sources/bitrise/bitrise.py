@@ -582,12 +582,7 @@ def _build_test_results_source(
             # The endpoint has no paging params, and `limit` is only an optional cap, so one
             # unlimited request returns every test case of the build.
             "paginator": SinglePagePaginator(),
-            # Bitrise answers 403 only when the app's workspace plan has no test reports. A token can
-            # see apps of several workspaces, so skip that app rather than fail the whole table.
-            "response_actions": [
-                {"status_code": 403, "action": "ignore"},
-                {"status_code": 404, "action": "ignore"},
-            ],
+            "response_actions": [{"status_code": 404, "action": "ignore"}],
         },
         "data_map": _explode_build_test_results,
     }

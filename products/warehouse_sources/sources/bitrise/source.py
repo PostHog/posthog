@@ -106,7 +106,8 @@ You can create a personal access token in your [Bitrise security settings](https
             if endpoint == "build_test_results":
                 return (
                     "Fetches test results for every finished build, one request per build. "
-                    "Needs a Bitrise plan that includes test reports. Disabled by default because of the API cost"
+                    "Every app the token can see needs a Bitrise plan that includes test reports. "
+                    "Disabled by default because of the API cost"
                 )
             return None
 
