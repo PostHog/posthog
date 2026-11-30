@@ -1,0 +1,61 @@
+{
+    "credits_per_dollar": 100,
+    "models": {
+        "gemini-3.5-flash-lite": {
+            "tier": "flash lite",
+            "input_usd_per_1m": 0.3,
+            "output_usd_per_1m": 2.5,
+            "credits_per_observation": 2,
+            "retired": false
+        },
+        "gemini-3-flash-preview": {
+            "tier": "flash",
+            "input_usd_per_1m": 0.5,
+            "output_usd_per_1m": 3.0,
+            "credits_per_observation": 5,
+            "retired": false
+        },
+        "gemini-3.8-flash": {
+            "tier": "flash",
+            "input_usd_per_1m": 1.5,
+            "output_usd_per_1m": 7.5,
+            "credits_per_observation": 15,
+            "retired": false
+        },
+        "gemini-3.7-flash": {
+            "tier": "flash",
+            "input_usd_per_1m": 1.5,
+            "output_usd_per_1m": 7.5,
+            "credits_per_observation": 15,
+            "retired": true
+        },
+        "gemini-3.6-flash": {
+            "tier": "flash",
+            "input_usd_per_1m": 1.5,
+            "output_usd_per_1m": 7.5,
+            "credits_per_observation": 15,
+            "retired": true
+        },
+        "gemini-2.5-flash": {
+            "tier": "flash",
+            "input_usd_per_1m": 0.3,
+            "output_usd_per_1m": 2.5,
+            "credits_per_observation": 2,
+            "retired": true
+        },
+        "gemini-3.5-flash": {
+            "tier": "flash",
+            "input_usd_per_1m": 1.5,
+            "output_usd_per_1m": 9.0,
+            "credits_per_observation": 15,
+            "retired": true
+        },
+        "gemini-3.1-flash-lite-preview": {
+            "tier": "flash lite",
+            "input_usd_per_1m": 0.25,
+            "output_usd_per_1m": 1.5,
+            "credits_per_observation": 2,
+            "retired": true
+        }
+    }
+}
