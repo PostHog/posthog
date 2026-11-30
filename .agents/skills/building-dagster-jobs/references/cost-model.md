@@ -24,7 +24,7 @@ Each of these looked harmless on a small fleet and grew with it.
 | Two ops in sequence where the second only consumes the first         | One extra op per run                         | One op                                                               |
 | Hourly cadence for data that changes daily or is cached for days     | Runs per day                                 | Run at the cadence the consumer needs                                |
 
-The cheapest fix is usually a fixed number of ops per run. Run time stays the same when the op count stays at or above the executor's concurrency.
+The cheapest fix is usually a fixed number of ops per run. Run time stays close to the old run time when the batch count stays at or above the executor's concurrency and items take about the same time. `bounded_batches` balances item counts, not processing time. When item cost varies, measure how long each batch takes and keep more batches than workers, so one slow batch does not hold the run while other workers sit idle.
 
 ## Measuring a job's cost
 

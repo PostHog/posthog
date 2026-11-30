@@ -4,7 +4,7 @@ Each entry gives the symptom you see, the cause, and the fix.
 
 ## Fan-out and outputs
 
-- **Downstream ops never run on an empty day.** A `DynamicOut` op that yields nothing skips every mapped op and the `.collect()` consumer. If the consumer must run, yield one empty batch.
+- **Downstream ops never run on an empty day.** An optional `DynamicOut` (`is_required=False`) that yields nothing skips every mapped op and the `.collect()` consumer. A required `DynamicOut`, the default, skips the mapped ops but still runs the `.collect()` consumer with an empty list. Do not yield an empty batch from a required output to keep the consumer running: it only adds a mapped op execution.
 - **`add_output_metadata` fails the op.** Each output takes metadata once. A loop that calls it per item, or a helper that calls it inside a function the op calls twice, raises. Return the values and report them once from the op.
 - **`add_output_metadata` on a `DynamicOut` op fails.** It needs a `mapping_key`. Report run totals from the summarizing op instead.
 

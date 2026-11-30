@@ -30,7 +30,7 @@ Work through these in order. Each one names the shared helper that already solve
 2. **Overlap.** Decorate a schedule with `@skip_if_already_running`, or call `check_for_concurrent_runs`, unless overlapping runs are safe and cheap.
    Add `@skip_on_kill_switch` to schedules that query ClickHouse.
 3. **Fan-out.** Split work into a fixed number of batches with `bounded_batches(items, max_batches=..., min_batch_size=...)`, not into one op per N rows.
-   Set `max_batches` near the executor's `max_concurrent`: more batches add no parallelism, only ops.
+   Start `max_batches` near the executor's `max_concurrent`: more batches add no parallelism, only ops. When items vary in cost, measure batch durations and allow a few batches per worker, so the slowest batch does not set the run time.
    Keep query sizes bounded by chunking inside the service function (`itertools.batched`), not by adding ops.
 4. **CPU parallelism.** When shards exist only so CPU-bound Python gets its own process, run them with `run_in_processes(fn, shards)` inside one op instead of mapping one op per shard.
    Shard code takes a `LogContext`, so a child process can pass `ProcessLogContext(log=...)`.
