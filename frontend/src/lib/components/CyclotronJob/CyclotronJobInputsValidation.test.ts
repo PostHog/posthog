@@ -423,6 +423,20 @@ describe('CyclotronJobInputsValidation', () => {
                 expect(result.errors).toEqual({})
             })
 
+            it('should not parse liquid in a nested value when the schema disables templating', () => {
+                const inputs = {
+                    config: { templating: 'liquid' as const, value: { nested: { name: '{% invalid %}' } } },
+                }
+                const schema: CyclotronJobInputSchemaType[] = [
+                    { key: 'config', type: 'dictionary', label: 'Config', templating: false },
+                ]
+
+                const result = CyclotronJobInputsValidation.validate(inputs, schema)
+
+                expect(result.valid).toBe(true)
+                expect(result.errors).toEqual({})
+            })
+
             it('should warn on a templating mismatch nested inside a dictionary value', () => {
                 const inputs = {
                     config: {
