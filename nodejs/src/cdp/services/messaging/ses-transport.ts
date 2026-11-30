@@ -2,6 +2,7 @@ import { SESv2Client, SESv2ClientConfig, SendEmailCommand, SendEmailCommandInput
 import { NodeHttpHandler } from '@smithy/node-http-handler'
 import { Agent as HttpAgent } from 'node:http'
 import { Agent as HttpsAgent } from 'node:https'
+import { Socket } from 'node:net'
 import { Duplex } from 'node:stream'
 import { Counter, Histogram } from 'prom-client'
 
@@ -48,9 +49,17 @@ const failuresBeforeTheRequestLeft = new WeakSet<object>()
 
 const isObject = (value: unknown): value is object => typeof value === 'object' && value !== null
 
+const TCP_KEEPALIVE_INITIAL_DELAY_MS = 1000
+
+const probesASilentPeer = (socket: Duplex): socket is Duplex & Pick<Socket, 'setKeepAlive'> =>
+    'setKeepAlive' in socket && typeof socket.setKeepAlive === 'function'
+
 const markFailuresUntil =
     (readyEvent: 'connect' | 'secureConnect') =>
     (socket: Duplex | null | undefined): Duplex | null | undefined => {
+        if (socket && probesASilentPeer(socket)) {
+            socket.setKeepAlive(true, TCP_KEEPALIVE_INITIAL_DELAY_MS)
+        }
         let ready = false
         socket?.once(readyEvent, () => {
             ready = true
@@ -135,15 +144,17 @@ const FIRST_STEP_AFTER_SIGNING = 'deserialize'
 
 const BENEATH_THE_DESERIALIZER = 'low'
 
-const sesReadAndRefused = (response: unknown): boolean => {
+const sesRefusalStatusOf = (response: unknown): number | undefined => {
     const statusCode = (response as { statusCode?: number } | undefined)?.statusCode
-    return statusCode !== undefined && statusCode >= 400 && statusCode < 500
+    return statusCode !== undefined && statusCode >= 400 && statusCode < 500 ? statusCode : undefined
 }
+
+const SES_THROTTLE_STATUS = 429
 
 type Attempt =
     | { reached: 'not_started' }
     | { reached: 'never_left_the_worker'; why: string }
-    | { reached: 'ses_refused_it' }
+    | { reached: 'ses_refused_it'; status: number }
     | { reached: 'may_have_reached_ses' }
 
 function watchTheAttempt(command: SendEmailCommand): () => Attempt {
@@ -153,8 +164,9 @@ function watchTheAttempt(command: SendEmailCommand): () => Attempt {
             attempt = { reached: 'may_have_reached_ses' }
             try {
                 const httpAnswer = await next(args)
-                if (sesReadAndRefused(httpAnswer.response)) {
-                    attempt = { reached: 'ses_refused_it' }
+                const status = sesRefusalStatusOf(httpAnswer.response)
+                if (status !== undefined) {
+                    attempt = { reached: 'ses_refused_it', status }
                 }
                 return httpAnswer
             } catch (error) {
@@ -182,8 +194,19 @@ function failedSend(attempt: Attempt, error: unknown, deadline: AbortSignal | un
                 : { kind: 'not_sent', reason: 'never_reached_ses', message: messageOf(error) }
         case 'ses_refused_it': {
             const name = errorNameOf(error) ?? 'Error'
-            return isOneOf(SES_THROTTLE_ERROR_NAMES, name)
-                ? { kind: 'not_sent', reason: 'throttled', errorName: name, message: messageOf(error) }
+            if (isOneOf(SES_THROTTLE_ERROR_NAMES, name)) {
+                return { kind: 'not_sent', reason: 'throttled', errorName: name, message: messageOf(error) }
+            }
+            if (attempt.status === SES_THROTTLE_STATUS) {
+                return {
+                    kind: 'not_sent',
+                    reason: 'throttled',
+                    errorName: 'TooManyRequestsException',
+                    message: messageOf(error),
+                }
+            }
+            return deadline?.aborted
+                ? { kind: 'not_sent', reason: 'before_deadline', cause: error }
                 : { kind: 'refused', errorName: name, message: messageOf(error) }
         }
         case 'may_have_reached_ses':

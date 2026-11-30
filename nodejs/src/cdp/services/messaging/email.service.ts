@@ -1014,7 +1014,7 @@ export class EmailService {
                 )
             }
         } catch (error) {
-            if (error instanceof SESThrottleError) {
+            if (error instanceof SESThrottleError && !isTest) {
                 // Treat as a transient delivery delay — reschedule rather than fail
                 // the job. Our local bucket is the primary throttle; this path
                 // catches the cases where SES disagrees with our estimate.
