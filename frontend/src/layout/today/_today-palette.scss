@@ -1,0 +1,49 @@
+// The Today palette names the quill tokens the layout uses. Quill defines its tokens only inside
+// [data-quill], and a custom property resolves where it is declared, so every [data-quill] root that uses
+// the palette declares it again. Each token falls back for the app layout behind the rail: the paper to the
+// app token quill's background is matched to, and the rest to their former literal values.
+// Colours with no quill counterpart (body text, input borders, the button, the accents) stay literal.
+.Today,
+.Today__page,
+.TodayAppLayout,
+.TodayHoverMark__popup,
+.TodayImplementMenu {
+    --today-ink: var(--foreground, #151515);
+    --today-muted: var(--muted-foreground, #8d8d88);
+    --today-faint: var(--subtle-foreground, #a3a39e);
+
+    // `--color-bg-primary` cannot be the first choice: inside [data-quill], quill-bridge rebinds it to the brand color.
+    --today-paper: var(--background, var(--color-bg-primary));
+    --today-line: var(--border, #e5e5e0);
+    --today-card: var(--card, #fff);
+    --today-soft: var(--muted, #efefeb);
+    --today-body-text: #454541;
+    --today-input-border: #deded8;
+    --today-focus-border: #a7a7a0;
+    --today-button: #151515;
+    --today-button-text: #fff;
+    --today-ease: cubic-bezier(0.23, 1, 0.32, 1);
+    --today-ease-in-out: cubic-bezier(0.645, 0.045, 0.355, 1);
+    --today-ease-nudge: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --today-card-shadow: 0 1px 2px #00000008, 0 12px 32px -24px #00000059;
+    --today-marker: #f54e00;
+    --today-key-clause: rgb(29 74 255 / 75%);
+    --today-risk: #d6453a;
+
+    [theme='dark'] & {
+        --today-ink: var(--foreground, #f1f1ee);
+        --today-muted: var(--muted-foreground, #a6a6a0);
+        --today-faint: var(--subtle-foreground, #82827c);
+        --today-line: var(--border, #2c2c2a);
+        --today-card: var(--card, #1f1f1d);
+        --today-soft: var(--muted, #262624);
+        --today-body-text: #d4d4ce;
+        --today-input-border: #353532;
+        --today-focus-border: #5c5c57;
+        --today-button: #f1f1ee;
+        --today-button-text: #151515;
+        --today-marker: #ff8a4c;
+        --today-key-clause: rgb(138 164 255 / 85%);
+        --today-risk: #ff7b6e;
+    }
+}
