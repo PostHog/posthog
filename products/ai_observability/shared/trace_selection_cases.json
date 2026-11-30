@@ -491,6 +491,26 @@
         "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
     },
     {
+        "name": "a tool scope trims spaces only, so a name after a tab is another tool",
+        "events": [
+            {
+                "event": "$ai_generation",
+                "trace_id": "tabbed",
+                "minutes": 5,
+                "properties": { "$ai_tools_called": "search,\tfetch_page" }
+            },
+            {
+                "event": "$ai_generation",
+                "trace_id": "plain",
+                "minutes": 3,
+                "properties": { "$ai_tools_called": " fetch_page " }
+            }
+        ],
+        "selection": { "date_from": -60, "date_to": 60, "tool": "\tfetch_page" },
+        "expected_trace_ids": ["tabbed"],
+        "expected_counts": { "total": 1, "errors": 0, "feedback": 0 }
+    },
+    {
         "name": "a failed tool scope reads the tool errors, not the tools called",
         "events": [
             {
