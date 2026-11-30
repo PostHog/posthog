@@ -253,14 +253,19 @@ export const seekbarLogic = kea<seekbarLogicType>([
             }
             await breakpoint(10)
 
+            // A move queued before release would restart the scrub with no endScrub to follow
+            if (!values.isScrubbing) {
+                return
+            }
+
             actions.startScrub()
             const newX = getXPos(event) - values.cursorDiff - values.slider.getBoundingClientRect().left
             actions.handleSeek(newX, false)
         },
         handleUp: async ({ event }, breakpoint) => {
-            await breakpoint(25)
-
             cache.disposables.dispose('seekbarListeners')
+
+            await breakpoint(25)
 
             if (values.slider) {
                 const newX = getXPos(event) - values.cursorDiff - values.slider.getBoundingClientRect().left
