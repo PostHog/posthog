@@ -8,7 +8,7 @@ import { Popover, PopoverContent, PopoverTrigger } from '@posthog/quill'
 import { cn } from 'lib/utils/css-classes'
 
 import { TileBadge } from '../../Workflows/hogflows/editor/tile-canvas/TileBadge'
-import { AdventDoor, adventDayColor, adventWeekday } from '../adventGraph'
+import { AdventDoor, adventDoorColorStyle, adventWeekday } from '../adventGraph'
 import { AdventFlowNode, AdventFlowOrientation, AdventFlowRect } from './adventFlowLayout'
 import { AdventFlowPeek } from './AdventFlowPeek'
 
@@ -135,7 +135,7 @@ function EndTile({
 
 function doorTileClass(door: AdventDoor, today: number, isSelected: boolean): string {
     return cn(
-        'AdventFlowStep__tile absolute rounded-xl p-0',
+        'AdventFlowStep__tile AdventFlowStep__door absolute rounded-xl p-0',
         door.status === 'open'
             ? 'AdventFlowStep__tile--open'
             : 'flex items-center justify-center border-2 text-2xl font-bold',
@@ -153,9 +153,7 @@ function ClosedDoor({ door, face }: { door: AdventDoor; face?: ReactNode }): JSX
     return (
         <>
             {door.day}
-            <TileBadge placement="setting" color={adventDayColor(door.day)}>
-                {doorBadge(door)}
-            </TileBadge>
+            <TileBadge placement="setting">{doorBadge(door)}</TileBadge>
         </>
     )
 }
@@ -172,7 +170,6 @@ function DoorTile({
     openFace,
 }: AdventFlowStepProps): JSX.Element {
     const door = node.door as AdventDoor
-    const color = adventDayColor(door.day)
     const isOpen = door.status === 'open'
     const hover = isOpen ? {} : { onMouseEnter: () => onEnter(door.id), onMouseLeave: onLeave }
     return (
@@ -182,7 +179,7 @@ function DoorTile({
             aria-label={doorName(door)}
             aria-describedby={captionId(node)}
             className={doorTileClass(door, today, isSelected)}
-            style={{ ...at(node.tile), borderColor: color, color }}
+            style={{ ...at(node.tile), ...adventDoorColorStyle(door) }}
             onClick={() => onActivate(door.id)}
             {...hover}
         >

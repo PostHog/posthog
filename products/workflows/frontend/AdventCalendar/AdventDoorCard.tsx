@@ -26,7 +26,6 @@ export interface AdventCardFace {
     top: number
     size: number
     zoom: number
-    tint?: string
 }
 
 export interface AdventDoorCardProps {
@@ -212,7 +211,6 @@ export function AdventDoorCard({
                     door={door}
                     size={face.size}
                     zoom={face.zoom}
-                    tint={face.tint}
                     style={faceShift}
                     tabIndex={isPinned ? -1 : undefined}
                     onClick={() => onPin(door.id)}
