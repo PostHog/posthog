@@ -36,6 +36,16 @@ class ToolGroupRow:
 
 
 @frozen
+class ToolTraceCallsRow:
+    """A tool's calls and failed results in one trace over the selection's range, with the latest of each."""
+
+    calls: int
+    last_call_at: datetime | None
+    failures: int
+    last_failure_at: datetime | None
+
+
+@frozen
 class ToolCountsRow:
     total: int
     failing: int
@@ -60,6 +70,12 @@ def tool_item(row: ToolGroupRow) -> ToolListItem:
         last_seen=row.last_seen,
         series=list(row.series),
     )
+
+
+def trace_share(traces: int, total_traces: int) -> float:
+    """The share of the range's `total_traces` that a tool's `traces` make, at most 1. 0 when the range has no trace."""
+    # The total can be a few minutes older than the tool's count, which can then pass it.
+    return min(_share(traces, total_traces), 1.0)
 
 
 def _share(part: int, whole: int) -> float:

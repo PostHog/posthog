@@ -217,3 +217,31 @@ class ToolGroupDetail(Contract):
         "of `bucketStarts` in the same position. When the period's bounds give it a bucket more, its last bucket is "
         "left out. Empty when the range has no previous period."
     )
+
+
+class ToolTraceShare(Contract):
+    key: str = Field(description="The tool's id, as requested.")
+    trace_share: float = Field(
+        description="The share of the date range's traces that called the tool, from 0 to 1. 0 when the range has "
+        "no trace or no trace called the tool. The range's trace count can be a few minutes old."
+    )
+
+
+class ToolTraceCalls(Contract):
+    trace_id: str = Field(description="The trace's id, as requested.")
+    calls: int = Field(description="How many times the trace's generations in the date range called the tool.")
+    last_call_at: datetime | None = Field(description="The latest of those calls, null without one.")
+    failures: int = Field(description="How many of the tool's results in the trace in the date range failed.")
+    last_failure_at: datetime | None = Field(description="The latest of those failures, null without one.")
+
+
+class ToolTraceCallList(Contract):
+    items: list[ToolTraceCalls] = Field(
+        description="One item per requested trace id, once each, in the order first requested."
+    )
+
+
+class ToolTraceShareList(Contract):
+    items: list[ToolTraceShare] = Field(
+        description="One item per requested key, once each, in the order first requested."
+    )

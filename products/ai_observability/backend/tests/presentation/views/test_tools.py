@@ -2,6 +2,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlencode
 
 import time_machine
 from posthog.test.base import APIBaseTest, ClickhouseTestMixin
@@ -20,6 +21,10 @@ from products.ai_observability.backend.facade.diagnostics_contracts import (
     ToolListCounts,
     ToolListItem,
     ToolPage,
+    ToolTraceCallList,
+    ToolTraceCalls,
+    ToolTraceShare,
+    ToolTraceShareList,
 )
 from products.ai_observability.backend.presentation.views.list_filters import MAX_SCOPE_TEXT_LENGTH
 
@@ -30,6 +35,7 @@ if TYPE_CHECKING:
     from rest_framework.response import _MonkeyPatchedResponse
 
 KEY = "ZmV0Y2hfcGFnZQ"
+LONGEST_KEY = "k" * MAX_SCOPE_TEXT_LENGTH
 STARTS = [datetime(2026, 9, 1, 9, tzinfo=UTC), datetime(2026, 9, 1, 10, tzinfo=UTC)]
 
 ITEM = ToolListItem(
@@ -63,12 +69,23 @@ def _tool_detail(*_args: object) -> Callable[[], ToolGroupDetail]:
     return lambda: ToolGroupDetail(item=ITEM, bucket_starts=STARTS, previous_series=[1, 2])
 
 
+def _trace_shares(*_args: object) -> ToolTraceShareList:
+    return ToolTraceShareList(items=[ToolTraceShare(key=KEY, trace_share=0.45)])
+
+
+def _trace_calls(*_args: object) -> ToolTraceCallList:
+    return ToolTraceCallList(
+        items=[ToolTraceCalls(trace_id="trace-1", calls=3, last_call_at=T0, failures=0, last_failure_at=None)]
+    )
+
+
 class TestToolViews(APIBaseTest):
     def _request(
         self,
         endpoint: str,
         params: dict[str, Any] | None = None,
         *,
+        keys: list[str] | None = None,
         scopes: list[str] | None = None,
     ) -> "_MonkeyPatchedResponse":
         headers = {}
@@ -76,6 +93,20 @@ class TestToolViews(APIBaseTest):
             self.client.logout()
             headers["authorization"] = f"Bearer {self.create_personal_api_key_with_scopes(scopes)}"
         base = f"/api/projects/{self.team.id}/ai_observability/tools/"
+        if endpoint == "trace_calls":
+            return self.client.post(
+                f"{base}trace_calls/?{urlencode(params or {})}",
+                {"key": KEY, "trace_ids": ["trace-1"] if keys is None else keys},
+                format="json",
+                headers=headers,
+            )
+        if endpoint == "trace_shares":
+            return self.client.post(
+                f"{base}trace_shares/?{urlencode(params or {})}",
+                {"keys": [KEY] if keys is None else keys},
+                format="json",
+                headers=headers,
+            )
         return self.client.get(base if endpoint == "list" else f"{base}{KEY}/", params or {}, headers=headers)
 
     @contextmanager
@@ -83,8 +114,10 @@ class TestToolViews(APIBaseTest):
         with (
             patch.object(diagnostics, "load_tool_list", side_effect=_tool_page) as load_list,
             patch.object(diagnostics, "get_tool", side_effect=_tool_detail) as get_tool,
+            patch.object(diagnostics, "load_tool_trace_shares", side_effect=_trace_shares) as trace_shares,
+            patch.object(diagnostics, "load_tool_trace_calls_list", side_effect=_trace_calls) as trace_calls,
         ):
-            yield {"list": load_list, "retrieve": get_tool}
+            yield {"list": load_list, "retrieve": get_tool, "trace_shares": trace_shares, "trace_calls": trace_calls}
 
     def test_list_hands_its_params_to_the_facade_and_pages_its_answer(self) -> None:
         with self._facade() as facade:
@@ -157,6 +190,30 @@ class TestToolViews(APIBaseTest):
             KEY,
         )
 
+    def test_trace_shares_take_the_list_filters_and_the_keys(self) -> None:
+        with self._facade() as facade:
+            response = self._request(
+                "trace_shares",
+                {"date_from": "2026-09-01T00:00:00Z", "group_key": "acme", "group_type_index": 1},
+                keys=[KEY, LONGEST_KEY],
+            )
+
+        assert (response.status_code, response.json()) == (200, {"items": [{"key": KEY, "traceShare": 0.45}]})
+        team, _user, selection, keys = facade["trace_shares"].call_args.args
+        assert (team, selection.window.start, selection.group, keys) == (
+            self.team,
+            datetime(2026, 9, 1, tzinfo=UTC),
+            api.TraceGroupScope(key="acme", type_index=1),
+            [KEY, LONGEST_KEY],
+        )
+
+    @parameterized.expand(
+        [("none", []), ("over the cap", [KEY] * 101), ("a key too long", ["k" * (MAX_SCOPE_TEXT_LENGTH + 1)])]
+    )
+    def test_trace_shares_take_one_to_a_hundred_keys_of_bounded_length(self, _name: str, keys: list[str]) -> None:
+        with self._facade():
+            assert self._request("trace_shares", keys=keys).status_code == 400
+
     @parameterized.expand(
         [
             ("unknown view", "list", {"view": "increasing"}),
@@ -178,6 +235,8 @@ class TestToolViews(APIBaseTest):
             ("unreadable window", "list", diagnostics.InvalidTraceWindowError("Out of range"), 400),
             ("malformed key", "retrieve", diagnostics.MalformedEntityKeyError(KEY), 400),
             ("unknown key", "retrieve", diagnostics.ToolNotFoundError(KEY), 404),
+            ("too long a range", "trace_shares", diagnostics.DiagnosticsRangeTooLongError(), 422),
+            ("malformed key", "trace_shares", diagnostics.MalformedEntityKeyError(KEY), 400),
         ]
     )
     def test_a_facade_error_maps_to_its_status(
@@ -191,7 +250,26 @@ class TestToolViews(APIBaseTest):
         if expected_status == 422:
             assert response.json() == TraceMetricsRangeTooLong().model_dump()
 
-    @parameterized.expand([("list",), ("retrieve",)])
+    def test_trace_calls_take_the_list_filters_the_key_and_the_trace_ids(self) -> None:
+        with self._facade() as facade:
+            response = self._request("trace_calls", {"date_from": "2026-09-01T00:00:00Z"}, keys=["trace-1", "trace-2"])
+
+        assert response.status_code == 200, response.json()
+        assert response.json()["items"][0] == {
+            "traceId": "trace-1",
+            "calls": 3,
+            "lastCallAt": T0.isoformat().replace("+00:00", "Z"),
+            "failures": 0,
+            "lastFailureAt": None,
+        }
+        _team, _user, selection, key, trace_ids = facade["trace_calls"].call_args.args
+        assert (selection.window.start, key, trace_ids) == (
+            datetime(2026, 9, 1, tzinfo=UTC),
+            KEY,
+            ["trace-1", "trace-2"],
+        )
+
+    @parameterized.expand([("list",), ("retrieve",), ("trace_shares",), ("trace_calls",)])
     def test_a_read_key_reaches_every_endpoint(self, endpoint: str) -> None:
         with self._facade():
             assert self._request(endpoint, scopes=["llm_analytics:read"]).status_code == 200
