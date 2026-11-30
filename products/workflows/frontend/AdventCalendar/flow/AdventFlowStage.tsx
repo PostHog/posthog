@@ -23,11 +23,9 @@ import { useAdventFlowWake } from './useAdventFlowWake'
 const DOT_GAP = 36
 export const ADVENT_FLOW_OPENING_MS = 2400
 const OPENING_STYLE = { '--advent-flow-opening': `${ADVENT_FLOW_OPENING_MS}ms` } as CSSProperties
-const SHOWN_NODE_AT = 0.65
 
 export interface AdventFlowView {
     toStage: (point: AdventPoint) => AdventPoint
-    showNode: (nodeId: string) => void
 }
 
 export interface AdventFlowStageProps {
@@ -86,12 +84,6 @@ export function AdventFlowStage({
 
     const view: AdventFlowView = {
         toStage: ({ x, y }) => rectOnStage({ x, y, width: 0, height: 0 }),
-        showNode: (nodeId) => {
-            const node = layout.nodes.find((candidate) => candidate.id === nodeId)
-            if (!isRows && node && track.current) {
-                track.current.scrollTop = (node.tile.y + node.tile.height) * zoom - stage.height * SHOWN_NODE_AT
-            }
-        },
     }
     const onTrackClick = (event: MouseEvent): void => {
         if (!(event.target as Element).closest('button')) {

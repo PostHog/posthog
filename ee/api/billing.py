@@ -42,8 +42,11 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 
 from ee.billing.billing_manager import (
     BillingManager,
+    BillingServiceError,
     BillingServiceResponseError,
+    PublishedBillingError,
     http_session,
+    public_billing_message,
     raise_if_billing_managed_by_partner,
 )
 from ee.billing.billing_types import USAGE_TYPE_VALUES
@@ -117,14 +120,6 @@ class BillingQueryRejected(APIException):
     default_detail = "Billing could not answer this request. Adjust the filters and try again."
 
 
-class BillingServiceError(APIException):
-    """Billing failed or answered in a shape the proxy does not recognise."""
-
-    status_code = status.HTTP_502_BAD_GATEWAY
-    default_code = "billing_service_error"
-    default_detail = "Billing could not answer this request. Try again in a moment."
-
-
 class PaymentAuthorizationRejected(APIException):
     """Billing refused to start the payment authorization."""
 
@@ -144,6 +139,10 @@ class BillingManagedByProviderError(APIException):
 def translate_managed_by_provider_refusal() -> Iterator[None]:
     try:
         yield
+    except PublishedBillingError as error:
+        if error.get_codes() == BillingManagedByProviderError.default_code:
+            raise BillingManagedByProviderError(detail=error.detail) from error
+        raise
     except BillingServiceResponseError as error:
         body = error.body
         if (
@@ -154,6 +153,27 @@ def translate_managed_by_provider_refusal() -> Iterator[None]:
             raise
         message = body.get("error")
         raise BillingManagedByProviderError(message if isinstance(message, str) and message else None) from error
+
+
+def _raise_spending_limit_error(error: BillingServiceResponseError, update: dict[str, Any]) -> NoReturn:
+    match error.status_code, error.body:
+        case 400, {"type": "validation_error", "attr": str(field)}:
+            root, separator, key = field.partition("__")
+        case _:
+            raise error
+
+    if root not in ("custom_limits_usd", "reset_limit_next_period") or root not in update:
+        raise error
+
+    limits = update.get("custom_limits_usd")
+    submitted_field = not separator or (root == "custom_limits_usd" and isinstance(limits, dict) and key in limits)
+    code = error.body.get("code")
+    if submitted_field and isinstance(code, str) and code.strip() and (message := public_billing_message(error.body)):
+        public_code = code if code in ("billing_limit_not_supported", "max_value") else "invalid_billing_limit"
+        raise ValidationError({field: message}, code=public_code) from error
+    raise ValidationError(
+        {root: "Check the product key and any spending limit amount, then retry."}, code="invalid_billing_limit"
+    ) from error
 
 
 class BillingExportThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -823,7 +843,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     body["reset_limit_next_period"] = reset_limit_next_period
 
                 billing_manager = self.get_billing_manager()
-                billing_manager.update_billing(org, body)
+                try:
+                    billing_manager.update_billing(org, body)
+                except BillingServiceResponseError as error:
+                    _raise_spending_limit_error(error, body)
 
                 if custom_limits_usd and distinct_id:
                     posthoganalytics.capture(
@@ -1290,7 +1313,9 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         scoped_team_ids = self._scoped_team_ids_for_usage_spend_request(request, organization, {})
         try:
             res = self.get_billing_manager().get_usage_team_options(organization)
-        except Exception as e:  # noqa: BLE001 - a failure here empties the filter and must not fail the page
+        except (PublishedBillingError, BillingServiceError):
+            raise
+        except Exception as e:  # noqa: BLE001 - an unpublished failure here empties the filter
             logger.warning("billing_team_options_unavailable", organization_id=str(organization.id), error=str(e)[:200])
             res = {}
         options = res.get("team_id_options") or [] if isinstance(res, dict) else []

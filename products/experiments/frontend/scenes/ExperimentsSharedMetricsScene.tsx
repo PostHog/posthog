@@ -20,16 +20,17 @@ import { LemonTableLink } from 'lib/lemon-ui/LemonTable/LemonTableLink'
 import { pluralize } from 'lib/utils/strings'
 import stringWithWBR from 'lib/utils/stringWithWBR'
 import { MetricTypeTag } from 'scenes/experiments/MetricsView/shared/MetricTypeTag'
-import { openDeleteSharedMetricDialog } from 'scenes/experiments/SharedMetrics/deleteSharedMetricDialog'
-import { InlineTagEditor } from 'scenes/experiments/SharedMetrics/InlineTagEditor'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
-import { PAGE_SIZE, sharedMetricsLogic } from 'scenes/experiments/SharedMetrics/sharedMetricsLogic'
 import { isLegacySharedMetric } from 'scenes/experiments/utils'
 import { SceneExport } from 'scenes/sceneTypes'
 import { teamLogic } from 'scenes/teamLogic'
 import { urls } from 'scenes/urls'
 
 import type { ExperimentFunnelsQuery, ExperimentMetric, ExperimentTrendsQuery } from '~/queries/schema/schema-general'
+
+import { InlineTagEditor } from 'products/experiments/frontend/components/InlineTagEditor'
+import { openDeleteSharedMetricDialog } from 'products/experiments/frontend/scenes/deleteSharedMetricDialog'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import { PAGE_SIZE, sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 
 import { SharedMetricsFilterBar } from '../components/SharedMetricsFilterBar'
 

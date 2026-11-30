@@ -1,11 +1,10 @@
+@use '../adventPeek' as *;
+
 .AdventFlowStage {
     --advent-flow-sheet: var(--color-bg-primary);
     --advent-flow-dot: color-mix(in oklab, var(--color-black) 43%, var(--color-white));
     --advent-flow-edge: var(--border-bold);
     --advent-flow-edge-walked: var(--color-text-secondary);
-    --advent-flow-peek-red: var(--color-red-900);
-    --advent-flow-peek-deep: color-mix(in oklab, var(--color-red-900) 45%, var(--color-red-950));
-    --advent-flow-peek-rim: var(--color-red-950);
 
     position: relative;
     flex: 1 1 0;
@@ -17,13 +16,14 @@
     background-size: var(--advent-flow-dot-gap) var(--advent-flow-dot-gap);
     border: 1px solid var(--color-border-primary);
     border-radius: var(--radius);
+
+    @include advent-peek-colors;
 }
 
 [theme='dark'] .AdventFlowStage {
     --advent-flow-sheet: color-mix(in oklab, var(--color-black) 92%, var(--color-white));
     --advent-flow-dot: color-mix(in oklab, var(--color-black) 53%, var(--color-white));
     --advent-flow-edge: var(--color-text-tertiary);
-    --advent-flow-peek-rim: color-mix(in oklab, var(--color-red-950) 60%, var(--color-black));
 }
 
 .AdventFlowStage__track {
@@ -145,8 +145,9 @@
     position: absolute;
     inset: 0;
     overflow: hidden;
-    background: radial-gradient(ellipse 80% 70% at 58% 42%, var(--advent-flow-peek-red), var(--advent-flow-peek-deep));
     border-radius: 10px;
+
+    @include advent-peek-backdrop;
 }
 
 .AdventFlowPeek__hoggy {
