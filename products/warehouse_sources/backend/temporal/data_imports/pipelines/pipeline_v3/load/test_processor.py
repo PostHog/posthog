@@ -85,6 +85,10 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ExportSignalMessage
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.replace_scope import manifest_table
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.test_mocks import mock_delta_table
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.job_context import (
+    JobContext,
+    current_job_context,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.typings import ReplaceScope
 from products.warehouse_sources.backend.types import ExternalDataSourceType
 from products.warehouse_sources_queue.backend.core.batch_consumer import CoalescingDeclined
@@ -469,6 +473,45 @@ class TestProcessMessageOwnershipGate:
             process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
 
         mock_analytics.capture.assert_not_called()
+
+
+class TestSyncLogAttribution:
+    @patch(f"{_PROCESSOR}.posthoganalytics")
+    @patch(f"{_PROCESSOR}.is_batch_already_processed", return_value=True)
+    @patch(f"{_PROCESSOR}.DeltaTableRef")
+    @patch(f"{_PROCESSOR}.ExternalDataJob")
+    @patch(f"{_PROCESSOR}.close_old_connections")
+    def test_load_runs_under_the_job_context_of_its_sync(
+        self,
+        _close: MagicMock,
+        mock_job_model: MagicMock,
+        _helper_cls: MagicMock,
+        _already: MagicMock,
+        _analytics: MagicMock,
+    ) -> None:
+        job = MagicMock(workflow_run_id="wf-run-1")
+        job.schema.source.source_type = "Postgres"
+        mock_job_model.objects.prefetch_related.return_value.get.return_value = job
+        seen: list[JobContext | None] = []
+
+        def verify_ownership() -> None:
+            seen.append(current_job_context())
+            raise _LeaseLost()
+
+        with pytest.raises(_LeaseLost):
+            process_message(_message(is_final_batch=True), verify_ownership=verify_ownership)
+
+        assert seen == [
+            JobContext(
+                team_id=1,
+                source_type="Postgres",
+                external_data_source_id="source-1",
+                external_data_schema_id="schema-1",
+                external_data_job_id="job-1",
+                workflow_run_id="wf-run-1",
+            )
+        ]
+        assert current_job_context() is None
 
 
 class TestMarkJobCompleted:
