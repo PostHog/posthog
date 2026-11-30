@@ -1,14 +1,7 @@
 .collapsible-frame-header {
-    display: flex;
-    align-items: center;
-    height: 100%;
-    padding: 0 0.5rem;
-    overflow: hidden;
-    font-size: 0.75rem;
-    text-align: left;
-
-    &[aria-expanded='true']:not(:hover) {
-        background-color: transparent;
+    // The global focus ring only targets a and button elements, and this trigger is a div
+    &:focus-visible {
+        outline: 2px solid var(--color-accent);
     }
 
     .frame-function {
