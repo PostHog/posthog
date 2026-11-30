@@ -575,7 +575,7 @@ class IncrementalState:
     # The start of a windowed catch-up whose rows are not staged for other products yet. A catch-up
     # stages its rows after its last window, so a run that stopped before then leaves this set and
     # the next run stages from here.
-    sink_pending_since: Any = None
+    sink_pending_since: IncrementalKeyValue | None = None
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True, slots=True)
