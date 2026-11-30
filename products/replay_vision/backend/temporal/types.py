@@ -4,15 +4,15 @@ from uuid import UUID
 
 from pydantic import BaseModel, Field, model_validator
 
+from products.replay_vision.backend.core.scanners.base import SignalFinding
+from products.replay_vision.backend.core.scanners.classifier import ClassifierOutput
+from products.replay_vision.backend.core.scanners.experiment import ExperimentOutput
+from products.replay_vision.backend.core.scanners.monitor import MonitorOutput
+from products.replay_vision.backend.core.scanners.scorer import ScorerOutput
+from products.replay_vision.backend.core.scanners.summarizer import SummarizerOutput
 from products.replay_vision.backend.models.replay_observation import ObservationTrigger
 from products.replay_vision.backend.models.replay_scanner import ScannerType
 from products.replay_vision.backend.session_limits import MAX_SESSION_ID_LENGTH
-from products.replay_vision.backend.temporal.scanners.base import SignalFinding
-from products.replay_vision.backend.temporal.scanners.classifier import ClassifierOutput
-from products.replay_vision.backend.temporal.scanners.experiment import ExperimentOutput
-from products.replay_vision.backend.temporal.scanners.monitor import MonitorOutput
-from products.replay_vision.backend.temporal.scanners.scorer import ScorerOutput
-from products.replay_vision.backend.temporal.scanners.summarizer import SummarizerOutput
 from products.replay_vision.backend.temporal.snapshots import (
     BackfillScannerSnapshot as BackfillScannerSnapshot,
     ScannerSnapshot as ScannerSnapshot,
@@ -86,6 +86,15 @@ class CreateObservationOutput(BaseModel, frozen=True):
     observation_id: UUID | None
     was_created: bool
     scanner_type: ScannerType
+    # Whether the scan's scope names an experiment, so the workflow can gate variant attribution on
+    # the scope rather than the scanner type. Recorded here because the workflow needs the answer to
+    # be deterministic across replays, and reading a scope in workflow code would not be.
+    #
+    # `None` means the field predates this change. A history written before it deserializes to None
+    # on replay, and the workflow then falls back to the scanner type, which is what that run was
+    # gated on when it started. Defaulting to False instead would skip attribution for an in-flight
+    # experiment scan and leave its session unlabeled.
+    watches_experiment: bool | None = None
 
 
 class MarkObservationRunningInputs(BaseModel, frozen=True):
@@ -289,7 +298,7 @@ class CleanupGeminiFileInputs(BaseModel, frozen=True):
 
 
 class EmbedObservationInputs(BaseModel, frozen=True):
-    """Input to the side-effect activity that emits embedding requests for an observation's reasoning/summary."""
+    """Input to the finalize delivery step that emits embedding requests for an observation's reasoning/summary."""
 
     team_id: int
     session_id: str
@@ -299,7 +308,7 @@ class EmbedObservationInputs(BaseModel, frozen=True):
 
 
 class EmitClassifierTagsInputs(BaseModel, frozen=True):
-    """Input to the classifier-side-effect activity that writes ai_tags_fixed/freeform via Kafka."""
+    """Input to the finalize delivery step that writes ai_tags_fixed/freeform via Kafka."""
 
     team_id: int
     session_id: str
@@ -308,7 +317,7 @@ class EmitClassifierTagsInputs(BaseModel, frozen=True):
 
 
 class EmitObservationSignalInputs(BaseModel, frozen=True):
-    """Input to the side-effect activity that emits the side-mission findings as PostHog Signals."""
+    """Input to the finalize signal step that emits the side-mission findings as PostHog Signals."""
 
     team_id: int
     observation_id: UUID

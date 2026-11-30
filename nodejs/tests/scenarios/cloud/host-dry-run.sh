@@ -10,6 +10,7 @@ input=$(cd "$1" && pwd)
 work=$(mkdir -p "$2" && cd "$2" && pwd)
 repo=$(cd "$(dirname "$0")/../../../.." && pwd)
 run_id=$(jq -r .runId "$input/manifest.json")
+manifest_sha256=$(sha256sum <"$input/manifest.json" | cut -d' ' -f1)
 engine=$(sed -n 's/^engineVersion: "\([0-9]*\)\..*/\1/p' "$input/cloud-profile.yaml")
 name=scenario-dry-run-$$
 bootstrap=$work/host-bootstrap.head.sh
@@ -192,16 +193,14 @@ echo "running the bootstrap with the dry run's CA and, on arm64, the arm64 build
 cp /dry-run/host-bootstrap.sh /opt/posthog/nodejs/tests/scenarios/cloud/host-bootstrap.sh
 cd /opt/posthog
 export AWS_REGION=us-east-1 SCENARIO_RUN_ID="$RUN_ID" SCENARIO_EVIDENCE_BUCKET=dry-run
+step "the host resolves no stack service name before the bootstrap, as a fresh run host"
+if getent hosts db; then
+    echo "db resolves before the bootstrap, so this dry run would hide a missing hosts entry"
+    exit 1
+fi
 step "host-bootstrap.sh"
 bash nodejs/tests/scenarios/cloud/host-bootstrap.sh || { echo "host-bootstrap.sh exited $?"; exit 1; }
-step "host-prepare.sh"
-bash nodejs/tests/scenarios/cloud/host-prepare.sh
-code=$?
-cat /opt/scenario/prepare.log
-[ "$code" = 0 ] || { echo "host-prepare.sh exited $code"; exit 1; }
-cp /opt/scenario/prepare.log /dry-run/prepare.log
-backlog=/opt/scenario/cache/posthog-scenarios/backlog.json
-cp "$backlog" /dry-run/backlog.json
+getent hosts db || { echo "db does not resolve after the bootstrap"; exit 1; }
 refused() {
     if DRY_RUN_ENDPOINT=not-in-certificate PATH="$2:$PATH" bash nodejs/tests/scenarios/cloud/host-prepare.sh; then
         echo "host-prepare.sh connected over $1 to a name the certificate lacks"; exit 1
@@ -213,9 +212,12 @@ step "host-prepare.sh refuses a cluster name its certificate lacks, for sqlx and
 mkdir -p /dry-run/skip-sqlx && printf '#!/bin/sh\nexit 0\n' >/dry-run/skip-sqlx/sqlx && chmod +x /dry-run/skip-sqlx/sqlx
 refused sqlx /nonexistent NotValidForName
 refused node /dry-run/skip-sqlx altnames
-cp /dry-run/backlog.json "$backlog"
-cp /dry-run/prepare.log /opt/scenario/prepare.log
-cp /dry-run/prepare.log "/dry-run/bucket/runs/$RUN_ID/host/prepare.log"
+step "host-prepare.sh"
+bash nodejs/tests/scenarios/cloud/host-prepare.sh
+code=$?
+cat /opt/scenario/prepare.log
+[ "$code" = 0 ] || { echo "host-prepare.sh exited $code"; exit 1; }
+cp /opt/scenario/prepare.log /dry-run/prepare.log
 step "host-run-card.sh, stopped after $CARD_SECONDS s"
 rm -rf "/dry-run/bucket/runs/$RUN_ID/evidence" "/dry-run/bucket/runs/$RUN_ID/host/done"
 timeout --signal TERM --kill-after 60 "$CARD_SECONDS" bash nodejs/tests/scenarios/cloud/host-run-card.sh
@@ -238,12 +240,23 @@ exit "$code"
 EOF
 
 password='dry:Run#1?&%x'
+upstream_resolver() {
+    local file
+    for file in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+        [ -r "$file" ] || continue
+        awk '$1 == "nameserver" && $2 !~ /^127\./ && $2 != "::1" { print $2; found = 1; exit } END { exit !found }' "$file" && return 0
+    done
+    echo "No resolver outside this machine in /run/systemd/resolve/resolv.conf or /etc/resolv.conf; the host container needs one to resolve as a run host does" >&2
+    return 1
+}
+upstream=$(upstream_resolver)
 docker network create "$name" >/dev/null
 docker run -d --name "$name-db" --network "$name" --network-alias cluster --network-alias not-in-certificate \
     -e POSTGRES_USER=posthog -e POSTGRES_PASSWORD="$password" -e POSTGRES_DB=cyclotron_node \
     -v "$work/tls:/tls:ro" --entrypoint bash "postgres:${engine:-16}" -c \
     'install -o postgres -m 0600 /tls/server.crt /tls/server.key /var/lib/postgresql/ && exec docker-entrypoint.sh postgres -c ssl=on -c ssl_cert_file=/var/lib/postgresql/server.crt -c ssl_key_file=/var/lib/postgresql/server.key' \
     >/dev/null
-docker run --name "$name-host" --platform "$platform" --network "$name" --privileged -v "$name-docker:/var/lib/docker" \
+docker run --name "$name-host" --platform "$platform" --network "$name" --dns "$upstream" --privileged -v "$name-docker:/var/lib/docker" \
     -e RUN_ID="$run_id" -e CARD_SECONDS="$card_seconds" -e DRY_RUN_DB_PASSWORD="$password" \
+    -e SCENARIO_INPUT_MANIFEST_SHA256="$manifest_sha256" \
     -v "$work:/dry-run" ubuntu:24.04 bash /dry-run/host.sh 2>&1 | tee "$work/host.log"

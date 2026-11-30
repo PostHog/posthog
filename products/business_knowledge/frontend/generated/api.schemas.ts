@@ -101,6 +101,26 @@ export interface KnowledgeSearchResultApi {
     readonly similarity: number | null
 }
 
+/**
+ * Body of a search sent with POST, which keeps the query text out of the request URL.
+ */
+export interface KnowledgeSearchRequestApi {
+    /**
+     * Natural-language search query. Runs hybrid (semantic + full-text) retrieval over all SAFE, READY knowledge chunks in this project. At most 2000 characters.
+     * @maxLength 2000
+     */
+    query: string
+    /** Maximum number of ranked chunks to return. Defaults to 10, capped at 20. */
+    limit?: number
+    /** When true, rerank search results with a listwise LLM pass for better relevance. Defaults to false (RRF order only). Falls back to RRF order on rerank failure. */
+    rerank?: boolean
+    /**
+     * Limit retrieval to sources in this library. Omit to search every ready source.
+     * @nullable
+     */
+    library_id?: string | null
+}
+
 export interface KnowledgeGapSuggestionApi {
     /** Unique identifier for this gap suggestion. */
     readonly id: string
@@ -250,7 +270,7 @@ export interface KnowledgeLibraryApi {
     id: string
     /** Library name. Unique in this project, ignoring case. */
     name: string
-    /** True for the library new learned sources join. There is at most one. */
+    /** True when new sources learned from support tickets join this library. Several libraries can have it. */
     is_default: boolean
     /** How many sources are in this library. */
     source_count: number
@@ -276,6 +296,17 @@ export interface PatchedKnowledgeLibraryUpdateApi {
     source_ids?: string[]
     /** Replaces this environment's repositories in the library. Omit to leave them unchanged. Repositories only another environment allows stay. */
     repos?: string[]
+    /** Whether new sources learned from support tickets join this library. Omit to leave it unchanged. Sources that are already in the library stay. At least one library must have it. */
+    is_default?: boolean
+}
+
+export interface KnowledgeLibraryAddSourcesApi {
+    /**
+     * Sources to add to this library. Sources already in it, and every other source in it, stay.
+     * @minItems 1
+     * @maxItems 1000
+     */
+    source_ids: string[]
 }
 
 export interface PlaygroundChatListApi {
@@ -425,6 +456,27 @@ export interface RepositoryConnectApi {
     integration_id: number
 }
 
+/**
+ * * `public` - Public
+ * * `private` - Private
+ */
+export type RepositoryVisibilityEnumApi = (typeof RepositoryVisibilityEnumApi)[keyof typeof RepositoryVisibilityEnumApi]
+
+export const RepositoryVisibilityEnumApi = {
+    Public: 'public',
+    Private: 'private',
+} as const
+
+export interface RepositoryVisibilityApi {
+    /** Lowercased owner/repo name of a selected repository. */
+    full_name: string
+    /** Whether GitHub reports the repository as public or private.
+     *
+     * * `public` - Public
+     * * `private` - Private */
+    visibility: RepositoryVisibilityEnumApi
+}
+
 export interface RepositoryConnectionApi {
     /** True when a GitHub installation is connected for this environment. */
     connected: boolean
@@ -437,6 +489,8 @@ export interface RepositoryConnectionApi {
     integration_name: string
     /** Lowercased owner/repo names business knowledge is allowed to read. */
     repos: string[]
+    /** Visibility of each selected repository. A repository is missing when its visibility is not known yet. */
+    repo_visibility: RepositoryVisibilityApi[]
 }
 
 export interface RepositoryFileApi {
@@ -755,11 +809,22 @@ export interface KnowledgeAvailabilityApi {
     readonly has_repositories: boolean
 }
 
-export interface DailyCitedRunsApi {
+export interface SurfaceUsageApi {
+    /** Where the usage came from. For chunks: text, url, file, or generated (learned from a support ticket). For searches: api (the API and MCP), support, posthog_ai, or learning. */
+    readonly surface: string
+    /** Usage from this surface in the period. */
+    readonly total: number
+}
+
+export interface DailyUsageApi {
     /** Day, in UTC. */
     readonly date: string
     /** Support agent runs that cited knowledge on this day. */
     readonly cited_run_count: number
+    /** Chunks written on this day. */
+    readonly chunks_ingested: number
+    /** Knowledge searches made on this day. */
+    readonly query_count: number
 }
 
 export interface SourceUsageApi {
@@ -776,7 +841,7 @@ export interface SourceUsageApi {
 }
 
 /**
- * How much support agent runs used the knowledge base in a period.
+ * How much the knowledge base was used in a period: ingestion, searches, and support agent citations.
  */
 export interface KnowledgeUsageApi {
     /** Number of days the report covers, today included. */
@@ -789,8 +854,16 @@ export interface KnowledgeUsageApi {
     readonly source_count: number
     /** Knowledge sources that at least one run cited in the period. */
     readonly cited_source_count: number
+    /** Chunks written in the period. Content that a refresh finds changed is chunked again and counts again. */
+    readonly chunks_ingested: number
+    /** Knowledge searches made in the period, from every surface. */
+    readonly query_count: number
+    /** Chunks written in the period by source type, largest first. */
+    readonly chunks_by_surface: readonly SurfaceUsageApi[]
+    /** Searches in the period by where they came from, largest first. */
+    readonly queries_by_surface: readonly SurfaceUsageApi[]
     /** One entry per day, oldest first. */
-    readonly daily: readonly DailyCitedRunsApi[]
+    readonly daily: readonly DailyUsageApi[]
     /** The most cited sources in the period, most cited first. */
     readonly top_sources: readonly SourceUsageApi[]
 }
@@ -816,7 +889,7 @@ export type BusinessKnowledgeDocumentsSearchListParams = {
      */
     limit?: number
     /**
-     * Natural-language search query. Runs hybrid (semantic + full-text) retrieval over all SAFE, READY knowledge chunks in this project.
+     * Natural-language search query. Runs hybrid (semantic + full-text) retrieval over all SAFE, READY knowledge chunks in this project. At most 2000 characters.
      */
     query: string
     /**

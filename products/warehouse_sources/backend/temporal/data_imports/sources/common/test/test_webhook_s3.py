@@ -3,6 +3,7 @@ from __future__ import annotations
 import uuid
 import asyncio
 import functools
+import itertools
 import contextlib
 
 import pytest
@@ -16,6 +17,7 @@ from django.test import override_settings
 import orjson
 import pyarrow as pa
 import aioboto3
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from aiobotocore.config import AioConfig
 from asgiref.sync import async_to_sync
@@ -28,10 +30,20 @@ from products.warehouse_sources.backend.models.external_data_job import External
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.db import db_read_with_retry
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_event_columns import (
+    ARRIVAL_COLUMN,
+    EVENT_ID_COLUMN,
+)
+from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_events import (
+    WebhookEvent,
+    WebhookEvents,
+)
 from products.warehouse_sources.backend.temporal.data_imports.sources.common.webhook_s3 import (
+    StagedWebhookFile,
     WebhookFallback,
     WebhookSourceManager,
     WebhookState,
+    _slice_by_bytes,
     delete_consumed_webhook_files,
 )
 
@@ -203,7 +215,7 @@ class TestWebhookSourceManager:
         with _mock_s3_context(mock_s3):
             result = await manager._list_webhook_parquet_files()
 
-        assert result == [
+        assert [file.path for file in result] == [
             "s3://bucket/path/file1.parquet",
             "s3://bucket/path/file2.parquet",
         ]
@@ -232,7 +244,7 @@ class TestWebhookSourceManager:
         with _mock_s3_context(mock_s3):
             result = await manager._list_webhook_parquet_files()
 
-        assert result == ["s3://bucket/path/file1.parquet"]
+        assert [file.path for file in result] == ["s3://bucket/path/file1.parquet"]
 
     async def test_validate_webhook_table_keeps_matching_rows(self):
         manager = _make_manager(team_id=1, schema_id="schema-abc")
@@ -301,7 +313,11 @@ class TestWebhookSourceManager:
         mock_s3._pipe_file = AsyncMock()
 
         with (
-            patch.object(manager, "_list_webhook_parquet_files", return_value=["s3://bucket/file.parquet"]),
+            patch.object(
+                manager,
+                "_list_webhook_parquet_files",
+                return_value=[StagedWebhookFile(path="s3://bucket/file.parquet", arrival_prefix="arrival")],
+            ),
             _mock_s3_context(mock_s3),
             patch(f"{_WEBHOOK_S3}.settings") as mock_settings,
         ):
@@ -334,7 +350,11 @@ class TestWebhookSourceManager:
         mock_s3._rm = AsyncMock()
 
         with (
-            patch.object(manager, "_list_webhook_parquet_files", return_value=["s3://bucket/file.parquet"]),
+            patch.object(
+                manager,
+                "_list_webhook_parquet_files",
+                return_value=[StagedWebhookFile(path="s3://bucket/file.parquet", arrival_prefix="arrival")],
+            ),
             _mock_s3_context(mock_s3),
         ):
             tables = [table async for table in manager.get_items()]
@@ -360,7 +380,11 @@ class TestWebhookSourceManager:
         transformer = MagicMock(side_effect=lambda t: t.select(["id"]))
 
         with (
-            patch.object(manager, "_list_webhook_parquet_files", return_value=["s3://bucket/file.parquet"]),
+            patch.object(
+                manager,
+                "_list_webhook_parquet_files",
+                return_value=[StagedWebhookFile(path="s3://bucket/file.parquet", arrival_prefix="arrival")],
+            ),
             _mock_s3_context(mock_s3),
         ):
             tables = [table async for table in manager.get_items(table_transformer=transformer)]
@@ -395,7 +419,10 @@ class TestWebhookSourceManager:
             patch.object(
                 manager,
                 "_list_webhook_parquet_files",
-                return_value=["s3://bucket/gone.parquet", "s3://bucket/file.parquet"],
+                return_value=[
+                    StagedWebhookFile(path="s3://bucket/gone.parquet", arrival_prefix="arrival"),
+                    StagedWebhookFile(path="s3://bucket/file.parquet", arrival_prefix="arrival"),
+                ],
             ),
             _mock_s3_context(mock_s3),
         ):
@@ -431,7 +458,10 @@ class TestWebhookSourceManager:
             patch.object(
                 manager,
                 "_list_webhook_parquet_files",
-                return_value=["s3://bucket/a.parquet", "s3://bucket/b.parquet"],
+                return_value=[
+                    StagedWebhookFile(path="s3://bucket/a.parquet", arrival_prefix="arrival"),
+                    StagedWebhookFile(path="s3://bucket/b.parquet", arrival_prefix="arrival"),
+                ],
             ),
             _mock_s3_context(mock_s3),
         ):
@@ -441,6 +471,120 @@ class TestWebhookSourceManager:
         assert tables[0].num_rows == 2
         assert pa.types.is_string(tables[0].schema.field("total_sales").type)
         assert sorted(id for id in tables[0].column("id").to_pylist() if id is not None) == ["1", "2"]
+
+    async def test_a_redelivery_keeps_its_event_id_when_its_batch_has_other_fields(self):
+        schema_id = "test-schema"
+        manager = _make_manager(team_id=1, schema_id=schema_id)
+        manager._inputs.webhook_history = True
+        delivery = {"id": "1", "status": "completed"}
+        files = [
+            _make_webhook_parquet_bytes([delivery], team_id=1, schema_id=schema_id),
+            _make_webhook_parquet_bytes(
+                [{"id": "2", "status": "queued", "runner": "r1"}, delivery], team_id=1, schema_id=schema_id
+            ),
+        ]
+        mock_s3 = AsyncMock()
+        opens = []
+        for parquet_bytes in files:
+            mock_file = AsyncMock()
+            mock_file.read = AsyncMock(return_value=parquet_bytes)
+            open_cm = AsyncMock()
+            open_cm.__aenter__ = AsyncMock(return_value=mock_file)
+            open_cm.__aexit__ = AsyncMock(return_value=False)
+            opens.append(open_cm)
+        mock_s3.open_async = AsyncMock(side_effect=opens)
+        events = WebhookEvents(read=lambda staged: WebhookEvent(row=staged, time=None))
+
+        with (
+            patch.object(
+                manager,
+                "_list_webhook_parquet_files",
+                return_value=[
+                    StagedWebhookFile(path="s3://bucket/a.parquet", arrival_prefix="a"),
+                    StagedWebhookFile(path="s3://bucket/b.parquet", arrival_prefix="b"),
+                ],
+            ),
+            _mock_s3_context(mock_s3),
+        ):
+            tables = [table async for table in manager.get_items(events=events, batch_row_limit=1)]
+
+        ids = [row[EVENT_ID_COLUMN] for table in tables for row in table.to_pylist() if row["id"] == delivery["id"]]
+        assert len(tables) == 2
+        assert len(ids) == 2 and ids[0] == ids[1]
+
+    @parameterized.expand(
+        [
+            ("no_transformer", False, None, False, True),
+            ("with_history", True, lambda t: t, False, True),
+            ("row_wise_transformer", False, lambda t: t, True, True),
+            ("dedupe_transformer_keeps_the_file_whole", False, lambda t: t, False, False),
+        ]
+    )
+    async def test_get_items_splits_a_large_file_only_when_safe(
+        self, _name, webhook_history, transformer, row_wise, expect_split
+    ):
+        schema_id = "test-schema"
+        manager = _make_manager(team_id=1, schema_id=schema_id)
+        manager._inputs.webhook_history = webhook_history
+        payloads = [{"id": str(i), "content": "x" * 1000} for i in range(40)]
+        mock_file = AsyncMock()
+        mock_file.read = AsyncMock(return_value=_make_webhook_parquet_bytes(payloads, team_id=1, schema_id=schema_id))
+        mock_s3 = AsyncMock()
+        mock_s3.open_async = AsyncMock(return_value=AsyncMock())
+        mock_s3.open_async.return_value.__aenter__ = AsyncMock(return_value=mock_file)
+        mock_s3.open_async.return_value.__aexit__ = AsyncMock(return_value=False)
+        events = WebhookEvents(read=lambda staged: WebhookEvent(row=staged, time=None))
+
+        with (
+            patch.object(
+                manager,
+                "_list_webhook_parquet_files",
+                return_value=[StagedWebhookFile(path="s3://bucket/file.parquet", arrival_prefix="arrival")],
+            ),
+            _mock_s3_context(mock_s3),
+            patch(f"{_WEBHOOK_S3}.WEBHOOK_SLICE_BYTE_LIMIT", 5_000),
+            patch(f"{_WEBHOOK_S3}.settings") as mock_settings,
+        ):
+            mock_settings.DATAWAREHOUSE_BUCKET = "bucket"
+            tables = [
+                table
+                async for table in manager.get_items(
+                    table_transformer=transformer,
+                    events=events,
+                    batch_byte_limit=10_000,
+                    row_wise_transformer=row_wise,
+                )
+            ]
+
+        rows = [row for table in tables for row in table.to_pylist()]
+        assert (len(tables) > 1) is expect_split
+        assert [row["id"] for row in rows] == [p["id"] for p in payloads]
+        if webhook_history:
+            arrivals = [row[ARRIVAL_COLUMN] for row in rows]
+            assert arrivals == sorted(set(arrivals))
+        manifests = [orjson.loads(c.args[1])["files"] for c in mock_s3._pipe_file.await_args_list]
+        assert [path for files in manifests for path in files] == ["bucket/file.parquet"]
+
+    @parameterized.expand(
+        [
+            ("uniform_rows", [1_000] * 40),
+            ("large_rows_among_small_ones", [100] * 30 + [3_000] * 6 + [100] * 30),
+            ("one_row_over_the_limit", [100] * 5 + [20_000] + [100] * 5),
+        ]
+    )
+    def test_slice_by_bytes_keeps_each_slice_under_the_limit(self, _name, sizes):
+        limit = 5_000
+        table = pa.table({"payload_json": ["x" * size for size in sizes]})
+
+        slices = _slice_by_bytes(table, limit)
+
+        assert [offset for offset, _ in slices] == list(
+            itertools.accumulate((part.num_rows for _, part in slices[:-1]), initial=0)
+        )
+        assert sum(part.num_rows for _, part in slices) == len(sizes)
+        for _, part in slices:
+            payload_bytes = pc.sum(pc.binary_length(part.column("payload_json"))).as_py()
+            assert payload_bytes <= limit or part.num_rows == 1
 
     async def test_get_items_yields_nothing_when_no_files(self):
         manager = _make_manager()
@@ -677,7 +821,7 @@ class TestWebhookSourceManagerWithMinIO:
         files = await manager._list_webhook_parquet_files()
 
         assert len(files) == 2
-        assert all(f.endswith(".parquet") for f in files)
+        assert all(file.path.endswith(".parquet") for file in files)
 
     async def test_list_parquet_files_returns_empty_when_prefix_missing(self, minio_client):
         manager = _make_manager(team_id=12345, schema_id="nonexistent")

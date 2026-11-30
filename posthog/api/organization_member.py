@@ -34,7 +34,7 @@ from posthog.helpers.trigram_search import (
     drop_similar_when_exact_exists,
     normalize_search_term,
 )
-from posthog.helpers.verified_domain_enforcement import verified_domain_email_q
+from posthog.helpers.verified_domain_enforcement import domain_enforcement_admitted_q
 from posthog.models import OrganizationMembership
 from posthog.models.user import User
 from posthog.models.webauthn_credential import WebauthnCredential
@@ -289,7 +289,7 @@ class OrganizationMemberViewSet(
             ).first()
             if requesting_membership is None:
                 queryset = queryset.filter(user_id=cast(User, self.request.user).id)
-            elif requesting_membership.level < OrganizationMembership.Level.ADMIN:
+            elif requesting_membership.effective_level < OrganizationMembership.Level.ADMIN:
                 # Restricted members only see themselves and members of their projects
                 visible_membership_ids = get_project_scoped_visible_membership_ids(organization, requesting_membership)
                 if visible_membership_ids is not None:
@@ -305,16 +305,14 @@ class OrganizationMemberViewSet(
                 queryset = queryset.filter(user__email__iendswith=f"@{params['email_domain']}")
 
             if params.get("outside_verified_domains") == "true":
-                admitted = verified_domain_email_q(organization)
-                if admitted is not None:
-                    queryset = queryset.exclude(admitted)
+                queryset = queryset.exclude(domain_enforcement_admitted_q(organization))
 
             if "levels" in params:
                 try:
                     levels = [int(level) for level in params["levels"].split(",") if level]
                 except ValueError:
                     raise serializers.ValidationError({"levels": "Must be a comma-separated list of integers."})
-                queryset = queryset.filter(level__in=levels)
+                queryset = queryset.with_effective_level().filter(resolved_level__in=levels)
 
             if "updated_after" in params:
                 queryset = queryset.filter(updated_at__gt=params["updated_after"])

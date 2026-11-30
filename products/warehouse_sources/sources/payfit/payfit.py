@@ -211,6 +211,7 @@ def _fetch_unpaginated(
     params: dict[str, str],
     logger: FilteringBoundLogger,
     missing_ok: bool = False,
+    data_key: str | None = None,
 ) -> list[dict[str, Any]]:
     response = session.get(f"{PAYFIT_BASE_URL}{path}", params=params, timeout=REQUEST_TIMEOUT_SECONDS)
 
@@ -225,6 +226,11 @@ def _fetch_unpaginated(
         response.raise_for_status()
 
     data = response.json()
+    if data_key is not None:
+        rows = data.get(data_key) if isinstance(data, dict) else None
+        if isinstance(rows, list) and all(isinstance(row, dict) for row in rows):
+            return rows
+        raise PayFitRetryableError(f"PayFit returned an unexpected payload for {path}: {type(data).__name__}")
     if isinstance(data, dict):
         return [data]
     if isinstance(data, list) and all(isinstance(row, dict) for row in data):
@@ -304,7 +310,9 @@ def get_rows(
         return
 
     if not config.paginated or config.data_key is None:
-        rows = _fetch_unpaginated(session, f"/companies/{company_id}{config.path}", {}, logger)
+        rows = _fetch_unpaginated(
+            session, f"/companies/{company_id}{config.path}", config.extra_params, logger, data_key=config.data_key
+        )
         if rows:
             yield rows
         return
@@ -374,7 +382,8 @@ def _get_monthly_rows(
                 session, path, config.data_key, next_page_token, params, logger, missing_ok=True
             )
         else:
-            rows, next_token = _fetch_unpaginated(session, path, params, logger, missing_ok=True), None
+            rows = _fetch_unpaginated(session, path, params, logger, missing_ok=True, data_key=config.data_key)
+            next_token = None
 
         batch = [
             {**row, "month": month, **({"lineNumber": index} if config.number_rows else {})}

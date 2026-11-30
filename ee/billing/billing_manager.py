@@ -13,6 +13,7 @@ from django.conf import settings
 from django.core.cache import cache
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db import transaction
 from django.db.models import F, Q
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
@@ -21,17 +22,22 @@ import jwt
 import requests
 import structlog
 from requests import JSONDecodeError
-from rest_framework.exceptions import NotAuthenticated, NotFound, PermissionDenied, Throttled
+from rest_framework import status
+from rest_framework.exceptions import APIException, NotAuthenticated, NotFound, PermissionDenied, Throttled
 
 from posthog.cloud_utils import get_cached_instance_license
 from posthog.dataclasses import frozen
+from posthog.entitlements.contracts import Entitlements
+from posthog.entitlements.dispatch import dispatch_entitlement_reactions, entitlement_reactions_enabled
+from posthog.entitlements.registry import get_entitlement_reactor_registry
 from posthog.event_usage import report_user_action
 from posthog.exceptions_capture import capture_exception
 from posthog.models import Organization
 from posthog.models.events_plan_deletion import apply_events_retention_change
 from posthog.models.oauth import OAuthApplication
 from posthog.models.organization import OrganizationMembership, OrganizationUsageInfo
-from posthog.models.organization_provisioning import get_billing_lock_partner
+from posthog.models.organization_entitlement_applied_state import OrganizationEntitlementAppliedState
+from posthog.models.organization_provisioning import get_billing_lock_partner, record_partner_paid
 from posthog.models.team.event_retention import (
     billed_events_retention_months,
     has_standard_retention,
@@ -41,7 +47,7 @@ from posthog.models.team.logs_retention import reset_revoked_logs_retention
 from posthog.models.user import User
 
 from ee.billing.access_token import mint_billing_access_token
-from ee.billing.billing_types import BillingProvider, BillingStatus, CustomerInfo, RatedUsageItem
+from ee.billing.billing_types import BillingLimits, BillingProvider, BillingStatus, CustomerInfo, RatedUsageItem
 from ee.billing.grants import EffectiveBillingGrants
 from ee.billing.quota_limiting import BILLING_STATUS_STAMP_KEYS, set_org_usage_summary, update_org_billing_quotas
 from ee.models import License
@@ -192,12 +198,15 @@ def build_billing_token(
     authorizer_actor: Optional[User] = None,
     billing_provider: BillingProvider | None = None,
     service_action: str | None = None,
+    escalation_action: str = "update_billing",
 ) -> str:
     """
     Build the JWT token to authenticate with the Billing system.
 
     Allows doing privilege escalation with the `authorizer_actor` parameter, in that case the distinct_id
     will be that of the user, but the role will be that of the authorizer_actor.
+    `escalation_action` names the call the escalation was for, so the audit event says what the
+    authorizer's role was borrowed to do.
 
     `service_action` marks a token minted by a backend job for one specific service-to-service
     endpoint (e.g. "signals_pr_dispute"); billing rejects calls to such endpoints from tokens
@@ -243,7 +252,7 @@ def build_billing_token(
                     "target_user_id": user.id,
                     "target_distinct_id": str(user.distinct_id),
                     "target_email": user.email,
-                    "action": "update_billing",
+                    "action": escalation_action,
                 },
             )
             payload["original_role"] = _get_user_organization_role(user, organization)
@@ -268,6 +277,7 @@ def build_billing_token(
 
 
 DEACTIVATED_ORGANIZATIONS_SERVICE_ACTION = "deactivated_organizations"
+LIMITING_SERVICE_ACTION = "limiting"
 
 
 def build_billing_system_token(license: License, service_action: str) -> str:
@@ -313,22 +323,59 @@ def build_billing_provider_webhook_signature_headers(body: bytes) -> dict[str, s
 BILLING_ORGANIZATION_ACCESS_DENIED = "You do not have access to Billing for this organization."
 
 
+def public_billing_message(body: object) -> str | None:
+    match body:
+        case {"extra": {"public_message": str(message)}} if message.strip():
+            return message
+    return None
+
+
+class BillingServiceError(APIException):
+    """Billing failed or answered in a shape the proxy does not recognise."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    default_code = "billing_service_error"
+    default_detail = "Billing could not answer this request. Try again in a moment."
+
+
+class PublishedBillingError(APIException):
+    """A client error billing explicitly wrote for the PostHog caller."""
+
+    default_type = "invalid_request"
+    default_code = "billing_request_rejected"
+
+    def __init__(
+        self, *, status_code: int, message: str, billing_code: object = None, wait: float | None = None
+    ) -> None:
+        self.status_code = status_code
+        self.wait = math.ceil(wait) if wait is not None else None
+        code = self.default_code
+        if status_code == 400 and isinstance(billing_code, str):
+            from ee.api.billing import (  # noqa: PLC0415 - circular import
+                BILLING_GUIDANCE_ERRORS,
+                BillingManagedByProviderError,
+            )
+
+            # Keep the codes that PostHog clients already use to choose their next action.
+            if billing_code in BILLING_GUIDANCE_ERRORS or billing_code == BillingManagedByProviderError.default_code:
+                code = billing_code
+        elif status_code == 403:
+            self.default_type = "authentication_error"
+            code = "permission_denied"
+        elif status_code == 404:
+            code = "not_found"
+        elif status_code == 429:
+            self.default_type = "throttled_error"
+            code = BillingServiceRateLimited.default_code
+        super().__init__(detail=message, code=code)
+
+
 def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool = True) -> None:
     """Turn billing's refusals on the organization routes into this API's own errors.
 
-    Only the machine-readable `code` crosses over, and it chooses one of the errors defined here.
-    Billing's body never reaches the caller: it is written for a different API, it renders through
-    the same error envelope this one uses, so re-raising it names billing's `type` field as the
-    offending parameter, and an upstream body can carry detail a caller should not see.
-
-    The body is read defensively for the same reason. A non-JSON error, from billing or from a
-    proxy in front of it, must not turn a mapped refusal into a 500.
+    Published guidance goes to the caller. Unmarked refusals use the local mapping below.
     """
-    from ee.api.billing import (  # noqa: PLC0415 - circular import
-        BILLING_GUIDANCE_ERRORS,
-        BillingQueryRejected,
-        BillingServiceError,
-    )
+    from ee.api.billing import BILLING_GUIDANCE_ERRORS, BillingQueryRejected  # noqa: PLC0415 - circular import
 
     if res.status_code >= 500:
         # A billing failure, including a response billing could not build. It is not the caller's
@@ -342,6 +389,8 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
     except JSONDecodeError:
         parsed = None
     code = parsed.get("code") if isinstance(parsed, dict) else None
+    if message := public_billing_message(parsed):
+        raise PublishedBillingError(status_code=res.status_code, message=message, billing_code=code)
     if res.status_code != 404 or map_not_found:
         logger.warning("billing_organization_error", upstream_status=res.status_code, code=code)
     if res.status_code == 403:
@@ -350,7 +399,7 @@ def _raise_for_organization_error(res: requests.Response, *, map_not_found: bool
         if not map_not_found:
             return
         raise NotFound("Not found.")
-    if code in BILLING_GUIDANCE_ERRORS:
+    if isinstance(code, str) and code in BILLING_GUIDANCE_ERRORS:
         raise BILLING_GUIDANCE_ERRORS[code]()
     raise BillingQueryRejected()
 
@@ -384,24 +433,46 @@ def _retry_after_seconds(res: requests.Response) -> Optional[float]:
     return seconds if math.isfinite(seconds) and seconds >= 0 else None
 
 
-def handle_billing_service_error(res: requests.Response, valid_codes=(200, 201, 404, 401)) -> None:
-    if res.status_code not in valid_codes:
-        if res.status_code == 429:
-            wait = _retry_after_seconds(res)
-            # A streamed response (see _get_csv) keeps its pooled connection until it is closed.
-            res.close()
-            # Keyword arguments only, so args stays empty: the legacy handlers in ee/api/billing.py turn an
-            # exception with more than two args into a 400.
-            raise BillingServiceRateLimited(wait=wait)
-        logger.error(f"Billing service returned bad status code: {res.status_code}, body: {res.text}")
-        try:
-            body: Any = res.json()
-        except JSONDecodeError:
-            # A body that is not JSON, such as the empty body of a proxy timeout, is still the
-            # answer the caller has to report. Read it as text, so the decode failure does not
-            # become the reported cause of the error.
-            body = res.text
+def handle_billing_service_error(
+    res: requests.Response, valid_codes=(200, 201, 404, 401), *, defer_field_errors: bool = False
+) -> None:
+    accepted = res.status_code in valid_codes
+    client_error = 400 <= res.status_code < 500
+    if accepted and not client_error:
+        return
 
+    try:
+        body: Any = res.json()
+    except JSONDecodeError:
+        body = res.text
+    except requests.RequestException:
+        if not accepted and res.status_code != 429:
+            raise
+        body = None
+
+    message = public_billing_message(body) if client_error else None
+    if res.status_code == 429 and (message or not accepted):
+        wait = _retry_after_seconds(res)
+        # Streamed exports hold a pooled connection until the response is closed.
+        res.close()
+        if message:
+            raise PublishedBillingError(status_code=429, message=message, wait=wait)
+        raise BillingServiceRateLimited(wait=wait)
+
+    if message:
+        if res.status_code == 401:
+            # PostHog minted the upstream credential. A 401 here would make clients refresh their own token.
+            raise BillingServiceError()
+        # The spending-limit view verifies that a validation error names a submitted field.
+        if not (
+            defer_field_errors
+            and res.status_code == 400
+            and body.get("type") == "validation_error"
+            and isinstance(body.get("attr"), str)
+        ):
+            raise PublishedBillingError(status_code=res.status_code, message=message, billing_code=body.get("code"))
+    if not accepted:
+        logger.error(f"Billing service returned bad status code: {res.status_code}, body: {res.text}")
         raise BillingServiceResponseError(res.status_code, body)
 
 
@@ -430,6 +501,13 @@ def _parse_funding_status(data: object) -> OrganizationFundingStatus:
     )
 
 
+_ORGANIZATION_FIELDS_BESIDES_FEATURES = [
+    field.attname
+    for field in Organization._meta.concrete_fields
+    if not field.primary_key and field.name != "available_product_features"
+]
+
+
 class BillingManager:
     license: License | None
     user: User | None
@@ -447,14 +525,11 @@ class BillingManager:
         *,
         timeout: tuple[float, float] | None = None,
     ) -> dict[str, Any]:
-        if not organization or not self.license or not self.license.is_v2_license:
+        if not organization:
             return self._get_default_billing_response(organization, timeout=timeout)
 
-        # Get billing info from billing service
-        billing_service_response = self._get_billing(organization, query_params, timeout=timeout)
-
-        customer = cast(dict[str, Any], billing_service_response).get("customer")
-        if not customer:
+        billing_service_response = self._fetch_billing_status_with_customer(organization, query_params, timeout=timeout)
+        if billing_service_response is None:
             return self._get_default_billing_response(organization, timeout=timeout)
 
         # Ensure the license and org are updated with the latest info
@@ -463,6 +538,18 @@ class BillingManager:
 
         if organization and billing_service_response:
             self.update_org_details(organization, billing_service_response, timeout=timeout)
+
+        return self._build_billing_response(organization, billing_service_response, timeout=timeout)
+
+    def _build_billing_response(
+        self,
+        organization: Organization,
+        billing_service_response: BillingStatus,
+        *,
+        timeout: tuple[float, float] | None = None,
+    ) -> dict[str, Any]:
+        if not self.license:  # mypy
+            raise Exception("No license found")
 
         response: dict[str, Any] = {"available_product_features": []}
 
@@ -506,6 +593,45 @@ class BillingManager:
 
         return response
 
+    def get_billing_read_only(
+        self,
+        organization: Organization | None,
+        query_params: dict[str, Any] | None = None,
+        *,
+        timeout: tuple[float, float] | None = None,
+    ) -> dict[str, Any]:
+        """Builds the response the way get_billing does, but from the stored organization and license.
+
+        It writes nothing, so a stored todays_usage or license plan that billing has moved past stays in the response.
+        """
+        if not organization:
+            return self._get_default_billing_response(organization, timeout=timeout)
+
+        billing_service_response = self._fetch_billing_status_with_customer(organization, query_params, timeout=timeout)
+        if billing_service_response is None:
+            return self._get_default_billing_response(organization, timeout=timeout)
+
+        return self._build_billing_response(organization, billing_service_response, timeout=timeout)
+
+    def _fetch_billing_status_with_customer(
+        self,
+        organization: Organization,
+        query_params: dict[str, Any] | None,
+        *,
+        timeout: tuple[float, float] | None,
+    ) -> BillingStatus | None:
+        if not self.license or not self.license.is_v2_license:
+            return None
+
+        # Get billing info from billing service
+        billing_service_response = self._get_billing(organization, query_params, timeout=timeout)
+
+        customer = cast(dict[str, Any], billing_service_response).get("customer")
+        if not customer:
+            return None
+
+        return billing_service_response
+
     def update_billing(
         self, organization: Organization, data: dict[str, Any], authorizer_actor: Optional[User] = None
     ) -> requests.Response:
@@ -515,26 +641,38 @@ class BillingManager:
             json=data,
         )
 
-        handle_billing_service_error(res)
+        handle_billing_service_error(
+            res, defer_field_errors="custom_limits_usd" in data or "reset_limit_next_period" in data
+        )
         return res
 
-    def update_available_product_features(self, organization: Organization) -> list[dict[str, Any]]:
+    def update_available_product_features(
+        self, organization: Organization, *, timeout: tuple[float, float] | None = None
+    ) -> list[dict[str, Any]]:
         res = http_session.get(
             f"{BILLING_SERVICE_URL}/api/billing/available_product_features",
             headers=self.get_auth_headers(organization),
+            timeout=timeout,
         )
 
-        handle_billing_service_error(res)
+        # Every plan, free included, carries features. Saving an empty list from an error or a
+        # partial answer would remove every entitlement the organization has, including access control.
+        handle_billing_service_error(res, valid_codes=(200,))
 
-        available_product_features_json = res.json()
-        available_product_features = available_product_features_json.get("available_product_features", [])
+        available_product_features = res.json().get("available_product_features")
+        if not available_product_features:
+            raise ValueError("Billing returned no available product features")
         previous_feature_keys = {
             feature.get("key") for feature in (organization.available_product_features or []) if feature
         }
         previous_retention_months = billed_events_retention_months(organization)
         previous_standard_retention = has_standard_retention(organization)
+        # The caller's instance can be older than the billing request. The save hooks publish the
+        # organization's other fields, such as the session lifetime, so they must read current values.
+        organization.refresh_from_db(fields=_ORGANIZATION_FIELDS_BESIDES_FEATURES)
         organization.available_product_features = available_product_features
-        organization.save()
+        # A full save could still overwrite a field another request changes after the reload.
+        organization.save(update_fields=["available_product_features", "updated_at"])
 
         if (
             available_product_features
@@ -581,24 +719,16 @@ class BillingManager:
 
         distinct_ids = list(members_with_distinct_id.values_list("distinct_id", flat=True))
 
+        admin_memberships = organization.memberships.with_effective_level().filter(
+            resolved_level__gte=OrganizationMembership.Level.ADMIN
+        )
         admin_emails = [
-            email
-            for email in organization.members.filter(
-                organization_membership__level__gte=OrganizationMembership.Level.ADMIN
-            ).values_list("email", flat=True)
-            if _is_valid_email(email)
+            email for email in admin_memberships.values_list("user__email", flat=True) if _is_valid_email(email)
         ]
-
         org_users = list(
-            members_with_distinct_id.values("email", "distinct_id", "organization_membership__level")
-            .order_by("email")  # Deterministic order for tests
-            .annotate(role=F("organization_membership__level"))
-            .filter(role__gte=OrganizationMembership.Level.ADMIN)
-            .values(
-                "email",
-                "distinct_id",
-                "role",
-            )
+            admin_memberships.exclude(Q(user__distinct_id__isnull=True) | Q(user__distinct_id=""))
+            .order_by("user__email")  # Deterministic order for tests
+            .values(email=F("user__email"), distinct_id=F("user__distinct_id"), role=F("resolved_level"))
         )
 
         return self.update_billing(
@@ -797,10 +927,18 @@ class BillingManager:
         org_modified = False
 
         data = billing_status["customer"]
+        available_product_features = data.get("available_product_features", None)
+        use_entitlement_reactions = bool(available_product_features) and entitlement_reactions_enabled(
+            str(organization.id), fail_on_error=False
+        )
 
         if data.get("customer_id") and organization.customer_id != data["customer_id"]:
             organization.customer_id = data["customer_id"]
             org_modified = True
+
+        # Billing's word on whether a partner pays decides the billing lock once customer_id is set.
+        if "paid_by_partner" in data:
+            record_partner_paid(organization.id, bool(data["paid_by_partner"]), computed_at)
 
         should_update_org_billing_quotas = False
 
@@ -849,7 +987,7 @@ class BillingManager:
 
             should_update_org_billing_quotas = usage_changed or had_quota_limiting_markers
 
-        available_product_features = data.get("available_product_features", None)
+        previous_entitlements: Entitlements | None = None
         revoked_feature_keys: set[str] = set()
         events_retention_changed = False
         previous_retention_months: int | None = None
@@ -858,6 +996,8 @@ class BillingManager:
         # reports) and a partial or error-path billing response must not downgrade the org.
         # Genuine cancellations still send the (non-empty) free-tier feature list.
         if available_product_features and available_product_features != organization.available_product_features:
+            if use_entitlement_reactions:
+                previous_entitlements = Entitlements.from_features(organization.available_product_features or [])
             previous_feature_keys = {
                 feature.get("key") for feature in (organization.available_product_features or []) if feature
             }
@@ -918,8 +1058,29 @@ class BillingManager:
             organization.usage["billing_status_computed_at"] = computed_at.isoformat()
             organization.usage["billing_latest_usage_report_date"] = billing_status.get("latest_usage_report_date")
 
+        checkpoints: list[OrganizationEntitlementAppliedState] = []
+        if previous_entitlements is not None:
+            current_entitlements = Entitlements.from_features(available_product_features or [])
+            applied_at = timezone.now()
+            for reactor in get_entitlement_reactor_registry():
+                previous = previous_entitlements.restricted_to(reactor.feature_keys)
+                if previous != current_entitlements.restricted_to(reactor.feature_keys):
+                    checkpoints.append(
+                        OrganizationEntitlementAppliedState(
+                            organization=organization,
+                            reactor_key=reactor.key,
+                            snapshot=previous.to_snapshot(),
+                            applied_at=applied_at,
+                        )
+                    )
+
         if org_modified:
-            organization.save()
+            with transaction.atomic(using="default"):
+                organization.save(using="default")
+                if checkpoints:
+                    OrganizationEntitlementAppliedState.objects.using("default").bulk_create(
+                        checkpoints, ignore_conflicts=True
+                    )
 
         if events_retention_changed:
             apply_events_retention_change(organization, previous_retention_months, previous_standard_retention)
@@ -930,6 +1091,14 @@ class BillingManager:
         if should_update_org_billing_quotas:
             update_org_billing_quotas(organization)
 
+        if available_product_features:
+            dispatch_entitlement_reactions(
+                str(organization.id),
+                Entitlements.from_features(available_product_features),
+                watched_value_changed=bool(checkpoints),
+                enabled=use_entitlement_reactions,
+            )
+
         return organization
 
     def get_auth_headers(
@@ -938,6 +1107,7 @@ class BillingManager:
         billing_provider: BillingProvider | None = None,
         authorizer_actor: User | None = None,
         service_action: str | None = None,
+        escalation_action: str = "update_billing",
     ):
         if not self.license:  # mypy
             raise Exception("No license found")
@@ -948,6 +1118,7 @@ class BillingManager:
             authorizer_actor=authorizer_actor,
             billing_provider=billing_provider,
             service_action=service_action,
+            escalation_action=escalation_action,
         )
         headers = {"Authorization": f"Bearer {billing_service_token}"}
         if self.ip_address:
@@ -1212,6 +1383,23 @@ class BillingManager:
 
         return res.json()["deactivated_organization_ids"]
 
+    def get_limiting(self, organization_ids: list[str]) -> BillingLimits:
+        """What billing's limiting holds, and when the usage behind it was reported.
+
+        `limits` has a row per finite limit, for every customer over one and for these organizations.
+        Only a 200 is an answer: the default valid_codes would pass the 404 of a billing without the endpoint.
+        """
+        res = http_session.post(
+            f"{BILLING_SERVICE_URL}/api/internal/limiting",
+            headers=self._system_auth_headers(LIMITING_SERVICE_ACTION),
+            json={"organization_ids": organization_ids},
+            timeout=30,
+        )
+
+        handle_billing_service_error(res, valid_codes=(200,))
+
+        return res.json()
+
     def activate_trial(self, organization: Organization, data: dict[str, Any]):
         res = http_session.post(
             f"{BILLING_SERVICE_URL}/api/trials/activate",
@@ -1249,7 +1437,7 @@ class BillingManager:
 
         Raises:
             ValueError: If billing_provider is specified but the organization doesn't have the integration
-            BillingManagedByPartnerError: If a partner pays for the organization and it has no Stripe customer
+            BillingManagedByPartnerError: If a partner pays for the organization
         """
         raise_if_billing_managed_by_partner(organization)
 
@@ -1356,14 +1544,21 @@ class BillingManager:
         handle_billing_service_error(res)
         return res.json()
 
-    def claim_coupon(self, organization: Organization, data: dict[str, Any]) -> dict[str, Any]:
+    def claim_coupon(
+        self,
+        organization: Organization,
+        data: dict[str, Any],
+        authorizer_actor: User | None = None,
+    ) -> dict[str, Any]:
         res = http_session.post(
             f"{BILLING_SERVICE_URL}/api/coupons/claim",
             json=data,
-            headers=self.get_auth_headers(organization),
+            headers=self.get_auth_headers(
+                organization, authorizer_actor=authorizer_actor, escalation_action="claim_coupon"
+            ),
         )
 
-        handle_billing_service_error(res)
+        handle_billing_service_error(res, valid_codes=(200, 201))
         return res.json()
 
     def coupons_overview(self, organization: Organization) -> dict[str, Any]:

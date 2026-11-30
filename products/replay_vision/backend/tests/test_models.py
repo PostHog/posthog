@@ -222,7 +222,12 @@ class TestReplayScanner(BaseTest):
         watermark = timezone.now() - timedelta(days=3)
         stamp = timezone.now() - timedelta(days=10)
         ReplayScanner.objects.filter(pk=scanner.pk).update(
-            last_swept_at=watermark, last_seen_session_id="sess-tie", limit_notified_period_start=stamp
+            last_swept_at=watermark,
+            last_seen_session_id="sess-tie",
+            limit_notified_period_start=stamp,
+            primed_at=stamp,
+            estimated_at=stamp,
+            estimated_monthly_observations=1234,
         )
         scanner.name = "renamed during a sweep"
         scanner.save()
@@ -231,6 +236,9 @@ class TestReplayScanner(BaseTest):
         self.assertEqual(scanner.last_swept_at, watermark)
         self.assertEqual(scanner.last_seen_session_id, "sess-tie")
         self.assertEqual(scanner.limit_notified_period_start, stamp)
+        self.assertEqual(scanner.primed_at, stamp)
+        self.assertEqual(scanner.estimated_at, stamp)
+        self.assertEqual(scanner.estimated_monthly_observations, 1234)
 
 
 class TestReplayObservation(BaseTest):
@@ -439,13 +447,31 @@ class TestTargetedRecordingsQuery(BaseTest):
         assert scanner.targeted_recordings_query().experiment_exposure is None
 
     def test_targeting_sets_the_exposure_filter(self) -> None:
+        # The legacy column's singular `variant` arrives as a one-item `variants`, because the
+        # scope shape has only the plural. `resolve_exposure_linkage` folds `variant` into the
+        # same one-item list, so both narrow to the same population.
         scanner = _make_scanner(
             self.team, query={"kind": "RecordingsQuery"}, experiment_targeting={"experiment_id": 42, "variant": "test"}
         )
         exposure = scanner.targeted_recordings_query().experiment_exposure
         assert exposure is not None
         assert exposure.experiment_id == 42
-        assert exposure.variant == "test"
+        assert exposure.variant is None
+        assert exposure.variants == ["test"]
+
+    def test_a_scanner_narrowed_only_by_the_scope_column_gets_an_exposure_filter(self) -> None:
+        # The regression this guards: reading the legacy stores here returns None for a scope-only
+        # scanner, so it sweeps every session its filters match and spends credits on all of them.
+        scanner = _make_scanner(
+            self.team,
+            query={"kind": "RecordingsQuery"},
+            experiment_targeting=None,
+            scope={"kind": "experiment", "experiment_id": 42, "variants": ["control", "test"]},
+        )
+        exposure = scanner.targeted_recordings_query().experiment_exposure
+        assert exposure is not None
+        assert exposure.experiment_id == 42
+        assert exposure.variants == ["control", "test"]
 
     def test_the_experiment_type_reads_its_scope_from_scanner_config(self) -> None:
         # The experiment type carries no experiment_targeting column value; a sweep that kept

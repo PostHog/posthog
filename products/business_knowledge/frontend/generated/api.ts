@@ -30,8 +30,10 @@ import type {
     KnowledgeGapSuggestionApi,
     KnowledgeKeyApi,
     KnowledgeKeyCreateApi,
+    KnowledgeLibraryAddSourcesApi,
     KnowledgeLibraryApi,
     KnowledgeLibraryCreateApi,
+    KnowledgeSearchRequestApi,
     KnowledgeSearchResultApi,
     KnowledgeSourceApi,
     KnowledgeUsageApi,
@@ -157,6 +159,27 @@ export const businessKnowledgeDocumentsSearchList = async (
     return apiMutator<KnowledgeSearchResultApi[]>(getBusinessKnowledgeDocumentsSearchListUrl(projectId, params), {
         ...options,
         method: 'GET',
+    })
+}
+
+export const getBusinessKnowledgeDocumentsSearchCreateUrl = (projectId: string) => {
+    return `/api/projects/${projectId}/business_knowledge/documents/search/`
+}
+
+/**
+ * The same search as the GET form. The query travels in the request body, so it does not appear in request URLs or in the logs that record them.
+ * @summary Search business knowledge with the query in the request body
+ */
+export const businessKnowledgeDocumentsSearchCreate = async (
+    projectId: string,
+    knowledgeSearchRequestApi: KnowledgeSearchRequestApi,
+    options?: RequestInit
+): Promise<KnowledgeSearchResultApi[]> => {
+    return apiMutator<KnowledgeSearchResultApi[]>(getBusinessKnowledgeDocumentsSearchCreateUrl(projectId), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(knowledgeSearchRequestApi),
     })
 }
 
@@ -409,7 +432,7 @@ export const getBusinessKnowledgeLibrariesPartialUpdateUrl = (projectId: string,
 
 /**
  * Send only the fields you want to change. `source_ids` replaces every source in the library. `repos` replaces this environment's repositories and leaves repositories that only another environment allows.
- * @summary Rename a library or replace its sources and repositories
+ * @summary Rename a library, replace its sources and repositories, or choose whether learned sources join it
  */
 export const businessKnowledgeLibrariesPartialUpdate = async (
     projectId: string,
@@ -441,6 +464,28 @@ export const businessKnowledgeLibrariesDestroy = async (
     return apiMutator<void>(getBusinessKnowledgeLibrariesDestroyUrl(projectId, id), {
         ...options,
         method: 'DELETE',
+    })
+}
+
+export const getBusinessKnowledgeLibrariesAddSourcesUrl = (projectId: string, id: string) => {
+    return `/api/projects/${projectId}/business_knowledge/libraries/${id}/add_sources/`
+}
+
+/**
+ * Adds the sources and keeps every source already in the library.
+ * @summary Add sources to a business knowledge library
+ */
+export const businessKnowledgeLibrariesAddSources = async (
+    projectId: string,
+    id: string,
+    knowledgeLibraryAddSourcesApi: KnowledgeLibraryAddSourcesApi,
+    options?: RequestInit
+): Promise<KnowledgeLibraryApi> => {
+    return apiMutator<KnowledgeLibraryApi>(getBusinessKnowledgeLibrariesAddSourcesUrl(projectId, id), {
+        ...options,
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...options?.headers },
+        body: JSON.stringify(knowledgeLibraryAddSourcesApi),
     })
 }
 
@@ -985,7 +1030,7 @@ export const getBusinessKnowledgeSourcesUsageRetrieveUrl = (
 }
 
 /**
- * How much support agent runs cited the project's knowledge sources over a period.
+ * Usage of the project's knowledge over a period: chunks ingested, searches, and how often support agent runs cited the sources.
  */
 export const businessKnowledgeSourcesUsageRetrieve = async (
     projectId: string,
