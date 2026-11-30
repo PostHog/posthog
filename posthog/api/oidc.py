@@ -2,9 +2,11 @@ import time
 from dataclasses import field as dataclass_field
 from functools import cached_property
 from hashlib import sha256
-from typing import Any, cast
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Any, cast
+from urllib.parse import quote, urlsplit
+from uuid import UUID
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.http import QueryDict
 
@@ -23,10 +25,13 @@ from urllib3.util import Timeout as Urllib3Timeout
 from posthog.constants import AvailableFeature
 from posthog.dataclasses import frozen
 from posthog.helpers.email_utils import email_domain
-from posthog.helpers.sso import validate_idp_partial
-from posthog.models.identity_provider_config import IdentityProviderConfig
+from posthog.helpers.sso import is_sso_reauth_begin, validate_idp_partial
+from posthog.models.identity_provider_config import IdentityProviderConfig, IdentityProviderConfigQuerySet
 from posthog.redis import get_client
 from posthog.security.pinned_requests import SSRFBlockedError, pinned_session
+
+if TYPE_CHECKING:
+    from social_django.strategy import DjangoStrategy
 
 BasicAuthCredentials = tuple[str, str]
 
@@ -66,6 +71,7 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
     DEFAULT_USE_PKCE = True
     JWT_DECODE_OPTIONS = {"require": ["iss", "sub", "aud", "exp", "iat", "nonce"]}
     authentication_started_at: int | None = None
+    _authorization_login_hint: str | None = None
 
     def auth_complete(self, *args: Any, **kwargs: Any) -> UserProtocol | HttpResponseProtocol | None:
         started_at = self.strategy.session_get("oidc_started_at")
@@ -154,30 +160,37 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             raise AuthFailed(self, "The OIDC email domain does not belong to this identity provider configuration.")
         return config
 
-    def _login_issuer(self) -> str | None:
-        if "iss" not in self.data:
+    def _login_parameter(self, name: str) -> str | None:
+        if name not in self.data:
             return None
-        issuer = self.data.get("iss")
-        if (
-            not isinstance(issuer, str)
-            or not issuer.lower().startswith("https://")
-            or any(character in issuer for character in ("\x00", "?", "#"))
-            or (isinstance(self.data, QueryDict) and len(self.data.getlist("iss")) != 1)
+        value = self.data.get(name)
+        if not isinstance(value, str) or (isinstance(self.data, QueryDict) and self.data.getlist(name) != [value]):
+            raise AuthFailed(self, "The sign-in link contains an invalid parameter.")
+        return value
+
+    def _login_issuer(self) -> str | None:
+        issuer = self._login_parameter("iss")
+        if issuer is not None and (
+            not issuer.lower().startswith("https://") or any(character in issuer for character in ("\x00", "?", "#"))
         ):
             raise AuthFailed(self, "The sign-in request must include one HTTPS issuer URL.")
         return issuer
 
-    def auth_url(self) -> str:
-        issuer = self._login_issuer()
-        email = None
-        configs = IdentityProviderConfig.objects.get_queryset()
-        if issuer is not None:
-            configs = configs.oidc_for_issuer(issuer)
-        else:
-            email = self.data.get("email")
-            if not email or not isinstance(email, str):
-                raise AuthMissingParameter(self, "email")
-            configs = configs.oidc_for_email(email)
+    def _login_hint(self) -> str | None:
+        hint = self._login_parameter("login_hint")
+        if hint is not None and (not hint.strip() or not hint.isprintable()):
+            raise AuthFailed(self, "The sign-in link contains an invalid login hint.")
+        return hint
+
+    def _scoped_config_id(self) -> UUID | None:
+        request = cast("DjangoStrategy", self.strategy).request
+        if request is None or request.resolver_match is None:
+            return None
+        return request.resolver_match.kwargs.get("oidc_config_id")
+
+    def _select_login_config(
+        self, configs: IdentityProviderConfigQuerySet, *, issuer: str | None, email: str | None
+    ) -> IdentityProviderConfig | None:
         eligible_configs = [
             config
             for config in configs.select_related("organization")
@@ -185,17 +198,50 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
             and config.organization.is_feature_available(AvailableFeature.OIDC)
             and (email is None or self._email_matches_config(email, config))
         ]
-        if len(eligible_configs) != 1:
-            if issuer is not None:
-                raise AuthFailed(self, "OIDC requires one configured identity provider for this issuer.")
-            raise AuthFailed(self, "OIDC requires one configured identity provider for this email domain.")
-        config = eligible_configs[0]
+        if len(eligible_configs) == 1:
+            return eligible_configs[0]
+        if issuer is not None:
+            if len(eligible_configs) > 1:
+                request = cast("DjangoStrategy", self.strategy).request
+                if request is None or not is_sso_reauth_begin(request):
+                    return None
+            raise AuthFailed(self, "OIDC is not available for this issuer.")
+        raise AuthFailed(self, "OIDC requires one configured identity provider for this email domain.")
+
+    def auth_url(self) -> str:
+        issuer = self._login_issuer()
+        config_id = self._scoped_config_id()
+        self._authorization_login_hint = self._login_hint() if issuer is not None else None
+        email = None
+        configs = IdentityProviderConfig.objects.get_queryset()
+        if issuer is not None:
+            configs = configs.oidc_for_issuer(issuer)
+            if config_id is not None:
+                configs = configs.filter(id=config_id)
+        else:
+            if config_id is not None:
+                raise AuthMissingParameter(self, "iss")
+            email = self.data.get("email")
+            if not email or not isinstance(email, str):
+                raise AuthMissingParameter(self, "email")
+            configs = configs.oidc_for_email(email)
+        config = self._select_login_config(configs, issuer=issuer, email=email)
+        if config is None:
+            return settings.LOGIN_URL
         self.strategy.session_set("oidc_config_id", str(config.id))
         self.strategy.session_set("oidc_email", email)
         self.strategy.session_set("oidc_login_issuer", issuer)
         self.strategy.session_set("oidc_organization_id", str(config.organization_id))
         self.strategy.session_set("oidc_started_at", int(time.time()))
         return super().auth_url()
+
+    def auth_extra_arguments(self) -> dict[str, str]:
+        arguments = super().auth_extra_arguments()
+        hint = self._authorization_login_hint
+        if hint is not None:
+            # Social Core unquotes the authorization query for strict redirect URI matching.
+            arguments["login_hint"] = hint if self.REDIRECT_STATE else quote(hint, safe="")
+        return arguments
 
     def oidc_endpoint(self) -> str:
         return self.identity_provider_config.oidc_issuer_url.rstrip("/")

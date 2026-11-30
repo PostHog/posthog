@@ -7,7 +7,7 @@ import datetime
 from hashlib import sha256
 from typing import TYPE_CHECKING, Any, TypedDict, cast
 from urllib.parse import urlencode, urljoin
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.conf import settings
 from django.contrib.auth import (
@@ -225,7 +225,7 @@ def axes_locked_out(*args, **kwargs):
     )
 
 
-def sso_login(request: HttpRequest, backend: str) -> HttpResponse:
+def sso_login(request: HttpRequest, backend: str, oidc_config_id: UUID | None = None) -> HttpResponse:
     sso_login_throttle = SSOLoginThrottle()
     if not sso_login_throttle.allow_request(cast(Request, request), view=cast(APIView, None)):
         response = HttpResponse("Too many requests. Please try again later.", status=429)
