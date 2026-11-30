@@ -82,6 +82,7 @@ function issue(number: number, title: string, createdAt: string): SourceFilterPr
         malformed: false,
         field_values: {},
         failed_conditions: null,
+        failed_properties: null,
     }
 }
 
