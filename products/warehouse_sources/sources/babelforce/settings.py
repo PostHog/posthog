@@ -32,24 +32,40 @@ class BabelforceEndpointConfig:
     default_incremental_field: Optional[str] = None
 
 
+DATE_CREATED_INCREMENTAL_FIELDS: list[IncrementalField] = [
+    {
+        "label": "dateCreated",
+        "type": IncrementalFieldType.DateTime,
+        "field": "dateCreated",
+        "field_type": IncrementalFieldType.DateTime,
+    },
+]
+
+
+def _call_report_endpoint(report_type: str) -> BabelforceEndpointConfig:
+    # One table per report type: the rows carry no field that tells a dialer call from another
+    # outbound call, so the report types cannot share a table without their keys colliding.
+    return BabelforceEndpointConfig(
+        name=f"{report_type}_call_reports",
+        path=f"/calls/reporting/simple/{report_type}",
+        partition_key="dateCreated",
+        supports_date_created_filter=True,
+        incremental_fields=DATE_CREATED_INCREMENTAL_FIELDS,
+    )
+
+
 # babelforce's Manager API (https://apps.babelforce.com/developer-hub/manager) paginates its
 # `page` + `max` list endpoints and wraps rows as {"items": [...], "pagination": {...}}.
-# Only call reporting documents a server-side timestamp filter (`dateCreated.start`/`dateCreated.end`,
-# unix seconds), so incremental sync is enabled there and everything else is full refresh.
+# Only call reporting (raw and simple) documents a server-side timestamp filter
+# (`dateCreated.start`/`dateCreated.end`, unix seconds), so incremental sync is enabled there and
+# everything else is full refresh.
 BABELFORCE_ENDPOINTS: dict[str, BabelforceEndpointConfig] = {
     "calls": BabelforceEndpointConfig(
         name="calls",
         path="/calls/reporting",
         partition_key="dateCreated",
         supports_date_created_filter=True,
-        incremental_fields=[
-            {
-                "label": "dateCreated",
-                "type": IncrementalFieldType.DateTime,
-                "field": "dateCreated",
-                "field_type": IncrementalFieldType.DateTime,
-            },
-        ],
+        incremental_fields=DATE_CREATED_INCREMENTAL_FIELDS,
     ),
     "agents": BabelforceEndpointConfig(
         name="agents",
@@ -141,6 +157,18 @@ BABELFORCE_ENDPOINTS: dict[str, BabelforceEndpointConfig] = {
             include_from_parent=["id"],
             parent_field_renames={"id": "listId"},
         ),
+    ),
+    "inbound_call_reports": _call_report_endpoint("inbound"),
+    "outbound_call_reports": _call_report_endpoint("outbound"),
+    "dialer_call_reports": _call_report_endpoint("dialer"),
+    "phonebook": BabelforceEndpointConfig(
+        name="phonebook",
+        path="/phonebook",
+    ),
+    "conferences": BabelforceEndpointConfig(
+        name="conferences",
+        path="/conferences",
+        partition_key="dateCreated",
     ),
 }
 
