@@ -6,6 +6,9 @@ from unittest.mock import patch
 
 from django.apps import apps
 
+from posthog.models.file_system.file_system import FileSystem
+from posthog.models.file_system.file_system_shortcut import FileSystemShortcut
+
 from products.cdp.backend.models.hog_function_template import HogFunctionTemplate
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 
@@ -49,6 +52,21 @@ class TestRemoveAccoilDestinations(BaseTest):
             "already retired": self._destination("template-accoil", deleted=True, enabled=False),
             "other template": self._destination("template-unrelated"),
         }
+        # Creating a live function files it, so the migration has entries to remove.
+        assert (
+            FileSystem.objects.filter(
+                team=self.team, ref__in=[str(rows["native"].id), str(rows["other template"].id)]
+            ).count()
+            == 2
+        )
+        for name in ("native", "other template"):
+            FileSystemShortcut.objects.create(
+                team=self.team,
+                user=self.user,
+                path=name,
+                type="hog_function/destination",
+                ref=str(rows[name].id),
+            )
         schema_editor = SimpleNamespace(connection=SimpleNamespace(alias="default"))
 
         with patch("posthog.plugins.plugin_server_api.publish_message") as publish:
@@ -75,6 +93,11 @@ class TestRemoveAccoilDestinations(BaseTest):
                 template_id__in=["template-accoil", "segment-actions-accoil-analytics", "template-unrelated"]
             ).values_list("template_id", flat=True)
         ) == ["template-unrelated"]
+
+        names_by_ref = {str(row.id): name for name, row in rows.items()}
+        for model in (FileSystem, FileSystemShortcut):
+            filed = model.objects.filter(team=self.team, ref__in=names_by_ref).values_list("ref", flat=True)
+            assert [names_by_ref[ref] for ref in filed] == ["other template"], model.__name__
 
         reloaded = [call.args for call in publish.call_args_list]
         assert len(reloaded) == 1

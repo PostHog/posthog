@@ -13,20 +13,31 @@ def remove_accoil_destinations(apps, schema_editor):
     """Retire the Accoil destinations: the vendor decommissioned its platform, so every send to it fails."""
     HogFunction = apps.get_model("cdp", "HogFunction")
     HogFunctionTemplate = apps.get_model("cdp", "HogFunctionTemplate")
+    FileSystem = apps.get_model("posthog", "FileSystem")
+    FileSystemShortcut = apps.get_model("posthog", "FileSystemShortcut")
     db_alias = schema_editor.connection.alias
 
+    accoil = HogFunction.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS)
+    accoil_rows = list(accoil.values_list("pk", "team_id", "type"))
+
     # Disabled too, so a restored row does not start sending to the retired endpoint again.
-    retired = (
-        HogFunction.objects.using(db_alias)
-        .filter(template_id__in=ACCOIL_TEMPLATE_IDS)
-        .exclude(deleted=True, enabled=False)
-    )
+    retired = accoil.exclude(deleted=True, enabled=False)
     retired_by_team: dict[int, list[str]] = defaultdict(list)
     for pk, team_id in retired.values_list("pk", "team_id"):
         retired_by_team[team_id].append(str(pk))
     retired.update(deleted=True, enabled=False)
 
     HogFunctionTemplate.objects.using(db_alias).filter(template_id__in=ACCOIL_TEMPLATE_IDS).delete()
+
+    # QuerySet.update skips the save signal that removes a deleted function's folder entry and shortcuts.
+    if accoil_rows:
+        entries = {
+            "team_id__in": {team_id for _, team_id, _ in accoil_rows},
+            "type__in": {f"hog_function/{function_type}" for _, _, function_type in accoil_rows},
+            "ref__in": [str(pk) for pk, _, _ in accoil_rows],
+        }
+        FileSystem.objects.using(db_alias).filter(**entries).delete()
+        FileSystemShortcut.objects.using(db_alias).filter(**entries).delete()
 
     logger.info(
         "removed_accoil_destinations",
