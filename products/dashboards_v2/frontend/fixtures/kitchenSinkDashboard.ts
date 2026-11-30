@@ -325,7 +325,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     0,
                     0,
                     24,
-                    4,
+                    5,
                     text(
                         "**Custom panels** draw a product's own components in a tile. They have no menu or customizations unless the product opts in, and the browser list, period switcher and active hours change this dashboard's filters."
                     )
@@ -352,7 +352,7 @@ export const kitchenSinkDashboard: Dashboard = {
                     0,
                     0,
                     24,
-                    4,
+                    5,
                     text(
                         '**Sample data.** A project that has not sent any events sees made-up charts instead of empty ones. ' +
                             '[Show this tab with sample data](/dashboard-v2?tab=tile-states&sample_data=true) or [with real data](/dashboard-v2?tab=tile-states).'
@@ -548,7 +548,7 @@ export const kitchenSinkDashboard: Dashboard = {
             id: 'chart-kinds',
             title: 'Chart kinds',
             tiles: [
-                tile('kind-intro', 0, 0, 24, 4, text('Every kind of chart quill draws, each from the query a team would give it. Change a tile\'s kind from its menu to compare kinds on the same data.')),
+                tile('kind-intro', 0, 0, 24, 5, text('Every kind of chart quill draws, each from the query a team would give it. Change a tile\'s kind from its menu to compare kinds on the same data.')),
                 section('kind-time', 0, 4, 24, 'Over time', [
                     tile('kind-line', 0, 0, 12, 14, line('Line', SQL.paths)),
                     tile('kind-bar', 12, 0, 12, 14, chart('Stacked bar', SQL.paths, { type: 'bar', options: { stack: true } })),
