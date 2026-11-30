@@ -23,7 +23,7 @@ from posthog.dataclasses import frozen
 
 # Top-level bucket folder for user-uploaded files.
 FILE_UPLOADS_FOLDER = "file_uploads"
-# Folder the removed legacy `file` table action wrote to, with one object per team and filename.
+# Folder of legacy uploads, with one object per team and filename. Existing tables read it, and no code writes to it.
 LEGACY_UPLOADS_FOLDER = "managed"
 
 _UNSAFE_FILENAME_CHARACTERS = re.compile(r"[^a-zA-Z0-9._-]")
@@ -173,7 +173,7 @@ class UploadLocation:
 
 @frozen
 class LegacyUpload:
-    """A file the removed legacy `file` table action stored: `managed/team_<team_id>/<filename>`."""
+    """A legacy upload at `managed/team_<team_id>/<filename>`. Existing tables read it, and no code writes new ones."""
 
     team_id: int
     filename: str
