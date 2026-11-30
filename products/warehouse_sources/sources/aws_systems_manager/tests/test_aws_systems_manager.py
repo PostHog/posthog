@@ -1,5 +1,6 @@
 import json
 import datetime as dt
+import dataclasses
 from collections.abc import Generator, Iterable, Iterator
 from typing import Any, cast
 
@@ -9,8 +10,12 @@ from unittest.mock import MagicMock, patch
 import requests
 import structlog
 from botocore.credentials import Credentials
+from structlog.testing import capture_logs
 
-from products.warehouse_sources.sources.aws_systems_manager import aws_systems_manager as transport
+from products.warehouse_sources.sources.aws_systems_manager import (
+    aws_systems_manager as transport,
+    settings,
+)
 from products.warehouse_sources.sources.aws_systems_manager._config import AwsSystemsManagerSourceConfig
 from products.warehouse_sources.sources.aws_systems_manager.aws_systems_manager import (
     SystemsManagerClient,
@@ -171,6 +176,14 @@ def test_rejects_unsupported_model_version(config: AwsSystemsManagerSourceConfig
             "event_id",
             50,
         ),
+        (
+            "command_invocations",
+            "ListCommandInvocations",
+            "CommandInvocations",
+            {"CommandId": "command-example", "InstanceId": "i-example"},
+            "command_id",
+            50,
+        ),
     ],
 )
 @pytest.mark.parametrize("terminal_token", [None, ""])
@@ -200,6 +213,8 @@ def test_paginates_empty_and_terminal_pages(
     expected: dict[str, Any] = {"MaxResults": page_size}
     if name == "inventory":
         expected["ResultAttributes"] = [{"TypeName": "AWS:InstanceInformation"}]
+    if name == "command_invocations":
+        expected["Details"] = True
     assert json.loads(calls[0].kwargs["data"]) == expected
     assert json.loads(calls[1].kwargs["data"]) == {**expected, "NextToken": "next"}
     assert calls[0].kwargs["headers"]["X-Amz-Target"] == f"AmazonSSM.{operation}"
@@ -432,6 +447,39 @@ def test_normalizes_nested_counts_timestamps_and_composite_keys(
 
 
 @pytest.mark.parametrize(
+    "plugin,expected_times",
+    [
+        (
+            {"Name": "aws:runShellScript", "ResponseStartDateTime": 1735689600, "ResponseFinishDateTime": 1735689661.5},
+            {
+                "ResponseStartDateTime": "2025-01-01T00:00:00+00:00",
+                "ResponseFinishDateTime": "2025-01-01T00:01:01.500000+00:00",
+            },
+        ),
+        ({"Name": "aws:runShellScript", "Status": "Pending"}, {}),
+    ],
+)
+def test_command_plugin_times_become_iso_strings(
+    config: AwsSystemsManagerSourceConfig, plugin: dict[str, Any], expected_times: dict[str, str]
+) -> None:
+    result = driver(config).run(
+        "command_invocations",
+        [
+            ScriptedResponse(
+                json={
+                    "CommandInvocations": [
+                        {"CommandId": "command-example", "InstanceId": "i-example", "CommandPlugins": [plugin]}
+                    ]
+                }
+            )
+        ],
+    )
+    assert result.raised is None
+    assert result.rows[0]["command_plugins"] == [{**plugin, **expected_times}]
+    json.dumps(result.rows[0]["command_plugins"])
+
+
+@pytest.mark.parametrize(
     "schema,result_key,item_id,key,column,data",
     [
         (
@@ -454,6 +502,14 @@ def test_normalizes_nested_counts_timestamps_and_composite_keys(
             "OperationalData",
             "operational_data",
             {"/aws/resources": {"Value": '[{"arn": "arn:aws:ec2:example"}]', "Type": "SearchableString"}},
+        ),
+        (
+            "commands",
+            "Commands",
+            {"CommandId": "command-example"},
+            "Parameters",
+            "parameters",
+            {"commands": ["echo example"], "workingDirectory": [""]},
         ),
     ],
 )
@@ -719,6 +775,53 @@ def _instance(instance_id: str, status: str) -> dict[str, Any]:
                 },
             ],
         ),
+        (
+            "automation_step_executions",
+            [
+                ScriptedResponse(
+                    json={
+                        "AutomationExecutionMetadataList": [
+                            {"AutomationExecutionId": "aaaaaaaa-0000-0000-0000-000000000001"},
+                            {"AutomationExecutionId": "aaaaaaaa-0000-0000-0000-000000000002"},
+                        ]
+                    }
+                ),
+                ScriptedResponse(
+                    json={
+                        "StepExecutions": [
+                            {
+                                "StepExecutionId": step_id,
+                                "StepName": "restart",
+                                "StepStatus": status,
+                                "ExecutionStartTime": 1735689600,
+                                "Inputs": {"InstanceIds": '["i-a"]'},
+                                "FailureDetails": {"FailureType": "Verification", "Details": {"Error": ["x"]}},
+                            }
+                            for step_id, status in [("s-1", "Success"), ("s-2", "Failed")]
+                        ]
+                    }
+                ),
+                _error("AutomationExecutionNotFoundException"),
+            ],
+            [
+                ("DescribeAutomationExecutions", {"MaxResults": 50}),
+                *(
+                    ("DescribeAutomationStepExecutions", {"MaxResults": 50, "AutomationExecutionId": execution_id})
+                    for execution_id in ["aaaaaaaa-0000-0000-0000-000000000001", "aaaaaaaa-0000-0000-0000-000000000002"]
+                ),
+            ],
+            [
+                {
+                    "automation_execution_id": "aaaaaaaa-0000-0000-0000-000000000001",
+                    "step_execution_id": step_id,
+                    "step_status": status,
+                    "execution_start_time": dt.datetime(2025, 1, 1, tzinfo=dt.UTC),
+                    "inputs": json.dumps({"InstanceIds": '["i-a"]'}),
+                    "failure_details": json.dumps({"FailureType": "Verification", "Details": {"Error": ["x"]}}),
+                }
+                for step_id, status in [("s-1", "Success"), ("s-2", "Failed")]
+            ],
+        ),
     ],
 )
 def test_fan_out_requests_each_parent_row_and_skips_vanished_parents(
@@ -739,6 +842,59 @@ def test_fan_out_requests_each_parent_row_and_skips_vanished_parents(
     keys = {tuple(row[column] for column in result.response.primary_keys or []) for row in result.rows}
     assert len(keys) == len(result.rows) and all(None not in key for key in keys)
     assert result.final_state == SystemsManagerResumeConfig(completed=True)
+
+
+EXECUTION_A = "aaaaaaaa-0000-0000-0000-000000000000"
+EXECUTION_B = "bbbbbbbb-0000-0000-0000-000000000000"
+
+
+@pytest.mark.parametrize("last_token,capped", [(None, False), ("more", True)])
+def test_step_pages_stop_at_cap_for_each_execution(
+    config: AwsSystemsManagerSourceConfig, monkeypatch: pytest.MonkeyPatch, last_token: str | None, capped: bool
+) -> None:
+    monkeypatch.setitem(
+        settings.ENDPOINTS,
+        "automation_step_executions",
+        dataclasses.replace(settings.ENDPOINTS["automation_step_executions"], max_pages_per_parent=2),
+    )
+    script = [
+        ScriptedResponse(
+            json={
+                "AutomationExecutionMetadataList": [
+                    {"AutomationExecutionId": EXECUTION_A},
+                    {"AutomationExecutionId": EXECUTION_B},
+                ]
+            }
+        ),
+        ScriptedResponse(json={"StepExecutions": [{"StepExecutionId": "a-1"}], "NextToken": "a-next"}),
+        ScriptedResponse(json={"StepExecutions": [{"StepExecutionId": "a-2"}], "NextToken": last_token}),
+        ScriptedResponse(json={"StepExecutions": [{"StepExecutionId": "b-1"}]}),
+    ]
+    with capture_logs() as logs:
+        result = driver(config).run("automation_step_executions", script)
+    assert result.raised is None
+    assert [request.json().get("AutomationExecutionId") for request in result.requests] == [
+        None,
+        EXECUTION_A,
+        EXECUTION_A,
+        EXECUTION_B,
+    ]
+    assert [row["step_execution_id"] for row in result.rows] == ["a-1", "a-2", "b-1"]
+    assert result.final_state == SystemsManagerResumeConfig(completed=True)
+    warnings = [log for log in logs if log["event"] == "aws_systems_manager_page_cap_reached"]
+    assert warnings == (
+        [
+            {
+                "event": "aws_systems_manager_page_cap_reached",
+                "log_level": "warning",
+                "operation": "DescribeAutomationStepExecutions",
+                "page_cap": 2,
+                "parent": {"AutomationExecutionId": EXECUTION_A},
+            }
+        ]
+        if capped
+        else []
+    )
 
 
 def test_fan_out_resumes_inside_nested_parent_without_rereading_done_children(
@@ -847,6 +1003,15 @@ _PLACEHOLDER_UUID = "00000000-0000-0000-0000-000000000000"
                     "DescribeAssociationExecutionTargets",
                     {"MaxResults": 1, "AssociationId": _PLACEHOLDER_UUID, "ExecutionId": _PLACEHOLDER_UUID},
                 ),
+            ],
+            (True, None),
+        ),
+        (
+            "automation_step_executions",
+            [ScriptedResponse(json={}), _error("AutomationExecutionNotFoundException")],
+            [
+                ("DescribeAutomationExecutions", {"MaxResults": 1}),
+                ("DescribeAutomationStepExecutions", {"MaxResults": 1, "AutomationExecutionId": _PLACEHOLDER_UUID}),
             ],
             (True, None),
         ),

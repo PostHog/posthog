@@ -56,6 +56,7 @@ from products.replay_vision.backend.api.filters import (
     validate_date_bound,
 )
 from products.replay_vision.backend.api.observation_progress import stream_observation_progress
+from products.replay_vision.backend.api.schema_fields import ScannerModelOutputField
 from products.replay_vision.backend.consent import AI_CONSENT_REQUIRED_CODE, is_ai_data_processing_approved
 from products.replay_vision.backend.core.constants import VISION_SIGNALS_SOURCE_PRODUCT, VISION_SIGNALS_SOURCE_TYPE
 from products.replay_vision.backend.core.scanners.monitor import MonitorVerdict
@@ -84,6 +85,7 @@ from products.replay_vision.backend.models.replay_scanner import (
     ScannerType,
 )
 from products.replay_vision.backend.observation_formatting import summarize_observation
+from products.replay_vision.backend.observation_labels import RATED_EVENT, rate_observation
 from products.replay_vision.backend.observation_ranks import CATEGORY_CODES
 from products.replay_vision.backend.observation_stats import compute_observation_stats
 from products.replay_vision.backend.prompt_questions import question_for_snapshot, valence_for_snapshot
@@ -168,7 +170,7 @@ class ScannerSnapshotSerializer(serializers.Serializer):
 class ScannerResultSerializer(serializers.Serializer):
     """Mirrors `temporal.types.ScannerResult` for OpenAPI generation."""
 
-    model_output = serializers.JSONField(
+    model_output = ScannerModelOutputField(
         help_text="Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`.",
     )
     signals_count = serializers.IntegerField(
@@ -1541,52 +1543,15 @@ class ReplayObservationViewSet(
             return Response(status=204)
         input_serializer = ReplayObservationLabelSerializer(data=request.data)
         input_serializer.is_valid(raise_exception=True)
-        # Lock the parent row so two concurrent first-time ratings serialize: unlocked, both see no label,
-        # both insert, and the loser hits the OneToOne constraint as a 500.
-        with transaction.atomic():
-            # `only("pk")`: the lock is the point, and the full row drags its JSONB columns along.
-            ReplayObservation.objects.select_for_update().only("pk").filter(
-                pk=observation.pk, team_id=observation.team_id
-            ).first()
-            # Read under the same lock as the write, so the before/after comparison can't miss a
-            # concurrent edit and report a change as a no-op.
-            previous = (
-                ReplayObservationLabel.objects.filter(observation=observation, team_id=observation.team_id)
-                .values("is_correct", "feedback")
-                .first()
-            )
-            # team_id in the lookup keeps the query team-scoped.
-            label, is_new = ReplayObservationLabel.objects.update_or_create(
-                observation=observation,
-                team_id=observation.team_id,
-                defaults={
-                    "is_correct": input_serializer.validated_data["is_correct"],
-                    "feedback": input_serializer.validated_data.get("feedback", ""),
-                    "created_by": user,
-                },
-            )
-        verdict_changed = previous is None or previous["is_correct"] != label.is_correct
-        feedback_changed = previous is None or previous["feedback"] != label.feedback
-        # The core rating signal: thumbs up/down on whether the scanner got the session right.
-        # The feedback box autosaves while the user types and resends the whole label each time, so a save
-        # that changes nothing reaches here often. Reporting those counts one rated session many times over.
-        if verdict_changed or feedback_changed:
-            report_user_action(
-                user,
-                "replay_vision_observation_rated",
-                {
-                    "observation_id": str(observation.id),
-                    "scanner_id": str(observation.scanner_id),
-                    "is_correct": label.is_correct,
-                    "has_feedback": bool(label.feedback),
-                    # Count `is_new` for rated sessions; count the event itself for rating activity.
-                    "is_new": is_new,
-                    "verdict_changed": verdict_changed,
-                },
-                team=self.team,
-                request=request,
-            )
-        return Response(ReplayObservationLabelSerializer(label).data)
+        rating = rate_observation(
+            observation=observation,
+            user=user,
+            is_correct=input_serializer.validated_data["is_correct"],
+            feedback=input_serializer.validated_data.get("feedback", ""),
+        )
+        if rating.changed:
+            report_user_action(user, RATED_EVENT, rating.event_properties, team=self.team, request=request)
+        return Response(ReplayObservationLabelSerializer(rating.label).data)
 
 
 class ObservationSearchQuerySerializer(serializers.Serializer):

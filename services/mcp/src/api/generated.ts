@@ -736,7 +736,7 @@ export namespace Schemas {
       /** Checks that day where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -788,7 +788,7 @@ export namespace Schemas {
       /** Checks where the engine did not answer. */
       failed: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -861,7 +861,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -902,7 +902,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1000,7 +1000,7 @@ export namespace Schemas {
       /** Distinct prompts cited at least once in the window. 'prompts' minus this is how many prompts were never cited. */
       prompts_cited: number;
       /**
-         * Mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain.
+         * Citation position: mean 1-based rank of the first target-domain URL among the cited URLs, over the checks that cited one. Lower is better. Null when no check cited a target domain. For the order in which the answer text names brands, see 'avg_mention_place' on the overview.
          * @nullable
          */
       avg_position: number | null;
@@ -1081,6 +1081,13 @@ export namespace Schemas {
       branded_answers: number;
       /** Answered checks in the current window whose prompt did not name the brand, whatever 'branded' selects. The sample size behind the non-branded numbers. */
       non_branded_answers: number;
+      /**
+         * The project's average place among the tracked brands an answer's text names, by first mention, over the answers in the current window whose text names it. The tracked brands are the own brands and the competitors in the catalog that are not ignored, and the own brands count as one. 1 means it was named before every tracked competitor. Lower is better. Null when no answer names it in its text. Unlike 'avg_position', which ranks cited links, this ranks names in the answer text.
+         * @nullable
+         */
+      avg_mention_place: number | null;
+      /** Competitors in the catalog that are not ignored, which 'avg_mention_place' ranks the project against. With none, every answer that names the project is at place 1. */
+      tracked_competitors: number;
     }
 
     export interface AEORankedBrand {
@@ -22697,12 +22704,6 @@ export namespace Schemas {
       opened_time_seconds: string | null;
     }
 
-    export interface Billing {
-      /** @maxLength 100 */
-      plan: string;
-      billing_limit: number;
-    }
-
     export interface BillingActivationRequest {
       /** Organization selected when this payment flow started. */
       organization_id: string;
@@ -23264,6 +23265,103 @@ export namespace Schemas {
       success?: boolean;
     }
 
+    export interface BillingClaimedCoupon {
+      /** Coupon code that was claimed. */
+      code: string;
+      /** Name of the campaign the coupon belongs to. */
+      campaign_name: string;
+      /**
+         * Slug of the campaign, if it has one.
+         * @nullable
+         */
+      campaign_slug: string | null;
+      /** When the coupon was claimed. */
+      claimed_at: string;
+      /**
+         * When the coupon credit expires, if it does.
+         * @nullable
+         */
+      expires_at: string | null;
+      /** Coupon state: `claimed` or `expired`. */
+      status: string;
+    }
+
+    export interface BillingCouponClaimResponse {
+      /**
+         * Name of the campaign the claimed coupon belongs to.
+         * @nullable
+         */
+      campaign?: string | null;
+      /**
+         * When the claimed coupon credit expires, if it does.
+         * @nullable
+         */
+      expires_at?: string | null;
+    }
+
+    export interface BillingCouponsOverviewResponse {
+      /** Coupons the organization has claimed, active and expired. */
+      claimed_coupons: BillingClaimedCoupon[];
+    }
+
+    export interface BillingCreditBracket {
+      /** Smallest annual credit amount in USD that gets this discount. */
+      annual_credit_from_inclusive: number;
+      /**
+         * Annual credit amount in USD where the next bracket starts. Null for the last bracket.
+         * @nullable
+         */
+      annual_credit_to_exclusive?: number | null;
+      /** Discount for this bracket, as a fraction from 0 to 1. */
+      discount: number;
+    }
+
+    export interface BillingCreditsOverviewResponse {
+      /** Whether the organization can buy prepaid credits at a discount. */
+      eligible?: boolean;
+      /** State of the latest credit purchase: `none`, `pending`, or `paid`. */
+      status?: string;
+      /**
+         * Monthly spend in USD that billing suggests as the base of a credit purchase.
+         * @nullable
+         */
+      estimated_monthly_credit_amount_usd?: number | null;
+      /**
+         * Hosted invoice for a pending credit purchase.
+         * @nullable
+         */
+      invoice_url?: string | null;
+      /**
+         * How the pending credit purchase is paid: `charge_automatically` or `send_invoice`.
+         * @nullable
+         */
+      collection_method?: string | null;
+      /**
+         * Last four digits of the card on file.
+         * @nullable
+         */
+      cc_last_four?: string | null;
+      /**
+         * Billing email that gets invoices.
+         * @nullable
+         */
+      email?: string | null;
+      /** Discount for each range of annual credit amounts. */
+      credit_brackets?: BillingCreditBracket[];
+    }
+
+    export interface BillingCreditsPurchaseRequest {
+      /** Amount of credits in USD to buy for one year. */
+      annual_credit_amount_usd: number;
+      /** How to pay: `charge_automatically` charges the card on file, `send_invoice` emails an invoice. */
+      collection_method: string;
+    }
+
+    export interface BillingDeactivateRequest {
+      /** Comma-separated product types to unsubscribe from. */
+      products: string;
+    }
+
     export interface BillingFeatures {
       available_product_features: ProductFeature[];
     }
@@ -23373,6 +23471,19 @@ export namespace Schemas {
       created: string | null;
       /** @nullable */
       due_date: string | null;
+    }
+
+    export interface BillingInvoiceSummaryResponse {
+      /**
+         * Link to pay the invoices: the hosted invoice when there is one, the billing portal otherwise.
+         * @nullable
+         */
+      link?: string | null;
+      /**
+         * Number of invoices with the requested status.
+         * @nullable
+         */
+      count?: number | null;
     }
 
     export interface BillingInvoices {
@@ -23686,6 +23797,48 @@ export namespace Schemas {
       pricing_reset_dates?: string[];
     }
 
+    export interface BillingStartupApplicationRequest {
+      /** Organization that applies to the startup program. */
+      organization_id: string;
+      /** Program to apply to: `YC` or `startup`. */
+      program: string;
+      /**
+         * Number of YC merch items the founders want.
+         * @nullable
+         */
+      yc_merch_count?: number | null;
+      /**
+         * YC Bookface link that proves the founder is in YC.
+         * @nullable
+         */
+      yc_verification_url?: string | null;
+      /**
+         * YC batch, for example `W25`.
+         * @nullable
+         */
+      yc_batch?: string | null;
+      /**
+         * Uploaded screenshot that proves the founder is in YC.
+         * @nullable
+         */
+      yc_proof_screenshot_url?: string | null;
+      /**
+         * Total funding raised, in USD.
+         * @nullable
+         */
+      raised?: string | null;
+      /**
+         * Date the company was incorporated, as YYYY-MM-DD.
+         * @nullable
+         */
+      incorporation_date?: string | null;
+      /**
+         * Partner that referred the startup, in lowercase.
+         * @nullable
+         */
+      referrer?: string | null;
+    }
+
     export interface Trial {
       type: string;
       status: string;
@@ -23729,6 +23882,17 @@ export namespace Schemas {
       billing_managed_by_partner: BillingManagedByPartner | null;
     }
 
+    export interface BillingSwitchPlanRequest {
+      /** Product the organization is subscribed to now. */
+      from_product_key: string;
+      /** Plan the organization is subscribed to now. */
+      from_plan_key: string;
+      /** Product to switch to. */
+      to_product_key: string;
+      /** Plan to switch to. */
+      to_plan_key: string;
+    }
+
     export interface BillingTeamOptionsResponse {
       /** Project ids that appear in the organization's usage reports. */
       team_id_options: number[];
@@ -23742,6 +23906,13 @@ export namespace Schemas {
       team_id_options?: number[];
       next?: string;
       total_count?: number;
+    }
+
+    export interface BillingTrialActivationRequest {
+      /** Trial type: `autosubscribe` or `standard`. */
+      type: string;
+      /** Product type or plan the trial is for. */
+      target: string;
     }
 
     export interface UsageStatusItem {
@@ -29601,6 +29772,12 @@ export namespace Schemas {
       scans: string | null;
     }
 
+    export interface ChipSegment {
+      kind?: 'chip';
+      /** @minimum 0 */
+      timestamp_ms: number;
+    }
+
     /**
      * * `code` - Code
      * * `slack` - Slack
@@ -29618,6 +29795,36 @@ export namespace Schemas {
       code?: string;
       /** Slug of a campaign to redeem. Give this or `code`, never both. Any organization member can redeem an allowlisted campaign. */
       campaign_slug?: string;
+    }
+
+    export type ClassifierOutputScannerType = typeof ClassifierOutputScannerType[keyof typeof ClassifierOutputScannerType];
+
+
+    export const ClassifierOutputScannerType = {
+      Classifier: 'classifier',
+    } as const;
+
+    export interface TextSegment {
+      kind?: 'text';
+      value: string;
+    }
+
+    export interface ClassifierOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ClassifierOutputScannerType;
+      /** Subset of the scanner's configured tag vocabulary. */
+      tags: string[];
+      /** Open-text tags emitted by the LLM when the scanner has `allow_freeform_tags=True`; lowercase, deduped. */
+      tags_freeform?: string[];
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the tag choice in concrete moments. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
     }
 
     export interface TagCount {
@@ -38028,6 +38235,17 @@ export namespace Schemas {
       Incremental: 'incremental',
     } as const;
 
+    export type MaterializationRunTriggerEnum = typeof MaterializationRunTriggerEnum[keyof typeof MaterializationRunTriggerEnum];
+
+
+    export const MaterializationRunTriggerEnum = {
+      Manual: 'manual',
+      Scheduled: 'scheduled',
+      Endpoint: 'endpoint',
+      PropertySync: 'property_sync',
+      Unknown: 'unknown',
+    } as const;
+
     export interface DataModelingJob {
       readonly id: string;
       /** @nullable */
@@ -38055,6 +38273,8 @@ export namespace Schemas {
          * @nullable
          */
       readonly full_refresh_reason: string | null;
+      /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+      readonly trigger: MaterializationRunTriggerEnum | null;
       readonly rows_materialized: number;
       /** @nullable */
       readonly error: string | null;
@@ -48240,10 +48460,10 @@ export namespace Schemas {
     }
 
     export interface ErrorTrackingStackFrameBatchGetRequest {
-      /** Raw frame IDs in 'hash/part' format to resolve in a single request. */
-      raw_ids: string[];
+      /** Raw frame IDs in 'hash/part' format to resolve in a single request. Send at most 1000 distinct IDs per request. Required when symbol_set is not set. */
+      raw_ids?: string[];
       /**
-         * Optional symbol set reference to scope the lookup to a single symbol set.
+         * Symbol set reference to scope the lookup to a single symbol set. Required when raw_ids is not set.
          * @nullable
          */
       symbol_set?: string | null;
@@ -52610,8 +52830,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -52752,8 +52972,8 @@ export namespace Schemas {
       excluded_variants?: string[] | null;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -53484,6 +53704,68 @@ export namespace Schemas {
          * @nullable
          */
       estimated_rows_total?: number | null;
+    }
+
+    export type ExperimentOutputScannerType = typeof ExperimentOutputScannerType[keyof typeof ExperimentOutputScannerType];
+
+
+    export const ExperimentOutputScannerType = {
+      Experiment: 'experiment',
+    } as const;
+
+    export type SummaryChapterKindEnum = typeof SummaryChapterKindEnum[keyof typeof SummaryChapterKindEnum];
+
+
+    export const SummaryChapterKindEnum = {
+      Activity: 'activity',
+      Idle: 'idle',
+    } as const;
+
+    /**
+     * One persisted chapter, on the session clock the player seeks to; chapters are in order and never overlap.
+     *
+     * Inactive time between chapters is a gap, listed in `SummarizerOutput.inactive_periods`. Chapters stored
+     * before that list existed can carry `kind: idle` entries, which readers skip.
+     */
+    export interface SummaryChapter {
+      kind?: SummaryChapterKindEnum;
+      /** @minimum 0 */
+      start_ms: number;
+      /** @minimum 0 */
+      end_ms: number;
+      title: string;
+      thumbnail_ms?: number | null;
+    }
+
+    /**
+     * A stretch the replay player marked inactive, which the analysis video cut out.
+     */
+    export interface InactivePeriod {
+      /** @minimum 0 */
+      start_ms: number;
+      /** @minimum 0 */
+      end_ms: number;
+    }
+
+    /**
+     * Persisted output: the summarizer's shape under its own discriminator, so search and the
+     * summary readers work unchanged. The session's variant is not model output; the workflow
+     * stores it beside `model_output` in `scanner_result`.
+     */
+    export interface ExperimentOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ExperimentOutputScannerType;
+      title?: string;
+      summary?: string;
+      summary_segments?: (TextSegment | ChipSegment)[];
+      chapters?: SummaryChapter[];
+      inactive_periods?: InactivePeriod[];
     }
 
     /**
@@ -55038,12 +55320,100 @@ export namespace Schemas {
       variant_sampling_rates?: ScannerSnapshotVariantSamplingRates;
     }
 
+    export type MonitorOutputScannerType = typeof MonitorOutputScannerType[keyof typeof MonitorOutputScannerType];
+
+
+    export const MonitorOutputScannerType = {
+      Monitor: 'monitor',
+    } as const;
+
+    export type MonitorOutputVerdictEnum = typeof MonitorOutputVerdictEnum[keyof typeof MonitorOutputVerdictEnum];
+
+
+    export const MonitorOutputVerdictEnum = {
+      Yes: 'yes',
+      No: 'no',
+      Inconclusive: 'inconclusive',
+    } as const;
+
+    /**
+     * Persisted output: `reasoning` is plain prose; `reasoning_segments` is the same prose pre-split into render-ready text + chip segments.
+     */
+    export interface MonitorOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: MonitorOutputScannerType;
+      /** Did the condition described in the scanner intent occur during the session? `yes` if it did, `no` if it didn't, `inconclusive` only when the session genuinely does not provide enough signal to decide. */
+      verdict: MonitorOutputVerdictEnum;
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the verdict in concrete moments from the video and events. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
+    }
+
+    export type ScorerOutputScannerType = typeof ScorerOutputScannerType[keyof typeof ScorerOutputScannerType];
+
+
+    export const ScorerOutputScannerType = {
+      Scorer: 'scorer',
+    } as const;
+
+    export interface ScorerOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: ScorerOutputScannerType;
+      /** Numeric score on the configured scale. */
+      score: number;
+      /** One or more short paragraphs of two to four sentences, separated by a blank line, grounding the score in concrete moments. */
+      reasoning: string;
+      reasoning_segments?: (TextSegment | ChipSegment)[];
+      /** Echoes `scanner_config.scale.label`; workflow-stamped, not model-generated. */
+      label?: string | null;
+    }
+
+    export type SummarizerOutputScannerType = typeof SummarizerOutputScannerType[keyof typeof SummarizerOutputScannerType];
+
+
+    export const SummarizerOutputScannerType = {
+      Summarizer: 'summarizer',
+    } as const;
+
+    /**
+     * Persisted output: the summary turn's fields.
+     */
+    export interface SummarizerOutput {
+      /**
+         * Calibrated confidence, 0.0 to 1.0 with one decimal. Apply the calibration rules from the system prompt.
+         * @minimum 0
+         * @maximum 1
+         */
+      confidence: number;
+      key_moment_ms?: number | null;
+      scanner_type: SummarizerOutputScannerType;
+      title?: string;
+      summary?: string;
+      summary_segments?: (TextSegment | ChipSegment)[];
+      chapters?: SummaryChapter[];
+      inactive_periods?: InactivePeriod[];
+    }
+
+    export type ScannerModelOutput = ClassifierOutput | ExperimentOutput | MonitorOutput | ScorerOutput | SummarizerOutput;
+
     /**
      * Mirrors `temporal.types.ScannerResult` for OpenAPI generation.
      */
     export interface ScannerResult {
       /** Validated scanner output. Shape depends on `scanner_snapshot.scanner_type`; always carries `confidence` and `scanner_type`. */
-      model_output: unknown;
+      model_output: ScannerModelOutput;
       /**
          * Number of PostHog Signals emitted from this observation.
          * @minimum 0
@@ -55364,8 +55734,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by: UserBasic;
       readonly created_at: string;
       readonly updated_at: string;
@@ -56901,6 +57271,11 @@ export namespace Schemas {
       name: string;
       /** Whether the experiment is currently running (started and not yet stopped). A running experiment blocks deletion of the linked flag. */
       is_running: boolean;
+      /**
+         * The experiment rule of the flag that this experiment runs on, for a flag with rules. A rule runs one experiment.
+         * @nullable
+         */
+      feature_flag_rule_id: string | null;
     }
 
     /**
@@ -56999,7 +57374,7 @@ export namespace Schemas {
       _create_in_folder?: string;
       /** Check if any team gates session recording on this flag, by linked flag or trigger group. */
       readonly is_used_in_replay_settings: boolean;
-      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants. */
+      /** Whether this flag can back an experiment: multivariate with 2 to 20 variants, or, for a flag with rules, an experiment rule with 2 to 20 variants. */
       readonly is_eligible_for_experiment: boolean;
     }
 
@@ -63226,7 +63601,7 @@ export namespace Schemas {
     export type HogFunctionInvocationClickhouseEvent = { [key: string]: unknown };
 
     export interface HogFunctionInvocation {
-      /** Full function configuration to test. Omit when use_draft is true. */
+      /** Function configuration to test. Omit it to test the saved function, or set use_draft to test its staged draft. */
       configuration?: HogFunction;
       /** Test the function's staged draft instead of passing a configuration. Staged secret inputs are used; secrets the draft doesn't change fall back to the live values. 400 when nothing is staged. */
       use_draft?: boolean;
@@ -67724,6 +68099,16 @@ export namespace Schemas {
       warnings_omitted: number;
       /** How many more objects there were than `items` holds. In the list of runs, this counts every object. */
       items_omitted: number;
+      /**
+         * While the step runs, about how many records it reads in all, when an earlier step of the run read the same records. Null otherwise.
+         * @nullable
+         */
+      total: number | null;
+      /**
+         * While the step runs, an estimate of the seconds it needs to read the rest of `total`, from its pace so far. Null until the step has a pace and a total.
+         * @nullable
+         */
+      seconds_left: number | null;
       /** True when the step completed without reading anything, because the key can't read it. `warnings` says why. */
       skipped: boolean;
     }
@@ -71741,6 +72126,30 @@ export namespace Schemas {
     export interface LLMSkillMarketplaceIssue {
       /** Roll the existing marketplace credential to issue a fresh token, replacing the old one (this invalidates any setup using the previous token). Ignored when no credential exists yet — the first call always mints one. Only affects this user's own credential. */
       rotate?: boolean;
+    }
+
+    export interface LLMSkillNamedLookupRequest {
+      /**
+         * Candidate skill names to look up by exact name. Names that match no readable ordinary skill are ignored, so callers may pass every word of a request.
+         * @minItems 1
+         * @maxItems 1000
+         * @items.maxLength 64
+         */
+      names: string[];
+    }
+
+    export interface LLMSkillNamedLookupResult {
+      /** Unique skill name. */
+      name: string;
+      /** What this skill does and when to use it. */
+      description: string;
+    }
+
+    export interface LLMSkillNamedLookupResponse {
+      /** Number of skills found. */
+      count: number;
+      /** The latest version of each readable ordinary skill whose name was passed, by name. */
+      results: LLMSkillNamedLookupResult[];
     }
 
     export interface LLMSkillPublishConflict {
@@ -79466,6 +79875,7 @@ export namespace Schemas {
      * * `auto` - Automatic
      * * `select` - Dropdown
      * * `slider` - Slider
+     * * `table` - Editable table
      */
     export type NotebookAppInputKindEnum = typeof NotebookAppInputKindEnum[keyof typeof NotebookAppInputKindEnum];
 
@@ -79474,6 +79884,7 @@ export namespace Schemas {
       Auto: 'auto',
       Select: 'select',
       Slider: 'slider',
+      Table: 'table',
     } as const;
 
     /**
@@ -79544,8 +79955,15 @@ export namespace Schemas {
        *
        * * `auto` - Automatic
        * * `select` - Dropdown
-       * * `slider` - Slider */
+       * * `slider` - Slider
+       * * `table` - Editable table */
       input_kind?: NotebookAppInputKindEnum;
+      /**
+         * Additional list variables displayed alongside the first column of a table input.
+         * @maxItems 9
+         * @items.maxLength 80
+         */
+      table_columns?: string[];
       /**
          * Allowed values for a dropdown.
          * @maxItems 100
@@ -79643,6 +80061,19 @@ export namespace Schemas {
       _create_in_folder?: string;
     }
 
+    export interface NotebookAppCellDependencies {
+      node_id: string;
+      dataframe: string;
+      upstream: string[];
+    }
+
+    export interface NotebookAppDraftQueryRequest {
+      /** @minimum 0 */
+      revision: number;
+      variables: NotebookVariable[];
+      layout: NotebookAppLayout;
+    }
+
     export interface NotebookAppRelease {
       revision: number;
       /** @nullable */
@@ -79657,16 +80088,29 @@ export namespace Schemas {
     }
 
     export interface NotebookAppReleaseReview {
+      dependencies?: NotebookAppCellDependencies[];
       has_previous: boolean;
       problems: string[];
       /** @nullable */
       results_as_of: string | null;
     }
 
+    export interface NotebookAppWidgetSlot {
+      /**
+         * Completed source run approved for this published widget slot.
+         * @nullable
+         */
+      run_id?: string | null;
+      node_id: string;
+      version_id: string;
+      slot: string;
+    }
+
     export interface NotebookAppViewerQuery {
       node_id: string;
       query: string;
       matches_defaults: boolean;
+      widget_slots?: NotebookAppWidgetSlot[];
     }
 
     export interface NotebookAppViewerRequest {
@@ -93288,12 +93732,6 @@ export namespace Schemas {
       readonly import_config?: unknown;
     }
 
-    export interface PatchedBilling {
-      /** @maxLength 100 */
-      plan?: string;
-      billing_limit?: number;
-    }
-
     export interface PatchedBillingAlertConfiguration {
       /** Unique identifier for this billing alert. */
       readonly id?: string;
@@ -93399,6 +93837,18 @@ export namespace Schemas {
          * @nullable
          */
       readonly updated_at?: string | null;
+    }
+
+    /**
+     * Spend limit in USD for each product or usage key. Null removes the limit for that key.
+     */
+    export type PatchedBillingLimitsUpdateRequestCustomLimitsUsd = {[key: string]: number | null};
+
+    export interface PatchedBillingLimitsUpdateRequest {
+      /** Spend limit in USD for each product or usage key. Null removes the limit for that key. */
+      custom_limits_usd?: PatchedBillingLimitsUpdateRequestCustomLimitsUsd;
+      /** Product type whose limit for the next billing period is removed. */
+      reset_limit_next_period?: string;
     }
 
     export interface PatchedBriefConfig {
@@ -95702,8 +96152,8 @@ export namespace Schemas {
       filters?: unknown;
       /** Whether the experiment is archived. */
       archived?: boolean;
-      /** @nullable */
-      deleted?: boolean | null;
+      /** Whether the experiment is deleted. Set it to true to delete the experiment, or to false to restore it. */
+      deleted?: boolean;
       readonly created_by?: UserBasic;
       readonly created_at?: string;
       readonly updated_at?: string;
@@ -97429,6 +97879,11 @@ export namespace Schemas {
          * @maxLength 400
          */
       version_description?: string;
+    }
+
+    export interface PatchedLicenseKey {
+      /** License key to activate on this self-hosted instance. */
+      license?: string;
     }
 
     /**
@@ -101370,6 +101825,20 @@ export namespace Schemas {
       Allow: 'allow',
     } as const;
 
+    /**
+     * * `off` - Apps off
+     * * `until_join` - Apps on until someone else joins
+     * * `always` - Apps always on
+     */
+    export type SlackChatGPTAppsModeEnum = typeof SlackChatGPTAppsModeEnum[keyof typeof SlackChatGPTAppsModeEnum];
+
+
+    export const SlackChatGPTAppsModeEnum = {
+      Off: 'off',
+      UntilJoin: 'until_join',
+      Always: 'always',
+    } as const;
+
     export interface PatchedSlackAppPersonalSettingsUpdate {
       /** Replaces this person's reaction choices. A reaction left out inherits the workspace choice. */
       reactions?: SlackAppReactionChoices;
@@ -101378,38 +101847,86 @@ export namespace Schemas {
          * @nullable
          */
       default_integration_id?: number | null;
-      /** What PostHog does with untagged replies in threads this person started.
+      /** What PostHog does with untagged replies in threads this person started. Null uses the workspace default.
        *
        * * `auto` - Answer automatically
        * * `ask` - Ask first
        * * `never` - Never answer */
-      untagged_followup_mode?: SlackUntaggedModeEnum;
-      /** What PostHog does with this person's top-level channel questions that do not tag it.
+      untagged_followup_mode?: SlackUntaggedModeEnum | null;
+      /** What PostHog does with this person's top-level channel questions that do not tag it. Null uses the workspace default.
        *
        * * `auto` - Answer automatically
        * * `ask` - Ask first
        * * `never` - Never answer */
-      untagged_question_mode?: SlackUntaggedModeEnum;
-      /** What PostHog does when someone else tags it in a thread this person started.
+      untagged_question_mode?: SlackUntaggedModeEnum | null;
+      /** What PostHog does when someone else tags it in a thread this person started. Null uses the workspace default.
        *
        * * `never` - Ignore others
        * * `ask_per_person` - Ask for each person
        * * `ask_per_thread` - Ask once for each thread
        * * `allow` - Allow anyone */
-      thread_join_mode?: SlackThreadJoinModeEnum;
+      thread_join_mode?: SlackThreadJoinModeEnum | null;
       /** Whether PostHog picks the model for each task this person starts from Slack. */
       auto_model_choice?: boolean;
       /** Whether PostHog sends this person short tips about Slack app features. */
       feature_tips_enabled?: boolean;
-      /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Applies to tasks started after the change. */
-      chatgpt_apps_enabled?: boolean;
+      /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Applies to tasks started after the change.
+       *
+       * * `off` - Apps off
+       * * `until_join` - Apps on until someone else joins
+       * * `always` - Apps always on */
+      chatgpt_apps_mode?: SlackChatGPTAppsModeEnum;
     }
+
+    /**
+     * * `channel` - Post in the channel
+     * * `inviter` - Only the person who added the app
+     * * `off` - No greeting
+     */
+    export type SlackChannelWelcomeModeEnum = typeof SlackChannelWelcomeModeEnum[keyof typeof SlackChannelWelcomeModeEnum];
+
+
+    export const SlackChannelWelcomeModeEnum = {
+      Channel: 'channel',
+      Inviter: 'inviter',
+      Off: 'off',
+    } as const;
 
     export interface PatchedSlackAppWorkspaceSettingsUpdate {
       /** Replaces the workspace's reaction choices. A reaction left out inherits PostHog's default. */
       reactions?: SlackAppReactionChoices;
       /** Whether PostHog works in Slack channels shared with other organizations. */
       external_channels_enabled?: boolean;
+      /**
+         * ID of the Slack integration of the workspace's default project. Null removes the default.
+         * @nullable
+         */
+      default_integration_id?: number | null;
+      /** Where PostHog sends its greeting when someone adds the app to a channel. Null restores posting in the channel.
+       *
+       * * `channel` - Post in the channel
+       * * `inviter` - Only the person who added the app
+       * * `off` - No greeting */
+      channel_welcome_mode?: SlackChannelWelcomeModeEnum | null;
+      /** The default for untagged replies in a person's threads. Null uses PostHog's default.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_followup_mode?: SlackUntaggedModeEnum | null;
+      /** The default for a person's untagged channel questions. Null uses PostHog's default.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_question_mode?: SlackUntaggedModeEnum | null;
+      /** The default for others tagging PostHog in a person's thread. Null uses PostHog's default.
+       *
+       * * `never` - Ignore others
+       * * `ask_per_person` - Ask for each person
+       * * `ask_per_thread` - Ask once for each thread
+       * * `allow` - Allow anyone */
+      thread_join_mode?: SlackThreadJoinModeEnum | null;
     }
 
     export type PatchedSubscriptionWriteContextsItem = {
@@ -118600,6 +119117,72 @@ export namespace Schemas {
       sync_frequency?: MaterializeSyncFrequencyEnum;
     }
 
+    export interface SavedQueryRenameBlocked {
+      /** Id of the model whose query cannot be updated. */
+      id: string;
+      /** Name of that model. */
+      name: string;
+      /** Why its query cannot be updated, as a sentence to show the user: the SQL is not valid HogQL, or the updated SQL could not be proven equivalent to the original. */
+      reason: string;
+    }
+
+    export interface SavedQueryRenameJoin {
+      /** Id of the saved join the rename updates. */
+      id: string;
+      /** Name of the join field on the source table. */
+      field_name: string;
+      /** The join's source table now. */
+      source_table_name_before: string;
+      /** The join's source table after the rename. */
+      source_table_name_after: string;
+      /** The table the join joins now. */
+      joining_table_name_before: string;
+      /** The table the join joins after the rename. */
+      joining_table_name_after: string;
+    }
+
+    export interface SavedQueryRenameRewrite {
+      /** Id of the model whose query the rename updates. */
+      id: string;
+      /** Name of that model. */
+      name: string;
+      /** The model's SQL now. */
+      before: string;
+      /** The model's SQL after the rename. Only the references change. */
+      after: string;
+    }
+
+    export interface SavedQueryRenamePlan {
+      /** The name the model is stored under after the rename. */
+      name: string;
+      /** The models that read this model, with their SQL before and after. */
+      dependents: SavedQueryRenameRewrite[];
+      /** The models that read this model and whose SQL cannot be updated. The rename is refused while any model is blocked. */
+      blocked: SavedQueryRenameBlocked[];
+      /** The saved joins that name this model as their source or joining table. The rename changes that name to the new one. */
+      joins: SavedQueryRenameJoin[];
+      /** Send this back to the `rename` action to apply this plan. */
+      plan_token: string;
+    }
+
+    /**
+     * Body of the `rename_plan` action.
+     */
+    export interface SavedQueryRenamePlanRequest {
+      /** The model's new name. */
+      name: string;
+    }
+
+    /**
+     * Body of the `rename` action.
+     */
+    export interface SavedQueryRenameRequest {
+      /** The model's new name. */
+      name: string;
+      /** The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made. */
+      plan_token: string;
+    }
+
     export interface SavedQueryResume {
       /** False when the query's materialization was not suspended. */
       resumed: boolean;
@@ -123111,6 +123694,14 @@ export namespace Schemas {
       FirstWorkflow: 'first-workflow',
     } as const;
 
+    export interface SetupTestTicket {
+      /**
+         * First customer message of the test ticket. Defaults to a short sample message.
+         * @maxLength 5000
+         */
+      message?: string;
+    }
+
     /**
      * * `covered` - Covered
      * * `slice` - Slice
@@ -125061,6 +125652,20 @@ export namespace Schemas {
       organization_name: string;
     }
 
+    /**
+     * * `untagged_followup_mode` - Untagged replies in a person's threads
+     * * `untagged_question_mode` - Untagged questions in channels
+     * * `thread_join_mode` - Others in a person's threads
+     */
+    export type SlackReplyDefaultEnum = typeof SlackReplyDefaultEnum[keyof typeof SlackReplyDefaultEnum];
+
+
+    export const SlackReplyDefaultEnum = {
+      UntaggedFollowupMode: 'untagged_followup_mode',
+      UntaggedQuestionMode: 'untagged_question_mode',
+      ThreadJoinMode: 'thread_join_mode',
+    } as const;
+
     export interface SlackAppPersonalSettings {
       /**
          * The Slack user this person linked in this workspace. Null when they have not linked one.
@@ -125097,15 +125702,18 @@ export namespace Schemas {
        * * `ask_per_thread` - Ask once for each thread
        * * `allow` - Allow anyone */
       thread_join_mode: SlackThreadJoinModeEnum;
+      /** The reply settings this person never picked, so their value comes from the workspace default or PostHog's default. */
+      inherited_settings: SlackReplyDefaultEnum[];
       /** Whether PostHog picks the model for each task this person starts from Slack. */
       auto_model_choice: boolean;
       /** Whether PostHog sends this person short tips about Slack app features. */
       feature_tips_enabled: boolean;
-      /**
-         * Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan. Null when this person has no ChatGPT plan that Slack tasks can use.
-         * @nullable
-         */
-      chatgpt_apps_enabled: boolean | null;
+      /** Whether Slack tasks on this person's ChatGPT plan can use the apps connected to that plan: off, on until someone else joins the thread, or always on. Null when this person has no ChatGPT plan that Slack tasks can use.
+       *
+       * * `off` - Apps off
+       * * `until_join` - Apps on until someone else joins
+       * * `always` - Apps always on */
+      chatgpt_apps_mode: SlackChatGPTAppsModeEnum | null;
     }
 
     export interface SlackAppRepositoryOptions {
@@ -125120,6 +125728,36 @@ export namespace Schemas {
       reactions: SlackAppReactionChoices;
       /** Whether PostHog works in Slack channels shared with other organizations. */
       external_channels_enabled: boolean;
+      /**
+         * ID of the Slack integration of the workspace's default project. Null when there is none: PostHog then uses the only connected project, or asks.
+         * @nullable
+         */
+      default_integration_id: number | null;
+      /** Where PostHog sends its greeting when someone adds the app to a channel.
+       *
+       * * `channel` - Post in the channel
+       * * `inviter` - Only the person who added the app
+       * * `off` - No greeting */
+      channel_welcome_mode: SlackChannelWelcomeModeEnum;
+      /** The default for untagged replies in a person's threads, for people who never picked. Null uses PostHog's default, ask first.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_followup_mode: SlackUntaggedModeEnum | null;
+      /** The default for a person's untagged channel questions, for people who never picked. Null uses PostHog's default, ask first.
+       *
+       * * `auto` - Answer automatically
+       * * `ask` - Ask first
+       * * `never` - Never answer */
+      untagged_question_mode: SlackUntaggedModeEnum | null;
+      /** The default for others tagging PostHog in a person's thread, for people who never picked. Null uses PostHog's default, allow anyone.
+       *
+       * * `never` - Ignore others
+       * * `ask_per_person` - Ask for each person
+       * * `ask_per_thread` - Ask once for each thread
+       * * `allow` - Allow anyone */
+      thread_join_mode: SlackThreadJoinModeEnum | null;
     }
 
     export interface SlackAppSettings {
@@ -134801,6 +135439,8 @@ export namespace Schemas {
     }
 
     export interface WidgetFrame {
+      /** Notebook cell authorized for this version and dataframe slot. */
+      sourceNodeId?: string;
       /** Logical dataframe name. */
       name: string;
       /** Completed notebook run used for every page in this iframe load. */
@@ -139523,6 +140163,14 @@ export namespace Schemas {
     organization_id?: string;
     };
 
+    export type BillingGetInvoicesRetrieveParams = {
+    /**
+     * Stripe invoice status to count, for example `open` or `uncollectible`.
+     * @minLength 1
+     */
+    status?: string;
+    };
+
     export type BillingSpendRetrieveParams = {
     /**
      * The `next` cursor from the previous page. Opaque. Ignored without page_size.
@@ -140054,6 +140702,18 @@ export namespace Schemas {
       Ocsf: 'ocsf',
     } as const;
 
+    export type BillingOrganizationListParams = {
+    /**
+     * Whether to include usage forecasting.
+     * @nullable
+     */
+    include_forecasting?: boolean | null;
+    /**
+     * Explicit organization to refresh after payment.
+     */
+    organization_id?: string;
+    };
+
     export type BillingAlertsListParams = {
     /**
      * Number of results to return per page.
@@ -140074,6 +140734,14 @@ export namespace Schemas {
      * The initial index from which to return the results.
      */
     offset?: number;
+    };
+
+    export type BillingOrganizationGetInvoicesRetrieveParams = {
+    /**
+     * Stripe invoice status to count, for example `open` or `uncollectible`.
+     * @minLength 1
+     */
+    status?: string;
     };
 
     export type BillingInvoicesListParams = {
@@ -149476,7 +150144,7 @@ export namespace Schemas {
      */
     deleted?: FeatureFlagsListDeleted;
     /**
-     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants. Any other value is ignored.
+     * When 'true', only return flags that can back an experiment: multivariate with 2-20 variants, or, for a flag with rules, an experiment rule with 2-20 variants. Any other value is ignored.
      */
     eligible_for_experiment?: FeatureFlagsListEligibleForExperiment;
     /**
@@ -153643,9 +154311,24 @@ export namespace Schemas {
     };
 
     export type NotebooksWidgetFrameParams = {
+    /**
+     * Maximum rows to return. Use zero to check the binding and schema only.
+     * @minimum 0
+     * @maximum 500
+     */
     limit?: number;
+    /**
+     * Zero-based row offset.
+     * @minimum 0
+     */
     offset?: number;
+    /**
+     * Completed run selected by the first page request.
+     */
     run_id?: string;
+    /**
+     * Version requesting the data.
+     */
     version_id?: string;
     };
 

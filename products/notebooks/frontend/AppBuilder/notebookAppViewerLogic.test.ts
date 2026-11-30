@@ -9,6 +9,7 @@ import type { NotebookVariable } from 'scenes/notebooks/Notebook/notebookVariabl
 
 import { useMocks } from '~/mocks/jest'
 import * as queryRunner from '~/queries/query'
+import { isHogQLQuery } from '~/queries/schema/node-guards'
 import { HogQLQueryResponse, ProductKey } from '~/queries/schema/schema-general'
 import { initKeaTests } from '~/test/init'
 
@@ -21,6 +22,40 @@ import { notebookAppViewLink, restoreAppInputs } from './notebookAppViewLink'
 describe('published viewer refreshes', () => {
     beforeEach(() => initKeaTests())
     afterEach(() => jest.restoreAllMocks())
+
+    it('offers single-variable chart filters only for inputs outside editable tables', async () => {
+        const names = ['segment', 'target', 'region']
+        jest.spyOn(notebookApi, 'notebooksAppReleaseRetrieve').mockResolvedValue({
+            revision: 1,
+            title: 'Targets',
+            markdown: '',
+            has_previous: false,
+            results_as_of: null,
+            published_at: null,
+            layout: {
+                ...emptyAppLayout(),
+                blocks: [
+                    {
+                        id: 'targets',
+                        kind: 'input',
+                        tab_id: 'overview',
+                        variable: 'segment',
+                        input_kind: 'table',
+                        table_columns: ['target'],
+                    },
+                    { id: 'region', kind: 'input', tab_id: 'overview', variable: 'region', input_kind: 'select' },
+                ],
+            },
+            variables: names.map((name) => ({ name, type: 'list', value: ['a', 'b'] })),
+        })
+        const viewer = notebookAppViewerLogic({ project: '1', shortId: 'targets', sessionId: 'filters' })
+        const unmount = viewer.mount()
+        try {
+            await waitFor(() => expect(viewer.values.chartFilterVariables.map((v) => v.name)).toEqual(['region']))
+        } finally {
+            unmount()
+        }
+    })
 
     it('applies a list for this viewer and recognizes the published defaults when reselected', async () => {
         const regions = { name: 'regions', type: 'list', value: ['North'] }
@@ -123,6 +158,8 @@ describe('published viewer refreshes', () => {
         const plans = Array.from({ length: 6 }, (_, i) => ({
             node_id: String(i),
             query: 'SELECT ' + i,
+            widget_slots:
+                i === 0 ? [{ node_id: 'card', version_id: 'build', slot: 'source', run_id: 'published' }] : [],
             matches_defaults: false,
         }))
         jest.spyOn(notebookApi, 'notebooksAppReleaseRetrieve').mockResolvedValue({
@@ -139,6 +176,15 @@ describe('published viewer refreshes', () => {
         const pending = new Map<string, { signal: AbortSignal; finish: () => void }>()
         jest.spyOn(queryRunner, 'performQuery').mockImplementation((query, options, _refresh, id) => {
             expect(query.tags?.productKey).toBe(ProductKey.NOTEBOOKS)
+            if (isHogQLQuery(query)) {
+                const widget = query.query === 'SELECT 0'
+                expect(query.limit).toBe(widget ? 5000 : undefined)
+                if (widget) {
+                    expect(options?.parseJSON?.('{"results":[[9007199254740993]]}')).toEqual({
+                        results: [['9007199254740993']],
+                    })
+                }
+            }
             const { promise, resolve, reject } = promiseResolveReject<HogQLQueryResponse>()
             pending.set(id!, { signal: options!.signal!, finish: () => resolve({ columns: ['n'], results: [[1]] }) })
             options!.signal!.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), {

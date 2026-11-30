@@ -124,9 +124,6 @@ _PROVIDER_CALL_RETRY = common.RetryPolicy(
 # Cleanup is best-effort; the cleanup sweep handles persistent failures.
 _CLEANUP_RETRY = common.RetryPolicy(maximum_attempts=2)
 
-# Runs the steps around the model call in two activities instead of up to ten, because Temporal bills each activity.
-APPLY_FOLDED_STEPS_PATCH = "replay-vision-apply-folded-steps-2026-11"
-
 
 # Provider-facing activities whose Temporal timeout means "provider slow", not a PostHog bug.
 _PROVIDER_TIMEOUT_ACTIVITY_TYPES = frozenset(
@@ -271,7 +268,6 @@ class ApplyScannerWorkflow(PostHogWorkflow):
             if create_result.watches_experiment is not None
             else scanner_type == ScannerType.EXPERIMENT
         )
-        wf.deprecate_patch(APPLY_FOLDED_STEPS_PATCH)
 
         uploaded: UploadedVideo | None = None
         try:

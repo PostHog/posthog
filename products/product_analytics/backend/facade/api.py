@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Q, QuerySet
+from django.db.models import Prefetch, Q, QuerySet
 
 from pydantic import JsonValue
 
@@ -203,6 +203,20 @@ def delete_agent_insight_reads_for_teams(team_ids: Collection[int]) -> None:
 def with_last_viewed_at(insights: QuerySet) -> QuerySet:
     """Annotate an insight queryset with ``last_viewed_at``, the most recent view by anyone."""
     return logic.with_last_viewed_at(insights)
+
+
+def insight_serializer_alerts_prefetch(*, insight_path: str) -> Prefetch:
+    """The alerts prefetch that `InsightSerializer` reads, for a queryset that reaches insights through
+    `insight_path`, such as `insight` for dashboard tiles.
+
+    The serializer reads each insight's alerts from `_prefetched_alerts`. Without this prefetch it
+    serializes `alerts: []`, so a caller that serializes insights it did not load through the insight
+    view needs it.
+    """
+    # The alerts facade imports this module, so a module-level import would be circular.
+    from products.alerts.backend.facade.api import insight_alerts_prefetch  # noqa: PLC0415
+
+    return insight_alerts_prefetch(to_attr="_prefetched_alerts", insight_path=insight_path)
 
 
 def recently_viewed_insights(*, team_id: int, user_id: int, limit: int) -> list[Insight]:
