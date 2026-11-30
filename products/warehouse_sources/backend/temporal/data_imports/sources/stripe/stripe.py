@@ -1272,7 +1272,7 @@ def get_rows(
 
     incremental_field_config = APPEND_ONLY_INCREMENTAL_FIELDS.get(endpoint, [])
     incremental_field_name = incremental_field_config[0]["field"] if incremental_field_config else "created"
-    # Other list endpoints reject a `created` filter.
+    # Only a run that tracks the watermark needs the bound, and only these endpoints take a `created` filter.
     settled_params: dict[str, Any] = (
         {"created[lte]": int(time.time()) - INCREMENTAL_SETTLE_SECONDS}
         if should_use_incremental_field and incremental_field_config
