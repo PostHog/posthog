@@ -3,6 +3,7 @@ from dataclasses import field as dataclass_field
 from functools import cached_property
 from hashlib import sha256
 from typing import Any, cast
+from unicodedata import category, normalize
 from urllib.parse import urlsplit
 
 from django.core.exceptions import ValidationError
@@ -77,8 +78,6 @@ class MultitenantOIDCAuth(OpenIdConnectAuth):
 
     def _normalized_authorization_code(self) -> str | None:
         """Canonicalize the replay key while preserving the provider code's existing whitespace trim."""
-        from unicodedata import category, normalize
-
         code = self.data.get("code")
         if not isinstance(code, str):
             return None
