@@ -1,6 +1,7 @@
 //! The Files tab: the topic's own files and everything its task runs produced,
 //! browsed as one folder tree. Task artifacts stay in PostHog; the app lists them
 //! live and the client keeps a size-capped cache of the versions opened.
+use super::deep_links::Anchor;
 use super::pages::{human_size, short_subject};
 use super::*;
 use meep_ui::gpui_kit::component::Icon;
@@ -438,50 +439,58 @@ impl Desktop {
                 .map(|t| t.column);
             let toggle = path.clone();
             rows.push(
-                line(format!("folder-{path}"), false)
-                    .h(px(30.))
-                    .py_0()
-                    .pl(indent)
-                    .gap(px(6.))
-                    .child(
-                        div().flex_none().w(px(12.)).child(
-                            Icon::new(if open {
-                                Glyph::ChevronDown
-                            } else {
-                                Glyph::ChevronRight
-                            })
-                            .size(px(12.))
-                            .text_color(rgb(ui::theme::color(ui::TERTIARY))),
-                        ),
-                    )
-                    .child(ui::nav::glyph(
-                        if open {
-                            Glyph::FolderOpen
+                line(
+                    format!("folder-{path}"),
+                    self.link_anchor() == &Anchor::Folder(path.clone()),
+                )
+                .h(px(30.))
+                .py_0()
+                .pl(indent)
+                .gap(px(6.))
+                .child(
+                    div().flex_none().w(px(12.)).child(
+                        Icon::new(if open {
+                            Glyph::ChevronDown
                         } else {
-                            Glyph::Folder
-                        },
-                        false,
-                    ))
-                    .child(ui::nav::title(if depth == 0 {
-                        folder_label(name)
+                            Glyph::ChevronRight
+                        })
+                        .size(px(12.))
+                        .text_color(rgb(ui::theme::color(ui::TERTIARY))),
+                    ),
+                )
+                .child(ui::nav::glyph(
+                    if open {
+                        Glyph::FolderOpen
                     } else {
-                        routine_result_label(state, prefix, name).unwrap_or_else(|| name.clone())
-                    }))
-                    .children(status.filter(|c| *c != Column::Done).map(|c| {
-                        div()
-                            .flex_none()
-                            .text_size(px(11.5))
-                            .text_color(rgb(ui::theme::color(ui::TERTIARY)))
-                            .child(column_name(c))
-                    }))
-                    .child(badge(child.count))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        s.toggle_folder(id, &toggle);
-                        let open = s.folder_open(id, &toggle);
-                        s.folds.toggled(format!("folder-{id}-{toggle}"), open, cx);
-                        cx.notify()
-                    }))
-                    .into_any_element(),
+                        Glyph::Folder
+                    },
+                    false,
+                ))
+                .child(ui::nav::title(if depth == 0 {
+                    folder_label(name)
+                } else {
+                    routine_result_label(state, prefix, name).unwrap_or_else(|| name.clone())
+                }))
+                .children(status.filter(|c| *c != Column::Done).map(|c| {
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(ui::theme::color(ui::TERTIARY)))
+                        .child(column_name(c))
+                }))
+                .child(badge(child.count))
+                .children(self.copy_link_button(
+                    format!("copy-folder-{path}"),
+                    Page::Topic(id, Tab::Files, None),
+                    Anchor::Folder(path.clone()),
+                ))
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    s.toggle_folder(id, &toggle);
+                    let open = s.folder_open(id, &toggle);
+                    s.folds.toggled(format!("folder-{id}-{toggle}"), open, cx);
+                    cx.notify()
+                }))
+                .into_any_element(),
             );
             let fold = format!("folder-{id}-{path}");
             if open || self.folds.progress(&fold, open, cx) > 0. {
@@ -520,6 +529,11 @@ impl Desktop {
                     .child(div().flex_none().w(px(12.)))
                     .child(ui::nav::glyph(glyph, active))
                     .child(ui::nav::title(name.clone()))
+                    .children(self.copy_link_button(
+                        format!("copy-file-{path}"),
+                        Page::Topic(id, Tab::Files, Some(Detail::File(path.clone()))),
+                        Anchor::Page,
+                    ))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.go(
                             Page::Topic(id, Tab::Files, Some(Detail::File(go.clone()))),
@@ -595,6 +609,32 @@ impl Desktop {
             None => t.files.iter().any(|f| f == path),
         });
         let mut tools = vec![];
+        if path.rsplit_once('.').is_some_and(|(_, extension)| {
+            extension.eq_ignore_ascii_case("csv") || extension.eq_ignore_ascii_case("tsv")
+        }) {
+            tools.extend(
+                self.copy_link_button(
+                    "copy-table-link",
+                    Page::Topic(id, Tab::Files, Some(Detail::Table(path.to_owned()))),
+                    Anchor::Page,
+                )
+                .map(|button| button.tooltip("Copy table link").into_any_element()),
+            );
+        }
+        if artifact.is_none()
+            && let Ok(Some(file)) = self.client().cached_file(id, path)
+            && file.revision > 0
+            && !matches!(self.link_anchor(), Anchor::FileRevision(_))
+        {
+            tools.extend(
+                self.copy_link_button(
+                    "copy-file-revision",
+                    Page::Topic(id, Tab::Files, Some(Detail::File(path.to_owned()))),
+                    Anchor::FileRevision(file.revision),
+                )
+                .map(|button| button.tooltip("Copy revision link").into_any_element()),
+            );
+        }
         if split {
             let hidden = self.files_tree_hidden;
             let label = if hidden {
@@ -769,6 +809,23 @@ impl Desktop {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
+        if let Anchor::FileRevision(revision) = self.link_anchor() {
+            let preview = match &self.link_file_revision {
+                Some(Ok(bytes)) => super::previews::render(
+                    chosen,
+                    bytes,
+                    format!("{}-{chosen}-revision-{revision}", state.topic.id),
+                    w,
+                    cx,
+                ),
+                Some(Err(message)) => ui::caption(message.clone()),
+                None => ui::caption("Loading revision…"),
+            };
+            return ui::column()
+                .gap(px(8.))
+                .child(ui::caption(format!("Revision {revision}")))
+                .child(preview);
+        }
         match self.client().cached_file(state.topic.id, chosen) {
             Ok(Some(f)) => {
                 use std::hash::{DefaultHasher, Hash, Hasher};

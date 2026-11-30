@@ -22,6 +22,12 @@ Views can read Meep workspace data from the desktop replica, including topics, b
 
 PostHog Tasks handles chat, board work and view authoring. Ask in topic chat for a Scout to investigate something regularly. Its findings are available in chat and its details appear under Routines. Scheduled workflows, external webhook and SaaS delivery, and full run artifact handling are tracked in the [MCP architecture and feature plan](MCP.md).
 
+## Desktop links
+
+Use **Copy link** in a page toolbar or item menu to return to that destination in Meep. File and folder links use the workspace path, so moving one changes its link. Project links open under the signed-in project’s existing access rules.
+
+On macOS, run `sh products/meep/desktop/scripts/bundle.sh` to build the app bundle at `products/meep/desktop/.local/Meep.app`. Open the bundle once to register `meep://` links with macOS.
+
 ## Verification
 
 ```sh

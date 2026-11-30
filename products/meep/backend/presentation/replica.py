@@ -261,6 +261,17 @@ class ReplicaViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
             response["x-meep-conflict-head"] = str(file.competing_with)
         return response
 
+    @action(
+        detail=False,
+        methods=["put"],
+        parser_classes=[FileParser],
+        url_path=r"views/(?P<view_id>[0-9a-fA-F-]{36})/files/(?P<name>[^/]+?)",
+        required_scopes=["meep:write"],
+    )
+    def upload_view_file(self, request: Request, view_id: UUID, name: str, **kwargs: Any) -> Response:
+        api.stage_view_file(self.team_id, request.user.pk, view_id, name, request.data.get("contents", b""))
+        return Response(status=204)
+
     @action(detail=False, methods=["get"], url_path="views/models", required_scopes=["meep:read", "task:read"])
     def view_models(self, request: Request, **kwargs: Any) -> Response:
         return Response(api.chat_models(self.team_id, request.user.pk, None, False, None, None))

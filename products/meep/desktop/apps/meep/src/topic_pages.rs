@@ -1,3 +1,4 @@
+use super::deep_links::Anchor;
 use super::overview::{goal_measure, goal_on_track};
 use super::pages::ago;
 use super::*;
@@ -353,30 +354,38 @@ impl Desktop {
             group(t.rules.iter().map(|rule| {
                 let rid = rule.id;
                 let hover = SharedString::from(format!("rule-{rid}"));
-                row(format!("rule-row-{rid}"))
-                    .group(hover.clone())
-                    .child(glyph_tile(Glyph::ShieldCheck))
-                    .child(wrap_copy(
-                        rule.text.clone(),
-                        format!(
-                            "{} {}",
-                            if rule.from_task.is_some() {
-                                "From an approval"
-                            } else {
-                                "Added"
-                            },
-                            ago(now - rule.created_at)
-                        ),
-                    ))
-                    .child(hover_remove(
-                        hover,
-                        format!("remove-{rid}"),
-                        "Remove rule",
-                        cx,
-                        move |s| {
-                            s.issue(id, Command::RemoveRule { rule: rid });
-                        },
-                    ))
+                self.linked_row(&Anchor::Rule(rid), &self.content_scroll)
+                    .child(
+                        row(format!("rule-row-{rid}"))
+                            .group(hover.clone())
+                            .child(glyph_tile(Glyph::ShieldCheck))
+                            .child(wrap_copy(
+                                rule.text.clone(),
+                                format!(
+                                    "{} {}",
+                                    if rule.from_task.is_some() {
+                                        "From an approval"
+                                    } else {
+                                        "Added"
+                                    },
+                                    ago(now - rule.created_at)
+                                ),
+                            ))
+                            .children(self.copy_link_button(
+                                format!("copy-rule-{rid}"),
+                                Page::Topic(id, Tab::Rules, None),
+                                Anchor::Rule(rid),
+                            ))
+                            .child(hover_remove(
+                                hover,
+                                format!("remove-{rid}"),
+                                "Remove rule",
+                                cx,
+                                move |s| {
+                                    s.issue(id, Command::RemoveRule { rule: rid });
+                                },
+                            )),
+                    )
                     .into_any_element()
             }))
         };

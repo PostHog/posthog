@@ -145,7 +145,7 @@ pub(super) struct Layout {
     pub loose: Vec<String>,
 }
 /// Destinations in the settings sidebar.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SettingsPage {
     General,
     Connections,
@@ -210,6 +210,12 @@ pub(super) struct Desktop {
     pub alerts: super::preferences::Alerts,
     pub clear_confirm: bool,
     pub settings_page: SettingsPage,
+    pub pending_link: Option<super::deep_links::Destination>,
+    pub active_link: Option<(Page, super::deep_links::Anchor)>,
+    pub link_synced: bool,
+    pub link_file_revision: Option<Result<Vec<u8>, String>>,
+    pub link_routine_run: Option<Result<meep_posthog::workflows::InvocationDetails, String>>,
+    pub link_scroll: std::rc::Rc<std::cell::Cell<bool>>,
     /// Whether the user has hidden the sidebar with the titlebar toggle.
     pub sidebar_hidden: bool,
     pub board_room: std::cell::Cell<bool>,
@@ -324,6 +330,7 @@ pub(super) struct Desktop {
     pub run_revision: u64,
     pub run_status: String,
     pub run_messages: Vec<meep_protocol::sessions::AgentMessage>,
+    pub run_starts: Vec<(Uuid, usize)>,
     pub run_notice: Option<String>,
     pub sending_runs: HashSet<TaskId>,
     pub run_scroll: ScrollHandle,
@@ -436,6 +443,10 @@ impl Desktop {
                             }
                             _ => s.reload_attention(),
                         }
+                        if matches!(event, Ok(meep_client::Event::Status(ref status)) if !matches!(status, Status::Syncing)) {
+                            s.link_synced = true;
+                        }
+                        s.open_pending_link(w, cx);
                         s.deliver_alerts(&previous, w, cx);
                         if topic_changed {
                             s.views.refresh(w, cx);
@@ -642,6 +653,12 @@ impl Desktop {
             alerts: Default::default(),
             clear_confirm: false,
             settings_page: SettingsPage::General,
+            pending_link: None,
+            active_link: None,
+            link_synced: false,
+            link_file_revision: None,
+            link_routine_run: None,
+            link_scroll: Default::default(),
             sidebar_hidden: false,
             board_room: std::cell::Cell::new(true),
             section: Uuid::nil(),
@@ -716,6 +733,7 @@ impl Desktop {
             run_status: String::new(),
             run_input,
             run_messages: vec![],
+            run_starts: vec![],
             run_notice: None,
             sending_runs: Default::default(),
             run_scroll: ScrollHandle::new(),
@@ -930,13 +948,15 @@ impl Desktop {
         self.error = None;
         let b = self.backend.clone();
         let r = self.region;
-        self.job(async move { b.login(r).await }, w, cx, |s, res, _, _| {
+        self.job(async move { b.login(r).await }, w, cx, |s, res, w, cx| {
             s.login_busy = false;
             match res {
                 Ok(i) => {
                     s.identity = Some(i);
                     s.reload_rejection();
                     s.page = Page::Needs;
+                    s.link_synced = false;
+                    s.open_pending_link(w, cx);
                 }
                 Err(e) => s.fail(e),
             }
@@ -983,6 +1003,7 @@ impl Desktop {
                 match r {
                     Ok(c) => {
                         s.run_status = c.status;
+                        s.run_starts = c.run_starts;
                         if let Some(turns) = s.pending_turns.get_mut(&task) {
                             turns.retain(|turn| {
                                 c.messages
@@ -1128,6 +1149,11 @@ impl Desktop {
         self.navigate(page, w, cx)
     }
     pub(super) fn navigate(&mut self, page: Page, w: &mut Window, cx: &mut Context<Self>) {
+        self.active_link = None;
+        self.link_file_revision = None;
+        self.link_routine_run = None;
+        self.link_scroll.set(false);
+        self.link_scroll = Default::default();
         // Open a thread from any inbox link on the tab for its current state.
         let page = match page {
             Page::Topic(topic, Tab::Inbox, Some(Detail::Thread(thread))) => {
@@ -1216,6 +1242,7 @@ impl Desktop {
         self.run_files.clear();
         self.run_scroll = ScrollHandle::new();
         self.run_messages.clear();
+        self.run_starts.clear();
         self.run_notice = Some("Loading conversation…".into());
         self.run_status.clear();
         self.load_run(w, cx);

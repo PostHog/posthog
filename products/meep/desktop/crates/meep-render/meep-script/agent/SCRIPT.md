@@ -101,6 +101,13 @@ In Meep, use `host.call('meep', 'list_topics')` to populate a workspace view. It
 
 These reads use the signed-in workspace’s replica. Load them during `init` and handle the `refresh` command to reread them after topic changes. For example, `await host.call('meep', 'tasks', { topic: selectedTopicId })` returns task rows with `id`, `title`, `column`, and `status`.
 
+`host.context.deepLink` contains the open View’s Meep desktop URL. Hog and View summaries, tasks, threads, facts, goals, rules, sources, routines, and scouts also include a `deepLink` field. Copy the URL with `host.copy`, or open a destination in Meep with `host.apps.open` from a user action.
+
+```js
+Button('Copy View link', { onClick: () => host.copy(host.context.deepLink) })
+Button('Open task', { onClick: () => host.apps.open(task.deepLink) })
+```
+
 Call `topic_command` from a View button. Meep shows the requested change in a native confirmation dialog. The result is `{ queued: false }` if the person cancels and `{ queued: true, topic }` if Meep queues the change for sync. Include the topic ID and one of the following command objects.
 
 | Command object                                             | Effect                                                           |

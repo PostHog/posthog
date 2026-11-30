@@ -71,7 +71,7 @@ impl Engine {
                         .worker
                         .clone()
                         .unwrap_or_else(|| format!("{:?}", t.column)),
-                    messages: vec![],
+                    ..Default::default()
                 });
         if t.input_question.is_some() {
             current.status = "awaiting_input".into();

@@ -94,7 +94,18 @@ impl Engine {
     pub fn new(source: &str, saved: &Value) -> Result<Self, String> {
         Self::new_checked(source, saved, false)
     }
+    pub fn with_context(source: &str, saved: &Value, context: &Value) -> Result<Self, String> {
+        Self::build(source, saved, context, false)
+    }
     fn new_checked(source: &str, saved: &Value, check_props: bool) -> Result<Self, String> {
+        Self::build(source, saved, &json!({}), check_props)
+    }
+    fn build(
+        source: &str,
+        saved: &Value,
+        host_context: &Value,
+        check_props: bool,
+    ) -> Result<Self, String> {
         let runtime = Runtime::new().map_err(|e| e.to_string())?;
         runtime.set_memory_limit(MEMORY);
         runtime.set_max_stack_size(1024 * 1024);
@@ -292,6 +303,10 @@ impl Engine {
             prelude.global = true;
             prelude.filename = Some("view-sdk.js".into());
             ctx.eval_with_options::<(), _>(PRELUDE, prelude)?;
+            ctx.eval::<(), _>(format!(
+                "Object.defineProperty(host, 'context', {{value: Object.freeze(JSON.parse({}))}})",
+                json!(host_context.to_string())
+            ))?;
             ctx.eval::<(), _>(include_str!("script_agents.js"))?;
             if check_props {
                 let constructors = PROP_TABLE

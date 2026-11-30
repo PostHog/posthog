@@ -1,3 +1,4 @@
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -11,7 +12,9 @@ from products.meep.backend.chat import check_access, environment
 from products.meep.backend.domain import transition
 from products.meep.backend.models import ViewJob, WorkspaceView
 from products.meep.backend.task_profiles import MEEP, MEEP_READ_SCOPES, agent_instructions
+from products.meep.backend.view_files import turn_inputs
 from products.tasks.backend.facade import api
+from products.tasks.backend.facade.contracts import TaskRunInputFile
 from products.tasks.backend.facade.profiles import GithubAccess, TaskRunOptions
 
 _GUIDE = Path(__file__).resolve().parents[1] / "desktop/crates/meep-render/meep-script/agent/SCRIPT.md"
@@ -23,6 +26,15 @@ _OUTPUT = {
 }
 
 
+def _bind_inputs(team_id: int, inputs: list[TaskRunInputFile], prompt: str, run_id: UUID) -> dict:
+    api.attach_task_run_input_files(team_id=team_id, run_id=run_id, files=inputs)
+    return {
+        "pending_user_message": prompt,
+        "pending_user_message_id": str(run_id),
+        "pending_user_artifact_ids": [file.id for file in inputs],
+    }
+
+
 def advance(view: WorkspaceView) -> None:
     if view.state["deleted"] or view.jobs.filter(finished=False).exists():
         return
@@ -31,8 +43,11 @@ def advance(view: WorkspaceView) -> None:
             continue
         try:
             check_access(view.team, view.owner)
-            if turn.get("options", {}).get("files"):
-                raise ValidationError("Remove attachments before asking the PostHog authoring worker.")
+            inputs = (
+                turn_inputs(view.team_id, view.owner_id, view.pk, turn["id"])
+                if turn.get("options", {}).get("files")
+                else []
+            )
             latest = view.state["revisions"][-1] if view.state["revisions"] else None
             prompt = (
                 f"{agent_instructions()}\n\nBuild a Meep native script view. Use this SDK guide and return the complete JavaScript in source, "
@@ -44,7 +59,9 @@ def advance(view: WorkspaceView) -> None:
                 + "\n\nPerson's request:\n"
                 + turn["prompt"]
             )
+
             created = api.create_and_run_task(
+                before_task_dispatch=partial(_bind_inputs, view.team_id, inputs, prompt) if inputs else None,
                 team=view.team,
                 user_id=view.owner_id,
                 profile=MEEP,

@@ -732,6 +732,22 @@ fn renders_restores_and_handles_events() {
 }
 
 #[test]
+fn host_context_is_available_during_script_load_without_entering_saved_state() {
+    let link = "meep://open/us/42/views/00000000-0000-0000-0000-000000000001";
+    let engine = Engine::with_context(
+        "const link = host.context.deepLink; view({ render: () => Text(link) })",
+        &json!({ "deepLink": "from persisted state" }),
+        &json!({ "deepLink": link }),
+    )
+    .unwrap();
+    assert_eq!(engine.render().unwrap()["p"]["text"], link);
+    assert_eq!(
+        engine.checkpoint().unwrap()["deepLink"],
+        "from persisted state"
+    );
+}
+
+#[test]
 fn native_lab_actions_keep_other_buttons_stable() {
     fn buttons(tree: &Value, out: &mut std::collections::BTreeMap<String, Value>) {
         if tree["t"] == "button" || tree["t"] == "icon_button" {

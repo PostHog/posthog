@@ -684,6 +684,7 @@ impl Transport for HttpTransport {
         }
         let conversation: Conversation = json(request).await?;
         let mut messages = Vec::new();
+        let mut run_starts = Vec::new();
         for attempt in conversation.attempts {
             use meep_posthog::chat::{History, Turn};
 
@@ -735,11 +736,13 @@ impl Transport for HttpTransport {
                     Turn::new(attempt.id.to_string(), "Agent", reply, attempt.finished_at).message,
                 );
             }
+            run_starts.push((attempt.id, messages.len()));
             messages.extend(turns);
         }
         Ok(meep_wire::TaskConversation {
             status: conversation.status,
             messages,
+            run_starts,
         })
     }
     async fn task_artifacts(&self, topic: TopicId) -> Result<Vec<meep_wire::TaskArtifact>> {
@@ -860,6 +863,7 @@ impl Transport for HttpTransport {
         send(
             self.request(Method::PUT, &["views", &view.to_string(), "files", name])
                 .await?
+                .header(header::CONTENT_TYPE, "application/octet-stream")
                 .body(bytes),
         )
         .await?;

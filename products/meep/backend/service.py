@@ -28,6 +28,7 @@ from products.meep.backend.models import (
     ViewReceipt,
     WorkspaceView,
 )
+from products.meep.backend.view_files import snapshot_view_files
 from products.tasks.backend.facade import api as tasks_api
 from products.tasks.backend.facade.api import task_owned_by_user
 from products.tasks.backend.facade.desktop_gateway import posthog_code_plan
@@ -166,6 +167,9 @@ def edit_view(
         if WorkspaceView.objects.unscoped().filter(pk=view_id).exists():
             raise ValidationError("View unavailable.")
         view = WorkspaceView(id=view_id, team_id=team_id, owner_id=owner_id)
+    new_turn = next((turn for turn in state["turns"] if turn["id"] == str(command_id)), None)
+    if new_turn and (names := new_turn.get("options", {}).get("files")):
+        snapshot_view_files(team_id, owner_id, view_id, command_id, names)
     view.state = state
     view.save(force_insert=view._state.adding)
     ViewReceipt.objects.create(view=view, command_id=command_id)

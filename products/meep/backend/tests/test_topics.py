@@ -205,21 +205,38 @@ class TestTopics(APIBaseTest):
             "id": str(uuid4()),
             "view": str(uuid4()),
             "at": "2026-11-01T00:00:00Z",
-            "command": {"kind": "create", "prompt": "Show activation"},
+            "command": {"kind": "create", "prompt": "Show activation", "options": {"files": ["sample.txt"]}},
         }
+        objects: dict[str, bytes] = {}
         create = api.create_and_run_task
         with (
+            patch(
+                "products.meep.backend.view_files.object_storage.write",
+                side_effect=lambda k, v, _: objects.update({k: v}),
+            ),
+            patch(
+                "products.meep.backend.view_files.object_storage.read_bytes", side_effect=lambda k, **_: objects.get(k)
+            ),
             patch("products.meep.backend.authoring.check_access"),
             patch(
                 "products.meep.backend.authoring.api.create_and_run_task",
                 side_effect=lambda **kwargs: create(**kwargs, start_workflow=False),
             ),
         ):
+            uploaded = self.client.put(
+                url + cmd["view"] + "/files/sample.txt/", b"fixture", content_type="application/octet-stream"
+            )
+            assert uploaded.status_code == 204, uploaded.content
             result = self.client.post(url + "commands/", cmd, format="json")
             assert result.status_code == 200, result.content
             assert self.client.post(url + "commands/", cmd, format="json").json() == result.json()
         assert self.client.get(url).json() == [result.json()]
         job = ViewJob.objects.get(turn_id=cmd["id"])
+        run = TaskRun.objects.get(id=job.run_id)
+        (attachment,) = run.artifacts
+        assert attachment["name"] == "sample.txt"
+        assert objects[attachment["storage_path"]] == b"fixture"
+        assert run.state["pending_user_artifact_ids"] == [attachment["id"]]
         script = 'view({render(){return Page({},Text("Activation"));}})'
         TaskRun.objects.filter(pk=job.run_id).update(
             status=TaskRun.Status.COMPLETED, output={"title": "Activation", "source": script, "reply": "Ready."}

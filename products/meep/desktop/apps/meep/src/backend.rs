@@ -40,6 +40,8 @@ const SCOPES: &[&str] = &[
 #[derive(Clone, Parser)]
 #[command(name = "meep", about = "Meep")]
 pub(super) struct Options {
+    #[arg(value_name = "MEEP_URL")]
+    pub(super) link: Option<String>,
     #[cfg(feature = "demo-driver")]
     #[arg(long, help = "Preview workspace, chat, view and error states offline")]
     pub(super) preview_states: bool,
@@ -48,7 +50,7 @@ pub(super) struct Options {
     posthog: Option<Region>,
 }
 
-#[derive(clap::ValueEnum, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) enum Region {
     #[default]
     Us,
@@ -81,6 +83,10 @@ pub(super) struct Identity {
 }
 
 impl Identity {
+    pub(super) fn project_id(&self) -> u64 {
+        self.project
+    }
+
     pub(super) fn github_settings_url(&self) -> String {
         format!(
             "{}/project/{}/settings/user-personal-integrations#personal-integrations-github",

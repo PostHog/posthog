@@ -29,7 +29,7 @@ pub struct Receipt {
 pub struct DispatchUncertain;
 
 /// An observation of a workflow invocation.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Invocation {
     /// PostHog invocation identifier.
     pub invocation_id: Uuid,
@@ -45,7 +45,7 @@ struct InvocationCount {
 }
 
 /// Invocation history, including the observed timestamps and failure reason.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct InvocationDetails {
     /// The observed status and duration of the invocation.
     #[serde(flatten)]
@@ -130,6 +130,15 @@ impl BoundWorkflow {
 
     /// Read the status of an invocation of this flow.
     pub async fn status(&self, token: &str, invocation: Uuid) -> Result<Invocation> {
+        Ok(self.invocation_details(token, invocation).await?.invocation)
+    }
+
+    /// Resolve a run by ID even after it leaves the recent history list.
+    pub async fn invocation_details(
+        &self,
+        token: &str,
+        invocation: Uuid,
+    ) -> Result<InvocationDetails> {
         self.api
             .get(
                 token,

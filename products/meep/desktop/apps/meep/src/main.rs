@@ -1,6 +1,8 @@
 //! Meep: the native, replica-backed topics workspace.
+mod attachments;
 mod backend;
 mod brand;
+mod deep_links;
 #[cfg(feature = "demo-driver")]
 mod demo_driver;
 mod desktop;
@@ -62,79 +64,103 @@ use uuid::Uuid;
 fn main() -> Result<()> {
     let options = Options::parse();
     let runtime = Arc::new(Runtime::new()?);
-    gpui_kit::application()
-        .with_assets(gpui_kit::assets::AllAssets)
-        .run(move |cx| {
-            meep_render::init(cx);
-            #[cfg(target_os = "macos")]
-            brand::install_dock_icon();
-            meep_shell::puppet::preload();
-            meep_shell::workspace::install_menus("Meep", cx);
-            let options_window = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1180.), px(780.)),
-                    cx,
-                ))),
-                window_min_size: Some(size(px(760.), px(480.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Meep".into()),
-                    ..Default::default()
-                }),
+    let (urls, mut incoming) = tokio::sync::mpsc::unbounded_channel();
+    if let Some(link) = &options.link {
+        let _ = urls.send(link.clone());
+    }
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    app.on_open_urls(move |links| {
+        for link in links {
+            let _ = urls.send(link);
+        }
+    });
+    app.run(move |cx| {
+        meep_render::init(cx);
+        #[cfg(target_os = "macos")]
+        brand::install_dock_icon();
+        meep_shell::puppet::preload();
+        meep_shell::workspace::install_menus("Meep", cx);
+        let options_window = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(1180.), px(780.)),
+                cx,
+            ))),
+            window_min_size: Some(size(px(760.), px(480.))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Meep".into()),
                 ..Default::default()
-            };
-            let opened = meep_shell::workspace::open_window(options_window, cx, |w, cx| {
-                cx.new(|cx| {
-                    meep_shell::appearance::set_palette(
-                        meep_shell::appearance::resolve(None, w.appearance()),
-                        cx,
-                    );
-                    cx.observe_window_appearance(w, |s: &mut Host, w, cx| {
-                        if s.view.is_none() {
-                            meep_shell::appearance::set_palette(
-                                meep_shell::appearance::resolve(None, w.appearance()),
-                                cx,
-                            );
-                            cx.notify();
-                        }
-                    })
-                    .detach();
-                    let host = Host {
-                        motion: Default::default(),
-                        gaze: 4,
-                        eye_center: Default::default(),
-                        #[cfg(feature = "demo-driver")]
-                        preview: Default::default(),
-                        options,
-                        runtime,
-                        view: None,
-                        error: None,
-                    };
-                    host.connect(w, cx);
-                    host
+            }),
+            ..Default::default()
+        };
+        let opened = meep_shell::workspace::open_window(options_window, cx, |w, cx| {
+            cx.new(|cx| {
+                meep_shell::appearance::set_palette(
+                    meep_shell::appearance::resolve(None, w.appearance()),
+                    cx,
+                );
+                cx.observe_window_appearance(w, |s: &mut Host, w, cx| {
+                    if s.view.is_none() {
+                        meep_shell::appearance::set_palette(
+                            meep_shell::appearance::resolve(None, w.appearance()),
+                            cx,
+                        );
+                        cx.notify();
+                    }
                 })
-            });
-            match opened {
-                #[cfg(feature = "demo-driver")]
-                Ok((window, _)) => demo_driver::start(window, cx),
-                #[cfg(not(feature = "demo-driver"))]
-                Ok(_) => {}
-                Err(e) => {
-                    eprintln!("Could not open Topics: {e}");
-                    cx.quit();
-                }
-            }
-            cx.on_window_closed(|cx, _| {
-                if cx.windows().is_empty() {
-                    cx.quit()
-                }
+                .detach();
+                let host = Host {
+                    motion: Default::default(),
+                    gaze: 4,
+                    eye_center: Default::default(),
+                    #[cfg(feature = "demo-driver")]
+                    preview: Default::default(),
+                    options,
+                    runtime,
+                    view: None,
+                    error: None,
+                    pending_url: None,
+                };
+                host.connect(w, cx);
+                host
             })
-            .detach();
-            // A recorded demo runs behind the person's own work; don't take focus.
-            if std::env::var_os("MEEP_DEMO_SOCKET").is_none() {
-                cx.activate(true);
-            }
         });
+        match opened {
+            Ok((window, host)) => {
+                #[cfg(feature = "demo-driver")]
+                demo_driver::start(window, cx);
+                cx.spawn(async move |cx| {
+                    while let Some(url) = incoming.recv().await {
+                        if window
+                            .update(cx, |_, w, cx| {
+                                cx.activate(true);
+                                w.activate_window();
+                                host.update(cx, |host, cx| host.open_url(url, w, cx));
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(e) => {
+                eprintln!("Could not open Topics: {e}");
+                cx.quit();
+            }
+        }
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit()
+            }
+        })
+        .detach();
+        // A recorded demo runs behind the person's own work; don't take focus.
+        if std::env::var_os("MEEP_DEMO_SOCKET").is_none() {
+            cx.activate(true);
+        }
+    });
     Ok(())
 }
 
@@ -148,8 +174,17 @@ struct Host {
     runtime: Arc<Runtime>,
     view: Option<Entity<Desktop>>,
     error: Option<String>,
+    pending_url: Option<String>,
 }
 impl Host {
+    fn open_url(&mut self, url: String, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &self.view {
+            view.update(cx, |view, cx| view.open_deep_link(&url, w, cx));
+        } else {
+            self.pending_url = Some(url);
+        }
+    }
+
     fn connect(&self, w: &Window, cx: &mut Context<Self>) {
         #[cfg(feature = "demo-driver")]
         if self.options.preview_states {
@@ -162,7 +197,10 @@ impl Host {
             let _ = this.update_in(cx, |s, w, cx| {
                 match result {
                     Ok(backend) => {
-                        s.view = Some(cx.new(|cx| Desktop::new(backend, s.runtime.clone(), w, cx)))
+                        s.view = Some(cx.new(|cx| Desktop::new(backend, s.runtime.clone(), w, cx)));
+                        if let Some(url) = s.pending_url.take() {
+                            s.open_url(url, w, cx);
+                        }
                     }
                     Err(e) => s.error = Some(format!("{e:#}")),
                 }

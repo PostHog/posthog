@@ -1,3 +1,4 @@
+use super::deep_links::Anchor as LinkAnchor;
 use super::*;
 use chrono::Utc;
 use meep_ui::gpui_kit::component::{
@@ -1017,6 +1018,17 @@ impl Desktop {
                         c.child(ui::caption(format!("Affects {}", names.join(", "))).pt(px(4.)))
                     }),
             )
+            .children(first.and_then(|topic| {
+                self.copy_link_button(
+                    format!("copy-problem-{i}"),
+                    Page::Topic(
+                        topic,
+                        Tab::Routines,
+                        Some(Detail::Problem(connection.clone())),
+                    ),
+                    LinkAnchor::Page,
+                )
+            }))
             .child(
                 control(
                     format!("problem-fix-{i}"),
@@ -1135,24 +1147,27 @@ impl Desktop {
                     )
             })
         });
-        ui::column().size_full().child(
-            ui::column()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .child(
-                    scroll("attention-items")
-                        .track_scroll(list)
-                        .w_full()
-                        .gap(px(20.))
-                        .pt(px(8.))
-                        .pb(px(40.))
-                        .children(items.into_iter().map(|(_, item)| {
-                            div().w_full().flex_none().child(measure().child(item))
-                        })),
-                )
-                .children(stuck),
-        )
+        ui::column()
+            .size_full()
+            .child(ui::row().justify_end().children(self.current_link_button()))
+            .child(
+                ui::column()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(
+                        scroll("attention-items")
+                            .track_scroll(list)
+                            .w_full()
+                            .gap(px(20.))
+                            .pt(px(8.))
+                            .pb(px(40.))
+                            .children(items.into_iter().map(|(_, item)| {
+                                div().w_full().flex_none().child(measure().child(item))
+                            })),
+                    )
+                    .children(stuck),
+            )
     }
     fn attention_heading(
         &self,
@@ -1249,6 +1264,10 @@ impl Desktop {
         self.board_room
             .set(pane >= px(super::tasks_view::BOARD_PANE));
         let mut tools: Vec<AnyElement> = vec![];
+        tools.extend(
+            self.current_link_button()
+                .map(|button| button.into_any_element()),
+        );
         if tab == Tab::Tasks && detail.is_none() && state.tasks.iter().any(|t| !t.hidden()) {
             tools.push(
                 self.tasks_toolbar(id, pane < px(760.), cx)
@@ -2357,8 +2376,9 @@ impl Desktop {
         }
         let mut findings = ui::column().gap(px(16.));
         for report in &scout.reports {
+            let anchor = LinkAnchor::ScoutFinding(report.id);
             findings = findings.child(
-                ui::column()
+                self.linked_row(&anchor, &self.content_scroll)
                     .gap(px(5.))
                     .child(
                         ui::row()
@@ -2371,6 +2391,11 @@ impl Desktop {
                                     .child(report.title.clone()),
                             )
                             .child(ui::caption(ago(chrono::Utc::now() - report.filed_at)))
+                            .children(self.copy_link_button(
+                                format!("copy-scout-finding-{}", report.id),
+                                Page::Topic(state.topic.id, Tab::Inbox, Some(Detail::Scout(id))),
+                                anchor,
+                            ))
                             .children(self.identity.as_ref().map(|identity| {
                                 let url = identity.inbox_url("reports", &report.id.to_string());
                                 ui::icon_button(
@@ -2409,6 +2434,10 @@ impl Desktop {
         let key = r.binding.id.clone();
         let details = self.client().cached_workflow(id, &key).ok().flatten();
         let mut tools: Vec<AnyElement> = vec![];
+        tools.extend(
+            self.current_link_button()
+                .map(|button| button.into_any_element()),
+        );
         if let Some(url) = details.as_ref().and_then(|d| d.url.clone()) {
             tools.push(
                 ui::icon_button("open-workflow", Glyph::ExternalLink, "Open in PostHog")
@@ -3140,7 +3169,36 @@ impl Desktop {
                 run_label(&receipt.status)
             )));
         }
-        let history = activity.and_then(|a| a.history.as_ref()).map(|rows| {
+        let pinned;
+        let recent = match &self.link_routine_run {
+            Some(Ok(run))
+                if recent.is_none_or(|rows| {
+                    !rows
+                        .iter()
+                        .take(6)
+                        .any(|row| row.invocation.invocation_id == run.invocation.invocation_id)
+                }) =>
+            {
+                pinned = std::iter::once(run.clone())
+                    .chain(
+                        recent
+                            .into_iter()
+                            .flatten()
+                            .filter(|row| {
+                                row.invocation.invocation_id != run.invocation.invocation_id
+                            })
+                            .cloned(),
+                    )
+                    .collect::<Vec<_>>();
+                Some(pinned.as_slice())
+            }
+            Some(Err(error)) => {
+                runs = runs.child(ui::caption(error.clone()));
+                recent
+            }
+            _ => recent,
+        };
+        let history = recent.map(|rows| {
             rows.iter()
                 .map(|row| meep_wire::WorkflowRun {
                     at: row.started_at.or(row.scheduled_at),
@@ -3165,11 +3223,13 @@ impl Desktop {
                 format!("snapshot-{:?}-{occurrence}", run.at)
             });
             let key = format!("routine-run-{workflow}-{run_id}");
+            let selected_run =
+                invocation.filter(|run| self.link_anchor() == &LinkAnchor::RoutineRun(*run));
             let open = self
                 .run_disclosures
                 .get(&key)
                 .copied()
-                .unwrap_or(index == 0);
+                .unwrap_or(selected_run.is_some() || index == 0);
             let toggle_key = key.clone();
             let toggle = ui::nav::button(SharedString::from(key.clone()), false, cx).on_click(
                 cx.listener(move |s, _, _, cx| {
@@ -3178,10 +3238,28 @@ impl Desktop {
                     cx.notify();
                 }),
             );
-            let entry = ui::column()
+            let link = invocation.and_then(|run| {
+                self.copy_link_button(
+                    format!("copy-routine-run-{run}"),
+                    Page::Topic(
+                        id,
+                        Tab::Routines,
+                        Some(Detail::Routine(r.binding.id.clone())),
+                    ),
+                    LinkAnchor::RoutineRun(run),
+                )
+            });
+            let entry = selected_run
+                .map_or_else(ui::column, |run| {
+                    self.linked_row(&LinkAnchor::RoutineRun(run), &self.content_scroll)
+                })
                 .gap_0()
                 .py(px(6.))
-                .child(super::run_history::run_header(run, open, toggle))
+                .child(
+                    ui::row()
+                        .child(super::run_history::run_header(run, open, toggle).flex_1())
+                        .children(link),
+                )
                 .children(self.folds.reveal(&key, open, cx, || {
                     super::run_history::run_body(
                         run,
@@ -3208,6 +3286,19 @@ impl Desktop {
                                     )
                                 },
                             ))
+                        },
+                        |path| {
+                            invocation.and_then(|run| {
+                                self.copy_link_button(
+                                    format!("copy-routine-output-{path}"),
+                                    Page::Topic(
+                                        id,
+                                        Tab::Files,
+                                        Some(Detail::File(path.to_owned())),
+                                    ),
+                                    LinkAnchor::RoutineOutput(r.binding.id.clone(), run),
+                                )
+                            })
                         },
                     )
                     .into_any_element()
@@ -3491,6 +3582,11 @@ impl Desktop {
                     .flex_none()
                     .self_center()
                     .gap(px(4.))
+                    .children(self.copy_link_button(
+                        format!("copy-attention-{key}"),
+                        page.clone(),
+                        LinkAnchor::Page,
+                    ))
                     .children(secondary)
                     .child(primary),
             )

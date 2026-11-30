@@ -132,6 +132,7 @@ pub(super) fn run_body(
     graph: &[WorkflowStep],
     files: &[String],
     open_result: impl Fn(String) -> Button,
+    copy_result: impl Fn(&str) -> Option<Button>,
 ) -> Div {
     let label = super::pages::run_label(&run.status);
     let mut entry = ui::column().gap_0().pl(px(16.));
@@ -215,12 +216,12 @@ pub(super) fn run_body(
             .child(super::topic_pages::chevron());
         let button = open_result(output.path.to_owned())
             .accessibility_label(format!("Open result for {}", output.title))
-            .w_full()
+            .flex_1()
             .h(px(30.))
             .px(px(4.))
             .rounded(px(5.))
             .child(body);
-        entry = entry.child(button);
+        entry = entry.child(ui::row().child(button).children(copy_result(output.path)));
     }
     entry
 }

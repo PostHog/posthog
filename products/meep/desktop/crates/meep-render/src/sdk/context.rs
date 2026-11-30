@@ -8,6 +8,10 @@ use crate::HostError;
 #[async_trait::async_trait]
 pub trait ViewHost: Send + Sync {
     async fn request(&self, method: &str, params: Value) -> Result<Value, HostError>;
+    /// Provide mount metadata separately from the script's persisted state.
+    fn script_context(&self) -> Value {
+        serde_json::json!({})
+    }
     fn saves_checkpoints(&self) -> bool {
         false
     }

@@ -1,3 +1,4 @@
+use crate::deep_links::{Anchor, Destination, Project};
 use crate::*;
 use anyhow::{Context as _, bail, ensure};
 use meep_render::{HostError, sdk::ViewHost};
@@ -7,7 +8,8 @@ use tokio::sync::{Mutex, mpsc, oneshot};
 pub(super) struct DataBridge {
     id: Uuid,
     client: Client,
-    confirmations: mpsc::Sender<Confirmation>,
+    project: Option<Project>,
+    requests: mpsc::Sender<ViewRequest>,
     write: Mutex<()>,
 }
 
@@ -16,16 +18,34 @@ struct Confirmation {
     answer: oneshot::Sender<bool>,
 }
 
+enum ViewRequest {
+    Confirm(Confirmation),
+    OpenLink(String),
+}
+
 impl DataBridge {
     pub(super) fn new(
         id: Uuid,
         client: Client,
+        project: Option<Project>,
         w: &Window,
         cx: &Context<Desktop>,
     ) -> (Self, gpui_kit::Task<()>) {
-        let (confirmations, mut requests) = mpsc::channel::<Confirmation>(1);
-        let task = cx.spawn_in(w, async move |_, cx| {
+        let (sender, mut requests) = mpsc::channel::<ViewRequest>(1);
+        let task = cx.spawn_in(w, async move |desktop, cx| {
             while let Some(request) = requests.recv().await {
+                let request = match request {
+                    ViewRequest::OpenLink(url) => {
+                        if desktop
+                            .update_in(cx, |s, w, cx| s.open_deep_link(&url, w, cx))
+                            .is_err()
+                        {
+                            break;
+                        }
+                        continue;
+                    }
+                    ViewRequest::Confirm(request) => request,
+                };
                 let dialog = cx.update(|w, cx| {
                     w.prompt(
                         PromptLevel::Warning,
@@ -46,7 +66,8 @@ impl DataBridge {
             Self {
                 id,
                 client,
-                confirmations,
+                project,
+                requests: sender,
                 write: Mutex::new(()),
             },
             task,
@@ -56,6 +77,25 @@ impl DataBridge {
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
         if method == "views.state" {
             return Ok(Value::Null);
+        }
+        if method == "native.apps.open" {
+            ensure!(
+                params["_activation"] == true,
+                "Use a View button to open this link."
+            );
+            let url = params["url"].as_str().context("Choose a Meep link.")?;
+            let destination = Destination::parse(url).context("This Meep link is invalid.")?;
+            if let Destination::Workspace(project, ..) = destination {
+                ensure!(
+                    self.project.as_ref() == Some(&project),
+                    "This link belongs to a different PostHog project."
+                );
+            }
+            self.requests
+                .send(ViewRequest::OpenLink(url.to_owned()))
+                .await
+                .context("This View is closed.")?;
+            return Ok(json!({"opened": true}));
         }
         ensure!(
             method == "sources.call",
@@ -74,14 +114,14 @@ impl DataBridge {
                 self.client
                     .topics()?
                     .iter()
-                    .map(topic_summary)
+                    .map(|state| self.topic_summary(state))
                     .collect::<Vec<_>>()
             )),
             "list_archived_topics" => Ok(json!(
                 self.client
                     .archived_topics()?
                     .iter()
-                    .map(topic_summary)
+                    .map(|state| self.topic_summary(state))
                     .collect::<Vec<_>>()
             )),
             "list_views" => {
@@ -90,6 +130,7 @@ impl DataBridge {
                     .into_iter()
                     .map(|view| json!({
                         "id": view.id, "title": view.title, "icon": view.icon, "color": view.color,
+                        "deepLink": self.link(Page::View(view.id)),
                     }))
                     .collect();
                 Ok(json!(summaries))
@@ -129,17 +170,27 @@ impl DataBridge {
             }
             _ => {
                 let mut state = self.topic(topic)?;
-                match tool {
-                    "get_topic" => Ok(topic_summary(&state)),
-                    "goals" => Ok(json!(state.topic.goals)),
-                    "rules" => Ok(json!(state.topic.rules)),
-                    "sources" => Ok(json!(state.topic.context_sources)),
-                    "routines" => Ok(json!(state.topic.routines)),
-                    "scouts" => Ok(json!(state.scouts)),
-                    "activity" => Ok(json!(state.activity)),
-                    "routine_data" => Ok(state.view_data.remove(&self.id).unwrap_or_default()),
-                    _ => meep_wire::views::topic_rows(&state, tool),
+                let mut value = match tool {
+                    "get_topic" => return Ok(self.topic_summary(&state)),
+                    "activity" => return Ok(json!(state.activity)),
+                    "routine_data" => {
+                        return Ok(state.view_data.remove(&self.id).unwrap_or_default());
+                    }
+                    "goals" => json!(state.topic.goals),
+                    "rules" => json!(state.topic.rules),
+                    "sources" => json!(state.topic.context_sources),
+                    "routines" => json!(state.topic.routines),
+                    "scouts" => json!(state.scouts),
+                    _ => meep_wire::views::topic_rows(&state, tool)?,
+                };
+                if let Some(rows) = value.as_array_mut() {
+                    for row in rows {
+                        if let Some(url) = self.row_link(topic, tool, row) {
+                            row["deepLink"] = json!(url);
+                        }
+                    }
                 }
+                Ok(value)
             }
         }
     }
@@ -173,8 +224,8 @@ impl DataBridge {
             "This change is too long to show for confirmation."
         );
         let (answer, confirmed) = oneshot::channel();
-        self.confirmations
-            .send(Confirmation { detail, answer })
+        self.requests
+            .send(ViewRequest::Confirm(Confirmation { detail, answer }))
             .await
             .context("This View is closed.")?;
         if confirmed.await != Ok(true) {
@@ -188,10 +239,74 @@ impl DataBridge {
         };
         Ok(json!({"queued": true, "topic": topic}))
     }
+
+    fn link(&self, page: Page) -> Option<String> {
+        Destination::Workspace(self.project.clone()?, page, Anchor::Page).url()
+    }
+
+    fn row_link(&self, topic: TopicId, tool: &str, row: &Value) -> Option<String> {
+        let id = || Uuid::parse_str(row["id"].as_str()?).ok();
+        let (tab, detail, anchor) = match tool {
+            "tasks" => (Tab::Tasks, Detail::Task(TaskId(id()?)), Anchor::Page),
+            "threads" => {
+                let thread: Thread = serde_json::from_value(row.clone()).ok()?;
+                (
+                    if thread.is_topic_chat() {
+                        Tab::Chat
+                    } else {
+                        Tab::Inbox
+                    },
+                    Detail::Thread(thread.id),
+                    Anchor::Page,
+                )
+            }
+            "facts" => (Tab::Facts, Detail::Fact(FactId(id()?)), Anchor::Page),
+            "goals" => (Tab::Mission, Detail::Goal(GoalId(id()?)), Anchor::Page),
+            "rules" => {
+                return Destination::Workspace(
+                    self.project.clone()?,
+                    Page::Topic(topic, Tab::Rules, None),
+                    Anchor::Rule(RuleId(id()?)),
+                )
+                .url();
+            }
+            "sources" => (
+                Tab::Sources,
+                Detail::Source(row["key"].as_str()?.to_owned()),
+                Anchor::Page,
+            ),
+            "routines" => (
+                Tab::Routines,
+                Detail::Routine(row["binding"]["id"].as_str()?.to_owned()),
+                Anchor::Page,
+            ),
+            "scouts" => (Tab::Routines, Detail::Scout(id()?), Anchor::Page),
+            _ => return None,
+        };
+        Destination::Workspace(
+            self.project.clone()?,
+            Page::Topic(topic, tab, Some(detail)),
+            anchor,
+        )
+        .url()
+    }
+
+    fn topic_summary(&self, state: &TopicState) -> Value {
+        let topic = &state.topic;
+        json!({
+            "id": topic.id, "title": topic.name, "mission": topic.mission,
+            "icon": topic.icon, "created_at": topic.created_at, "archived": state.archived,
+            "deepLink": self.link(Page::Topic(topic.id, Tab::Chat, None)),
+        })
+    }
 }
 
 #[async_trait::async_trait]
 impl ViewHost for DataBridge {
+    fn script_context(&self) -> Value {
+        json!({"deepLink": self.link(Page::View(self.id))})
+    }
+
     async fn request(&self, method: &str, params: Value) -> Result<Value, HostError> {
         self.call(method, params)
             .await
@@ -201,14 +316,6 @@ impl ViewHost for DataBridge {
 
 fn topic_id(args: &Value) -> Result<TopicId> {
     serde_json::from_value(args["topic"].clone()).context("Choose a Hog ID.")
-}
-
-fn topic_summary(state: &TopicState) -> Value {
-    let topic = &state.topic;
-    json!({
-        "id": topic.id, "title": topic.name, "mission": topic.mission,
-        "icon": topic.icon, "created_at": topic.created_at, "archived": state.archived,
-    })
 }
 
 fn quoted(value: &str) -> String {
@@ -268,17 +375,37 @@ mod tests {
         let client = Client::open(dir.path().join("replica.sqlite"), transport)?;
         let topic = TopicId(Uuid::from_u128(1));
         client.create_topic(topic, "Launch".into(), "Track the launch".into(), "posthog")?;
-        let (confirmations, mut requests) = mpsc::channel(1);
+        let (sender, mut requests) = mpsc::channel(1);
         let bridge = DataBridge {
             id: Uuid::from_u128(2),
             client: client.clone(),
-            confirmations,
+            project: Some(Project {
+                region: Region::Us,
+                id: 42,
+            }),
+            requests: sender,
             write: Mutex::new(()),
         };
         let list = json!({"source": "meep", "tool": "list_topics"});
         let rows = bridge.call("sources.call", list.clone()).await?;
         assert_eq!(rows[0]["id"], json!(topic));
         assert_eq!(rows[0]["title"], "Launch");
+        assert_eq!(
+            rows[0]["deepLink"],
+            format!("meep://open/us/42/hogs/{topic}")
+        );
+        let link = bridge.script_context()["deepLink"].clone();
+        assert_eq!(link, format!("meep://open/us/42/views/{}", bridge.id));
+        assert!(
+            bridge
+                .call("native.apps.open", json!({"url":link}))
+                .await
+                .is_err()
+        );
+        bridge
+            .call("native.apps.open", json!({"url":link, "_activation":true}))
+            .await?;
+        assert!(matches!(requests.try_recv()?, ViewRequest::OpenLink(url) if json!(url) == link));
 
         let edit = json!({"source": "meep", "tool": "topic_command", "arguments": {
             "topic": topic, "command": {"kind": "RenameTopic", "name": "Release"}
@@ -289,11 +416,14 @@ mod tests {
         edit["_activation"] = json!(true);
         for approved in [false, true] {
             let (result, ()) = tokio::join!(bridge.call("sources.call", edit.clone()), async {
-                let request =
+                let ViewRequest::Confirm(request) =
                     tokio::time::timeout(std::time::Duration::from_secs(1), requests.recv())
                         .await
                         .unwrap()
-                        .unwrap();
+                        .unwrap()
+                else {
+                    panic!("Expected a confirmation")
+                };
                 assert_eq!(request.detail, "Rename Hog \"Launch\" to \"Release\".");
                 assert!(request.answer.send(approved).is_ok());
             });

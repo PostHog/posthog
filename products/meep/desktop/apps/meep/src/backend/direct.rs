@@ -287,6 +287,16 @@ impl Backend {
             .await
     }
 
+    pub(crate) async fn routine_run(
+        &self,
+        flow: uuid::Uuid,
+        run: uuid::Uuid,
+    ) -> Result<meep_posthog::workflows::InvocationDetails> {
+        self.workflow(flow)?
+            .invocation_details(&self.account.access_token().await?, run)
+            .await
+    }
+
     pub(crate) async fn switch_routine(&self, flow: uuid::Uuid, enabled: bool) -> Result<()> {
         let endpoint = meep_posthog::api::ProjectEndpoint::new(
             self.account.region.origin(),

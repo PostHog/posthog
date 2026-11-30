@@ -3,7 +3,7 @@ mod data;
 
 use super::*;
 use data::DataBridge;
-use meep_protocol::sessions::{AgentMessage, AgentSession};
+use meep_protocol::sessions::{AgentMessage, AgentSession, MessageAttachment};
 use meep_render::sdk::{MountedView, ViewContext};
 use meep_ui::gpui_kit::component::{Disableable, Icon, input::Enter};
 use meep_wire::views::{Stage, View, ViewCommand};
@@ -37,7 +37,7 @@ pub(super) struct ViewWorkspace {
     pub effort: Option<String>,
     /// Files staged on the server for the next request, by name.
     pub files: Vec<String>,
-    pub uploading: usize,
+    pub uploading: Vec<String>,
     /// Where a new view's files are staged before the view exists.
     pub draft: Uuid,
     mount: Option<Mount>,
@@ -86,12 +86,15 @@ impl ViewWorkspace {
             model: None,
             effort: None,
             files: vec![],
-            uploading: 0,
+            uploading: vec![],
             draft: Uuid::new_v4(),
             mount: None,
         }
     }
     pub fn leave(&mut self) {
+        self.files.clear();
+        self.uploading.clear();
+        self.draft = Uuid::new_v4();
         self.mount = None;
         self.panel = false;
         self.settings = false;
@@ -126,7 +129,7 @@ impl Desktop {
         if prompt.is_empty() {
             return;
         }
-        if self.views.uploading > 0 {
+        if !self.views.uploading.is_empty() {
             return;
         }
         let (model, effort) = self.view_turn_model();
@@ -283,21 +286,28 @@ impl Desktop {
             },
         );
     }
+    fn drop_view_files(&mut self, paths: &ExternalPaths, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.view_target() {
+            self.upload_view_files(view, paths.paths().to_vec(), w, cx);
+        }
+    }
     pub(super) fn upload_view_files(
         &mut self,
         view: Uuid,
-        paths: Vec<std::path::PathBuf>,
+        paths: Vec<impl Into<super::attachments::AttachmentSource>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let draft = self.views.draft;
         for source in paths {
-            let Some(base) = source.file_name().and_then(|n| n.to_str()) else {
+            let source = source.into();
+            let Some(base) = source.name() else {
                 continue;
             };
             // Two files with one name stay apart: "notes 2.txt".
             let mut name = base.to_owned();
             let mut n = 2;
-            while self.views.files.contains(&name) {
+            while self.views.files.contains(&name) || self.views.uploading.contains(&name) {
                 let path = std::path::Path::new(base);
                 name = match (path.file_stem(), path.extension()) {
                     (Some(stem), Some(ext)) => {
@@ -307,26 +317,29 @@ impl Desktop {
                 };
                 n += 1;
             }
-            self.views.files.push(name.clone());
-            self.views.uploading += 1;
+            self.views.uploading.push(name.clone());
             let staged = name.clone();
             let c = self.client().clone();
             self.job(
                 async move {
-                    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&source))
-                        .await?
-                        .map_err(|e| anyhow::anyhow!("Could not read the file to attach: {e}"))?;
+                    let bytes = source.read().await?;
                     c.put_view_file(view, &name, bytes).await?;
                     Ok::<_, anyhow::Error>(name)
                 },
                 w,
                 cx,
                 move |s, r, _, cx| {
-                    s.views.uploading = s.views.uploading.saturating_sub(1);
-                    if let Err(e) = r {
-                        // An unstaged file leaves the draft; the error says why.
-                        s.views.files.retain(|f| *f != staged);
-                        s.fail(e)
+                    if s.views.draft != draft {
+                        return;
+                    }
+                    s.views.uploading.retain(|name| *name != staged);
+                    match r {
+                        Ok(name) => s.views.files.push(name),
+                        Err(e) => {
+                            s.error = Some(super::desktop::failure_text(&e).unwrap_or_else(|| {
+                                format!("Couldn’t upload {staged}. Try attaching it again.")
+                            }));
+                        }
                     }
                     cx.notify()
                 },
@@ -380,14 +393,20 @@ impl Desktop {
             self.views.prompt.focus_handle(cx).contains_focused(w, cx),
         )
         .id("new-view-composer")
+        .on_drop(cx.listener(Self::drop_view_files))
         .on_action(cx.listener(|s, action: &Enter, w, cx| {
             if !action.shift {
                 s.send_view(w, cx);
             }
         }))
         .child(
-            meep_shell::composer::input(&self.views.prompt, "What would you like to see?")
-                .min_h(px(80.)),
+            self.attachment_input(
+                &self.views.prompt,
+                "What would you like to see?",
+                self.view_target(),
+                cx,
+            )
+            .min_h(px(80.)),
         )
         .child(
             self.view_controls(
@@ -396,7 +415,7 @@ impl Desktop {
                 })
                 .disabled(
                     self.views.prompt.read(cx).value().trim().is_empty()
-                        || self.views.uploading > 0,
+                        || !self.views.uploading.is_empty(),
                 )
                 .into_any_element(),
                 cx,
@@ -535,6 +554,7 @@ impl Desktop {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(v.title.clone()),
             )
+            .children(self.current_link_button())
             .child(
                 header_toggle(
                     ui::icon_button("view-settings", Glyph::Settings2, "View settings"),
@@ -572,7 +592,13 @@ impl Desktop {
             if self.views.mount.as_ref().is_none_or(|m| {
                 m.context.revision != generation || m.context.view_id != id.to_string()
             }) {
-                let (bridge, confirmations) = DataBridge::new(id, self.client().clone(), w, cx);
+                let (bridge, confirmations) = DataBridge::new(
+                    id,
+                    self.client().clone(),
+                    self.identity.as_ref().map(Into::into),
+                    w,
+                    cx,
+                );
                 let context = ViewContext::new(
                     id.to_string(),
                     json!({}),
@@ -775,7 +801,21 @@ impl Desktop {
                 created_at: t.at.timestamp_millis(),
                 ..Default::default()
             };
-            messages.push(message("user", t.prompt.clone()));
+            let mut sent = message("user", t.prompt.clone());
+            sent.attachments = t
+                .options
+                .files
+                .iter()
+                .map(|name| MessageAttachment {
+                    id: format!("{}/{name}", t.id),
+                    name: name.clone(),
+                    mime_type: mime_guess::from_path(name)
+                        .first_or_octet_stream()
+                        .to_string(),
+                    bytes: 0,
+                })
+                .collect();
+            messages.push(sent);
             messages.extend(t.messages.iter().cloned());
             // Work in flight shows the transcript's working indicator; PostHog's
             // run status ("in_progress") is not a reply. Only a finished turn's
@@ -815,6 +855,7 @@ impl Desktop {
             });
         }
         panel
+            .on_drop(cx.listener(Self::drop_view_files))
             .child(
                 scroll("view-transcript")
                     .flex_1()
@@ -832,7 +873,7 @@ impl Desktop {
     /// Below a view request: its attached files, then attach and the model and
     /// effort picker, then the action that sends (or stops) it.
     fn view_controls(&self, action: AnyElement, cx: &Context<Self>) -> Div {
-        let has_chips = !self.views.files.is_empty() || self.views.uploading > 0;
+        let has_chips = !self.views.files.is_empty() || !self.views.uploading.is_empty();
         ui::column()
             .w_full()
             .gap(px(6.))
@@ -894,7 +935,7 @@ impl Desktop {
         } else {
             meep_ui::composer::submit("send-chat-message", "Send message")
                 .tooltip("Send · ↵")
-                .disabled(empty || self.views.uploading > 0)
+                .disabled(empty || !self.views.uploading.is_empty())
                 .on_click(cx.listener(|s, _, w, cx| s.send_view(w, cx)))
                 .into_any_element()
         };
@@ -907,9 +948,11 @@ impl Desktop {
                     }
                 },
             ))
-            .child(meep_ui::composer::input(
+            .child(self.attachment_input(
                 input,
                 "Ask, or tell it what to do",
+                self.view_target(),
+                cx,
             ))
             .child(self.view_controls(action, cx))
     }

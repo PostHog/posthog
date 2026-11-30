@@ -1,3 +1,4 @@
+use super::deep_links::{Anchor as LinkAnchor, chat_reply_id};
 use super::{pages::warning, *};
 use chrono::Utc;
 use meep_protocol::sessions::{AgentApproval, AgentMessage, AgentSession};
@@ -11,6 +12,7 @@ use meep_ui::gpui_kit::component::{
 pub(super) struct TopicChatContent {
     topic: TopicId,
     thread_rows: BTreeMap<ThreadId, usize>,
+    link_rows: Arc<Vec<Option<(ThreadId, MessageId)>>>,
     session: std::sync::Arc<AgentSession>,
     linked: std::sync::Arc<Vec<Vec<ChatTask>>>,
     receipts: std::sync::Arc<Vec<Vec<Receipt>>>,
@@ -716,7 +718,7 @@ impl Desktop {
                 .threads
                 .iter()
                 .find(|m| m.id == *t)
-                .map(|m| self.thread(state, m, w, cx)),
+                .map(|thread| self.linked_inbox_thread(state, thread, w, cx)),
             Detail::Task(t) => state
                 .tasks
                 .iter()
@@ -945,7 +947,11 @@ impl Desktop {
             pane.title.is_some().then(|| pane.kicker.clone()),
             pane.tools
                 .into_iter()
-                .chain(self.show_overview_button(w, cx)),
+                .chain(self.show_overview_button(w, cx))
+                .chain(
+                    self.current_link_button()
+                        .map(|button| button.into_any_element()),
+                ),
         );
         frame
             .child(header)
@@ -1604,6 +1610,72 @@ impl Desktop {
             conversation: true,
         }
     }
+    fn linked_inbox_thread(
+        &self,
+        state: &TopicState,
+        thread: &Thread,
+        w: &Window,
+        cx: &Context<Self>,
+    ) -> Pane {
+        let topic = state.topic.id;
+        let id = thread.id;
+        let page = Page::Topic(topic, Tab::Inbox, Some(Detail::Thread(id)));
+        if let LinkAnchor::InboxMessage(id) = self.link_anchor()
+            && let Some(message) = thread.messages.iter().find(|message| message.id == *id)
+        {
+            let content = ui::column()
+                .gap(px(8.))
+                .child(control(
+                    "full-inbox-thread",
+                    "Full thread",
+                    false,
+                    cx,
+                    move |s, w, cx| s.go(page.clone(), w, cx),
+                ))
+                .child(ui::caption(message.author.clone()))
+                .child(meep_shell::transcript::chat_markdown(
+                    format!("inbox-message-{}", message.id).into(),
+                    message.text.clone(),
+                ));
+            let mut pane = Pane::new("Inbox message", content);
+            pane.title = Some(thread.subject.clone());
+            return pane;
+        }
+        let mut pane = self.thread(state, thread, w, cx);
+        let messages: Vec<_> = thread
+            .messages
+            .iter()
+            .enumerate()
+            .filter_map(|(index, message)| {
+                self.deep_link_for(page.clone(), LinkAnchor::InboxMessage(message.id))
+                    .map(|url| (index + 1, url))
+            })
+            .collect();
+        if !messages.is_empty() {
+            pane.tools.push(
+                ui::icon_button(
+                    "inbox-message-links",
+                    Glyph::MessageSquare,
+                    "Inbox messages",
+                )
+                .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu: PopupMenu, _, _| {
+                    messages.iter().fold(menu, |menu, (index, url)| {
+                        let url = url.clone();
+                        menu.item(
+                            PopupMenuItem::new(format!("Copy link to message {index}")).on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))
+                                },
+                            ),
+                        )
+                    })
+                })
+                .into_any_element(),
+            );
+        }
+        pane
+    }
+
     fn thread(&self, s: &TopicState, t: &Thread, _w: &Window, cx: &Context<Self>) -> Pane {
         let mut actions = Vec::new();
         let id = s.topic.id;
@@ -2603,6 +2675,44 @@ impl Desktop {
             });
         let mut tools = pane.tools;
         tools.extend(self.show_overview_button(w, cx));
+        let topic = state.topic.id;
+        let task = t.id;
+        let runs: Vec<_> = self
+            .run_starts
+            .iter()
+            .enumerate()
+            .filter_map(|(index, &(run, _))| {
+                let page = Page::Topic(topic, Tab::Tasks, Some(Detail::Task(task)));
+                self.deep_link_for(page, LinkAnchor::TaskRun(run))
+                    .map(|url| (index + 1, url))
+            })
+            .collect();
+        if !runs.is_empty() {
+            tools.push(
+                ui::icon_button("task-runs", Glyph::Clock, "Task runs")
+                    .dropdown_menu_with_anchor(
+                        gpui::Anchor::TopRight,
+                        move |menu: PopupMenu, _, _| {
+                            runs.iter().rev().fold(menu, |menu, (index, url)| {
+                                let url = url.clone();
+                                menu.item(
+                                    PopupMenuItem::new(format!("Copy link to run {index}"))
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                                url.clone(),
+                                            ))
+                                        }),
+                                )
+                            })
+                        },
+                    )
+                    .into_any_element(),
+            );
+        }
+        tools.extend(
+            self.current_link_button()
+                .map(|button| button.into_any_element()),
+        );
         let header = crumb_bar(
             topic_crumbs(
                 state.topic.id,
@@ -2671,7 +2781,7 @@ impl Desktop {
                     .pb(px(16.))
                     .child(body),
             )
-            .children(composer)
+            .children(composer.filter(|_| !matches!(self.link_anchor(), LinkAnchor::TaskRun(_))))
     }
 
     /// The conversation's inset: the page edge every topic screen shares, growing into
@@ -2736,6 +2846,48 @@ impl Desktop {
             effort: t.reasoning_effort.clone(),
             approvals: vec![],
         };
+        if let LinkAnchor::TaskRun(run) = self.link_anchor() {
+            let selected = self.run_starts.iter().position(|(id, _)| id == run);
+            let topic = state.topic.id;
+            let task = t.id;
+            let mut history = ui::column().gap(px(12.)).child(control(
+                "full-task-conversation",
+                "Full conversation",
+                false,
+                cx,
+                move |s, w, cx| {
+                    s.go(
+                        Page::Topic(topic, Tab::Tasks, Some(Detail::Task(task))),
+                        w,
+                        cx,
+                    )
+                },
+            ));
+            if let Some(index) = selected {
+                let start = self.run_starts[index].1;
+                let end = self
+                    .run_starts
+                    .get(index + 1)
+                    .map_or(self.run_messages.len(), |(_, start)| *start);
+                history = history.child(ui::caption(format!("Run {}", index + 1)));
+                let session = AgentSession {
+                    id: run.to_string(),
+                    messages: self
+                        .run_messages
+                        .get(start..end)
+                        .unwrap_or_default()
+                        .to_vec(),
+                    status: String::new(),
+                    ..session
+                };
+                return history.child(self.chat_transcript(Some(&session), w, cx));
+            }
+            return history.child(ui::caption(
+                self.run_notice
+                    .as_deref()
+                    .unwrap_or("This run is unavailable."),
+            ));
+        }
         let mut session = session;
         if let Some(turns) = self.pending_turns.get(&t.id) {
             for turn in turns {
@@ -2886,15 +3038,12 @@ impl Desktop {
                             s.send_run_message(w, cx)
                         }
                     }))
-                    .child(
-                        div()
-                            .px(px(4.))
-                            .pt(px(2.))
-                            .child(meep_shell::composer::input(
-                                input,
-                                "Ask, or tell it what to do",
-                            )),
-                    )
+                    .child(div().px(px(4.)).pt(px(2.)).child(self.attachment_input(
+                        input,
+                        "Ask, or tell it what to do",
+                        None,
+                        cx,
+                    )))
                     .child(
                         ui::row()
                             .gap(px(6.))
@@ -2917,6 +3066,7 @@ impl Desktop {
         let id = state.topic.id;
         let mut messages = vec![];
         let mut thread_rows = BTreeMap::new();
+        let mut message_links = BTreeMap::new();
         let mut pending_replies = Vec::new();
         let mut reply_links = std::collections::HashMap::new();
         for t in &state.threads {
@@ -2933,6 +3083,7 @@ impl Desktop {
                     ask: ask.text.clone(),
                 });
             for m in &t.messages {
+                message_links.insert(messages.len(), (t.id, m.id));
                 // Meep's own lines (setup, a to-do it picked up) are notes, not the person.
                 if m.producer == meep_topic::Producer::System {
                     // Notes are written for the agent; their line here speaks to the person.
@@ -3046,12 +3197,13 @@ impl Desktop {
                     });
                 }
             }
-            for o in &t.outcomes {
+            for (index, o) in t.outcomes.iter().enumerate() {
                 if let Outcome::Reply {
                     to: Source::User,
                     text,
                 } = o
                 {
+                    message_links.insert(messages.len(), (t.id, chat_reply_id(t.id, index, text)));
                     if let Some(link) = &session_link {
                         reply_links.insert(messages.len(), link.clone());
                     }
@@ -3115,6 +3267,10 @@ impl Desktop {
         for index in thread_rows.values_mut() {
             *index = sorted_rows[*index];
         }
+        let mut link_rows = vec![None; messages.len()];
+        for (original, link) in message_links {
+            link_rows[sorted_rows[original]] = Some(link);
+        }
         messages.sort_by_key(|m| m.created_at);
         let mut reply_tasks = vec![None; messages.len()];
         for (original, link) in reply_links {
@@ -3146,6 +3302,7 @@ impl Desktop {
         TopicChatContent {
             topic: id,
             thread_rows,
+            link_rows: Arc::new(link_rows),
             pending_replies: Arc::new(
                 pending_replies
                     .into_iter()
@@ -3184,27 +3341,36 @@ impl Desktop {
         self.activity
             .update(cx, |a, cx| a.set_active(answering.is_some(), reduced, cx));
         self.ensure_chat_models(id, w, cx);
-        let request_row = self
-            .chat_request
-            .take()
-            .and_then(|id| content.thread_rows.get(&id).copied());
+        let request_row = self.chat_request.take().and_then(|thread| {
+            if let LinkAnchor::ChatMessage(message) = self.link_anchor() {
+                content
+                    .link_rows
+                    .iter()
+                    .position(|id| *id == Some((thread, *message)))
+            } else {
+                content.thread_rows.get(&thread).copied()
+            }
+        });
         let mut stream = scroll("chat-stream").gap(px(12.));
         let virtual_chat =
             !session.messages.is_empty() && !w.is_a11y_active() && !cx.has_active_drag();
         if !virtual_chat && !session.messages.is_empty() {
             for (index, message) in session.messages.iter().enumerate() {
                 let key = format!("{}-{index}", session.id);
-                let mut row = ui::column().gap(px(12.)).child(self.transcript_row(
-                    &session,
-                    meep_shell::transcript::TranscriptRow {
-                        message,
-                        key: &key,
-                        index,
-                        active: content.pending_replies.contains(&index),
-                    },
-                    w,
-                    cx,
-                ));
+                let mut row = self
+                    .chat_link_row(id, content.link_rows[index])
+                    .gap(px(12.))
+                    .child(self.transcript_row(
+                        &session,
+                        meep_shell::transcript::TranscriptRow {
+                            message,
+                            key: &key,
+                            index,
+                            active: content.pending_replies.contains(&index),
+                        },
+                        w,
+                        cx,
+                    ));
                 if !content.pending_replies.contains(&index) {
                     let visuals = self.reply_visuals(id, &content.reply_tasks[index], cx);
                     row = row.child(self.chat_visual_group(&key, visuals, cx));
@@ -3312,7 +3478,10 @@ impl Desktop {
                         cx,
                     ),
                     None,
-                    self.show_overview_button(w, cx),
+                    self.show_overview_button(w, cx).into_iter().chain(
+                        self.current_link_button()
+                            .map(|button| button.into_any_element()),
+                    ),
                 )
                 .mx(px(-inset)),
             )
@@ -3417,6 +3586,63 @@ impl Desktop {
             bar.into_any_element(),
         ))
     }
+    fn chat_link_row(&self, topic: TopicId, link: Option<(ThreadId, MessageId)>) -> Div {
+        let Some((thread, message)) = link else {
+            return ui::column();
+        };
+        let anchor = LinkAnchor::ChatMessage(message);
+        let group = SharedString::from(format!("chat-link-{message}"));
+        let page = Page::Topic(topic, Tab::Chat, Some(Detail::Thread(thread)));
+        let actions = [
+            (
+                "Copy message link",
+                self.deep_link_for(page.clone(), anchor.clone()),
+            ),
+            (
+                "Copy thread link",
+                self.deep_link_for(page, LinkAnchor::Page),
+            ),
+        ];
+        ui::column()
+            .relative()
+            .group(group.clone())
+            .when(self.link_anchor() == &anchor, |row| {
+                row.rounded(px(6.)).bg(ui::ink(0x0d))
+            })
+            .when(actions[0].1.is_some(), |row| {
+                row.child(
+                    div()
+                        .absolute()
+                        .right(px(-25.))
+                        .top_0()
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.))
+                        .child(
+                            ui::icon_button(
+                                format!("message-link-actions-{message}"),
+                                Glyph::Link,
+                                "Link actions",
+                            )
+                            .dropdown_menu_with_anchor(
+                                gpui::Anchor::TopRight,
+                                move |menu: PopupMenu, _, _| {
+                                    actions.iter().fold(menu, |menu, (label, url)| {
+                                        let Some(url) = url.clone() else { return menu };
+                                        menu.item(PopupMenuItem::new(*label).on_click(
+                                            move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    url.clone(),
+                                                ));
+                                            },
+                                        ))
+                                    })
+                                },
+                            ),
+                        ),
+                )
+            })
+    }
+
     fn virtual_topic_chat(
         &self,
         content: &TopicChatContent,
@@ -3426,6 +3652,7 @@ impl Desktop {
     ) -> Div {
         let session = content.session.clone();
         let linked = content.linked.clone();
+        let link_rows = content.link_rows.clone();
         let receipts = content.receipts.clone();
         let topic = content.topic;
         let selecting = gpui_kit::base::TextSelection::has_selection(w, cx);
@@ -3643,26 +3870,27 @@ impl Desktop {
                                     let key = format!("{}-{index}", session.id);
                                     let bounds = selection_rows[index].clone();
                                     transcript = transcript.child(
-                                        s.transcript_row(
-                                            &session,
-                                            meep_shell::transcript::TranscriptRow {
-                                                message,
-                                                key: &key,
-                                                index,
-                                                active: pending_replies.contains(&index),
-                                            },
-                                            w,
-                                            cx,
-                                        )
-                                        .relative()
-                                        .child(
-                                            canvas(
-                                                move |area, _, _| bounds.set(area),
-                                                |_, _, _, _| {},
-                                            )
-                                            .absolute()
-                                            .inset_0(),
-                                        ),
+                                        s.chat_link_row(topic, link_rows[index])
+                                            .child(s.transcript_row(
+                                                &session,
+                                                meep_shell::transcript::TranscriptRow {
+                                                    message,
+                                                    key: &key,
+                                                    index,
+                                                    active: pending_replies.contains(&index),
+                                                },
+                                                w,
+                                                cx,
+                                            ))
+                                            .relative()
+                                            .child(
+                                                canvas(
+                                                    move |area, _, _| bounds.set(area),
+                                                    |_, _, _, _| {},
+                                                )
+                                                .absolute()
+                                                .inset_0(),
+                                            ),
                                     );
                                     if !pending_replies.contains(&index) {
                                         let visuals =
@@ -3684,7 +3912,7 @@ impl Desktop {
                                 content.into_any_element()
                             } else if let Some(message) = session.messages.get(index) {
                                 let key = format!("{}-{index}", session.id);
-                                ui::column()
+                                s.chat_link_row(topic, link_rows[index])
                                     .w_full()
                                     .pt(px(if index == 0 { 16. } else { 0. }))
                                     .pb(px(16.))
@@ -3832,12 +4060,12 @@ impl Desktop {
                 s.upload_chat_files(paths.paths().to_vec(), w, cx)
             }))
             .when(has_chips, |el| el.child(chips))
-            .child(
-                div()
-                    .px(px(4.))
-                    .pt(px(2.))
-                    .child(meep_ui::composer::input(input, "Message this Hog")),
-            )
+            .child(div().px(px(4.)).pt(px(2.)).child(self.attachment_input(
+                input,
+                "Message this Hog",
+                None,
+                cx,
+            )))
             .child(actions)
     }
 }
@@ -4137,7 +4365,7 @@ impl Desktop {
             );
         }
         let uploading = if matches!(to, Attach::View) {
-            self.views.uploading
+            self.views.uploading.len()
         } else {
             self.chat_uploading
         };
@@ -4147,7 +4375,7 @@ impl Desktop {
                     .h(px(26.))
                     .gap(px(6.))
                     .px(px(6.))
-                    .child(self.activity_indicator().clone())
+                    .child(meep_ui::gpui_kit::component::spinner::Spinner::new().small())
                     .child(ui::caption(if uploading == 1 {
                         "Uploading 1 file…".to_owned()
                     } else {
@@ -4182,7 +4410,7 @@ impl Desktop {
     /// A file the server refuses keeps a local copy behind the Save a copy/Discard notice.
     pub(super) fn upload_chat_files(
         &mut self,
-        paths: Vec<std::path::PathBuf>,
+        paths: Vec<impl Into<super::attachments::AttachmentSource>>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4201,7 +4429,8 @@ impl Desktop {
             .chain(self.task_files.iter().cloned())
             .collect();
         for source in paths {
-            let Some(name) = source.file_name().and_then(|n| n.to_str()) else {
+            let source = source.into();
+            let Some(name) = source.name() else {
                 continue;
             };
             let same_file = format!("uploads/{name}");
@@ -4210,8 +4439,7 @@ impl Desktop {
                 .cached_file(topic, &same_file)
                 .ok()
                 .flatten()
-                .zip(std::fs::read(&source).ok())
-                .is_some_and(|(cached, bytes)| cached.bytes == bytes);
+                .is_some_and(|cached| source.matches(&cached.bytes));
             if unchanged {
                 let list = if into_task {
                     &mut self.task_files
@@ -4232,9 +4460,7 @@ impl Desktop {
             let target = dest.clone();
             self.job(
                 async move {
-                    let bytes = tokio::task::spawn_blocking(move || std::fs::read(&source))
-                        .await?
-                        .map_err(|e| anyhow::anyhow!("Could not read the file to attach: {e}"))?;
+                    let bytes = source.read().await?;
                     c.put_file(topic, &target, bytes).await
                 },
                 w,
@@ -4306,6 +4532,10 @@ impl Desktop {
 }
 impl TranscriptHost for Desktop {
     fn open_link(&mut self, url: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if url.starts_with("meep:") {
+            self.open_deep_link(url, w, cx);
+            return;
+        }
         let artifact = artifact_link(url);
         let is_file_name = !url.contains(':') && !url.starts_with('#');
         let (Some(id), true) = (self.topic_id(), artifact.is_some() || is_file_name) else {

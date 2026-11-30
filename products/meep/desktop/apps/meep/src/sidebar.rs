@@ -168,6 +168,7 @@ pub(super) enum RowAction {
     Archive(TopicId, bool),
     DeleteTopic(TopicId),
     OpenView(Uuid),
+    CopyLink(Page),
     ViewSettings(Uuid),
     DeleteView(Uuid),
     Move(String, Option<Uuid>),
@@ -200,6 +201,10 @@ impl Desktop {
                 };
                 let menu = menu
                     .menu("Chat with Hog", Box::new(Chat(id)))
+                    .menu(
+                        "Copy link",
+                        Box::new(CopyLink(Page::Topic(id, Tab::Chat, None))),
+                    )
                     .separator()
                     .menu("Rename…", Box::new(RenameTopic(id)))
                     .menu(
@@ -220,6 +225,7 @@ impl Desktop {
             MenuRow::View(id) => {
                 let menu = menu
                     .menu("Open", Box::new(OpenView(id)))
+                    .menu("Copy link", Box::new(CopyLink(Page::View(id))))
                     .menu("Rename and icon…", Box::new(ViewSettings(id)))
                     .separator();
                 self.section_items(menu, view_key(id))
@@ -296,6 +302,9 @@ impl Desktop {
                 cx.notify();
             }
             RowAction::OpenView(id) => self.go(Page::View(*id), w, cx),
+            RowAction::CopyLink(page) => {
+                self.copy_destination(page.clone(), Default::default(), cx)
+            }
             RowAction::ViewSettings(id) | RowAction::DeleteView(id) => {
                 self.go(Page::View(*id), w, cx);
                 self.open_view_settings(*id, w, cx);

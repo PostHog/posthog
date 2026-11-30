@@ -32,8 +32,10 @@ from products.meep.backend.sources import (
     source_providers,
     source_servers,
 )
+from products.meep.backend.view_files import stage_view_file
 
 __all__ = [
+    "stage_view_file",
     "posthog_search_entities",
     "add_topic_source",
     "posthog_candidates",

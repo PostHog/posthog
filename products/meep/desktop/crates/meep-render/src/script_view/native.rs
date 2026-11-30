@@ -91,7 +91,12 @@ fn mount_inner(
     datasets: Option<Value>,
 ) -> anyhow::Result<MountedView> {
     let snapshot = datasets.is_some();
-    let engine = Engine::new(source, &context.initial_state).map_err(anyhow::Error::msg)?;
+    let engine = Engine::with_context(
+        source,
+        &context.initial_state,
+        &context.host.script_context(),
+    )
+    .map_err(anyhow::Error::msg)?;
     if let Some(datasets) = datasets {
         engine.data.borrow_mut().load(datasets);
     }

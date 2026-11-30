@@ -2524,7 +2524,14 @@ impl Desktop {
             SettingsPage::Advanced => self.advanced_page(cx),
             SettingsPage::Notifications => self.notifications_page(cx),
         };
-        meep_shell::appearance::settings_body("settings-scroll", width, content)
+        meep_shell::appearance::settings_body(
+            "settings-scroll",
+            width,
+            ui::column()
+                .gap_0()
+                .child(ui::row().justify_end().children(self.current_link_button()))
+                .child(content),
+        )
     }
 }
 pub(super) fn side_overlay(width: f32, progress: f32, content: Div) -> Div {

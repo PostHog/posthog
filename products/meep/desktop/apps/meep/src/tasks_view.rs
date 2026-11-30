@@ -972,7 +972,7 @@ impl Desktop {
             )
             .child(
                 ui::column().px(px(16.)).pt(px(6.)).gap(px(4.)).child(
-                    meep_shell::composer::input(&self.task_description, "Task brief")
+                    self.attachment_input(&self.task_description, "Task brief", None, cx)
                         .text_size(px(15.))
                         .min_h(px(72.)),
                 ),

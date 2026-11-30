@@ -255,6 +255,10 @@ pub struct TaskConversation {
     pub status: String,
     /// Chronological transcript including tool calls.
     pub messages: Vec<meep_protocol::sessions::AgentMessage>,
+    /// Each run's ID and the index of its first transcript message.
+    /// Associate provider run IDs with transcript offsets after flattening attempts.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub run_starts: Vec<(uuid::Uuid, usize)>,
 }
 /// Something a topic can link as a source: a PostHog object or an item from a connected service.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
