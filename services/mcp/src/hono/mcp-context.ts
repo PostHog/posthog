@@ -1,4 +1,5 @@
 import { classifyAuthMethod, type McpAuthMethod } from '@/lib/auth-method'
+import type { ClientConversation } from '@/lib/client-conversation'
 import type { RequestProperties } from '@/lib/request-properties'
 import type { McpMode } from '@/lib/utils'
 
@@ -29,12 +30,16 @@ export interface MCPRequestContext
             | 'mcpSessionId'
             | 'mcpConversationId'
             | 'region'
+            | 'bundledSkills'
             | 'features'
             | 'tools'
             | 'excludeTools'
+            | 'requestHeaderNames'
         > {
     mode?: McpMode | undefined
     authMethod: McpAuthMethod
+    /** The conversation id the client sent in this tool call's `_meta`, which sets `$session_id`. */
+    clientConversation?: ClientConversation | undefined
 }
 
 // Identical shape to MCPClientContext but tracked separately to mark values
@@ -61,10 +66,12 @@ export function buildMCPRequestContext(props: RequestProperties): MCPRequestCont
         mcpConsumer: props.mcpConsumer,
         mode: props.mode,
         region: props.region,
+        bundledSkills: props.bundledSkills,
         features: props.features,
         tools: props.tools,
         excludeTools: props.excludeTools,
         mcpVendorClient: props.mcpVendorClient,
+        requestHeaderNames: props.requestHeaderNames,
         authMethod: classifyAuthMethod(props.apiToken),
     }
 }

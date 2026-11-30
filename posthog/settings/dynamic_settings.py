@@ -7,13 +7,14 @@ CONSTANCE_DATABASE_PREFIX = "constance:posthog:"
 # CONSTANCE_CONFIG: https://django-constance.readthedocs.io/en/latest/
 #
 # To edit, visit: ${SITE_URL}/admin/posthog/instancesetting/
+#
+# Do not add keys here. Use an environment variable or a feature flag instead.
+# The no-new-instance-settings semgrep rule blocks new keys; see .agents/architecture.md.
 
 CONSTANCE_CONFIG = {
-    "CIMD_PROVISIONING_REQUIRES_ORGANIZATION": (
-        False,
-        "Require every provisioning partner that registered itself from a client ID metadata document (CIMD) to be "
-        "linked to a PostHog organization with a CIMD verification token. A partner without that link cannot provision "
-        "while this is on, including a partner that was already accepted.",
+    "STATIC_COHORT_RECONCILIATION_ENABLED": (
+        True,
+        "Copy static cohort members that reached ClickHouse but not Postgres, a few cohorts every 30 minutes.",
         bool,
     ),
     "AI_OBSERVABILITY_DATASET_RETENTION_ENABLED": (
@@ -21,15 +22,16 @@ CONSTANCE_CONFIG = {
         "Enable expiry and deletion of unused AI observability datasets and historical versions in this region.",
         bool,
     ),
+    "EXPERIMENTS_RECALCULATION_ENABLED": (
+        True,
+        "Run experiment metric recalculations, including the hourly scheduled ones. Set to False to stop new and "
+        "pending runs. Runs already in progress finish. A change takes effect within about a minute.",
+        bool,
+    ),
     "WAREHOUSE_PERSON_PROPERTY_SET_RATE_PER_SEC": (
         5000,
         "Global max rate (events/sec) at which the warehouse person-property consumer sends $set "
         "events to capture. Throttles the shared ingestion person-write path; ops can retune live.",
-        int,
-    ),
-    "RECORDINGS_PERFORMANCE_EVENTS_TTL_WEEKS": (
-        3,
-        "Number of weeks recording performance events will be kept before removing them (for all projects). Storing performance events for a shorter timeframe can help reduce Clickhouse disk usage.",
         int,
     ),
     "HOGQL_PROJECTION_OPTIMIZATION_ENABLED": (
@@ -83,6 +85,13 @@ CONSTANCE_CONFIG = {
         "Whether unique users should be counted by distinct IDs. Speeds up queries at the cost of accuracy.",
         str,
     ),
+    "TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES": (
+        "",
+        "Comma-separated benchmark-approved TrendsQueryBuilder.ranked_breakdown_query_signature values, up to 60. "
+        "An empty list keeps the original breakdown plan. The trends-breakdown-rank-before-arrays "
+        "team flag must also be enabled. Changes reach workers within the instance-setting cache TTL.",
+        str,
+    ),
     "PERSON_ON_EVENTS_ENABLED": (
         get_from_env("PERSON_ON_EVENTS_ENABLED", False, type_cast=str_to_bool),
         "Whether to use query path using person_id and person_properties on events or the old query",
@@ -120,11 +129,6 @@ CONSTANCE_CONFIG = {
         get_from_env("AUTO_START_ASYNC_MIGRATIONS", False, type_cast=str_to_bool),
         "Whether the earliest unapplied async migration should be triggered automatically on server startup.",
         bool,
-    ),
-    "ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT": (
-        get_from_env("ASYNC_MIGRATION_ROLLBACK_TIMEOUT", 30, type_cast=int),
-        "The timeout for completing the full rollback of an async migration.",
-        int,
     ),
     "ASYNC_MIGRATIONS_DISABLE_AUTO_ROLLBACK": (
         get_from_env("ASYNC_MIGRATIONS_DISABLE_AUTO_ROLLBACK", False, type_cast=str_to_bool),
@@ -298,16 +302,6 @@ CONSTANCE_CONFIG = {
         "Used to validate GitHub webhook events (HMAC-SHA256 signature verification)",
         str,
     ),
-    "PARALLEL_DASHBOARD_ITEM_CACHE": (
-        get_from_env("PARALLEL_DASHBOARD_ITEM_CACHE", default=5),
-        "user to determine how many insight cache updates to run at a time",
-        int,
-    ),
-    "ALLOW_EXPERIMENTAL_ASYNC_MIGRATIONS": (
-        get_from_env("ALLOW_EXPERIMENTAL_ASYNC_MIGRATIONS", default=False),
-        "Used to enable the running of experimental async migrations",
-        bool,
-    ),
     "RATE_LIMIT_ENABLED": (
         get_from_env("RATE_LIMIT_ENABLED", False, type_cast=str_to_bool),
         "Whether rate limiting is enabled",
@@ -349,6 +343,11 @@ CONSTANCE_CONFIG = {
         "Whether teams are on an allow list to bypass rate limiting. Comma separated list of team-ids",
         str,
     ),
+    "TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS": (
+        get_from_env("TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS", ""),
+        "Comma-separated team IDs that skip the transactional email send rate limits. Unlike RATE_LIMITING_ALLOW_LIST_TEAMS, no other limit is lifted.",
+        str,
+    ),
     "FLAGS_LOG_BODIES_TEAMS": (
         get_from_env("FLAGS_LOG_BODIES_TEAMS", "{}"),
         'Per-team /flags request and response body logging. JSON object mapping team_id (string) to a non-empty list of flag-key wildcard patterns; the response is filtered to flags matching any pattern. "{}" disables logging entirely. Examples: \'{"123": ["my-feature", "checkout-*"]}\' logs only matching flag keys for team 123. To capture every flag (rare, noisy), use [\\"*\\"] explicitly. The Rust feature-flags service polls this every ~60s. Limits: at most 100 teams, 50 patterns per team, 256 bytes per pattern.',
@@ -356,11 +355,11 @@ CONSTANCE_CONFIG = {
     ),
     "FLAG_EVALUATIONS_READS_FORCE_EVENTS": (
         get_from_env("FLAG_EVALUATIONS_READS_FORCE_EVENTS", False, type_cast=str_to_bool),
-        "When on, every organization on flag_evaluations mode 1 reads its flag calls from the events table: the "
+        "When on, every organization on flag_evaluations mode 1, or on mode 2 with its events writes kept, reads its flag calls from the events table: the "
         "feature flag Usage tab, the per-project counts on a flag's Projects tab, event lists filtered to only "
         "$feature_flag_called, the home page flag call and enrollment counts, and HogQL queries. Event pickers and "
         "the actions and cohorts APIs also accept $feature_flag_called again. Use it when the flag_evaluations table "
-        "stops receiving rows. Organizations on mode 2 keep reading flag_evaluations, because ingestion writes no new "
+        "stops receiving rows. Organizations on mode 2 without kept events writes keep reading flag_evaluations, because ingestion writes no new "
         "flag calls to events for their teams. A project that reads the native JSON events table keeps reading flag_evaluations "
         "whatever the mode, because that table holds no flag calls. "
         "Stored modes and the flag_evaluations SQL table stay as they are, so turning it off restores every "
@@ -405,11 +404,6 @@ CONSTANCE_CONFIG = {
         "2 covers every shape a user returned to; misses cost only a live serve (warm-behind).",
         int,
     ),
-    "WEB_ANALYTICS_WARMING_TEAMS_TO_WARM": (
-        get_from_env("WEB_ANALYTICS_WARMING_TEAMS_TO_WARM", default=[2], type_cast=list[int]),
-        "Teams that will have web analytics cache warming enabled",
-        list[int],
-    ),
     "WEB_ANALYTICS_WARMING_MAX_SHAPES": (
         get_from_env("WEB_ANALYTICS_WARMING_MAX_SHAPES", default=400000, type_cast=int),
         "Cap on the number of hot query shapes web analytics warming selects fleet-wide per run. "
@@ -443,6 +437,19 @@ CONSTANCE_CONFIG = {
         "run rather than at the end of the cache TTL.",
         bool,
     ),
+    "WEB_ANALYTICS_SHAPE_READ_HISTORY_ENABLED": (
+        get_from_env("WEB_ANALYTICS_SHAPE_READ_HISTORY_ENABLED", default=True, type_cast=str_to_bool),
+        "Whether web analytics requests record, per team and hour, which query shapes were read. "
+        "Cache warming reads this history to predict demand. Turning it off stops the per-request Redis write.",
+        bool,
+    ),
+    "WEB_ANALYTICS_PREDICTIVE_WARMING_THRESHOLD_PERCENT": (
+        get_from_env("WEB_ANALYTICS_PREDICTIVE_WARMING_THRESHOLD_PERCENT", default=20, type_cast=int),
+        "For projects in the predictive warming rollout, the cache warmer only warms a query shape "
+        "when the demand model gives at least this percent chance of a request in the next four hours. "
+        "Lower values warm more shapes at a higher cost.",
+        int,
+    ),
     "REALTIME_COHORT_JOIN_OPEN": (
         False,
         "Whether a project in this region joins the realtime cohorts beta when a member opts in. "
@@ -451,10 +458,30 @@ CONSTANCE_CONFIG = {
         "realtime cohorts miss the person merges of a project that list leaves out.",
         bool,
     ),
+    "WORKOS_RADAR_LOGIN_MODE": (
+        "off",
+        "Whether password logins go to WorkOS Radar. 'off' skips Radar. 'shadow' records the verdict "
+        "and never refuses a login. 'enforce' refuses a login that Radar blocks.",
+        str,
+    ),
+    "WORKOS_RADAR_LOGIN_SAMPLE_PERCENT": (
+        100,
+        "Percentage of email addresses whose password logins go to WorkOS Radar, from 0 to 100. An "
+        "address is always in or always out of the sample, so Radar gets every login of a sampled account.",
+        int,
+    ),
+    "TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES": (
+        get_from_env("TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES", 2, type_cast=int),
+        "Persons batches that project and organization deletions run at once across every worker in the region. "
+        "Each batch adds storage read load on the persons writer, which slows down ingestion. "
+        "0 pauses the persons phase of every deletion. A change takes effect within a minute.",
+        int,
+    ),
 }
 
 SETTINGS_ALLOWING_API_OVERRIDE = (
-    "CIMD_PROVISIONING_REQUIRES_ORGANIZATION",
+    "STATIC_COHORT_RECONCILIATION_ENABLED",
+    "EXPERIMENTS_RECALCULATION_ENABLED",
     "GROWTH_SIGNUP_ENRICHMENT_ENABLED",
     "GROWTH_ICP_REENRICH_DAILY_CAP",
     "GROWTH_RESCORE_WEBHOOK_SECRET",
@@ -463,10 +490,9 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "HOGQL_PROPERTIES_NARROWING_ENABLED",
     "HOGQL_SHARED_INSIGHT_DATABASE_ENABLED",
     "HOGQL_TEAM_FLAG_CACHE_TTL_SECONDS",
-    "RECORDINGS_PERFORMANCE_EVENTS_TTL_WEEKS",
     "AUTO_START_ASYNC_MIGRATIONS",
     "AGGREGATE_BY_DISTINCT_IDS_TEAMS",
-    "ASYNC_MIGRATIONS_ROLLBACK_TIMEOUT",
+    "TRENDS_RANKED_BREAKDOWN_QUERY_SIGNATURES",
     "ASYNC_MIGRATIONS_DISABLE_AUTO_ROLLBACK",
     "ASYNC_MIGRATIONS_AUTO_CONTINUE",
     "ASYNC_MIGRATIONS_BLOCK_UPGRADE",
@@ -503,10 +529,9 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "CONVERSATIONS_EMAIL_WEBHOOK_SIGNING_KEY",
     "CONVERSATIONS_EMAIL_MAILGUN_API_KEY",
     "GITHUB_WEBHOOK_SECRET",
-    "PARALLEL_DASHBOARD_ITEM_CACHE",
-    "ALLOW_EXPERIMENTAL_ASYNC_MIGRATIONS",
     "RATE_LIMIT_ENABLED",
     "RATE_LIMITING_ALLOW_LIST_TEAMS",
+    "TRANSACTIONAL_EMAIL_RATE_LIMIT_ALLOW_LIST_TEAMS",
     "FLAGS_LOG_BODIES_TEAMS",
     "FLAG_EVALUATIONS_READS_FORCE_EVENTS",
     "FLAG_EVALUATIONS_UNION_DISABLED",
@@ -521,7 +546,12 @@ SETTINGS_ALLOWING_API_OVERRIDE = (
     "WEB_ANALYTICS_WARMING_SHARD_THREADS",
     "WEB_ANALYTICS_WARMING_SHARDS",
     "WEB_ANALYTICS_WARMING_PRESET_LANE_ENABLED",
+    "WEB_ANALYTICS_SHAPE_READ_HISTORY_ENABLED",
+    "WEB_ANALYTICS_PREDICTIVE_WARMING_THRESHOLD_PERCENT",
     "REALTIME_COHORT_JOIN_OPEN",
+    "WORKOS_RADAR_LOGIN_MODE",
+    "WORKOS_RADAR_LOGIN_SAMPLE_PERCENT",
+    "TEAM_DELETE_PERSONS_MAX_CONCURRENT_BATCHES",
 )
 
 # SECRET_SETTINGS can only be updated but will never be exposed through the API (we do store them plain text in the DB)

@@ -10,7 +10,6 @@ import { retryImport } from 'lib/utils/retryImport'
 import { BillingUsageInteractionProps } from 'scenes/billing/types'
 import type { ExperimentWizardStepNavigation } from 'scenes/experiments/ExperimentWizard/experimentWizardLogic'
 import type { ExposureSource } from 'scenes/experiments/exposureContract'
-import { SharedMetric } from 'scenes/experiments/SharedMetrics/sharedMetricLogic'
 import { ProductTourEvent } from 'scenes/product-tours/constants'
 import { SURVEY_CREATED_SOURCE } from 'scenes/surveys/constants'
 import { userLogic } from 'scenes/userLogic'
@@ -69,6 +68,7 @@ import {
 } from '~/types'
 
 import { getExperimentStatus } from 'products/experiments/frontend/experimentStatus'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
 
 import type { ExperimentMetricUnion } from '../../queries/schema/schema-general'
 import type { Realm, UserType } from '../../types'
@@ -1257,8 +1257,8 @@ export interface eventUsageLogicActions {
     }
     reportPersonsModalSearched: (params: { actorType?: string; teamId?: number | null }) => {
         params: {
-            actorType?: string | undefined
-            teamId?: number | null | undefined
+            actorType?: string
+            teamId?: number | null
         }
     }
     reportPersonsModalViewed: (params: any) => {
@@ -1396,7 +1396,7 @@ export interface eventUsageLogicActions {
     }) => {
         props: {
             filter_type: string
-            property_filter_category?: PropertyFilterType | undefined
+            property_filter_category?: PropertyFilterType
             total_filter_count: number
         }
     }
@@ -1407,7 +1407,7 @@ export interface eventUsageLogicActions {
     }) => {
         props: {
             filter_type: string
-            property_filter_category?: PropertyFilterType | undefined
+            property_filter_category?: PropertyFilterType
             total_filter_count: number
         }
     }

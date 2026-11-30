@@ -42,8 +42,11 @@ from products.access_control.backend.facade.user_access_control import UserAcces
 
 from ee.billing.billing_manager import (
     BillingManager,
+    BillingServiceError,
     BillingServiceResponseError,
+    PublishedBillingError,
     http_session,
+    public_billing_message,
     raise_if_billing_managed_by_partner,
 )
 from ee.billing.billing_types import USAGE_TYPE_VALUES
@@ -117,14 +120,6 @@ class BillingQueryRejected(APIException):
     default_detail = "Billing could not answer this request. Adjust the filters and try again."
 
 
-class BillingServiceError(APIException):
-    """Billing failed or answered in a shape the proxy does not recognise."""
-
-    status_code = status.HTTP_502_BAD_GATEWAY
-    default_code = "billing_service_error"
-    default_detail = "Billing could not answer this request. Try again in a moment."
-
-
 class PaymentAuthorizationRejected(APIException):
     """Billing refused to start the payment authorization."""
 
@@ -144,6 +139,10 @@ class BillingManagedByProviderError(APIException):
 def translate_managed_by_provider_refusal() -> Iterator[None]:
     try:
         yield
+    except PublishedBillingError as error:
+        if error.get_codes() == BillingManagedByProviderError.default_code:
+            raise BillingManagedByProviderError(detail=error.detail) from error
+        raise
     except BillingServiceResponseError as error:
         body = error.body
         if (
@@ -154,6 +153,27 @@ def translate_managed_by_provider_refusal() -> Iterator[None]:
             raise
         message = body.get("error")
         raise BillingManagedByProviderError(message if isinstance(message, str) and message else None) from error
+
+
+def _raise_spending_limit_error(error: BillingServiceResponseError, update: dict[str, Any]) -> NoReturn:
+    match error.status_code, error.body:
+        case 400, {"type": "validation_error", "attr": str(field)}:
+            root, separator, key = field.partition("__")
+        case _:
+            raise error
+
+    if root not in ("custom_limits_usd", "reset_limit_next_period") or root not in update:
+        raise error
+
+    limits = update.get("custom_limits_usd")
+    submitted_field = not separator or (root == "custom_limits_usd" and isinstance(limits, dict) and key in limits)
+    code = error.body.get("code")
+    if submitted_field and isinstance(code, str) and code.strip() and (message := public_billing_message(error.body)):
+        public_code = code if code in ("billing_limit_not_supported", "max_value") else "invalid_billing_limit"
+        raise ValidationError({field: message}, code=public_code) from error
+    raise ValidationError(
+        {root: "Check the product key and any spending limit amount, then retry."}, code="invalid_billing_limit"
+    ) from error
 
 
 class BillingExportThrottle(PersonalApiKeyOrUserRateThrottle):
@@ -208,10 +228,10 @@ def user_has_billing_access(user: User, organization: Organization) -> bool:
     if not membership:
         return False
 
-    if membership.level >= OrganizationMembership.Level.OWNER:
+    if membership.effective_level >= OrganizationMembership.Level.OWNER:
         return True
 
-    if membership.level < OrganizationMembership.Level.ADMIN:
+    if membership.effective_level < OrganizationMembership.Level.ADMIN:
         return False
 
     # Only a confirmed disabled flag lets admins through. Unknown flag state fails closed to owners.
@@ -252,17 +272,17 @@ def user_has_billing_usage_spend_read_access(user: User, organization: Organizat
     if not membership:
         return False
 
-    if membership.level >= OrganizationMembership.Level.OWNER:
+    if membership.effective_level >= OrganizationMembership.Level.OWNER:
         return True
 
     # Only a confirmed disabled flag lets non-owners through. Unknown flag state fails closed to owners.
     if _owner_only_billing_enabled(user, organization) is not False:
         return False
 
-    if membership.level >= OrganizationMembership.Level.ADMIN:
+    if membership.effective_level >= OrganizationMembership.Level.ADMIN:
         return True
 
-    if membership.level < OrganizationMembership.Level.MEMBER:
+    if membership.effective_level < OrganizationMembership.Level.MEMBER:
         return False
 
     return _member_billing_usage_spend_read_access_enabled(user, organization)
@@ -338,8 +358,9 @@ def vercel_invoices_url(organization: Organization | None) -> str | None:
 
 def _find_privileged_authorizer(organization: Organization) -> Optional[User]:
     memberships = (
-        OrganizationMembership.objects.filter(organization=organization, level__gte=OrganizationMembership.Level.ADMIN)
-        .order_by("-level", "joined_at")
+        OrganizationMembership.objects.with_effective_level()
+        .filter(organization=organization, resolved_level__gte=OrganizationMembership.Level.ADMIN)
+        .order_by("-resolved_level", "joined_at")
         .select_related("user")
     )
     for membership in memberships:
@@ -701,7 +722,19 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
 
     payment_actions = {"activate", "authorize", "authorize_status"}
 
+    @classmethod
+    def as_view(cls, actions=None, **initkwargs):
+        # Billing limits are also updated with a PATCH to the list route. Binding it here keeps every other route
+        # answering PATCH with a 405.
+        if actions and actions.get("get") == "list":
+            actions = {**actions, "patch": "update_limits"}
+        return super().as_view(actions, **initkwargs)
+
     def initial(self, request: Request, *args: Any, **kwargs: Any) -> None:
+        if self.action == "update_limits":
+            # The router passes an action's permission_classes only to that action's own route, so the list route
+            # takes them here.
+            self.permission_classes = self.update_limits.kwargs["permission_classes"]
         scoped_billing_read = self.action == "list" and "organization_id" in request.query_params
         scoped_startup_application = self.action == "apply_startup_program" and bool(
             request.data.get("organization_id")
@@ -787,7 +820,7 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         url_path="/",
         permission_classes=[permissions.IsAuthenticated, HasBillingAccess],
     )
-    def patch(self, request: Request, *args: Any, **kwargs: Any) -> Response:
+    def update_limits(self, request: Request, *args: Any, **kwargs: Any) -> Response:
         distinct_id = None if self.request.user.is_anonymous else self.request.user.distinct_id
         license = get_cached_instance_license()
         if not license:
@@ -810,7 +843,10 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
                     body["reset_limit_next_period"] = reset_limit_next_period
 
                 billing_manager = self.get_billing_manager()
-                billing_manager.update_billing(org, body)
+                try:
+                    billing_manager.update_billing(org, body)
+                except BillingServiceResponseError as error:
+                    _raise_spending_limit_error(error, body)
 
                 if custom_limits_usd and distinct_id:
                     posthoganalytics.capture(
@@ -1277,7 +1313,9 @@ class BillingViewset(TeamAndOrgViewSetMixin, viewsets.GenericViewSet):
         scoped_team_ids = self._scoped_team_ids_for_usage_spend_request(request, organization, {})
         try:
             res = self.get_billing_manager().get_usage_team_options(organization)
-        except Exception as e:  # noqa: BLE001 - a failure here empties the filter and must not fail the page
+        except (PublishedBillingError, BillingServiceError):
+            raise
+        except Exception as e:  # noqa: BLE001 - an unpublished failure here empties the filter
             logger.warning("billing_team_options_unavailable", organization_id=str(organization.id), error=str(e)[:200])
             res = {}
         options = res.get("team_id_options") or [] if isinstance(res, dict) else []
