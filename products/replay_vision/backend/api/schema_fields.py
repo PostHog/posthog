@@ -11,6 +11,6 @@ class ScannerModelOutput(RootModel[AnyScannerOutput]):
     pass
 
 
-@extend_schema_field(ScannerModelOutput)
+@extend_schema_field(ScannerModelOutput)  # type: ignore[arg-type]  # Supported by the Pydantic schema extension.
 class ScannerModelOutputField(serializers.JSONField):
     """The validated output an observation stored, one shape per `scanner_type`."""
