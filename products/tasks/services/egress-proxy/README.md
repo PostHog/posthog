@@ -156,16 +156,21 @@ Observation failures stop that probe and are logged. They do not change the agen
 }
 ```
 
-When `route_git_reads` is enabled, the flag also requires a payload naming each selected team, Scout skill and repository:
+When `route_git_reads` is enabled, the flag also requires a payload naming each selected team, Scout skill and complete repository access set:
 
 ```json
 {
-  "scouts": [{ "team_id": 123, "skill_name": "repository-review", "repository": "example/private" }]
+  "scouts": [
+    { "team_id": 123, "skill_name": "repository-review", "repositories": ["example/private", "example/other"] }
+  ]
 }
 ```
 
-Every field must match the same entry.
-Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile, read-only Git access and one private repository.
+Every field must match the same entry, including the complete approved access set.
+Repository order and case do not affect matching. Separate entries are not combined, and a subset or superset does not match.
+The legacy `repository` field still selects exactly one repository; an entry cannot contain both fields.
+Selection uses the server-stamped Scout name and requires the `signals.scout_full_network` profile and read-only Git access.
+Checkout repositories must belong to the approved set. A run can also use its approved repositories without an initial checkout.
 Missing or invalid payloads, other Scouts belonging to the same actor, interactive runs, resume, snapshots and explicitly selected custom images are excluded.
 For a selected Git run already eligible for the Modal VM runtime, the worker uses the plain VM base instead of the organization's default custom image.
 This does not require an actor-wide VM image override. Nonmatching runs and enrollment without Git routing keep their existing image; explicit run or environment images are not replaced.
@@ -494,7 +499,7 @@ Public sandbox repositories need no token; GitHub's rejection of a repository sc
 Set `route_git_reads: true` alongside `publish_git_read_grant`, `maintain_for_run`
 and `renew_relay_certificate` to use the adapter for the initial Git cohort. Deploy
 the proxy's `git_read` configuration, HTTPS grant endpoint and lookup key first.
-Only fresh, noninteractive, read-only runs whose checkout and access sets name the same single GitHub repository and
+Only fresh, noninteractive, read-only runs with an explicitly selected GitHub repository access set and
 the default image qualify; public sandbox repositories are excluded. Repository snapshots, baked clones, sandbox rotation
 and workflow continuation are disabled for this pilot.
 
@@ -551,8 +556,8 @@ Reordering an identical retry is safe. Omitting a repository removes its grant; 
 The proxy can retain previously fetched authority until its existing lease expires.
 Single-repository publication keeps the existing stored format and lookup response.
 Deploy compatible readers and refresh workers before enrolling multiple repositories; older readers refuse the set and older workers can clear it.
-The worker and Git route setup support sets, but the enrollment cohort still accepts only one repository.
-Multiple-repository enrollment and GitHub API access remain separate rollout work.
+The worker and Git route setup support sets, and the cohort payload must select the complete set before enrollment.
+Existing single-repository entries do not select larger sets. GitHub API access remains separate work.
 
 The grant endpoint has its own `posthog:agent_egress_credentials` audience and `AGENT_EGRESS_CREDENTIALS_JWT_SECRETS` key list, newest first.
 Provision separate values per region; there is no default or fallback to the registration key.
