@@ -156,8 +156,13 @@ def _fetch_page(
     data = response.json()
     if response_list_key and isinstance(data, dict):
         data = data.get(response_list_key) or []
+    if data is None:
+        # Unverified: Render's spec documents an array, and `/workflows` has answered a 200 with
+        # some other shape. We assume a JSON `null` means an empty listing, as an empty Go slice
+        # serializes to `null`. Any other shape still raises below with its type in the message.
+        return []
     if not isinstance(data, list):
-        raise ValueError(f"Render API returned a non-list response for url={url}")
+        raise ValueError(f"Render API returned a non-list response ({type(data).__name__}) for url={url}")
     return data
 
 
