@@ -43,6 +43,7 @@ from posthog.dags.data_deletion_requests import (
     _json_drop_keys_expr,
     _presence_params,
     _property_removal_where,
+    _queue_events_for_deferred_deletion,
     _refuse_property_removal_unsweepable,
     _ShardStaging,
     _target_presence_clause,
@@ -51,6 +52,7 @@ from posthog.dags.data_deletion_requests import (
     cleanup_property_removal_staging,
     complete_event_deletion,
     copy_property_removal_shard,
+    data_deletion_request_deferred_event_removal,
     data_deletion_request_event_removal,
     data_deletion_request_hogql_event_removal,
     data_deletion_request_person_removal,
@@ -847,6 +849,63 @@ def test_full_job_event_deletion_deferred(cluster: ClickhouseCluster):
 
     request.refresh_from_db()
     assert request.status == RequestStatus.QUEUED
+
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+
+
+@pytest.mark.django_db
+def test_deferred_batch_queues_each_request_and_fails_only_the_broken_one(cluster: ClickhouseCluster):
+    now = datetime.now()
+    cluster.any_host(_truncate_adhoc_events_deletion).result()
+    pageview_uuids = [uuid4() for _ in range(3)]
+    cluster.any_host(
+        partial(_insert_events, [(DEFERRED_TEAM_ID, "$pageview", u, now - timedelta(hours=1)) for u in pageview_uuids])
+    ).result()
+
+    def deferred_request(event: str, status: RequestStatus = RequestStatus.APPROVED) -> DataDeletionRequest:
+        return DataDeletionRequest.objects.create(
+            team_id=DEFERRED_TEAM_ID,
+            request_type=RequestType.EVENT_REMOVAL,
+            events=[event],
+            start_time=now - timedelta(days=7),
+            end_time=now + timedelta(minutes=1),
+            status=status,
+            execution_mode=ExecutionMode.DEFERRED,
+        )
+
+    queued = deferred_request("$pageview")
+    broken = deferred_request("$identify")
+    not_approved = deferred_request("$pageleave", status=RequestStatus.PENDING)
+
+    def fail_for_broken(context, cluster, deletion_request):
+        if deletion_request.request_id == str(broken.pk):
+            raise Exception("queueing failed")
+        return _queue_events_for_deferred_deletion(context, cluster, deletion_request)
+
+    with patch("posthog.dags.data_deletion_requests._queue_events_for_deferred_deletion", side_effect=fail_for_broken):
+        result = data_deletion_request_deferred_event_removal.execute_in_process(
+            run_config={
+                "ops": {
+                    "queue_deferred_event_removals": {
+                        "config": {"request_ids": [str(r.pk) for r in (broken, queued, not_approved)]}
+                    }
+                }
+            },
+            resources={"cluster": cluster},
+            raise_on_error=False,
+        )
+
+    assert not result.success
+    statuses = {
+        r.pk: r.status for r in DataDeletionRequest.objects.filter(pk__in=[queued.pk, broken.pk, not_approved.pk])
+    }
+    assert statuses == {
+        queued.pk: RequestStatus.QUEUED,
+        broken.pk: RequestStatus.FAILED,
+        not_approved.pk: RequestStatus.PENDING,
+    }
+    assert cluster.any_host(partial(_adhoc_pending_uuids, DEFERRED_TEAM_ID)).result() == set(pageview_uuids)
+    assert cluster.any_host(partial(_adhoc_pending_request_ids, DEFERRED_TEAM_ID)).result() == {queued.pk}
 
     cluster.any_host(_truncate_adhoc_events_deletion).result()
 
@@ -3839,6 +3898,39 @@ def test_pickup_sensor_routes_person_removal_request():
     assert result.job_name == "data_deletion_request_person_removal"
     assert "load_person_removal_request" in result.run_config["ops"]
     assert result.run_key == f"{request.pk}:{request.attempt_count}:0"
+
+
+@pytest.mark.django_db
+def test_pickup_sensor_launches_deferred_event_removals_as_one_batch():
+    now = timezone.now()
+
+    def approved_request(execution_mode: ExecutionMode, approved_days_ago: int) -> DataDeletionRequest:
+        return DataDeletionRequest.objects.create(
+            team_id=TEAM_ID,
+            request_type=RequestType.EVENT_REMOVAL,
+            events=["$pageview"],
+            start_time=now - timedelta(days=7),
+            end_time=now,
+            status=RequestStatus.APPROVED,
+            approved_at=now - timedelta(days=approved_days_ago),
+            execution_mode=execution_mode,
+        )
+
+    first = approved_request(ExecutionMode.DEFERRED, approved_days_ago=3)
+    approved_request(ExecutionMode.IMMEDIATE, approved_days_ago=2)
+    second = approved_request(ExecutionMode.DEFERRED, approved_days_ago=1)
+
+    result = data_deletion_request_pickup_sensor(
+        dagster.build_sensor_context(instance=dagster.DagsterInstance.ephemeral())
+    )
+
+    assert isinstance(result, dagster.RunRequest)
+    assert result.job_name == "data_deletion_request_deferred_event_removal"
+    assert result.run_config["ops"]["queue_deferred_event_removals"]["config"]["request_ids"] == [
+        str(first.pk),
+        str(second.pk),
+    ]
+    assert result.run_key == f"{first.pk}:{first.attempt_count}:0"
 
 
 @pytest.mark.django_db
