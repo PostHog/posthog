@@ -21,7 +21,11 @@ ODATA_PAGE_SIZE = 5000
 # that: a page the server silently truncates below `$top` would end the walk early.
 REFRESHABLES_PAGE_SIZE = 1000
 
-ACTIVE_WORKSPACES_FILTER = "state eq 'Active'"
+# The workspace scan (`POST /workspaces/getInfo`) takes up to 100 workspace ids per call and allows
+# 500 calls per hour, against 200 per hour for the per-item user and data source endpoints.
+SCAN_BATCH_SIZE = 100
+SCAN_POLL_INTERVAL_SECONDS = 5
+SCAN_POLL_BUDGET_SECONDS = 15 * 60
 
 # Hard caps so a misbehaving continuation token or an `$skip` walk that never shortens
 # can't spin forever. Both are far above any realistic tenant.
@@ -54,14 +58,9 @@ class PowerBiAdminEndpointConfig:
     # list costs one request per page instead of one per parent against a 200/hour limit.
     child_key: Optional[str] = None
     parent_id_column: Optional[str] = None
-    # When set, the table fans out: the parent list at `parent_path` is paged with OData, and
-    # `path` (with an `{id}` placeholder) is fetched once per parent. Child rows are stamped with
-    # the parent `id` as `parent_id_column`. The per-item admin calls allow only 200 to 300
-    # requests per hour, so a large tenant finishes over several resumed attempts.
-    parent_path: Optional[str] = None
-    parent_params: dict[str, str] = field(default_factory=dict)
-    # Column filled with a hash of the child row, for children that have no id of their own.
-    row_hash_column: Optional[str] = None
+    # When set, the table reads workspace scan results: `path` is the scan request, these are its
+    # query params, and the workspace list is scanned in batches of SCAN_BATCH_SIZE.
+    scan_params: dict[str, str] = field(default_factory=dict)
 
 
 POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
@@ -133,40 +132,32 @@ POWER_BI_ADMIN_ENDPOINTS: dict[str, PowerBiAdminEndpointConfig] = {
     ),
     "workspace_users": PowerBiAdminEndpointConfig(
         name="workspace_users",
-        path="/groups/{id}/users",
-        primary_keys=["workspace_id", "identifier"],
-        description="Users, groups and apps with access to each active workspace, with their workspace role",
-        parent_path="/groups",
-        # Deleted workspaces have no users to audit, and each parent costs one rate-limited call.
-        parent_params={"$filter": ACTIVE_WORKSPACES_FILTER},
-        parent_id_column="workspace_id",
+        path="/workspaces/getInfo",
+        # One principal can have access through several service principal profiles.
+        primary_keys=["workspace_id", "identifier", "profile_id"],
+        description="Users, groups and apps with access to each workspace, with their workspace role",
+        scan_params={"getArtifactUsers": "true"},
     ),
     "dataset_users": PowerBiAdminEndpointConfig(
         name="dataset_users",
-        path="/datasets/{id}/users",
-        primary_keys=["dataset_id", "identifier"],
-        description="Users, groups and apps with direct access to each semantic model, with their access right",
-        parent_path="/datasets",
-        parent_id_column="dataset_id",
+        path="/workspaces/getInfo",
+        primary_keys=["dataset_id", "identifier", "profile_id"],
+        description="Users, groups and apps with access to each semantic model, with their access right",
+        scan_params={"getArtifactUsers": "true"},
     ),
     "report_users": PowerBiAdminEndpointConfig(
         name="report_users",
-        path="/reports/{id}/users",
-        primary_keys=["report_id", "identifier"],
+        path="/workspaces/getInfo",
+        primary_keys=["report_id", "identifier", "profile_id"],
         description="Users, groups and apps with access to each report, with their access right",
-        parent_path="/reports",
-        parent_id_column="report_id",
+        scan_params={"getArtifactUsers": "true"},
     ),
     "dataset_datasources": PowerBiAdminEndpointConfig(
         name="dataset_datasources",
-        path="/datasets/{id}/datasources",
-        # A data source that is not bound to a gateway has an empty `datasourceId`, so the key
-        # hashes the whole data source row instead.
-        primary_keys=["dataset_id", "datasource_key"],
+        path="/workspaces/getInfo",
+        primary_keys=["dataset_id", "datasourceInstanceId"],
         description="Upstream data sources and connection details of each semantic model",
-        parent_path="/datasets",
-        parent_id_column="dataset_id",
-        row_hash_column="datasource_key",
+        scan_params={"lineage": "true", "datasourceDetails": "true"},
     ),
 }
 
