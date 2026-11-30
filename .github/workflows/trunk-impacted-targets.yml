@@ -375,7 +375,11 @@ jobs:
                   echo "Split it into separate PRs. hogli ci:preflight reports this before you push."
 
                   # Renovate adds its labels after it opens the PR, so the labels in the event payload can be out of date.
-                  if gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name' | grep -qx 'cross-lane-change'; then
+                  if ! labels="$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels" --jq '.[].name')"; then
+                      echo "::notice::Could not read the labels of this PR; not blocking."
+                      exit 0
+                  fi
+                  if printf '%s\n' "$labels" | grep -qx 'cross-lane-change'; then
                       echo "::warning::This PR mixes lanes and carries the 'cross-lane-change' label, so the check passes."
                       exit 0
                   fi

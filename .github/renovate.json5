@@ -9,13 +9,7 @@
   // Mend publishes the interval for each plan: https://docs.renovatebot.com/mend-hosted/overview/
   schedule: ['* 6-13 * * 3'],
   reviewers: ['team:team-devex'],
-  // Manifests on both sides of the merge queue lanes share one lock file, so an update cannot be split by lane.
-  // The lane check passes a mixed PR only with the `cross-lane-change` label
-  labels: ['dependencies', 'cross-lane-change'],
-  prBodyNotes: [
-    'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
-    'After you push a commit to this branch, Renovate stops updating it. Tick the rebase box below to rebuild the PR, which discards your commit.',
-  ],
+  labels: ['dependencies'],
   // An open PR changes only inside the window. To rebase a conflicted PR outside the window, tick the rebase box
   // in the PR body. That rebuilds the PR from the versions available at that time
   updateNotScheduled: false,
@@ -122,6 +116,9 @@
       matchManagers: ['npm', 'pep621', 'cargo', 'gomod'],
       matchUpdateTypes: ['minor', 'patch'],
       dependencyDashboardApproval: false,
+      prBodyNotes: [
+        'When a package breaks CI, merge a PR that holds it in `.github/renovate.json5`, then tick the rebase box below.',
+      ],
     },
     // Matches the cooldowns in pnpm-workspace.yaml and pyproject.toml.
     // Go modules have no package manager cooldown, so this is their only one
@@ -176,11 +173,17 @@
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
-      matchFileNames: ['!products/mobile/**'],
       groupName: 'npm non-major',
     },
-    // A dependency update in the mobile app can change the native build, and a native change needs a release request.
-    // The PR opens when the mobile team ticks its box on the dashboard, so that the update lands with a release
+    // The frontend and Node manifests share the root lock file, so an update of both cannot be split by merge queue lane.
+    // The lane check passes a PR that mixes lanes only with this label
+    {
+      matchManagers: ['npm'],
+      matchFileNames: ['pnpm-lock.yaml'],
+      addLabels: ['cross-lane-change'],
+    },
+    // A dependency update in the mobile app can change the native build, which needs a release request,
+    // so the mobile team opens the PR from the dashboard when it can ship a release
     {
       matchManagers: ['npm'],
       matchUpdateTypes: ['minor', 'patch'],
