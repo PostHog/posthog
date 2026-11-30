@@ -2,7 +2,7 @@ import { BindLogic, useActions, useValues } from 'kea'
 import { router } from 'kea-router'
 import { useMemo, useRef } from 'react'
 
-import { Spinner } from '@posthog/quill'
+import { Button, Spinner } from '@posthog/quill'
 import { ChartThemeProvider } from '@posthog/quill-charts'
 
 import { useChartTheme } from 'lib/charts/hooks'
@@ -26,7 +26,7 @@ import { useDashboardFilters } from '../filters/useDashboardFilters'
 import { runSampleQuery } from '../fixtures/runSampleQuery'
 import type { ChartBackgroundColor } from '../panels/chart/ChartPanel'
 import { createChartPanel } from '../panels/chart/createChartPanel'
-import { TILE_BACKGROUND_COLORS } from '../panels/core/tileBackground'
+import { ACCENT_COLORS } from '../panels/core/accentColors'
 import { markdownPanel } from '../panels/markdown/markdownSpec'
 import { createQueryBatchRunner } from '../query/queryBatchRunner'
 import {
@@ -42,7 +42,7 @@ const kitchenSinkBackgroundColor: ChartBackgroundColor = ({ panel, frames }) => 
         return null
     }
     const latest = frames[0]?.fields.find((field) => field.type === 'number')?.values.at(-1)
-    return typeof latest === 'number' && latest > 0.5 ? TILE_BACKGROUND_COLORS.red : TILE_BACKGROUND_COLORS.green
+    return typeof latest === 'number' && latest > 0.5 ? ACCENT_COLORS.red.css : ACCENT_COLORS.green.css
 }
 
 export const scene: SceneExport = {
@@ -63,7 +63,7 @@ export function DashboardScene({ uid }: DashboardSceneLogicProps): JSX.Element {
 
 function DashboardV2(): JSX.Element {
     const { dashboard, disabledReasonFor, canUndo, canRedo, unavailable } = useValues(savedDashboardLogic)
-    const { undo, redo } = useActions(savedDashboardLogic)
+    const { undo, redo, loadBoard } = useActions(savedDashboardLogic)
     const { activeTabId } = useValues(dashboardSceneLogic)
     const { applyDashboardEdit, setActiveTab } = useActions(dashboardSceneLogic)
     const { featureFlags } = useValues(featureFlagLogic)
@@ -114,7 +114,16 @@ function DashboardV2(): JSX.Element {
     })
     if (!dashboard) {
         return unavailable ? (
-            <DashboardUnavailable problem={unavailable} />
+            <DashboardUnavailable
+                problem={unavailable}
+                actions={
+                    unavailable === 'error' && (
+                        <Button variant="outline" onClick={() => loadBoard()} data-attr="dashboard-v2-load-retry">
+                            Try again
+                        </Button>
+                    )
+                }
+            />
         ) : (
             <div className="flex justify-center p-8">
                 <Spinner />

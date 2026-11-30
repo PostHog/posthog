@@ -760,7 +760,7 @@ Note (2026-11-19): Read the full GraphQL reference page and listed the Organizat
 
 ## ApifyDataset — **thin**
 
-Today (9): `actor_builds`, `actor_runs`, `actor_tasks`, `actors`, `dataset_items`, `dataset_statistics`, `datasets`, `request_queues`, `usage_monthly`
+Today (12): `actor_builds`, `actor_runs`, `actor_tasks`, `actors`, `dataset_items`, `dataset_statistics`, `datasets`, `key_value_stores`, `request_queues`, `schedule_logs`, `schedules`, `usage_monthly`
 
 Diffed against: <https://docs.apify.com/api/openapi.json>
 
@@ -771,9 +771,9 @@ Diffed against: <https://docs.apify.com/api/openapi.json>
 - [x] `GET /v2/actor-tasks` — saved task definitions, the lookup between a schedule and the runs it produces (medium). Added as `actor_tasks` (full refresh: no server-side time filter).
 - [x] `GET /v2/datasets/{datasetId}/statistics` — per-field statistics for the dataset being synced (medium). Added as `dataset_statistics`, one row per field of the Actor's fields schema (empty when the Actor declares none).
 - [x] `GET /v2/actor-builds` — build history to correlate output changes with actor versions (low). Added as `actor_builds` (full refresh: no server-side time filter).
-- [ ] `GET /v2/schedules and /v2/schedules/{scheduleId}/log` — schedule definitions and their invocation log (low)
+- [x] `GET /v2/schedules and /v2/schedules/{scheduleId}/log` — schedule definitions and their invocation log (low). Added as `schedules` (full refresh: no server-side time filter) and `schedule_logs` (fan-out over every schedule, one row per log message, full refresh with no primary key because log entries carry no id).
 - [x] `GET /v2/request-queues and /v2/actor-runs/{runId}/request-queue/requests` — crawl request state per run for coverage and failure analysis (low). Added `GET /v2/request-queues` as `request_queues` (with `unnamed=true`, so the default queue of each run is listed with its total, handled and pending counts and its `actRunId`). `/v2/actor-runs/{runId}/request-queue/requests` skipped: it is a fan-out over every run with cursor paging and no time filter, so each sync would read every request of every run again, and the queue counts already give the per-run crawl state.
-- [ ] `GET /v2/key-value-stores/{storeId}/keys and /records` — non-dataset run outputs stored as key-value records (low)
+- [ ] `GET /v2/key-value-stores/{storeId}/keys and /records` — non-dataset run outputs stored as key-value records (low). Added the store catalog `GET /v2/key-value-stores` as `key_value_stores` (with `unnamed=true`, so the default store of each run is listed with its `actRunId` and stored size). Skipped: records are arbitrary values (JSON, HTML, screenshots) rather than rows, and the key listing is a cursor-paged fan-out over the default store of every run with no time filter.
 
 Note: Deliberately scoped: the connector takes a single user-supplied dataset_id and syncs GET /v2/datasets/{id}/items into one user-named table, so it can cover any dataset but only one per configured source. It is not dynamic discovery - get_schemas returns a static endpoint catalog. The account-level tables alongside it (runs, actors, datasets, monthly usage) are addressed by the API token alone and cover the operational and cost side of the platform.
 
@@ -11351,17 +11351,17 @@ Note: Exact paths confirmed by fetching the per-operation .md pages, which embed
 
 ## PayMongo — **thin**
 
-Today (8): `invoices`, `links`, `payments`, `payout_transactions`, `payouts`, `refunds`, `subscriptions`, `webhooks`
+Today (11): `customers`, `invoices`, `ledger_transactions`, `links`, `payments`, `payout_transactions`, `payouts`, `refunds`, `subscription_plans`, `subscriptions`, `webhooks`
 
 Diffed against: <https://docs.paymongo.com/llms.txt>
 
 - [x] `Payout Transactions (GET /v1/payouts/{id}/transactions)` — reconcile payouts against payments, refunds, disputes, and other settlement entries (high)
-- [ ] `Net Revenue (GET /v2/analytics/net_revenue; GET /v2/analytics/net_revenue_breakdown)` — measure revenue after fees, taxes, disputes, and adjustments (high)
+- [ ] `Net Revenue (GET /v2/analytics/net_revenue; GET /v2/analytics/net_revenue_breakdown)` — measure revenue after fees, taxes, disputes, and adjustments (high) Skipped: on 2026-11-30 the docs index (llms.txt) had no reference page for these routes or for accounts-api.paymongo.com; only a dashboard guide covers net revenue.
 - [x] `Subscriptions (GET /v1/subscriptions)` — measure recurring revenue, subscription growth, and churn (high)
 - [x] `Invoices (GET /v1/invoices)` — track unpaid, overdue, and paid invoices for receivables analysis (high)
-- [ ] `Customers (GET /v1/customers)` — analyze customer cohorts and connect customer records to subscription activity (medium)
-- [ ] `Subscription Plans (GET /v1/subscriptions/plans)` — compare subscription pricing, billing intervals, and plan performance (medium)
-- [ ] `Ledger Transactions (GET /v1/ledger_transactions)` — analyze accounting transactions and their debit and credit entries (medium)
+- [x] `Customers (GET /v1/customers)` — analyze customer cohorts and connect customer records to subscription activity (medium)
+- [x] `Subscription Plans (GET /v1/subscriptions/plans)` — compare subscription pricing, billing intervals, and plan performance (medium)
+- [x] `Ledger Transactions (GET /v1/ledger_transactions)` — analyze accounting transactions and their debit and credit entries (medium)
 - [ ] `Ledger Accounts (GET /v1/ledger_accounts)` — group ledger activity by account and compare account balances (medium)
 - [ ] `Fraud Scores (GET /v1/fraud/scores)` — compare fraud risk scores with payment outcomes and refunds (medium)
 - [ ] `Customer Payment Methods (GET /v1/customers/{id}/payment_methods)` — analyze saved payment methods and customer payment preferences (medium)
@@ -13331,11 +13331,11 @@ Re-audited 2026-11-19 against: <https://www.servicenow.com/docs/api/khub/maps/q4
 
 - [x] `Journal entries: comments and work notes (GET /api/now/table/sys_journal_field)` — Comments and work notes on incidents, changes and requested items already synced; join on element_id and element to see the conversation and first-response times (high)
 - [x] `CI relationships (GET /api/now/table/cmdb_rel_ci)` — Parent and child links between configuration items already synced; needed for impact and dependency analysis across incidents and changes (high)
-- [ ] `Catalog items (GET /api/now/table/sc_cat_item)` — Lookup for the catalog item referenced on requested_items and catalog_tasks, so request volume can be grouped by item (medium)
-- [ ] `Approvals (GET /api/now/table/sysapproval_approver)` — Approver, state and decision time for change requests and requested items; shows approval delays (medium)
+- [x] `Catalog items (GET /api/now/table/sc_cat_item)` — Lookup for the catalog item referenced on requested_items and catalog_tasks, so request volume can be grouped by item (medium)
+- [x] `Approvals (GET /api/now/table/sysapproval_approver)` — Approver, state and decision time for change requests and requested items; shows approval delays (medium)
 - [x] `Locations (GET /api/now/table/cmn_location)` — Lookup for the location field on users, assets and configuration items (medium)
 - [x] `Companies (GET /api/now/table/core_company)` — Lookup for company references on users, assets and vendors (medium)
-- [ ] `User roles (GET /api/now/table/sys_user_has_role)` — Role grants per user; supports access audits next to the users table (low)
+- [x] `User roles (GET /api/now/table/sys_user_has_role)` — Role grants per user; supports access audits next to the users table (low)
 
 Note (2026-11-19): Used the ServiceNow docs content API (khub) and confirmed each table name in a Zurich or Australia docs page: sys_journal_field (retrieving journal entries), cmdb_rel_ci (CI relationships in the CMDB), sc_cat_item (Service Catalog and CSDM tables), sysapproval_approver (approvals reference), cmn_location, core_company and sys_user_has_role. All use the generic Table API, so each is a one-line settings entry like the existing tables. sys_journal_field can be large, so use the sys_created_on cursor. Field-level audit history (sys_audit) and cmn_department were not confirmed in docs and are left out.
 
