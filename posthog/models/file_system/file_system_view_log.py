@@ -17,6 +17,7 @@ from django.utils import timezone
 from posthog.models.file_system.constants import DEFAULT_SURFACE, surface_q
 from posthog.models.file_system.file_system import FileSystem
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
+from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.team import Team
 from posthog.models.utils import UUIDModel
 
@@ -58,6 +59,21 @@ class FileSystemViewLog(UUIDModel):
         ]
 
 
+class FileSystemAgentViewLog(UUIDModel, TeamScopedRootMixin):
+    team = models.ForeignKey("Team", on_delete=models.CASCADE, db_constraint=False)
+    user = models.ForeignKey("User", on_delete=models.CASCADE, db_constraint=False)
+    type = models.CharField(max_length=150)
+    ref = models.CharField(max_length=200)
+    viewed_at = models.DateTimeField(default=timezone.now)
+    surface = models.CharField(max_length=100, default=DEFAULT_SURFACE)
+
+    class Meta:
+        indexes = [models.Index(fields=["team", "user", "-viewed_at"], name="posthog_fsavl_recent_views")]
+        constraints = [
+            models.UniqueConstraint(fields=("team", "user", "type", "ref"), name="posthog_fsavl_unique_user_item")
+        ]
+
+
 @receiver(post_delete, sender=FileSystem)
 def _drop_view_logs_when_file_deleted(sender, instance: FileSystem, **kwargs) -> None:
     # When a file (not a folder or shortcut) is removed, drop the matching view logs so
@@ -74,6 +90,9 @@ def _drop_view_logs_when_file_deleted(sender, instance: FileSystem, **kwargs) ->
         return
     FileSystemViewLog.objects.filter(
         surface_q(surface), team_id=instance.team_id, type=instance.type, ref=instance.ref
+    ).delete()
+    FileSystemAgentViewLog.objects.for_team(instance.team_id).filter(
+        surface=surface, team_id=instance.team_id, type=instance.type, ref=instance.ref
     ).delete()
 
 
@@ -169,6 +188,7 @@ def get_recent_file_system_items(
     file_system_queryset: Optional[QuerySet[FileSystem]] = None,
     descending: bool = True,
     frequent_on: date | None = None,
+    include_agent: bool = False,
 ) -> list[FileSystem]:
     """Recently-viewed FileSystem rows for a user, newest first by default.
 
@@ -184,7 +204,7 @@ def get_recent_file_system_items(
     entries = (
         (
             file_system_queryset
-            if frequent_on is not None and file_system_queryset is not None
+            if (frequent_on is not None or include_agent) and file_system_queryset is not None
             else FileSystem.objects.all()
         )
         .filter(surface_q(surface), team_id=team_id, type=OuterRef("type"), ref=OuterRef("ref"))
@@ -213,6 +233,28 @@ def get_recent_file_system_items(
         if limit is not None:
             log_queryset = log_queryset[:limit]
         log_rows = list(log_queryset.values_list("type", "ref", "viewed_at"))
+        if include_agent:
+            agent_logs = (
+                FileSystemAgentViewLog.objects.for_team(team_id)
+                .filter(team_id=team_id, user_id=user_id, surface=surface)
+                .filter(Exists(entries))
+            )
+            if exclude_types:
+                agent_logs = agent_logs.exclude(type__in=exclude_types)
+            agent_logs = agent_logs.order_by("-viewed_at" if descending else "viewed_at")
+            if limit is not None:
+                agent_logs = agent_logs[:limit]
+            latest_by_key = {(row_type, row_ref): viewed_at for row_type, row_ref, viewed_at in log_rows}
+            for row_type, row_ref, viewed_at in agent_logs.values_list("type", "ref", "viewed_at"):
+                key = (row_type, row_ref)
+                latest_by_key[key] = max(latest_by_key.get(key, viewed_at), viewed_at)
+            log_rows = sorted(
+                [(row_type, row_ref, viewed_at) for (row_type, row_ref), viewed_at in latest_by_key.items()],
+                key=lambda row: (row[2], row[0], row[1]),
+                reverse=descending,
+            )
+            if limit is not None:
+                log_rows = log_rows[:limit]
     if not log_rows:
         return []
 

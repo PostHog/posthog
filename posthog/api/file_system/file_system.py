@@ -51,7 +51,7 @@ from posthog.api.file_system.deletion import (
     run_post_delete_batch_hooks,
     undo_delete as undo_delete_object,
 )
-from posthog.api.file_system.file_system_logging import log_api_file_system_view
+from posthog.api.file_system.file_system_logging import agent_recents_variant, log_api_file_system_view
 from posthog.api.file_system.ranked_search import FileRef, FileSystemRankedSearch, search_session
 from posthog.api.file_system.visibility import apply_file_system_visibility_filters
 from posthog.api.mixins import validated_request
@@ -1141,6 +1141,7 @@ class FileSystemViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             exclude_types=exclude_types,
             file_system_queryset=base_queryset,
             descending=descending,
+            include_agent=descending and agent_recents_variant(cast(User, request.user), self.team.id) == "test",
         )
         # Ordering is handled at the view-log query level, so a search scan that widened the window
         # is the only reason to re-slice here — `descending` already picked the right end.

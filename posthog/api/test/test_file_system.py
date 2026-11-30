@@ -20,7 +20,7 @@ from rest_framework.test import APIRequestFactory
 from posthog.api.file_system.file_system_logging import log_api_file_system_view
 from posthog.models.activity_logging.activity_log import ActivityLog
 from posthog.models.file_system.file_system import FileSystem
-from posthog.models.file_system.file_system_view_log import FileSystemViewLog
+from posthog.models.file_system.file_system_view_log import FileSystemAgentViewLog, FileSystemViewLog
 from posthog.models.personal_api_key import PersonalAPIKey
 from posthog.models.utils import generate_random_token_personal, hash_key_value
 from posthog.session_recordings.models.session_recording_playlist import SessionRecordingPlaylist
@@ -488,6 +488,11 @@ class TestLogApiFileSystemView(APIBaseTest):
     def setUp(self) -> None:
         super().setUp()
         self.factory = APIRequestFactory()
+        flag_patch = patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value="test"
+        )
+        flag_patch.start()
+        self.addCleanup(flag_patch.stop)
         # Any file-system-synced model serves; a flag is one this suite can create directly.
         self.viewed = FeatureFlag.objects.create(team=self.team, key="viewed-flag", created_by=self.user)
 
@@ -512,7 +517,12 @@ class TestLogApiFileSystemView(APIBaseTest):
 
         log_api_file_system_view(request, self.viewed)
 
-        assert FileSystemViewLog.objects.count() == expected_count
+        if client.strip().lower() == "mcp":
+            assert FileSystemAgentViewLog.objects.for_team(self.team.id).count() == expected_count
+            assert FileSystemViewLog.objects.count() == 0
+        else:
+            assert FileSystemViewLog.objects.count() == expected_count
+            assert FileSystemAgentViewLog.objects.for_team(self.team.id).count() == 0
 
     def test_log_api_file_system_view_skips_for_impersonated_session(self) -> None:
         FileSystemViewLog.objects.all().delete()
@@ -531,8 +541,19 @@ class TestFileSystemViewSetLogging(APIBaseTest):
         super().setUp()
         _ensure_session_cookie(self.client)
 
-    @parameterized.expand([("retrieve",), ("create",), ("partial_update",), ("list",), ("failed_update",)])
-    def test_agent_object_access_updates_recents(self, action: str) -> None:
+    @parameterized.expand(
+        [
+            (action, variant)
+            for action in ("retrieve", "create", "partial_update", "list", "failed_update")
+            for variant in ("test", "control", False)
+        ]
+    )
+    def test_agent_object_access_updates_recents(self, action: str, variant: str | bool) -> None:
+        flag_patch = patch(
+            "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=variant
+        )
+        flag_patch.start()
+        self.addCleanup(flag_patch.stop)
         key = generate_random_token_personal()
         PersonalAPIKey.objects.create(label="Agent", user=self.user, secure_value=hash_key_value(key), scopes=["*"])
         self.client.logout()
@@ -555,6 +576,7 @@ class TestFileSystemViewSetLogging(APIBaseTest):
         if action in {"list", "failed_update"}:
             assert response.status_code == (400 if action == "failed_update" else 200)
             assert not FileSystemViewLog.objects.exists()
+            assert not FileSystemAgentViewLog.objects.for_team(self.team.id).exists()
             return
 
         assert response.status_code == (201 if action == "create" else 200), response.data
@@ -563,10 +585,22 @@ class TestFileSystemViewSetLogging(APIBaseTest):
             f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at", "not_type": "folder"}
         )
         assert response.status_code == 200
-        assert [(item["type"], item["ref"]) for item in response.json()["results"]] == [("feature_flag", str(flag_id))]
-        log = FileSystemViewLog.objects.get()
-        assert log.user_id == self.user.id
-        assert log.team_id == self.team.id
+        expected = [("feature_flag", str(flag_id))] if variant == "test" else []
+        assert [(item["type"], item["ref"]) for item in response.json()["results"]] == expected
+        assert not FileSystemViewLog.objects.exists()
+        if variant:
+            log = FileSystemAgentViewLog.objects.for_team(self.team.id).get()
+            assert log.user_id == self.user.id
+            assert log.team_id == self.team.id
+            with patch(
+                "posthog.api.file_system.file_system_logging.posthoganalytics.get_feature_flag", return_value=False
+            ):
+                response = self.client.get(
+                    f"/api/projects/{self.team.id}/file_system/", {"order_by": "-last_viewed_at"}
+                )
+            assert response.json()["results"] == []
+        else:
+            assert not FileSystemAgentViewLog.objects.for_team(self.team.id).exists()
 
 
 class TestFileSystemLogViewEndpoint(APIBaseTest):

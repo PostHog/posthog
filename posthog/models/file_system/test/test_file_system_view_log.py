@@ -1,11 +1,11 @@
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Protocol, cast
 
 import time_machine
 
 from django.test import TestCase
 
-from posthog.models import FileSystem, FileSystemViewLog, Organization, Team, User
+from posthog.models import FileSystem, FileSystemAgentViewLog, FileSystemViewLog, Organization, Team, User
 from posthog.models.file_system.file_system_representation import FileSystemRepresentation
 from posthog.models.file_system.file_system_view_log import get_recent_file_system_items, log_file_system_view
 
@@ -103,6 +103,39 @@ class TestFileSystemViewLog(TestCase):
         self.assertEqual(
             logs.first().viewed_at if logs.first() else None,  # type: ignore
             datetime(2024, 2, 1, 10, 0, 10, tzinfo=UTC),
+        )
+
+    def test_agent_recents_merge_without_changing_browser_history(self) -> None:
+        moment = datetime(2026, 11, 1, tzinfo=UTC)
+        for ref in ("browser", "shared", "agent"):
+            FileSystem.objects.create(team=self.team, type="dashboard", ref=ref, path=ref)
+        for offset, ref in enumerate(("browser", "shared")):
+            FileSystemViewLog.objects.create(
+                team=self.team, user=self.user, type="dashboard", ref=ref, viewed_at=moment + timedelta(hours=offset)
+            )
+        for offset, ref in enumerate(("shared", "agent"), start=2):
+            FileSystemAgentViewLog.objects.for_team(self.team.id).create(
+                team=self.team, user=self.user, type="dashboard", ref=ref, viewed_at=moment + timedelta(hours=offset)
+            )
+        other_user = User.objects.create_user("other@example.com", None, "Other")
+        FileSystemAgentViewLog.objects.for_team(self.team.id).create(
+            team=self.team,
+            user=other_user,
+            type="dashboard",
+            ref="browser",
+            viewed_at=moment + timedelta(days=1),
+        )
+
+        browser = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=3)
+        combined = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=3, include_agent=True)
+        limited = get_recent_file_system_items(team_id=self.team.id, user_id=self.user.id, limit=2, include_agent=True)
+
+        self.assertEqual([row.ref for row in browser], ["shared", "browser"])
+        self.assertEqual([row.ref for row in combined], ["agent", "shared", "browser"])
+        self.assertEqual([row.ref for row in limited], ["agent", "shared"])
+        self.assertEqual(
+            FileSystemViewLog.objects.get(team=self.team, user=self.user, ref="shared").viewed_at,
+            moment + timedelta(hours=1),
         )
 
     def test_view_log_keeps_one_entry_per_project_day_for_the_last_five_weeks(self) -> None:

@@ -26,7 +26,7 @@ from .event_buffer import EventBuffer
 from .event_filter_config import EventFilterConfig, EventFilterPipelineOverride  # noqa: F401
 from .file_system.file_system import FileSystem
 from .file_system.file_system_home_folder import FileSystemHomeFolder
-from .file_system.file_system_view_log import FileSystemViewLog
+from .file_system.file_system_view_log import FileSystemAgentViewLog, FileSystemViewLog
 from .group import Group
 from .group_usage_metric import GroupUsageMetric
 from .group_type_mapping import GroupTypeMapping
@@ -111,6 +111,7 @@ __all__ = [
     "EventBuffer",
     "FileSystem",
     "FileSystemHomeFolder",
+    "FileSystemAgentViewLog",
     "FileSystemViewLog",
     "Group",
     "GroupUsageMetric",
