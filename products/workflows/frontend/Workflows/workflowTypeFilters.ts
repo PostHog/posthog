@@ -25,7 +25,9 @@ function hasMessagingAction(actions: ClassifiedAction[]): boolean {
 
 export type WorkflowListTag = 'loop' | 'messaging' | 'automation'
 
-export function workflowListTag(workflow: Pick<HogFlow, 'kind' | 'origin_product' | 'actions'>): WorkflowListTag {
+export type WorkflowListRow = Pick<HogFlow, 'kind' | 'origin_product'> & { actions: ClassifiedAction[] }
+
+export function workflowListTag(workflow: WorkflowListRow): WorkflowListTag {
     // An API pod still on the previous release sends no `kind` during a rolling deploy.
     const kind =
         workflow.kind ??

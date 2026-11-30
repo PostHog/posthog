@@ -1,4 +1,5 @@
 import {
+    WorkflowListRow,
     WorkflowListTag,
     WorkflowTemplateTypeFilter,
     matchesTemplateType,
@@ -7,7 +8,7 @@ import {
 } from './workflowTypeFilters'
 
 describe('workflowTypeFilters', () => {
-    test.each<[string, Record<string, unknown>, WorkflowListTag]>([
+    test.each<[string, WorkflowListRow, WorkflowListTag]>([
         ['the row kind decides', { kind: 'messaging', actions: [{ type: 'function' }] }, 'messaging'],
         ['a loop kind is a loop', { kind: 'loop', origin_product: 'loops', actions: [] }, 'loop'],
         [
@@ -28,7 +29,7 @@ describe('workflowTypeFilters', () => {
         ],
         ['without kind, a webhook is automation', { actions: [{ type: 'function', config: {} }] }, 'automation'],
     ])('list tag: %s', (_, workflow, expected) => {
-        expect(workflowListTag(workflow as any)).toBe(expected)
+        expect(workflowListTag(workflow)).toBe(expected)
     })
 
     test.each<[string, string[], WorkflowTemplateTypeFilter, boolean]>([
