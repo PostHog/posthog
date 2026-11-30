@@ -38,6 +38,7 @@ from posthog.dags.data_deletion_requests import (
     HogQLEventRemovalContext,
     PersonRemovalContext,
     PropertyRemovalTarget,
+    _claim_deferred_event_removal,
     _cleaned_select_list,
     _event_removal_placements,
     _json_drop_keys_expr,
@@ -908,6 +909,36 @@ def test_deferred_batch_queues_each_request_and_fails_only_the_broken_one(cluste
     assert cluster.any_host(partial(_adhoc_pending_request_ids, DEFERRED_TEAM_ID)).result() == {queued.pk}
 
     cluster.any_host(_truncate_adhoc_events_deletion).result()
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "status, last_run, retry_of, claimed",
+    [
+        pytest.param(RequestStatus.APPROVED, None, None, True, id="approved"),
+        pytest.param(RequestStatus.FAILED, "run-1", None, False, id="failed_on_a_fresh_run"),
+        pytest.param(RequestStatus.FAILED, "run-1", "run-1", True, id="failed_by_the_parent_run"),
+        pytest.param(RequestStatus.IN_PROGRESS, "run-1", "run-1", True, id="stranded_by_the_parent_run"),
+        pytest.param(RequestStatus.FAILED, "run-0", "run-1", False, id="failed_by_another_run"),
+    ],
+)
+def test_deferred_batch_claims_what_its_parent_run_left_behind(status, last_run, retry_of, claimed):
+    request = DataDeletionRequest.objects.create(
+        team_id=DEFERRED_TEAM_ID,
+        request_type=RequestType.EVENT_REMOVAL,
+        events=["$pageview"],
+        start_time=timezone.now() - timedelta(days=7),
+        end_time=timezone.now(),
+        status=status,
+        execution_mode=ExecutionMode.DEFERRED,
+        last_dagster_run_id=last_run,
+    )
+
+    result = _claim_deferred_event_removal(str(request.pk), "run-2", retry_of)
+
+    request.refresh_from_db()
+    assert (result is not None) == claimed
+    assert request.status == (RequestStatus.IN_PROGRESS if claimed else status)
 
 
 @pytest.mark.django_db

@@ -888,15 +888,24 @@ class DeferredEventRemovalBatchConfig(dagster.Config):
     )
 
 
-def _claim_deferred_event_removal(request_id: str, run_id: str) -> DeletionRequestContext | None:
+def _claim_deferred_event_removal(
+    request_id: str, run_id: str, retry_of_run_id: str | None
+) -> DeletionRequestContext | None:
+    """Lock an approved deferred event removal and mark it IN_PROGRESS for this run.
+
+    A re-execution of a batch (`retry_of_run_id`) also claims the requests its parent run left FAILED,
+    or IN_PROGRESS after a cancel or a crash, so re-executing the run recovers them.
+    """
+    claimable = Q(status=RequestStatus.APPROVED)
+    if retry_of_run_id is not None:
+        claimable |= Q(
+            status__in=[RequestStatus.FAILED, RequestStatus.IN_PROGRESS], last_dagster_run_id=retry_of_run_id
+        )
     with transaction.atomic():
         request = (
             DataDeletionRequest.objects.select_for_update()
             .filter(
-                pk=request_id,
-                status=RequestStatus.APPROVED,
-                request_type=RequestType.EVENT_REMOVAL,
-                execution_mode=ExecutionMode.DEFERRED,
+                claimable, pk=request_id, request_type=RequestType.EVENT_REMOVAL, execution_mode=ExecutionMode.DEFERRED
             )
             .first()
         )
@@ -921,9 +930,9 @@ def queue_deferred_event_removals(
     skipped: list[str] = []
     failed: list[str] = []
     for request_id in config.request_ids:
-        deletion_request = _claim_deferred_event_removal(request_id, context.run_id)
+        deletion_request = _claim_deferred_event_removal(request_id, context.run_id, context.run.parent_run_id)
         if deletion_request is None:
-            context.log.info(f"Request {request_id} is not an approved deferred event_removal request. Skipped.")
+            context.log.info(f"Request {request_id} is not a claimable deferred event_removal request. Skipped.")
             skipped.append(request_id)
             continue
 
