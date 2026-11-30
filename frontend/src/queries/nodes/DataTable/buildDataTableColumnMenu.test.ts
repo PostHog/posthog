@@ -24,7 +24,10 @@ function eventsTable(overrides: Partial<EventsQuery> = {}, pinnedColumns?: strin
 }
 
 function runAction(query: DataTableNode, key: string, dataAttr: string): DataTableNode {
-    const setQuery = jest.fn()
+    let nextQuery: DataTableNode | undefined
+    const setQuery = (updated: DataTableNode): void => {
+        nextQuery = updated
+    }
     const columns = (query.source as EventsQuery).select
     const menu = buildDataTableColumnMenu({
         key,
@@ -36,14 +39,14 @@ function runAction(query: DataTableNode, key: string, dataAttr: string): DataTab
         columnsInQuery: columns,
         columnsInLemonTable: columns,
         sortable: true,
-        setSorting: jest.fn(),
+        setSorting: () => {},
         orderByForKey: (columnKey) => columnKey,
     })
     const action = menu.groups
         .flat()
         .find((item): item is DataTableColumnMenuAction => item.kind === 'action' && item.dataAttr === dataAttr)
     action!.onClick()
-    return setQuery.mock.calls[0][0]
+    return nextQuery!
 }
 
 describe('buildDataTableColumnMenu', () => {
