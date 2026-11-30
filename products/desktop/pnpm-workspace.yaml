@@ -122,7 +122,7 @@ overrides:
     # 7-day minimumReleaseAge and clears the package's advisories). Drop a pin once the
     # dependents require a patched version on their own.
     protobufjs: 7.6.6
-    axios: 1.21.0
+    axios: 1.21.1
     hono: 4.13.16
     '@xmldom/xmldom': 0.8.13
     node-forge: 1.4.2
@@ -137,7 +137,7 @@ overrides:
     'brace-expansion@1': 1.1.21
     'brace-expansion@2': 2.1.7
     'ws@7': 7.5.13
-    'ws@8': 8.22.1
+    'ws@8': 8.23.0
     'path-to-regexp@8': 8.4.2
     qs: 6.17.1
     smol-toml: 1.9.1
