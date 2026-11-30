@@ -293,7 +293,7 @@ function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | 
         if (!Array.isArray(bytecode)) {
             continue
         }
-        const propertyCohortIds = cohortIdsInProperties(filters?.properties)
+        const propertyCohortIds = cohortIdsInProperties([filters?.properties, filters?.events, filters?.actions])
         for (const [index, op] of bytecode.entries()) {
             if (
                 (op === 'inCohort' || op === 'notInCohort') &&
@@ -316,15 +316,18 @@ function cohortIdsInConditions(conditions: { filters?: unknown }[]): number[] | 
     return [...cohortIds]
 }
 
+// Mirrors filter_cohort_ids in products/cdp/backend/filters.py, the ids Django validates for a condition.
+const COHORT_FILTER_TYPES = new Set<unknown>(['cohort', 'static-cohort', 'precalculated-cohort', 'dynamic-cohort'])
+
 function cohortIdsInProperties(properties: unknown, cohortIds = new Set<number>()): Set<number> {
     if (Array.isArray(properties)) {
         properties.forEach((property) => cohortIdsInProperties(property, cohortIds))
     } else if (properties && typeof properties === 'object') {
-        const { type, value, values } = properties as { type?: unknown; value?: unknown; values?: unknown }
-        if (type === 'cohort' && (typeof value === 'number' || typeof value === 'string')) {
-            cohortIds.add(Number(value))
+        const node = properties as { type?: unknown; value?: unknown; values?: unknown; properties?: unknown }
+        if (COHORT_FILTER_TYPES.has(node.type) && (typeof node.value === 'number' || typeof node.value === 'string')) {
+            cohortIds.add(Number(node.value))
         }
-        cohortIdsInProperties(values, cohortIds)
+        cohortIdsInProperties([node.values, node.properties], cohortIds)
     }
     return cohortIds
 }
