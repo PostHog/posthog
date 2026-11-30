@@ -21,6 +21,7 @@ from posthog.rate_limit import (
     ReplayVisionHighlightFeedSustainedRateThrottle,
 )
 
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.filters import split_csv, validate_csv_choices
 from products.replay_vision.backend.api.observations import ReplayObservationSerializer
 from products.replay_vision.backend.highlight_feed_impressions import record_feed_impressions
@@ -33,11 +34,7 @@ from products.replay_vision.backend.highlight_feed_page import (
 )
 from products.replay_vision.backend.models.replay_observation import ReplayObservation
 from products.replay_vision.backend.models.replay_scanner import ScannerType
-from products.replay_vision.backend.scanner_access import (
-    accessible_observations,
-    readable_observation_scanner_ids,
-    require_recording_access,
-)
+from products.replay_vision.backend.scanner_access import accessible_observations, readable_observation_scanner_ids
 from products.replay_vision.backend.watch_rank import ISSUE_CATEGORIES
 
 from . import viewset_base
@@ -261,7 +258,6 @@ class HighlightFeedMixin(viewset_base.ScannerViewSetBase):
         query = HighlightFeedQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         params = query.validated_data
-        # Observations expose recording-derived output, so reading them requires session_recording read.
         require_recording_access(self, "Reading replay observations")
         as_of = params.get("as_of") or timezone.now()
         try:

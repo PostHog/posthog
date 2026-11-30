@@ -45,6 +45,7 @@ from posthog.session_recordings.models.session_recording import SessionRecording
 
 from products.exports.backend.facade.api import get_export_asset_content_response
 from products.exports.backend.models.exported_asset import ExportedAsset
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.api.filters import (
@@ -93,7 +94,6 @@ from products.replay_vision.backend.scanner_access import (
     accessible_observations,
     readable_observation_scanner_ids,
     readable_scanner_ids_in_scope,
-    require_recording_access,
     scanner_for_recording_derived_read,
 )
 from products.replay_vision.backend.scanning import RetryOutcome, retry_observation
@@ -1683,7 +1683,6 @@ class SessionReplayObservationViewSet(ReplayObservationViewSet):
     filter_backends: list = []
 
     def safely_get_queryset(self, queryset: QuerySet[ReplayObservation]) -> QuerySet[ReplayObservation]:
-        # Observations expose recording-derived output, so reading them requires session_recording read.
         require_recording_access(self, "Reading replay observations")
         # Observations inherit their scanner's RBAC. The generic access filter keys on the ReplayObservation
         # row rather than its scanner, so scope explicitly to the scanners this caller can read (current

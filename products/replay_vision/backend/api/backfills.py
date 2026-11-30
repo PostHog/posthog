@@ -24,6 +24,7 @@ from posthog.models.scoping.manager import resolve_effective_team_id
 from posthog.permissions import is_scout_sandbox_request
 from posthog.rate_limit import PersonalApiKeyOrUserRateThrottle
 
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.consent import require_ai_consent
@@ -40,7 +41,7 @@ from products.replay_vision.backend.queries.scanner_candidate_query import (
     WindowedCandidateQuery,
 )
 from products.replay_vision.backend.quota import quota_state
-from products.replay_vision.backend.scanner_access import can_read_targeted_experiment, require_recording_access
+from products.replay_vision.backend.scanner_access import can_read_targeted_experiment
 from products.replay_vision.backend.scope.load import experiment_id_of
 from products.replay_vision.backend.scout_writes import refuse_scout_scanner_scan
 from products.replay_vision.backend.temporal.snapshots import BackfillScannerSnapshot
@@ -222,7 +223,7 @@ class ReplayScannerBackfillViewSet(
         if scanner is None:
             raise NotFound()
         # Backfills expose and dispatch recording-derived scans, so they inherit the scanner's RBAC
-        # and also require session_recording read (mirrors ReplayObservationViewSet._scanner_for_url).
+        # and also require session_recording read (mirrors scanner_for_recording_derived_read).
         self.check_object_permissions(self.request, scanner)
         require_recording_access(self, "Running a Replay Vision backfill")
         # Before any window handling: the window clamp reads the experiment's end date, so a denied

@@ -59,6 +59,7 @@ from products.replay_vision.backend.alert_state_machine import (
     apply_user_reset,
 )
 from products.replay_vision.backend.alert_utils import next_allowed_check_at
+from products.replay_vision.backend.api.access import require_recording_access
 from products.replay_vision.backend.api.cloud_only import ReplayVisionCloudOnly
 from products.replay_vision.backend.models.replay_scanner import ReplayScanner, ScannerType
 from products.replay_vision.backend.models.vision_alert import (
@@ -71,7 +72,6 @@ from products.replay_vision.backend.models.vision_alert import (
     VisionAlertMetric,
     VisionAlertState,
 )
-from products.replay_vision.backend.scanner_access import require_recording_access
 
 MAX_ALERTS_PER_TEAM = 20
 MAX_DESTINATIONS_PER_ALERT = 5

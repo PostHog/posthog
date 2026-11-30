@@ -16,6 +16,7 @@ from posthog.exceptions import QuotaLimitExceeded
 from posthog.models.user import User
 
 from products.authorization.backend.facade.enums import Action, ResourceType
+from products.replay_vision.backend.api.access import can_access_resource, require_recording_access
 from products.replay_vision.backend.api.errors import ReplayVisionErrorSerializer
 from products.replay_vision.backend.billing import observation_credits_for_model
 from products.replay_vision.backend.consent import require_ai_consent
@@ -30,7 +31,6 @@ from products.replay_vision.backend.scan_trigger import (
     check_team_in_flight_capacity,
     start_apply_scanner_workflow,
 )
-from products.replay_vision.backend.scanner_access import require_recording_access
 from products.replay_vision.backend.scanning import run_inline_scan, scan_existing_scanner
 
 from . import action_schemas, lifecycle, viewset_base
@@ -59,7 +59,6 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         """Apply this scanner to one specific session, on demand. Returns 202 with the workflow handle."""
         scanner = self.get_object()
         user = cast(User, request.user)
-        # Observation output exposes recording contents, so observe requires session_recording read.
         require_recording_access(self, "Triggering an on-demand observation")
         # Every scan entrypoint gates this: create_observation fails closed on consent once the workflow
         # is already running, so without the check the caller gets a 202 for a scan that never happens.
@@ -143,7 +142,6 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         """Apply this scanner to many sessions on demand. Starts as many as fit under the in-flight
         caps and monthly credit quota, reporting the rest as skipped rather than failing the batch."""
         scanner = self.get_object()
-        # Observation output exposes recording contents, so this requires session_recording read.
         require_recording_access(self, "Triggering on-demand observations")
         # The scan sends recordings to an LLM, the same reason observe, inline_scan and retry gate on
         # this. Without it a batch was accepted and then silently scanned nothing, because
@@ -220,9 +218,8 @@ class ScanActionsMixin(viewset_base.ScannerViewSetBase):
         # This action is `detail=False`, so the generic gate settles for editor access to any one
         # scanner and there is no object afterwards to narrow that against. An inline scan mints a
         # scanner and spends credits exactly as `create` does, so hold it to `create`'s bar.
-        if not viewset_base.can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
+        if not can_access_resource(self, ResourceType.REPLAY_SCANNER, Action.EDIT):
             raise PermissionDenied("Running an inline scan requires edit access to this project's scanners.")
-        # Observation output exposes recording contents, so this requires session_recording read.
         require_recording_access(self, "Running an inline scan")
         # The scan sends recordings to an LLM, the same reason saving a scanner gates on this.
         require_ai_consent(self.team.id, "run a Replay Vision scan")
