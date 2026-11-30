@@ -682,8 +682,21 @@ def _steps(plan: PromQLPlan) -> Iterator[dt.datetime]:
         step += plan.step
 
 
-def _windows(plan: PromQLPlan, bucket: dt.timedelta) -> dict[dt.datetime, list[dt.datetime]]:
+class _ExpansionBudget:
+    def __init__(self, remaining: int) -> None:
+        self.remaining = remaining
+
+    def consume(self, points: int) -> None:
+        if points > self.remaining:
+            raise TooManyStoredPointsError
+        self.remaining -= points
+
+
+def _windows(plan: PromQLPlan, bucket: dt.timedelta, budget: _ExpansionBudget) -> dict[dt.datetime, list[dt.datetime]]:
     """Each bucket start, and the steps whose window `(t - w, t]` holds the bucket `(b, b + R]`."""
+    step_count = max(0, (plan.last_step - plan.first_step) // plan.step + 1)
+    # Empty windows still allocate the grid, so charge it before building any lists.
+    budget.consume(step_count * (plan.window // bucket))
     steps_by_bucket: dict[dt.datetime, list[dt.datetime]] = {}
     for step in _steps(plan):
         bucket_start = step - plan.window
@@ -736,17 +749,20 @@ def _output_labels(labels: dict[str, str]) -> dict[str, str]:
     return {key: value for key, value in labels.items() if value}
 
 
-def evaluate_stored(plan: PromQLPlan, entries: dict[EntryKey, Entry]) -> list[dict[str, Any]]:
+def evaluate_stored(
+    plan: PromQLPlan, entries: dict[EntryKey, Entry], *, budget: _ExpansionBudget | None = None
+) -> list[dict[str, Any]]:
     """The planned steps from stored and raw tail buckets, shaped like Snuffle's `matrix` results."""
+    if budget is None:
+        budget = _ExpansionBudget(MAX_EXPANDED_POINTS)
     query = plan.query
     kept = [label.key for label in labels_of(plan.precomputed_metric)]
     bucket = bucket_width(plan.precomputed_metric)
-    steps_by_bucket = _windows(plan, bucket)
+    steps_by_bucket = _windows(plan, bucket, budget)
     quantile = query.kind == PrecomputedMetricKind.BUCKET_INCREASE
     # A quantile folds `le` into its value. Any other query keeps `le` like any other label.
     output_by = [label for label in query.group_by if label != "le"] if quantile else list(query.group_by)
     sums: dict[tuple[dt.datetime, tuple[str, ...], str], float] = {}
-    expanded = 0
     for entry in entries.values():
         values = dict(zip(kept, entry.labels))
         if not all(matcher.matches(values.get(matcher.label, "")) for matcher in query.matchers):
@@ -755,9 +771,7 @@ def evaluate_stored(plan: PromQLPlan, entries: dict[EntryKey, Entry]) -> list[di
         le = values.get("le", "") if quantile else ""
         for bucket_start, value in entry.points.items():
             steps = steps_by_bucket.get(bucket_start, ())
-            expanded += len(steps)
-            if expanded > MAX_EXPANDED_POINTS:
-                raise TooManyStoredPointsError
+            budget.consume(len(steps))
             for step in steps:
                 key = (step, group, le)
                 sums[key] = sums.get(key, 0.0) + float(value)  # type: ignore[arg-type]
@@ -795,6 +809,7 @@ def evaluate_plan(team: Team, plan: "PromQLPlan | PromQLExpressionPlan") -> list
     Raises `TooManyStoredPointsError` past the stored data budget."""
     if isinstance(plan, PromQLPlan):
         return _evaluate_leaf(team, plan)
+    budget = _ExpansionBudget(MAX_EXPANDED_POINTS)
     entries_by_read: dict[tuple[UUID, dt.datetime, dt.datetime, dt.datetime], dict[EntryKey, Entry]] = {}
     stored = 0
     series: dict[PromQLLeafQuery, dict[float, float]] = {}
@@ -812,7 +827,7 @@ def evaluate_plan(team: Team, plan: "PromQLPlan | PromQLExpressionPlan") -> list
             entries_by_read[read] = entries
         series[leaf] = {
             float(timestamp): float(value)
-            for result in evaluate_stored(leaf_plan, entries_by_read[read])
+            for result in evaluate_stored(leaf_plan, entries_by_read[read], budget=budget)
             for timestamp, value in result["values"]
         }
     combined = _combine(plan.tree, series)

@@ -447,13 +447,33 @@ class TestPrecomputedPromQL(APIBaseTest):
             ("llm_cost_usd", 1)
         ]
 
-    def test_a_tile_whose_window_expands_past_the_budget_runs_raw(self):
-        promql = "sum(sum_over_time(llm_cost_usd[1d]))"
+    @parameterized.expand(
+        [
+            ("single_operand", ("sum(sum_over_time(llm_cost_usd[1d]))",), 10),
+            ("empty_windows", ('sum(sum_over_time(llm_cost_usd{model="absent"}[1d]))',), 10),
+            (
+                "shared_operands",
+                (
+                    'sum(sum_over_time(llm_cost_usd{provider="openai"}[1d]))',
+                    'sum(sum_over_time(llm_cost_usd{provider="anthropic"}[1d]))',
+                ),
+                10_000,
+            ),
+        ]
+    )
+    def test_a_tile_whose_window_expands_past_the_budget_runs_raw(
+        self, _name: str, operands: tuple[str, ...], budget: int
+    ) -> None:
+        promql = " / ".join(operands)
         self._precompute(promql, 7, "hour")
 
-        with patch("products.metrics.backend.precompute.promql_plan.MAX_EXPANDED_POINTS", 10):
+        with patch("products.metrics.backend.precompute.promql_plan.MAX_EXPANDED_POINTS", budget):
+            if len(operands) > 1:
+                for operand in operands:
+                    assert self._run(operand, 7, "hour").provenance.mode == MetricQueryProvenanceMode.MIXED
             result = self._run(promql, 7, "hour")
 
+        assert result.provenance.mode == MetricQueryProvenanceMode.RAW
         assert result.provenance.reasons == ("too much stored data to load",)
         assert result.series == self._raw(promql, 7, "hour")
 
