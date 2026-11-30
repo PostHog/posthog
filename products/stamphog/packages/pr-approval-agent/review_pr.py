@@ -1031,7 +1031,7 @@ class Pipeline:
             if blocked:
                 return False, f"T2-never because the deny-list matched {', '.join(blocked)}"
             checks = _awaited_check_names(sorted({check for names in awaited.values() for check in names}))
-            return False, f"T2-never until the {checks} check finishes"
+            return False, f"T2-never while waiting on the {checks} check"
         if cl["tier"] == "T0-deterministic":
             return True, f"T0 auto-approve: {summary}"
         return True, summary

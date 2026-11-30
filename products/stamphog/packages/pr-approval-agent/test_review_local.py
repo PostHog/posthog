@@ -975,7 +975,7 @@ def test_lifted_deny_requires_full_review_in_pipeline_and_pregate(
             ),
             [
                 "deny-list: waiting on the `Migration risk` check: migrations in `posthog/migrations/0999_add_col.py`",
-                "tier: T2-never until the `Migration risk` check finishes",
+                "tier: T2-never while waiting on the `Migration risk` check",
             ],
             "matches: migrations",
             id="category-waiting-on-a-pending-check",
