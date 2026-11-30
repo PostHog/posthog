@@ -19,7 +19,6 @@ import {
 import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { captureInboxSettingsChanged } from '../inboxAnalytics'
-import { inboxPendingGitHubIdentityLogic } from './inboxPendingGitHubIdentityLogic'
 
 const GITHUB_LOGIN_RE = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?$/
 
@@ -275,7 +274,6 @@ export const githubMemberMappingsLogic = kea<githubMemberMappingsLogicType>([
             try {
                 const updated = await signalsGithubIdentityConfirmCreate(String(values.currentTeamId), mappingId)
                 actions.rowActionFinished(mappingId, replaceOrAppendMapping(current, updated))
-                inboxPendingGitHubIdentityLogic.findMounted()?.actions.loadPendingSelf()
                 lemonToast.success(`Confirmed @${updated.github_login}`)
                 captureInboxSettingsChanged({
                     setting: 'github_member_mapping_confirmed',
@@ -303,7 +301,6 @@ export const githubMemberMappingsLogic = kea<githubMemberMappingsLogicType>([
             try {
                 const updated = await signalsGithubIdentityRejectCreate(String(values.currentTeamId), mappingId)
                 actions.rowActionFinished(mappingId, replaceOrAppendMapping(current, updated))
-                inboxPendingGitHubIdentityLogic.findMounted()?.actions.loadPendingSelf()
                 lemonToast.success(`Rejected proposal for @${updated.github_login}`)
                 captureInboxSettingsChanged({
                     setting: 'github_member_mapping_rejected',
@@ -335,7 +332,6 @@ export const githubMemberMappingsLogic = kea<githubMemberMappingsLogicType>([
                         mapping.id,
                         current.filter((item) => item.id !== mapping.id)
                     )
-                    inboxPendingGitHubIdentityLogic.findMounted()?.actions.loadPendingSelf()
                     captureInboxSettingsChanged({
                         setting: 'github_member_mapping_removed',
                         newValue: null,
@@ -349,7 +345,6 @@ export const githubMemberMappingsLogic = kea<githubMemberMappingsLogicType>([
                     organization_member_id: memberId,
                 })
                 actions.rowActionFinished(mapping.id, replaceOrAppendMapping(current, updated))
-                inboxPendingGitHubIdentityLogic.findMounted()?.actions.loadPendingSelf()
                 captureInboxSettingsChanged({
                     setting: 'github_member_mapping_saved',
                     newValue: 'confirmed',
@@ -382,7 +377,6 @@ export const githubMemberMappingsLogic = kea<githubMemberMappingsLogicType>([
                     organization_member_id: memberId,
                 })
                 actions.addManualMemberMappingFinished(replaceOrAppendMapping(current, updated), true)
-                inboxPendingGitHubIdentityLogic.findMounted()?.actions.loadPendingSelf()
                 lemonToast.success(`Linked @${updated.github_login}`)
                 captureInboxSettingsChanged({
                     setting: 'github_member_mapping_saved',

@@ -423,10 +423,12 @@ class TestGitHubIdentitySyncAndAPI(APIBaseTest):
         assert Role.objects.filter(id=stale_role.id).exists()
 
         self.client.force_login(self.unlinked_user)
-        pending_resp = self.client.get(self._api_url("pending_self/"))
-        assert pending_resp.status_code == status.HTTP_200_OK
-        mapping_id = pending_resp.json()["mapping"]["id"]
-        assert pending_resp.json()["mapping"]["github_login"] == "jcymbal"
+        list_resp = self.client.get(self._api_url())
+        assert list_resp.status_code == status.HTTP_200_OK
+        self_rows = [row for row in list_resp.json()["mappings"] if row["user_uuid"] == str(self.unlinked_user.uuid)]
+        assert len(self_rows) == 1
+        mapping_id = self_rows[0]["id"]
+        assert self_rows[0]["github_login"] == "jcymbal"
 
         confirm_resp = self.client.post(self._api_url(f"{mapping_id}/confirm/"))
         assert confirm_resp.status_code == status.HTTP_200_OK

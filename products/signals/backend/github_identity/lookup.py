@@ -438,26 +438,6 @@ def list_github_member_mappings(
     return [to_member_mapping_record(row) for row in rows]
 
 
-def get_pending_member_mapping_for_user(
-    *,
-    organization_id: UUID | str,
-    user: User,
-) -> GitHubMemberMappingRecord | None:
-    """Return the highest-confidence proposed GitHub mapping awaiting confirmation by ``user``."""
-    org_id = organization_id if isinstance(organization_id, UUID) else UUID(str(organization_id))
-    row = (
-        GitHubMemberMapping.objects.filter(
-            organization_id=org_id,
-            organization_member__user_id=user.id,
-            status=GitHubMemberMapping.Status.PROPOSED,
-        )
-        .select_related("organization_member__user")
-        .order_by("-confidence", "-updated_at", "id")
-        .first()
-    )
-    return to_member_mapping_record(row) if row is not None else None
-
-
 def upsert_manual_member_mapping(
     *,
     organization_id: UUID | str,

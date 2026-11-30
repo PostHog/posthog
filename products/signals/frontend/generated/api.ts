@@ -35,7 +35,6 @@ import type {
     GitHubIdentitySyncResponseApi,
     GitHubMemberMappingApi,
     GitHubMemberMappingListResponseApi,
-    GitHubMemberMappingPendingSelfResponseApi,
     GitHubMemberMappingUpsertApi,
     InboxOnboardingDraftApi,
     InboxOnboardingExposureApi,
@@ -574,27 +573,6 @@ export const signalsGithubIdentityApplyRoleSyncCreate = async (
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(applyRoleSyncRequestApi),
     })
-}
-
-export const getSignalsGithubIdentityPendingSelfRetrieveUrl = (projectId: string) => {
-    return `/api/projects/${projectId}/signals/github_identity/pending_self/`
-}
-
-/**
- * Return the highest-confidence proposed GitHub handle awaiting confirmation by the signed-in user.
- * @summary Get pending proposed GitHub mapping for the current user
- */
-export const signalsGithubIdentityPendingSelfRetrieve = async (
-    projectId: string,
-    options?: RequestInit
-): Promise<GitHubMemberMappingPendingSelfResponseApi> => {
-    return apiMutator<GitHubMemberMappingPendingSelfResponseApi>(
-        getSignalsGithubIdentityPendingSelfRetrieveUrl(projectId),
-        {
-            ...options,
-            method: 'GET',
-        }
-    )
 }
 
 export const getSignalsGithubIdentitySyncCreateUrl = (projectId: string) => {

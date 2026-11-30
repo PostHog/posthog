@@ -11,7 +11,6 @@ import { initKeaTests } from '~/test/init'
 import type { GitHubMemberMappingApi } from 'products/signals/frontend/generated/api.schemas'
 
 import { githubMemberMappingsLogic, parseGitHubLoginInput } from './githubMemberMappingsLogic'
-import { inboxPendingGitHubIdentityLogic } from './inboxPendingGitHubIdentityLogic'
 
 const MEMBERS = [
     {
@@ -86,14 +85,13 @@ const PROPOSED_GRACE = makeMapping({
 
 describe('githubMemberMappingsLogic', () => {
     let settingsLogic: ReturnType<typeof githubMemberMappingsLogic.build> | undefined
-    let bannerLogic: ReturnType<typeof inboxPendingGitHubIdentityLogic.build> | undefined
     let capturedEvents: Array<{ event: string; props: Record<string, unknown> }>
-    let failSelfConfirm: boolean
+    let failConfirm: boolean
 
     beforeEach(() => {
         initKeaTests()
         capturedEvents = []
-        failSelfConfirm = false
+        failConfirm = false
         ;(posthog.capture as jest.Mock).mockImplementation((event: string, props: Record<string, unknown>) => {
             capturedEvents.push({ event, props })
         })
@@ -101,7 +99,6 @@ describe('githubMemberMappingsLogic', () => {
             get: {
                 '/api/organizations/:organization_id/members/': { count: MEMBERS.length, results: MEMBERS, next: null },
                 '/api/projects/:team_id/signals/github_identity/': { mappings: [PROPOSED_ADA, PROPOSED_GRACE] },
-                '/api/projects/:team_id/signals/github_identity/pending_self/': { mapping: PROPOSED_GRACE },
             },
             post: {
                 '/api/projects/:team_id/signals/github_identity/': async ({ request }) => {
@@ -119,7 +116,7 @@ describe('githubMemberMappingsLogic', () => {
                     ]
                 },
                 '/api/projects/:team_id/signals/github_identity/:id/confirm/': ({ params }) => {
-                    if (failSelfConfirm) {
+                    if (failConfirm) {
                         return [500, { detail: 'Server error' }]
                     }
                     const base = params.id === PROPOSED_GRACE.id ? PROPOSED_GRACE : PROPOSED_ADA
@@ -153,16 +150,22 @@ describe('githubMemberMappingsLogic', () => {
 
     afterEach(() => {
         settingsLogic?.unmount()
-        bannerLogic?.unmount()
     })
 
-    it('confirms proposals, removes rejected unmatched rows, adds manual links, and deletes mappings', async () => {
+    it('confirms proposals, preserves proposed state on failure, removes rejected unmatched rows, adds manual links, and deletes mappings', async () => {
         settingsLogic = githubMemberMappingsLogic()
         settingsLogic.mount()
         await expectLogic(settingsLogic).toFinishAllListeners()
 
         expect(settingsLogic.values.mappings?.map((m) => m.github_login)).toEqual(['ada-lovelace', 'ghopper'])
 
+        failConfirm = true
+        settingsLogic.actions.confirmMapping(PROPOSED_ADA.id)
+        await expectLogic(settingsLogic).toFinishAllListeners()
+        expect(settingsLogic.values.mappings?.find((m) => m.id === PROPOSED_ADA.id)?.status).toEqual('proposed')
+        expect(settingsLogic.values.savingMappingIds).toEqual({})
+
+        failConfirm = false
         settingsLogic.actions.confirmMapping(PROPOSED_ADA.id)
         await expectLogic(settingsLogic).toFinishAllListeners()
         expect(settingsLogic.values.mappings?.find((m) => m.id === PROPOSED_ADA.id)?.status).toEqual('confirmed')
@@ -185,42 +188,13 @@ describe('githubMemberMappingsLogic', () => {
 
         expect(capturedEvents.filter((item) => item.event === 'Inbox settings changed').map((i) => i.props)).toEqual(
             expect.arrayContaining([
+                expect.objectContaining({ setting: 'github_member_mapping_confirmed', success: false }),
                 expect.objectContaining({ setting: 'github_member_mapping_confirmed', success: true }),
                 expect.objectContaining({ setting: 'github_member_mapping_rejected', success: true }),
                 expect.objectContaining({ setting: 'github_member_mapping_saved', success: true }),
                 expect.objectContaining({ setting: 'github_member_mapping_removed', success: true }),
             ])
         )
-    })
-
-    it('keeps pendingSelf intact on failure and clears it when confirmed or rejected from the banner', async () => {
-        bannerLogic = inboxPendingGitHubIdentityLogic()
-        bannerLogic.mount()
-        await expectLogic(bannerLogic).toFinishAllListeners()
-
-        expect(bannerLogic.values.pendingSelf?.github_login).toEqual('ghopper')
-
-        failSelfConfirm = true
-        bannerLogic.actions.confirmSelfMapping()
-        await expectLogic(bannerLogic).toFinishAllListeners()
-        expect(bannerLogic.values.pendingSelf?.github_login).toEqual('ghopper')
-        expect(bannerLogic.values.responding).toBe(false)
-
-        bannerLogic.actions.dismissSelfBanner(PROPOSED_GRACE.id)
-        expect(bannerLogic.values.dismissedMappingIds).toEqual({ [PROPOSED_GRACE.id]: true })
-
-        failSelfConfirm = false
-        bannerLogic.actions.confirmSelfMapping()
-        await expectLogic(bannerLogic).toFinishAllListeners()
-        expect(bannerLogic.values.pendingSelf).toBeNull()
-        expect(capturedEvents).toContainEqual({
-            event: 'Inbox settings changed',
-            props: expect.objectContaining({
-                setting: 'github_member_mapping_confirmed',
-                setting_scope: 'user',
-                success: true,
-            }),
-        })
     })
 
     it.each([

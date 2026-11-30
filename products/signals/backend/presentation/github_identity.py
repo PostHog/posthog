@@ -30,7 +30,6 @@ from products.signals.backend.facade.github_identity import (
     apply_role_external_reference_sync,
     confirm_github_member_mapping,
     delete_member_mapping,
-    get_pending_member_mapping_for_user,
     is_organization_github_identity_sync_in_progress,
     list_github_member_mappings,
     reject_github_member_mapping,
@@ -121,14 +120,6 @@ class GitHubMemberMappingListResponseSerializer(serializers.Serializer):
         read_only=True,
         default=False,
         help_text="True while a background GitHub identity and role sync is running for this organization.",
-    )
-
-
-class GitHubMemberMappingPendingSelfResponseSerializer(serializers.Serializer):
-    mapping = GitHubMemberMappingSerializer(
-        allow_null=True,
-        read_only=True,
-        help_text="Pending proposed GitHub mapping for the current user, or null when none awaits confirmation.",
     )
 
 
@@ -314,22 +305,6 @@ class SignalGitHubIdentityViewSet(TeamAndOrgViewSetMixin, viewsets.GenericViewSe
         except VerifiedGitHubMemberMappingError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
         return Response(status=status.HTTP_204_NO_CONTENT)
-
-    @extend_schema(
-        summary="Get pending proposed GitHub mapping for the current user",
-        description="Return the highest-confidence proposed GitHub handle awaiting confirmation by the signed-in user.",
-        responses={200: GitHubMemberMappingPendingSelfResponseSerializer},
-        operation_id="signals_github_identity_pending_self_retrieve",
-    )
-    @action(detail=False, methods=["GET"], url_path="pending_self")
-    def pending_self(self, request: Request, *args: object, **kwargs: object) -> Response:
-        org_id = self._canonical_organization_id()
-        pending = get_pending_member_mapping_for_user(organization_id=org_id, user=cast(User, request.user))
-        return Response(
-            GitHubMemberMappingPendingSelfResponseSerializer(
-                {"mapping": dataclasses.asdict(pending) if pending is not None else None}
-            ).data
-        )
 
     @extend_schema(
         summary="Confirm a proposed GitHub member mapping",

@@ -59965,11 +59965,6 @@ export namespace Schemas {
       readonly sync_in_progress: boolean;
     }
 
-    export interface GitHubMemberMappingPendingSelfResponse {
-      /** Pending proposed GitHub mapping for the current user, or null when none awaits confirmation. */
-      readonly mapping: GitHubMemberMapping | null;
-    }
-
     export interface GitHubMemberMappingUpsert {
       /**
          * GitHub username to link (with or without leading `@`).

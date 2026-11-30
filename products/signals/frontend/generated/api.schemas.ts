@@ -1281,11 +1281,6 @@ export interface AppliedRoleSyncResponseApi {
     readonly last_synced_at: string | null
 }
 
-export interface GitHubMemberMappingPendingSelfResponseApi {
-    /** Pending proposed GitHub mapping for the current user, or null when none awaits confirmation. */
-    readonly mapping: GitHubMemberMappingApi | null
-}
-
 export interface GitHubIdentitySyncResponseApi {
     /** Members verified directly from GitHub OAuth connections. */
     readonly verified_members: number
