@@ -1,7 +1,8 @@
+import crypto from 'node:crypto'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { env } from '@/lib/env'
-import { extractBearerToken, formatPrompt, redactToken, sanitizeHeaderValue } from '@/lib/utils'
+import { extractBearerToken, formatPrompt, hash, redactToken, sanitizeHeaderValue } from '@/lib/utils'
 import {
     omitResponseFields,
     pickResponseFields,
@@ -519,6 +520,24 @@ describe('utils', () => {
                     },
                 },
             })
+        })
+    })
+
+    describe('hash', () => {
+        // Redis keys every user's saved context by these digests, so a change orphans it.
+        it.each([
+            ['phx_test_token_a', 'ae2d8d552007c7602bfb7f6bb01a2fe5521b87da9e3af4cf4370fd6b212b39d6'],
+            ['pha_test_token_b', 'e224d7ecef63daf78a510fe57c551523dc9e6eda2de13168efa4bae3cdfd5ef3'],
+        ])('keeps the stored digest for %s on repeated calls', (token, digest) => {
+            expect([hash(token), hash('phx_other_token'), hash(token)]).toEqual([digest, expect.any(String), digest])
+        })
+
+        it('derives each token once', () => {
+            const derive = vi.spyOn(crypto, 'pbkdf2Sync')
+            hash('phx_repeated_token')
+            hash('phx_repeated_token')
+            expect(derive).toHaveBeenCalledTimes(1)
+            derive.mockRestore()
         })
     })
 

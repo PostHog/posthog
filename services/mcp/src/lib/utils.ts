@@ -2,11 +2,25 @@ import crypto from 'node:crypto'
 
 import { env } from '@/lib/env'
 
+const HASH_SALT = crypto.createHash('sha256').update('posthog_mcp_salt').digest()
+const MAX_REMEMBERED_HASHES = 10_000
+const rememberedHashes = new Map<string, string>()
+
+// Every request hashes its token, and PBKDF2 blocks the event loop on purpose, so each pod
+// remembers recent results. The map key is a plain SHA-256 so that no raw token stays in memory.
+// Redis keys each user's saved context by the PBKDF2 output, so that output must never change.
 export function hash(data: string): string {
-    // Use PBKDF2 with sufficient computational effort for security
-    // 100,000 iterations provides good security while maintaining reasonable performance
-    const salt = crypto.createHash('sha256').update('posthog_mcp_salt').digest()
-    return crypto.pbkdf2Sync(data, salt, 100000, 32, 'sha256').toString('hex')
+    const key = crypto.createHash('sha256').update(data).digest('hex')
+    const remembered = rememberedHashes.get(key)
+    if (remembered !== undefined) {
+        return remembered
+    }
+    const derived = crypto.pbkdf2Sync(data, HASH_SALT, 100000, 32, 'sha256').toString('hex')
+    if (rememberedHashes.size >= MAX_REMEMBERED_HASHES) {
+        rememberedHashes.delete(rememberedHashes.keys().next().value!)
+    }
+    rememberedHashes.set(key, derived)
+    return derived
 }
 
 // Extract the API token from a request. Prefers the `Authorization: Bearer
