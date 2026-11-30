@@ -568,7 +568,7 @@ pub async fn export_aws_firehose_logs_http(
         .authorize_from_header_or_bearer(&headers, ACCESS_KEY_HEADER, Signal::Logs)
         .map_err(|rej| into_firehose_rejection(rej, &header_request_id))?
         .to_string();
-    tracing::Span::current().record("token", token.as_str());
+    crate::secret_key::record_token_on_span(&token);
 
     let body_cap = service.firehose_max_request_body_size_bytes;
     let body = match gunzip_if_magic(&body, body_cap) {
