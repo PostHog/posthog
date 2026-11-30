@@ -419,6 +419,8 @@ class PromptSetOverview:
     engine_topics: tuple[PromptSetEngineTopicCounts, ...]
     top_domains: tuple[PromptSetDomain, ...]
     top_searches: tuple[PromptSetSearch, ...]
+    avg_mention_place: float | None
+    tracked_competitors: int
 
 
 class PromptOrigin(LabeledStrEnum):
