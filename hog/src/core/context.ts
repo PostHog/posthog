@@ -17,7 +17,7 @@ import { chooseLogin, type LoginQuery } from '@/posthog/login/choose'
 import { canStepUp } from '@/posthog/scope-challenge'
 import { fallbackHost, readSettings } from '@/posthog/settings'
 
-import type { Mode } from './agent'
+import { type Mode, personAtTerminal } from './agent'
 import type { CommandTree } from './command'
 import { loadConfig, type LoadedConfig } from './config'
 import { tlsVerificationOff, type GlobalOptions } from './globals'
@@ -58,11 +58,10 @@ export class Context {
         this.loaded = loaded
     }
 
-    // Undefined unless a person is at the terminal, so a command can ask questions only when
-    // someone can answer them. Agents, pipes and `-o json` never get prompts.
+    // Undefined unless a person is at the terminal, so a command asks questions only when someone can
+    // answer them.
     get prompts(): Prompts | undefined {
-        const person = this.mode.format === 'text' && this.mode.agent === undefined
-        return person && this.runtime.stdinIsTTY && this.runtime.stdoutIsTTY ? this.runtime.prompts : undefined
+        return personAtTerminal(this.mode, this.runtime) ? this.runtime.prompts : undefined
     }
 
     // The PostHog API client. Credentials resolve on first use, so commands that never call

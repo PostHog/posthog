@@ -45,6 +45,9 @@ export function describeCommands(tree: CommandTree, prefix = ''): ManifestEntry[
                     ...describeCommands(node.commands, path),
                 ]
             case 'command':
+                if (node.hidden) {
+                    return []
+                }
                 return [
                     {
                         name: path,
