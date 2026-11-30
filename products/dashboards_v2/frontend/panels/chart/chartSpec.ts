@@ -80,6 +80,7 @@ export function chartFilters(
 
 // Every target is a query the moment its tile mounts, so a cap keeps one tile from flooding the query batch.
 const MAX_CHART_TARGETS = 26
+const MAX_FILTER_OVERRIDES = 20
 
 const chartTargetSchema = z.strictObject({
     // The query batch endpoint rejects a longer refId or legend, and with it every other tile's query in the batch.
@@ -133,9 +134,17 @@ export function chartSpec(vizTypes: VizSpec[]): PanelSpec<ChartConfig, 'chart'> 
                 filterOverrides: z
                     .strictObject({
                         replace: z.boolean().optional(),
-                        values: z.array(
-                            z.strictObject({ type: z.string().min(1), config: z.unknown(), value: z.unknown() })
-                        ),
+                        // Each kind checks its own config and value. Here a saved board is only kept from
+                        // handing query code a config it cannot read, or a list that floods every target's request.
+                        values: z
+                            .array(
+                                z.strictObject({
+                                    type: z.string().min(1),
+                                    config: z.record(z.string(), z.unknown()),
+                                    value: z.unknown(),
+                                })
+                            )
+                            .max(MAX_FILTER_OVERRIDES),
                     })
                     .optional(),
             })
