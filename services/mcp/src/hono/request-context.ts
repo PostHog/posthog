@@ -77,6 +77,10 @@ export class RequestContext {
         return this.tokenCache
     }
 
+    get usesTransportSession(): boolean {
+        return Boolean(this.requestContext.mcpSessionId)
+    }
+
     /**
      * Selections cannot live in the token cache shared by concurrent connections.
      * Include the credential because callers choose their session and conversation IDs.

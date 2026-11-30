@@ -920,8 +920,18 @@ export class ApiClient {
 
     projects(): Endpoint {
         return {
-            get: async ({ projectId }: { projectId: string }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
-                return this.fetchJson<Schemas.ProjectBackwardCompat>(`${this.baseUrl}/api/projects/${projectId}/`)
+            get: async ({
+                projectId,
+                timeoutMs,
+            }: {
+                projectId: string
+                timeoutMs?: number
+            }): Promise<Result<Schemas.ProjectBackwardCompat>> => {
+                return this.fetchJson<Schemas.ProjectBackwardCompat>(
+                    `${this.baseUrl}/api/projects/${projectId}/`,
+                    undefined,
+                    { timeoutMs }
+                )
             },
 
             propertyDefinitions: async ({

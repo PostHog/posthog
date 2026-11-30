@@ -1,6 +1,7 @@
 import { http, HttpResponse, type DefaultBodyType, type StrictRequest } from 'msw'
 import { setupServer } from 'msw/node'
 import { createHash } from 'node:crypto'
+import { readFileSync } from 'node:fs'
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createApp } from '@/hono/app'
@@ -791,6 +792,29 @@ describe('pinned project with switch-project (Hono)', () => {
         const sessionId = await initialize({ token, query: '' })
 
         expect(await targets({ token, sessionId, query: '' })).toEqual({ project: PINNED_PROJECT, org: PINNED_ORG })
+    })
+
+    it('keeps calls without a handle on the frozen default after a project switch in the web app', async () => {
+        const options = { token: 'phx_frozen_default', query: '' }
+        await postToolCall('execute-sql', { query: 'SELECT 1' }, options)
+        const usersMe = JSON.parse(
+            readFileSync(new URL('../workers/fixtures/api_users__me.json', import.meta.url), 'utf8')
+        )
+        const switchedInWebApp = {
+            ...usersMe,
+            organization: { ...usersMe.organization, id: OTHER_ORG },
+            team: { ...usersMe.team, id: Number(OTHER_PROJECT), organization: OTHER_ORG },
+        }
+        mswServer.use(
+            http.get('*/api/users/@me', () => HttpResponse.json(switchedInWebApp)),
+            http.get('*/api/users/@me/', () => HttpResponse.json(switchedInWebApp))
+        )
+        await postToolCall('execute-sql', { query: 'SELECT 1' }, options)
+
+        expect(apiPaths.filter((path) => path.endsWith('/execute_sql/'))).toEqual([
+            pathsFor(PINNED_PROJECT, PINNED_ORG)[0],
+            pathsFor(PINNED_PROJECT, PINNED_ORG)[0],
+        ])
     })
 
     it.each([
