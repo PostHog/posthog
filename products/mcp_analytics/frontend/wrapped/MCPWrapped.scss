@@ -188,6 +188,16 @@
     }
 }
 
+// The pop-up's buttons sit flat on the card: no raised shelf, no darker edge, and no press movement.
+.quill-button.MCPWrapped__flat-button {
+    --quill-button-shelf: 0px;
+    --quill-button-edge: var(--quill-button-face);
+
+    &:active {
+        translate: none;
+    }
+}
+
 .MCPWrapped__teaser h2 {
     color: inherit;
 }

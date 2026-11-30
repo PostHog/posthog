@@ -42,12 +42,19 @@ function WrappedTeaser(): JSX.Element | null {
                     <Button
                         variant="primary"
                         size="lg"
+                        className="MCPWrapped__flat-button"
                         onClick={() => openStory('pop_up')}
                         data-attr="mcp-wrapped-teaser-play"
                     >
                         Play
                     </Button>
-                    <Button variant="secondary" size="lg" onClick={closeWrapped} data-attr="mcp-wrapped-teaser-later">
+                    <Button
+                        variant="secondary"
+                        size="lg"
+                        className="MCPWrapped__flat-button"
+                        onClick={closeWrapped}
+                        data-attr="mcp-wrapped-teaser-later"
+                    >
                         Later
                     </Button>
                 </div>
