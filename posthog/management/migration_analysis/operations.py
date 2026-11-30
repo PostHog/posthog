@@ -912,6 +912,35 @@ class RemoveIndexAnalyzer(OperationAnalyzer):
         )
 
 
+class RemoveConstraintAnalyzer(OperationAnalyzer):
+    """Scores with DropColumnConstraints: a check or unique constraint drop is a catalog change and scans nothing."""
+
+    operation_type = "RemoveConstraint"
+    default_score = 1
+
+    def analyze(self, op) -> OperationRisk:
+        return OperationRisk(
+            type=self.operation_type,
+            score=1,
+            reason="Removing a constraint is a catalog change (brief lock, no table scan)",
+            details={"model": op.model_name, "constraint": op.name},
+            guidance="Code still on the old release may rely on the constraint, for example an upsert whose ON CONFLICT needs the unique index. Remove that reliance one deploy before the constraint.",
+        )
+
+
+class RenameIndexAnalyzer(OperationAnalyzer):
+    operation_type = "RenameIndex"
+    default_score = 0
+
+    def analyze(self, op) -> OperationRisk:
+        return OperationRisk(
+            type=self.operation_type,
+            score=0,
+            reason="Renaming an index is metadata-only (no rebuild, no scan)",
+            details={"model": op.model_name, "old": op.old_name, "new": op.new_name},
+        )
+
+
 class RemoveIndexConcurrentlyAnalyzer(OperationAnalyzer):
     """Analyzer for RemoveIndexConcurrently.
 

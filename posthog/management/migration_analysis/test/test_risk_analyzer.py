@@ -322,6 +322,18 @@ class TestIndexOperations:
         assert "safe" in risk.reason.lower()
         assert risk.level == RiskLevel.SAFE
 
+    @parameterized.expand(
+        [
+            ("remove_constraint", migrations.RemoveConstraint(model_name="testmodel", name="one_owner"), 1),
+            ("rename_index", migrations.RenameIndex(model_name="testmodel", new_name="new_idx", old_name="old_idx"), 0),
+        ]
+    )
+    def test_catalog_only_index_and_constraint_ops_score_safe(self, _name, op, expected_score):
+        risk = self.analyzer.analyze_operation(op)
+
+        assert risk.score == expected_score
+        assert "Unscored" not in risk.reason
+
 
 class TestRunSQLOperations:
     def setup_method(self):
