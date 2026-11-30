@@ -37,6 +37,17 @@ export const DataModelingJobRunModeEnumApi = {
     Incremental: 'incremental',
 } as const
 
+export type MaterializationRunTriggerEnumApi =
+    (typeof MaterializationRunTriggerEnumApi)[keyof typeof MaterializationRunTriggerEnumApi]
+
+export const MaterializationRunTriggerEnumApi = {
+    Manual: 'manual',
+    Scheduled: 'scheduled',
+    Endpoint: 'endpoint',
+    PropertySync: 'property_sync',
+    Unknown: 'unknown',
+} as const
+
 export interface DataModelingJobApi {
     readonly id: string
     /** @nullable */
@@ -64,6 +75,8 @@ export interface DataModelingJobApi {
      * @nullable
      */
     readonly full_refresh_reason: string | null
+    /** What started this run: scheduled for a run from the model's refresh schedule, manual for a run a person started. Null when neither applies, for example a run another product started. */
+    readonly trigger: MaterializationRunTriggerEnumApi | null
     readonly rows_materialized: number
     /** @nullable */
     readonly error: string | null
@@ -1079,12 +1092,8 @@ export interface PipelineRowsStatsResponseApi {
      * @nullable
      */
     billing_period_end: string | null
-    /** Rows synced in the billing period, billed and not yet billed. */
+    /** Billable rows this project synced in the billing period. Other projects in the organization are not counted. */
     total_rows: number
-    /** Rows billing has already counted. */
-    tracked_billing_rows: number
-    /** Rows synced since billing last counted. */
-    pending_billing_rows: number
     /** Rows written by materialized view runs in the billing period. */
     materialized_rows_in_billing_period: number
     /** Rows synced in the billing period, keyed by source id. */
@@ -2421,6 +2430,72 @@ export interface SavedQueryMaterializeApi {
 }
 
 /**
+ * Body of the `rename` action.
+ */
+export interface SavedQueryRenameRequestApi {
+    /** The model's new name. */
+    name: string
+    /** The plan_token of the rename plan you reviewed for this name. The rename is refused with a 409 when the models that read this model changed after that plan was made. */
+    plan_token: string
+}
+
+/**
+ * Body of the `rename_plan` action.
+ */
+export interface SavedQueryRenamePlanRequestApi {
+    /** The model's new name. */
+    name: string
+}
+
+export interface SavedQueryRenameRewriteApi {
+    /** Id of the model whose query the rename updates. */
+    id: string
+    /** Name of that model. */
+    name: string
+    /** The model's SQL now. */
+    before: string
+    /** The model's SQL after the rename. Only the references change. */
+    after: string
+}
+
+export interface SavedQueryRenameBlockedApi {
+    /** Id of the model whose query cannot be updated. */
+    id: string
+    /** Name of that model. */
+    name: string
+    /** Why its query cannot be updated, as a sentence to show the user: the SQL is not valid HogQL, or the updated SQL could not be proven equivalent to the original. */
+    reason: string
+}
+
+export interface SavedQueryRenameJoinApi {
+    /** Id of the saved join the rename updates. */
+    id: string
+    /** Name of the join field on the source table. */
+    field_name: string
+    /** The join's source table now. */
+    source_table_name_before: string
+    /** The join's source table after the rename. */
+    source_table_name_after: string
+    /** The table the join joins now. */
+    joining_table_name_before: string
+    /** The table the join joins after the rename. */
+    joining_table_name_after: string
+}
+
+export interface SavedQueryRenamePlanApi {
+    /** The name the model is stored under after the rename. */
+    name: string
+    /** The models that read this model, with their SQL before and after. */
+    dependents: SavedQueryRenameRewriteApi[]
+    /** The models that read this model and whose SQL cannot be updated. The rename is refused while any model is blocked. */
+    blocked: SavedQueryRenameBlockedApi[]
+    /** The saved joins that name this model as their source or joining table. The rename changes that name to the new one. */
+    joins: SavedQueryRenameJoinApi[]
+    /** Send this back to the `rename` action to apply this plan. */
+    plan_token: string
+}
+
+/**
  * * `clickhouse` - ClickHouse
  * * `trino` - Trino
  */
@@ -2898,29 +2973,71 @@ export const UploadedFileFormatEnumApi = {
 } as const
 
 export interface UploadedFileApi {
-    /** Id returned by upload_file for the stored file. */
-    upload_id: string
-    /** Sanitized filename returned by upload_file. */
-    filename: string
+    /**
+     * Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.
+     * @pattern ^[A-Za-z0-9_-]{1,12}/[^\u0000-\u001f\u007f]{1,128}$
+     */
+    notebook_cell?: string
     /** How the uploaded file is read: 'csv', 'json', or 'parquet'.
      *
      * * `csv` - csv
      * * `json` - json
      * * `parquet` - parquet */
     file_format: UploadedFileFormatEnumApi
+    /** Id returned by upload_file for the stored file. */
+    upload_id: string
+    /** Sanitized filename returned by upload_file. */
+    filename: string
+}
+
+export interface InlineUploadApi {
+    /**
+     * Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.
+     * @pattern ^[A-Za-z0-9_-]{1,12}/[^\u0000-\u001f\u007f]{1,128}$
+     */
+    notebook_cell?: string
+    /** How the uploaded file is read: 'csv', 'json', or 'parquet'.
+     *
+     * * `csv` - csv
+     * * `json` - json
+     * * `parquet` - parquet */
+    file_format: UploadedFileFormatEnumApi
+    file: Blob
+}
+
+export interface CreateTableFromFileApi {
+    /**
+     * Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.
+     * @pattern ^[A-Za-z0-9_-]{1,12}/[^\u0000-\u001f\u007f]{1,128}$
+     */
+    notebook_cell?: string
+    /** How the uploaded file is read: 'csv', 'json', or 'parquet'.
+     *
+     * * `csv` - csv
+     * * `json` - json
+     * * `parquet` - parquet */
+    file_format: UploadedFileFormatEnumApi
+    file: Blob
+    /** Name the resulting table is queried by in HogQL. */
+    table_name: string
 }
 
 export interface CreateTableFromUploadApi {
-    /** Id returned by upload_file for the stored file. */
-    upload_id: string
-    /** Sanitized filename returned by upload_file. */
-    filename: string
+    /**
+     * Notebook short ID and cell ID separated by a slash. On create, associates the new table with that cell. On replace, requires the table to have been created for that cell.
+     * @pattern ^[A-Za-z0-9_-]{1,12}/[^\u0000-\u001f\u007f]{1,128}$
+     */
+    notebook_cell?: string
     /** How the uploaded file is read: 'csv', 'json', or 'parquet'.
      *
      * * `csv` - csv
      * * `json` - json
      * * `parquet` - parquet */
     file_format: UploadedFileFormatEnumApi
+    /** Id returned by upload_file for the stored file. */
+    upload_id: string
+    /** Sanitized filename returned by upload_file. */
+    filename: string
     /** Name the resulting table is queried by in HogQL. */
     table_name: string
 }
@@ -3505,7 +3622,7 @@ export type WarehouseSavedQueryDraftsListParams = {
 
 export type WarehouseTablesListParams = {
     /**
-     * Include table columns. Disable for lightweight table existence or name lookups.
+     * Include table columns. Disable for lightweight table lookups.
      */
     include_columns?: boolean
     /**
@@ -3524,6 +3641,13 @@ export type WarehouseTablesListParams = {
      * A search term.
      */
     search?: string
+}
+
+export type WarehouseTablesRetrieveParams = {
+    /**
+     * Include table columns. Disable for lightweight table lookups.
+     */
+    include_columns?: boolean
 }
 
 /**
