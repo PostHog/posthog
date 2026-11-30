@@ -1,5 +1,8 @@
 """Whether a workflow sends messages, and on which channels."""
 
-from products.workflows.backend.services.workflow_classification import lifecycle_event_properties
+from products.workflows.backend.services.workflow_classification import (
+    STEP_TYPE_TEMPLATE_IDS,
+    lifecycle_event_properties,
+)
 
-__all__ = ["lifecycle_event_properties"]
+__all__ = ["STEP_TYPE_TEMPLATE_IDS", "lifecycle_event_properties"]
