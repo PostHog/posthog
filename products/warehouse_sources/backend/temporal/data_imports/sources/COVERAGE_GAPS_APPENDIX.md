@@ -703,7 +703,7 @@ Note (2026-11-19): Read the Dashboard REST page as .md plus the Experiment Manag
 
 ## Anthropic — gaps
 
-Today (27): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
+Today (31): `analytics_artifact_activity`, `analytics_chat_project_usage`, `analytics_connector_usage`, `analytics_cost`, `analytics_plugin_usage`, `analytics_skill_usage`, `analytics_summaries`, `analytics_usage`, `analytics_user_activity`, `analytics_user_cost`, `analytics_user_usage`, `api_keys`, `claude_code_analytics`, `claude_code_model_breakdown`, `cost_report`, `invites`, `organization`, `plugin_marketplaces`, `plugins`, `rate_limits`, `rbac_group_members`, `rbac_groups`, `rbac_role_permissions`, `rbac_roles`, `spend_limit_increase_requests`, `spend_limits`, `spend_limits_effective`, `usage_report`, `users`, `workspace_members`, `workspaces`
 
 Diffed against: <https://platform.claude.com/llms.txt>
 
@@ -728,11 +728,11 @@ Re-audited 2026-11-19 against: <https://platform.claude.com/llms.txt>
 - [x] `Spend limits (GET /v1/organizations/spend_limits)` — organization and workspace spend limit definitions behind the effective rows (medium) → `spend_limits` (full refresh, beta header `spend-limit-reads-2026-09-26`, off by default)
 - [x] `Cost by dimension (GET /v1/organizations/analytics/cost)` — USD cost over a date range broken out by dimension, beyond the legacy cost_report (medium) → `analytics_cost` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
 - [x] `Token usage by dimension (GET /v1/organizations/analytics/usage)` — token usage over a date range broken out by dimension (medium) → `analytics_usage` (incremental per day, beta header `analytics-usage-cost-2026-08-24`, off by default)
-- [ ] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium)
+- [x] `Rate limits (GET /v1/organizations/rate_limits)` — Messages API rate-limit groups per model family, to compare with usage_report (medium) → `rate_limits` (full refresh, Admin API key, on by default)
 - [ ] `Workspace rate limits (GET /v1/organizations/workspaces/{workspace_id}/rate_limits)` — per-workspace overrides, fan-out over the synced workspaces (low)
-- [ ] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low)
-- [ ] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low)
-- [ ] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low)
+- [x] `Spend limit increase requests (GET /v1/organizations/spend_limit_increase_requests)` — requests members raised to lift a limit, with a live spend summary when pending (low) → `spend_limit_increase_requests` (full refresh, Claude Enterprise `read:spend_limits`, off by default)
+- [x] `Plugins (GET /v1/organizations/plugins)` — plugin inventory that analytics_plugin_usage rows refer to (low) → `plugins` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
+- [x] `Plugin marketplaces (GET /v1/organizations/plugin_marketplaces)` — marketplaces that the organization's plugins live in (low) → `plugin_marketplaces` (full refresh, Claude Enterprise `read:plugins`, beta header `ce-plugins-2026-09-01`, off by default)
 
 Note (2026-11-19): Listed every page in llms.txt under beta/organization and analytics, read the list pages as .md, and diffed against the 23 tables. Paths are taken from each page's GET line. Spend limit, rate limit and plugin pages did not state their key scope in the fetched text, so an implementer must check whether the current Admin key reaches them. Federation, MCP tunnels, external keys, telemetry destinations, webhooks, Claude Tag and the Compliance API were excluded as config or a separate credential. Service accounts remain OAuth only, as noted before.
 
