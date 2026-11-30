@@ -60,6 +60,7 @@ from products.product_analytics.backend.facade.models import Insight
 from products.release.backend.facade import api as releases_api
 from products.signals.backend.facade.reports import get_report_card, may_read_reports
 from products.slack_app.backend.analytics import capture_slack_event
+from products.slack_app.backend.facade.enums import SlackFollowupInviteSurface
 from products.slack_app.backend.logic.feature_tips.features import SlackFeature
 from products.slack_app.backend.logic.feature_tips.state import record_feature_used
 from products.slack_app.backend.logic.link_unfurl_charts import (
@@ -71,7 +72,11 @@ from products.slack_app.backend.logic.link_unfurl_charts import (
     with_chart_images,
 )
 from products.slack_app.backend.models import SlackThreadTaskMapping
-from products.slack_app.backend.services.followup_invite import build_followup_invite
+from products.slack_app.backend.services.followup_invite import (
+    build_followup_invite,
+    followup_invite_variant,
+    record_followup_invite_shown,
+)
 from products.slack_app.backend.services.slack_messages import UNFURL_OPT_OUT_PARAM
 from products.slack_app.backend.services.slack_user_info import get_cached_bot_user_id
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
@@ -1628,6 +1633,17 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
     )
     if shared_by_person:
         record_feature_used(integration.integration_id, slack_user_id, SlackFeature.INSIGHT_UNFURL)
+    invite_variant = followup_invite_variant(integration) if invite is not None else None
+    # A reply to the shared message lands in the message's own thread, or in the thread it was posted in.
+    invite_thread_ts = event.get("thread_ts") or event.get("message_ts")
+    if invite_variant is not None and isinstance(invite_thread_ts, str):
+        record_followup_invite_shown(
+            integration,
+            surface=SlackFollowupInviteSurface.UNFURL,
+            variant=invite_variant,
+            channel=channel,
+            thread_ts=invite_thread_ts,
+        )
     capture_slack_event(
         integration,
         "slack app link unfurled",
@@ -1638,6 +1654,8 @@ def handle_posthog_link_unfurl(event: dict, integration: WorkspaceIntegration) -
         compact=compact,
         skipped_count=len(skipped),
         followup_invite_shown=invite is not None,
+        followup_invite_surface=SlackFollowupInviteSurface.UNFURL.value if invite is not None else None,
+        followup_invite_variant=invite_variant,
         charts_queued=charts_queued,
         artifact_image_queued=artifact_image_queued,
         bot_reply=bot_reply_actor is not None,

@@ -29,7 +29,12 @@ import structlog
 
 from posthog.integrations import IntegrationManager, IntegrationNotFound, IntegrationRecord
 
-from products.slack_app.backend.facade.enums import SlackChannelQuestionMode, SlackReactionKind, SlackSetupEntry
+from products.slack_app.backend.facade.enums import (
+    SlackChannelQuestionMode,
+    SlackFollowupInviteSurface,
+    SlackReactionKind,
+    SlackSetupEntry,
+)
 from products.slack_app.backend.facade.types import (
     ChannelJoinResult,
     ChannelOption,
@@ -67,7 +72,12 @@ from products.slack_app.backend.logic.reply_suggestions import (
     report_implementation_button as slack_report_implementation_button,
 )
 from products.slack_app.backend.models import SlackThreadTaskMapping
-from products.slack_app.backend.services.followup_invite import build_followup_invite, build_followup_invite_text
+from products.slack_app.backend.services.followup_invite import (
+    build_alert_followup_invite,
+    build_followup_invite,
+    build_followup_invite_text,
+    record_followup_invite_shown,
+)
 from products.slack_app.backend.services.public_channel_catalog import public_channel_options
 from products.slack_app.backend.services.slack_auth import invalidate_auth_state
 from products.slack_app.backend.services.slack_scopes import SLACK_CANVAS_SCOPE, SLACK_FILE_SCOPE, has_scopes
@@ -113,6 +123,8 @@ __all__ = [
     "slack_shared_channel_allows_replies",
     "slack_thread_is_mapped_to_task",
     "slack_task_notifications_muted",
+    "record_slack_alert_followup_invite_shown",
+    "slack_alert_followup_invite",
     "slack_followup_invite",
     "slack_followup_invite_text",
     "slack_report_implementation_button",
@@ -208,6 +220,39 @@ def slack_followup_invite(
 ) -> dict[str, Any] | None:
     """``slack_followup_invite_text`` as a Slack context block, for a caller that appends blocks."""
     return build_followup_invite(integration, utm_tags=utm_tags, ai_enabled=ai_enabled)
+
+
+def slack_alert_followup_invite(integration: IntegrationRecord) -> dict[str, Any] | None:
+    """The context block inviting the channel to mention the bot about an alert, for the alert's opening message.
+
+    Returns ``None`` unless the rollout flag is on, the organization approved AI data processing, and the
+    install can answer a mention. An install that cannot gets nothing, not the setup link. Never raises,
+    so a failed check costs the alert its invite and not its delivery.
+    """
+    try:
+        (workspace,) = with_teams([integration])
+        return build_alert_followup_invite(
+            workspace, ai_enabled=bool(workspace.team.organization.is_ai_data_processing_approved)
+        )
+    except Exception:
+        logger.warning("slack_app_alert_followup_invite_failed", integration_id=integration.id, exc_info=True)
+        return None
+
+
+def record_slack_alert_followup_invite_shown(integration: IntegrationRecord, *, channel: str, message_ts: str) -> None:
+    """Record that an alert's opening message carried the invite. A later mention in its thread is attributed
+    to the alert. Never raises, because the message is already posted when this runs."""
+    try:
+        (workspace,) = with_teams([integration])
+        record_followup_invite_shown(
+            workspace,
+            surface=SlackFollowupInviteSurface.ALERT,
+            variant="mention",
+            channel=channel,
+            thread_ts=message_ts,
+        )
+    except Exception:
+        logger.warning("slack_app_alert_followup_invite_record_failed", integration_id=integration.id, exc_info=True)
 
 
 def record_slack_feature_used(

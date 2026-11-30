@@ -60,6 +60,9 @@ EGRESS_SOURCE: Final = "alerts"
 SLACK_SEND_TIMEOUT_SECONDS: Final = 6
 SLACK_EDIT_TIMEOUT_SECONDS: Final = 3
 
+# Marks the follow-up invite, which stays the last block of the opening message when its state is edited in.
+FOLLOWUP_INVITE_BLOCK_ID: Final = "alerts_followup_invite"
+
 # What Slack answers when it cannot fetch an image block, such as an expired chart URL. It refuses
 # the whole message, so the message goes again without its image rather than not at all.
 IMAGE_REFUSAL: Final = "invalid_blocks"
@@ -181,6 +184,31 @@ def _with_untracked_groups(content: SlackMessageContent, message: AlertMessage) 
     return SlackMessageContent(text=content.text, blocks=content.blocks, attachments=attachments)
 
 
+def _followup_invite(integration: IntegrationRecord) -> dict[str, Any] | None:
+    # Imported here because source apps reach this module from ready(), and the Slack app facade
+    # would load that whole app into every process at startup.
+    from products.slack_app.backend.facade.api import slack_alert_followup_invite  # noqa: PLC0415
+
+    invite = slack_alert_followup_invite(integration)
+    return {**invite, "block_id": FOLLOWUP_INVITE_BLOCK_ID} if invite is not None else None
+
+
+def _with_followup_invite(content: SlackMessageContent, invite: dict[str, Any]) -> SlackMessageContent:
+    """`invite` as the last block of the card. A source that renders into attachments shows its card there,
+    and a top-level block would sit above the card and replace the `text` Slack shows with it."""
+    if not content.attachments:
+        return SlackMessageContent(text=content.text, blocks=[*content.blocks, invite])
+    last = content.attachments[-1]
+    attachments = [*content.attachments[:-1], {**last, "blocks": [*last.get("blocks", []), invite]}]
+    return SlackMessageContent(text=content.text, blocks=content.blocks, attachments=attachments)
+
+
+def _record_followup_invite_shown(integration: IntegrationRecord, *, channel: str, message_ts: str) -> None:
+    from products.slack_app.backend.facade.api import record_slack_alert_followup_invite_shown  # noqa: PLC0415
+
+    record_slack_alert_followup_invite_shown(integration, channel=channel, message_ts=message_ts)
+
+
 def _without_image_content(content: SlackMessageContent) -> SlackMessageContent:
     return SlackMessageContent(
         text=content.text,
@@ -255,6 +283,8 @@ def _with_state_line(blocks: list[dict[str, Any]], state_line: str) -> list[dict
     The state line is platform text, built from a state and a time, so it is not escaped.
     A source renderer promises no trailing action row, so an empty list appends instead.
     """
+    if blocks and blocks[-1].get("block_id") == FOLLOWUP_INVITE_BLOCK_ID:
+        return [*_with_state_line(blocks[:-1], state_line), blocks[-1]]
     if not blocks:
         return [context_block(state_line)]
     return [*blocks[:-1], context_block(state_line), blocks[-1]]
@@ -307,12 +337,13 @@ class SlackTransport:
         if workspace_id is None or channel is None:
             raise DeliveryError("This Slack destination is missing its workspace or channel.")
 
-        slack = SlackIntegration(
-            self._integration(team_id=team_id, workspace_id=workspace_id),
-            source=EGRESS_SOURCE,
-            timeout_seconds=SLACK_SEND_TIMEOUT_SECONDS,
-        )
+        integration = self._integration(team_id=team_id, workspace_id=workspace_id)
+        slack = SlackIntegration(integration, source=EGRESS_SOURCE, timeout_seconds=SLACK_SEND_TIMEOUT_SECONDS)
         content = content_for(team_id=team_id, message=message)
+        # Replies post into the opening message's thread, so its invite already covers them.
+        invite = _followup_invite(integration) if in_reply_to is None else None
+        if invite is not None:
+            content = _with_followup_invite(content, invite)
 
         def post(content: SlackMessageContent) -> Any:
             return post_message(
@@ -348,6 +379,8 @@ class SlackTransport:
         timestamp = response.get("ts")
         if not timestamp:
             raise DeliveryError("Slack accepted the message but returned no timestamp to reply to.")
+        if invite is not None:
+            _record_followup_invite_shown(integration, channel=channel, message_ts=timestamp)
         root_content = None
         if in_reply_to is None:
             root_content = {"blocks": content.blocks, "text": content.text}

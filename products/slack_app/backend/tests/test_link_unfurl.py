@@ -50,6 +50,7 @@ from products.release.backend.facade import (
 from products.signals.backend.models import SignalReport
 from products.slack_app.backend.api import ROUTE_HANDLED_LOCALLY, route_posthog_code_event_to_relevant_region
 from products.slack_app.backend.models import SlackChannel, SlackThreadTaskMapping
+from products.slack_app.backend.services.followup_invite import followup_invite_surface_for_thread
 from products.slack_app.backend.services.slack_auth import write_auth_state_ok
 from products.slack_app.backend.services.slack_scopes import REQUIRED_SLACK_SCOPES
 from products.slack_app.backend.slack_link_unfurl import (
@@ -826,6 +827,42 @@ class TestHandlePosthogLinkUnfurl(APIBaseTest):
         assert "Set up the @PostHog bot" in text
         assert "about this insight here" in text
         assert "mention" not in text
+
+    @parameterized.expand(
+        [
+            ("mentionable_install", True, "C-MENTION", "mention", "unfurl"),
+            ("legacy_install", False, "C-SETUP", "setup", None),
+        ]
+    )
+    @patch("products.slack_app.backend.slack_link_unfurl.capture_slack_event")
+    @patch("products.slack_app.backend.api.resolve_slack_user")
+    @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")
+    def test_unfurl_invite_reports_its_surface_and_variant(
+        self,
+        _name: str,
+        bot_ready: bool,
+        channel: str,
+        variant: str,
+        thread_surface: str | None,
+        mock_slack_integration_class: MagicMock,
+        mock_resolve: MagicMock,
+        mock_capture: MagicMock,
+    ) -> None:
+        if bot_ready:
+            self._make_bot_ready()
+        else:
+            self.integration.config = {"scope": "links:read,chat:write"}
+            self.integration.save()
+        mock_resolve.return_value = MagicMock(user=self.user)
+        mock_slack_integration_class.return_value.client = MagicMock()
+
+        self._unfurl_links([f"http://testserver/project/{self.team.pk}/insights/{self.insight.short_id}"], channel)
+
+        unfurled = next(call for call in mock_capture.call_args_list if call.args[1] == "slack app link unfurled")
+        assert unfurled.kwargs["followup_invite_surface"] == "unfurl"
+        assert unfurled.kwargs["followup_invite_variant"] == variant
+        # Only the mention invite can lead to a mention in the shared message's thread.
+        assert followup_invite_surface_for_thread("TSlack01", channel, "123.456") == thread_surface
 
     @patch("products.slack_app.backend.api.resolve_slack_user")
     @patch("products.slack_app.backend.slack_link_unfurl.SlackIntegration")

@@ -46,3 +46,11 @@ class SlackThreadJoinMode(LabeledStrEnum):
 class SlackSetupEntry(LabeledStrEnum):
     SLACK_PAGE = "slack_page", "The Slack page in PostHog"
     OTHER = "other", "Another place, such as a channel picker"
+
+
+class SlackFollowupInviteSurface(LabeledStrEnum):
+    """The PostHog message a follow-up invite sat under. A mention in that message's thread carries it as
+    ``followup_invite_surface``, so a first mention can be attributed to the surface that asked for it."""
+
+    ALERT = "alert", "Alert"
+    UNFURL = "unfurl", "Link unfurl"

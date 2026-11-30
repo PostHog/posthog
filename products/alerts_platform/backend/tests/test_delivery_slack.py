@@ -47,6 +47,7 @@ from products.alerts_platform.backend.facade.contracts import (
 from products.alerts_platform.backend.temporal.workflows import DELIVERY_START_TO_CLOSE
 from products.alerts_platform.backend.tests.delivery_messages import ALERT_URL, alert_message, announced_transition
 from products.alerts_platform.backend.tests.recorded_metrics import recorded_metrics
+from products.slack_app.backend.facade.testing import REQUIRED_SLACK_SCOPES
 
 MESSAGE = alert_message(
     headline="API errors is firing",
@@ -224,6 +225,49 @@ class TestSlackTransport(APIBaseTest):
         blocks = update.call_args.kwargs["blocks"]
         assert [*blocks[:-2], blocks[-1]] == opening
         assert blocks[-2] == {"type": "context", "elements": [{"type": "mrkdwn", "text": "Resolved as of 14:32 UTC"}]}
+
+    @parameterized.expand(
+        [
+            ("opening_with_flag", True, False, True),
+            ("opening_without_flag", False, False, False),
+            ("reply_with_flag", True, True, False),
+        ]
+    )
+    def test_only_the_opening_message_invites_a_mention_and_only_with_the_flag(
+        self, _name: str, flag_on: bool, reply: bool, invited: bool
+    ) -> None:
+        self.integration.config = {"scope": ",".join(sorted(REQUIRED_SLACK_SCOPES))}
+        self.integration.save()
+        in_reply_to = MessageHandle(external_ref={"channel": "C-ENG", "ts": "1699999999.9"}) if reply else None
+
+        with (
+            patch("products.slack_app.backend.feature_flags.posthoganalytics.feature_enabled", return_value=flag_on),
+            patch("products.slack_app.backend.analytics.ph_background_capture") as capture,
+        ):
+            handle, post = self._send(in_reply_to=in_reply_to)
+
+        blocks = post.call_args.kwargs["blocks"]
+        captured = [call.kwargs for call in capture.return_value.call_args_list]
+        if not invited:
+            assert blocks == blocks_for(MESSAGE)
+            assert captured == []
+            return
+        assert blocks[:-1] == blocks_for(MESSAGE)
+        assert "mention *@PostHog*" in blocks[-1]["elements"][0]["text"]
+        assert [(event["event"], event["properties"]["followup_invite_surface"]) for event in captured] == [
+            ("slack app followup invite shown", "alert")
+        ]
+        assert captured[0]["properties"]["slack_session_id"] == "T-1:C-ENG:1700000000.1"
+
+        with patch("products.alerts_platform.backend.delivery.slack.SlackIntegration") as slack_integration:
+            SlackTransport().edit_root(
+                team_id=self.team.id, target=self.target, root=handle, state_line="Resolved as of 14:32 UTC"
+            )
+        edited = slack_integration.return_value.client.chat_update.call_args.kwargs["blocks"]
+        # The state line goes above the buttons, and the invite stays under them.
+        assert edited[-1] == blocks[-1]
+        assert edited[-2] == blocks[-2]
+        assert edited[-3] == {"type": "context", "elements": [{"type": "mrkdwn", "text": "Resolved as of 14:32 UTC"}]}
 
     def test_a_workspace_another_team_owns_is_refused(self) -> None:
         # An unscoped lookup finds the integration by id alone and sends into it.
