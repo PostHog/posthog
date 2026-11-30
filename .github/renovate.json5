@@ -302,9 +302,9 @@
       matchPackageNames: ['@connectrpc/connect', '@connectrpc/connect-node'],
       groupName: 'npm connectrpc non-major',
     },
-    // Holds. A person checked each of these packages and found that a later minor or patch release breaks the build
-    // or changes behavior that no test covers. The comment above each name gives the reason.
-    // A held package gets no minor or patch update, and its major updates still wait for approval on the dashboard.
+    // Each of these packages has a later minor or patch release that breaks the build or changes behavior
+    // that no test covers. The comment above each name gives the reason.
+    // Major updates of a held package still wait for approval on the dashboard.
     // A hold also stops a security fix that ships as a minor or patch release, because `vulnerabilityAlerts` is off
     // and no other rule opens a PR for it. A person takes that fix by hand or lifts the hold.
     // To lift a hold, delete the name. The package then joins the PR of its area in the next window
@@ -327,7 +327,7 @@
         '@clickhouse/client',
         // 6.3.1 makes Tab end a keyboard drag in sortable tables
         '@dnd-kit/core',
-        // 1.4 and 1.5 need code changes, and the four packages move together
+        // 1.4 and 1.5 need code changes, and these packages move together
         '@earendil-works/pi-*',
         // 0.27.20 pulls `@floating-ui/dom` 1.8, which changes where popovers render
         '@floating-ui/react',
@@ -335,11 +335,15 @@
         '@mathjax/src',
         // 0.166 and later break subscription-mode resume
         '@openai/codex',
-        // 0.220 changes the `BatchLogRecordProcessor` constructor
+        // 0.220 changes the `BatchLogRecordProcessor` constructor.
+        // These packages release together, and `sdk-node` requires the exact version of each exporter
         '@opentelemetry/api-logs',
         '@opentelemetry/exporter-logs-otlp-http',
+        '@opentelemetry/exporter-metrics-otlp-http',
+        '@opentelemetry/exporter-trace-otlp-grpc',
         '@opentelemetry/exporter-trace-otlp-http',
         '@opentelemetry/sdk-logs',
+        '@opentelemetry/sdk-node',
         // 1.6 needs code changes for its type arguments
         '@pierre/diffs',
         // The checked-in sprites must be refreshed with it
@@ -358,7 +362,7 @@
         '@temporalio/*',
         // 3.29.2 and later change the saved HTML of text cards, and 3.30 has a regression (ueberdosis/tiptap#8496)
         '@tiptap/*',
-        // The types follow the bun 1.3 that flox ships
+        // The types follow the bun version that flox ships
         '@types/bun',
         // Later releases add type errors
         '@types/luxon',
@@ -392,10 +396,14 @@
         'elkjs',
         // 10.5 moves to Unicode 17, which changes emoji matching in replay
         'emoji-regex',
-        // These change CSS output: esbuild 0.28, esbuild-sass-plugin 3.7 and tailwindcss 4.3.3
+        // These change CSS output: esbuild 0.28, esbuild-sass-plugin 3.7 and tailwindcss 4.3.3.
+        // Each `@tailwindcss` compiler package requires the exact `tailwindcss` of its own version
         'esbuild',
         'esbuild-sass-plugin',
         'tailwindcss',
+        '@tailwindcss/oxide',
+        '@tailwindcss/postcss',
+        '@tailwindcss/vite',
         // 12.43 changes `AnimatePresence` ordering
         'framer-motion',
         'motion',
@@ -426,8 +434,10 @@
         // 8.46 and 2.9 need code or config changes
         'orval',
         'ts-json-schema-generator',
-        // 1.79 and later turn on React compiler rules, which add warnings across the frontend
+        // 1.79 and later turn on React compiler rules, which add warnings across the frontend.
+        // The plugin has the same version as `oxlint`
         'oxlint',
+        'oxlint-plugin-eslint',
         // 5.5.5 changes delimiter guessing for uploaded CSVs
         'papaparse',
         // 3.9 reformats the generated API client
@@ -467,8 +477,6 @@
         // `geoip2` 5.3 needs `aiohttp` 3.14
         'aiohttp',
         'geoip2',
-        // 0.32 adds a `min_size` floor
-        'asyncpg',
         // 12.28 and later need a newer Azurite than the test stack runs
         'azure-storage-blob',
         // Later releases add mypy errors
@@ -494,12 +502,12 @@
         'fakeredis',
         // Every release changes company domain parsing
         'free-email-domains',
-        // 2026.2 and later list keys with a trailing slash, so folder placeholders appear as files in warehouse sources
-        'fsspec',
+        // 2026.2 and later require an `fsspec` that lists keys with a trailing slash, so folder placeholders appear as files in warehouse sources
         's3fs',
         // 3.42.2 and later stop retrying TLS errors (googleapis/google-cloud-python#18178)
         'google-cloud-bigquery',
-        // 4.3 changes how saved conversations restore
+        // 4.3 changes how saved conversations restore, and later `langgraph` releases require it
+        'langgraph',
         'langgraph-checkpoint',
         // 1.30 changes redirect handling for user MCP servers
         'mcp',
@@ -533,8 +541,6 @@
         'temporalio',
         // Forces `urllib3` 2
         'types-requests',
-        // The llm-gateway image starts `uvicorn.workers.UvicornWorker`, which later releases deprecate
-        'uvicorn',
         // 3.4 changes quantile and MAE leaf values, and the autoresearch sandbox image pins the same version
         'xgboost',
       ],
@@ -588,8 +594,9 @@
         'simd-json',
         // Needs `gimli` 0.33 changes in the CLI
         'symbolic',
-        // `testcontainers-modules` needs ^0.27
+        // `testcontainers-modules` 0.15 needs `testcontainers` ^0.27, so the two move together
         'testcontainers',
+        'testcontainers-modules',
         // `decode` takes `&[Rank]`
         'tiktoken-rs',
         // Negotiates SCRAM-SHA-256-PLUS against the connection poolers, which no local test covers
