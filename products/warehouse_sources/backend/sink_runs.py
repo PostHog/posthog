@@ -22,6 +22,7 @@ from products.warehouse_sources.backend.models.external_data_destination import 
     get_or_create_warehouse_destination,
 )
 from products.warehouse_sources.backend.models.external_data_job import ExternalDataJob
+from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_sink import ExternalDataSink, ExternalDataSinkRun
 from products.warehouse_sources.backend.temporal.data_imports.metrics import LOCK_TAKEOVER_LATEST_ERROR
 
@@ -59,7 +60,18 @@ def create_sink_runs(*, job_id: str, team_id: int, schema_id: str, destination_i
         if status != ExternalDataJob.Status.RUNNING:
             return
 
-        if not destination_ids:
+        if not ExternalDataSchema.objects.filter(id=schema_id, team_id=team_id).exists():
+            return
+        if destination_ids:
+            # The job's ids come from this team's own links. Re-scoping them keeps a sink from ever
+            # pointing at another team's destination, as every other reader of these ids does.
+            destination_ids = [
+                str(destination_id)
+                for destination_id in ExternalDataDestination.objects.for_team(team_id, canonical=True)
+                .filter(id__in=destination_ids)
+                .values_list("id", flat=True)
+            ]
+        else:
             destination_ids = [str(get_or_create_warehouse_destination(team_id).id)]
 
         sinks = ExternalDataSink.objects.for_team(team_id, canonical=True)

@@ -6,6 +6,8 @@ from django.db import IntegrityError, transaction
 
 from parameterized import parameterized
 
+from posthog.models.team import Team
+
 from products.warehouse_sources.backend.models.external_data_destination import (
     ExternalDataDestination,
     get_or_create_warehouse_destination,
@@ -116,6 +118,33 @@ class TestSinkRuns(BaseTest):
         assert (
             ExternalDataSink.objects.for_team(self.team.pk).get(schema=self.schema).destination_id == self.warehouse.id
         )
+
+    def test_create_sink_runs_ignores_another_teams_destination_and_schema(self) -> None:
+        other_team = Team.objects.create(organization=self.organization, name="other")
+        foreign = ExternalDataDestination.objects.for_team(other_team.pk).create(
+            team_id=other_team.pk, type=ExternalDataDestination.Type.POSTGRES, name="Foreign"
+        )
+
+        self._create(destination_ids=[str(self.postgres.id), str(foreign.id)])
+
+        assert set(self._sinks()) == {"postgres"}
+        assert self._sinks()["postgres"].external_destination_id == str(self.postgres.id)
+
+        foreign_schema = ExternalDataSchema.objects.create(
+            team_id=other_team.pk,
+            source=ExternalDataSource.objects.create(
+                team_id=other_team.pk, source_id="s", connection_id="c", status="Completed", source_type="Postgres"
+            ),
+            name="orders",
+        )
+        self.job = self._job()
+        create_sink_runs(
+            job_id=str(self.job.id),
+            team_id=self.team.pk,
+            schema_id=str(foreign_schema.id),
+            destination_ids=[str(self.postgres.id)],
+        )
+        assert self._sink_run_count() == 0
 
     def test_create_sink_runs_skips_a_job_that_is_no_longer_running(self) -> None:
         self._set_job(status=ExternalDataJob.Status.FAILED)
