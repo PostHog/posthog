@@ -1070,11 +1070,6 @@
     "task_queues": "ANALYTICS_PLATFORM_TASK_QUEUE"
   },
   {
-    "temporal_workflow_type": "purge-deleted-recording-metadata",
-    "product": "temporal/session_replay",
-    "task_queues": "SESSION_REPLAY_TASK_QUEUE"
-  },
-  {
     "temporal_workflow_type": "pylon-import-batch",
     "product": "conversations",
     "task_queues": "VIDEO_EXPORT_TASK_QUEUE"

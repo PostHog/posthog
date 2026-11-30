@@ -324,6 +324,7 @@ def _contains_user_hogql_label() -> str:
 
 EXTENDED_CACHE_AGE = timedelta(days=1)
 CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
+CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
     "unavailable": "follower_ran_alone",
@@ -2100,6 +2101,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     # leaving a `results=[]` placeholder on the returned model.
     serve_raw_cached_results: bool = False
     raw_cached_results_bytes: Optional[bytes] = None
+    # What the run that filled the cache reported about itself, read back with the entry for its cache-hit event.
+    _cached_computed_run: Optional[dict[str, Any]] = None
     # Set by plan_cache_key, so the next run reuses the key instead of building it again.
     planned_cache_key: Optional[str] = None
     cache_key_ignored_fields: ClassVar[tuple[CacheKeyIgnoredField, ...]] = ()
@@ -2393,6 +2396,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         cached_response: CR | CacheMissResponse
         cached_response_candidate: Optional[dict]
         self.raw_cached_results_bytes = None
+        self._cached_computed_run = None
         raw_results: Optional[bytes] = None
         # The breaker record is only needed here to gate async dispatch; blocking execution is
         # gated once, inside _execute_and_cache_blocking.
@@ -2431,6 +2435,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 cached_response_candidate["results"] = []
             cached_response_candidate["is_cached"] = True
             self._read_cache_entry_freshness(cached_response_candidate.pop(CACHE_ENTRY_FRESHNESS_KEY, None))
+            computed_run = cached_response_candidate.pop(CACHE_ENTRY_COMPUTED_RUN_KEY, None)
+            self._cached_computed_run = computed_run if isinstance(computed_run, dict) else None
             # When rolling out schema changes, cached responses may not match the new schema.
             # Trigger recomputation in this case.
             try:
@@ -2459,7 +2465,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if custom_names_modified:
                 # Update cache with patched response so subsequent requests get the updated names
                 cache_manager.store_result(
-                    response=self._cache_entry_with_freshness(cached_response.model_dump()),
+                    response=self._cache_entry(cached_response.model_dump(), computed_run=self._cached_computed_run),
                     target_age=cached_response.cache_target_age,
                 )
 
@@ -3022,6 +3028,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 "last_refresh": last_refresh.isoformat() if last_refresh else None,
             }
             tag_current_slo(execution_path=execution_path, cache_hit=True, **cache_tracking_props)
+            cache_tracking_props.update(self._cached_computed_run or {})
             self._serve_query_scan(results, query_run.user)
         else:
             tag_current_slo(execution_path="cache_miss", cache_hit=False)
@@ -3278,7 +3285,9 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if cacheable:
                 with self.timings.measure("cache_write"):
                     stored = cache_manager.store_result(
-                        response=self._cache_entry_with_freshness(fresh_response_dict),
+                        response=self._cache_entry(
+                            fresh_response_dict, computed_run=self._computed_run_record(query_duration_ms)
+                        ),
                         # This would be a possible place to decide to not ever keep this cache warm
                         # Example: Not for super quickly calculated insights
                         # Set target_age to None in that case
@@ -3712,6 +3721,23 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     def _query_executed_event_properties(self) -> dict[str, Any]:
         """Runner-specific properties for the `query executed` event of a run that computed its result."""
         return {}
+
+    def _computed_run_event_properties(self) -> dict[str, Any]:
+        """Properties of the run that computed a result, stored with it and repeated on the `query executed`
+        event of each cache hit that serves it. Use the names the computing run's event gives them.
+        """
+        return {}
+
+    def _computed_run_record(self, query_duration_ms: Optional[float]) -> Optional[dict[str, Any]]:
+        properties = self._computed_run_event_properties()
+        if not properties:
+            return None
+        # Not `query_duration_ms`, which on a cache hit would read as the duration of the hit itself.
+        return {**properties, "computed_query_duration_ms": query_duration_ms}
+
+    def _cache_entry(self, response: dict[str, Any], *, computed_run: Optional[dict[str, Any]]) -> dict[str, Any]:
+        entry = self._cache_entry_with_freshness(response)
+        return {**entry, CACHE_ENTRY_COMPUTED_RUN_KEY: computed_run} if computed_run else entry
 
     def _cache_entry_with_freshness(self, response: dict[str, Any]) -> dict[str, Any]:
         """Adds the runner's freshness decision to a cache entry before it is stored.
