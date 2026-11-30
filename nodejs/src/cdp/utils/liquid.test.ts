@@ -149,7 +149,7 @@ describe('LiquidRenderer', () => {
                 'Liquid template error at "a.b": tag "invalid" not found',
             ],
             ['an array item', { list: ['ok', '{% if x %}'] }, 'Liquid template error at "list[1]":'],
-            ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, 'Liquid template error at "a.b.c":'],
+            ['a key that holds a dot', { 'a.b': { c: '{% if %}' } }, `Liquid template error at "['a.b'].c":`],
             [
                 'a template over the parse length limit',
                 { body: `{{ x }}${'a'.repeat(5_000_001)}` },

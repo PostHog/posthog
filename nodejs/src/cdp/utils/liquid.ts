@@ -361,11 +361,19 @@ export class LiquidRenderer {
 
 type LeafPath = { parent: LeafPath | null; key: string | number }
 
+const PLAIN_KEY = /^[A-Za-z_$][\w$]*$/
+
 const formatLeafPath = (node: LeafPath | null): string => {
     const segments: string[] = []
     for (let current = node; current; current = current.parent) {
         const { parent, key } = current
-        segments.push(typeof key === 'number' ? `[${key}]` : parent ? `.${key}` : key)
+        if (typeof key === 'number') {
+            segments.push(`[${key}]`)
+        } else if (!PLAIN_KEY.test(key)) {
+            segments.push(`['${key.replace(/['\\]/g, '\\$&')}']`)
+        } else {
+            segments.push(parent ? `.${key}` : key)
+        }
     }
     return segments.reverse().join('')
 }
