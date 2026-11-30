@@ -127,9 +127,8 @@ export default defineConfig(({ mode }) => {
       },
       cacheDir: ".vite/cache",
       build: {
-        // The externals below list exactly what stays unbundled. electron-vite's
-        // default externalizes every package.json dependency, which leaves
-        // require() calls for workspace packages that cannot resolve at runtime.
+        // rolldownOptions.external lists what stays unbundled. Workspace packages such
+        // as @posthog/agent export only `import` conditions, so they fail as externals.
         externalizeDeps: false,
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
@@ -137,10 +136,7 @@ export default defineConfig(({ mode }) => {
         sourcemap: true,
         minify: false,
         reportCompressedSize: false,
-        commonjsOptions: {
-          transformMixedEsModules: true,
-        },
-        rollupOptions: {
+        rolldownOptions: {
           input: {
             bootstrap: path.resolve(__dirname, "src/main/bootstrap.ts"),
             "workspace-server": require.resolve(
@@ -186,7 +182,7 @@ export default defineConfig(({ mode }) => {
         outDir: path.join(__dirname, ".vite/build"),
         emptyOutDir: false,
         sourcemap: true,
-        rollupOptions: {
+        rolldownOptions: {
           input: { preload: path.resolve(__dirname, "src/main/preload.ts") },
           output: {
             format: "cjs",
@@ -252,7 +248,7 @@ export default defineConfig(({ mode }) => {
       build: {
         outDir: path.join(__dirname, ".vite/renderer/main_window"),
         sourcemap: true,
-        rollupOptions: {
+        rolldownOptions: {
           input: {
             main_window: path.resolve(__dirname, "index.html"),
           },

@@ -27,11 +27,8 @@ export default defineConfig({
   },
   server: {
     fs: {
-      // Vite refuses `?raw` imports outside `fs.allow`, which defaults to this
-      // workspace root. sandboxRuntime.test.ts reads the canvas builder from
-      // products/canvas, so allow its directory and keep the default root.
-      // A file entry does not work, because Vite also checks the id with the
-      // `?raw` query attached.
+      // Keeps the workspace root and adds the canvas builder for sandboxRuntime.test.ts.
+      // A file entry fails, because Vite checks the id with `?raw` attached.
       allow: [
         fileURLToPath(new URL("../..", import.meta.url)),
         fileURLToPath(
