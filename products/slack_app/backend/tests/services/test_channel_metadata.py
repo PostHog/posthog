@@ -178,6 +178,19 @@ class TestRefreshChannelMetadata:
 
         assert SlackChannel.objects.get(slack_channel_id="C01").topic == "Replays"
 
+    def test_turning_the_notes_off_while_slack_answers_keeps_the_description_deleted(self) -> None:
+        SlackChannel.objects.create(slack_workspace_id="T01", slack_channel_id="C01")
+        slack = _slack()
+
+        def turned_off_meanwhile(channel: str) -> dict:
+            SlackChannel.objects.filter(slack_channel_id=channel).update(context_opted_out_at=timezone.now())
+            return {"channel": {"is_channel": True, "topic": {"value": "Replays"}}}
+
+        slack.client.conversations_info.side_effect = turned_off_meanwhile
+
+        assert not refresh_channel_metadata(slack, slack_workspace_id="T01", slack_channel_id="C01")
+        assert SlackChannel.objects.get(slack_channel_id="C01").topic == ""
+
     def test_a_channel_that_turned_the_notes_off_is_not_read(self) -> None:
         SlackChannel.objects.create(
             slack_workspace_id="T01", slack_channel_id="C01", context_opted_out_at=timezone.now()

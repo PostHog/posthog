@@ -20,6 +20,7 @@ def described_channel(workspace_integration):
         topic="Owned by <!subteam^S01|@team-replay>",
         owner_groups=[{"id": "S01", "handle": "team-\nreplay"}, {"id": "S02", "handle": ""}],
         description_refreshed_at=timezone.now(),
+        context_enrolled_at=timezone.now(),
     )
 
 
@@ -51,6 +52,17 @@ class TestChannelContextForPrompt:
             assert context is not None
             assert all(line in context.splitlines() for line in expected_lines)
             assert "S02" not in context
+
+    @pytest.mark.parametrize(
+        "change", [{"context_enrolled_at": None}, {"context_opted_out_at": timezone.now()}], ids=["no_notice", "off"]
+    )
+    def test_leaves_out_a_channel_that_got_no_notice_or_turned_the_notes_off(
+        self, workspace_integration, described_channel, change
+    ) -> None:
+        SlackChannel.objects.filter(id=described_channel.id).update(**change)
+
+        with patch(f"{MODULE}.is_slack_app_channel_context_prompt_enabled", return_value=True):
+            assert channel_context_for_prompt(workspace_integration, "C01") is None
 
     def test_a_failed_read_leaves_the_context_out_instead_of_failing_the_task(
         self, workspace_integration, described_channel
