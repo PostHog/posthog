@@ -8,7 +8,7 @@ from urllib.parse import urlencode
 import requests
 from structlog.types import FilteringBoundLogger
 
-from products.warehouse_sources.sources.render.settings import RENDER_ENDPOINTS, RenderEndpointConfig
+from products.warehouse_sources.sources.render.settings import RENDER_ENDPOINTS, ParentExclusion, RenderEndpointConfig
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     RetryableHTTPError,
@@ -327,11 +327,10 @@ def _iter_parent_rows(
         yield from rows
 
 
-def _excludes_parent(row: dict[str, Any], exclude_parent_when: tuple[str, str] | None) -> bool:
+def _excludes_parent(row: dict[str, Any], exclude_parent_when: ParentExclusion | None) -> bool:
     if exclude_parent_when is None:
         return False
-    field, value = exclude_parent_when
-    return row.get(field) == value
+    return row.get(exclude_parent_when.field) == exclude_parent_when.value
 
 
 def _get_top_level_rows(

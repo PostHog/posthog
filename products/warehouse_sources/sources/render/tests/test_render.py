@@ -314,20 +314,10 @@ class TestFanOut:
         assert result.raised is None
         assert result.rows == [{parent_key: second_parent, "id": "row-2"}]
 
-    @parameterized.expand(
-        [
-            ("deploys_bad_request", "deploys", 400),
-            ("deploys_forbidden", "deploys", 403),
-            # A service that is not a cron job still fails loudly: the type exclusion only covers
-            # the known cause, so this is not the same path `test_excludes_cron_job_services...` takes.
-            ("instances_bad_request_non_cron_job", "instances", 400),
-        ]
-    )
-    def test_rejected_parent_still_fails_for_endpoints_without_skip_flag(
-        self, _name: str, endpoint: str, status: int
-    ) -> None:
+    @parameterized.expand([("bad_request", 400), ("forbidden", 403)])
+    def test_rejected_parent_still_fails_for_endpoints_without_skip_flag(self, _name: str, status: int) -> None:
         result = _run(
-            endpoint,
+            "deploys",
             [
                 *_pages(self.SERVICES_PAGE),
                 ScriptedResponse(status=status, json={"message": "rejected"}),
@@ -336,24 +326,32 @@ class TestFanOut:
 
         assert isinstance(result.raised, requests.HTTPError)
 
-    def test_excludes_cron_job_services_without_requesting_their_instances(self) -> None:
+    def test_excludes_cron_jobs_and_still_skips_other_rejected_services(self) -> None:
         # Cron jobs run as discrete job executions, not instances, and Render 400s this endpoint
-        # for them. The parent's own `type` filters them out before any request, unlike every
-        # other skipped-parent case above, which relies on the 400 response itself.
+        # for them: the parent's own `type` filters them out before any request is made for it.
+        # A service of a different, unconfirmed type that still 400s falls back to
+        # `skip_parent_on_bad_request`, so neither cause can fail the rest of the table.
         services_page = [
             {"service": {"id": "srv-1", "type": "cron_job", "createdAt": "2024-01-01T00:00:00Z"}},
-            {"service": {"id": "srv-2", "type": "web_service", "createdAt": "2024-02-01T00:00:00Z"}},
+            {"service": {"id": "srv-2", "type": "static_site", "createdAt": "2024-02-01T00:00:00Z"}},
+            {"service": {"id": "srv-3", "type": "web_service", "createdAt": "2024-03-01T00:00:00Z"}},
         ]
         result = _run(
             "instances",
-            _pages(services_page, [{"id": "ins-1", "createdAt": "2026-01-01T00:00:00Z"}]),
+            [
+                *_pages(services_page),
+                ScriptedResponse(status=400, json={"message": "rejected"}),
+                *_pages([{"id": "ins-1", "createdAt": "2026-01-01T00:00:00Z"}]),
+            ],
         )
 
         assert result.raised is None
         instance_requests = [request for request in result.requests if "/instances" in request.path]
-        assert len(instance_requests) == 1
-        assert instance_requests[0].path == "/v1/services/srv-2/instances"
-        assert result.rows == [{"serviceId": "srv-2", "id": "ins-1", "createdAt": "2026-01-01T00:00:00Z"}]
+        assert [request.path for request in instance_requests] == [
+            "/v1/services/srv-2/instances",
+            "/v1/services/srv-3/instances",
+        ]
+        assert result.rows == [{"serviceId": "srv-3", "id": "ins-1", "createdAt": "2026-01-01T00:00:00Z"}]
 
     @parameterized.expand(
         [
