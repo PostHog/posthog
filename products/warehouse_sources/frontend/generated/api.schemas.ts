@@ -1756,7 +1756,7 @@ export interface ExternalDataJobSinkApi {
      * * `primary` - Primary
      * * `scd2` - SCD2 */
     readonly role: ExternalDataSinkRoleEnumApi
-    /** What happened to this sink in the run. `cancelled` means another sink failed the run before this one finished.
+    /** What happened to this sink in the run. `cancelled` means the run ended before this sink finished: another sink or the source failed it, a billing limit stopped it, or it was cancelled.
      *
      * * `running` - Running
      * * `completed` - Completed

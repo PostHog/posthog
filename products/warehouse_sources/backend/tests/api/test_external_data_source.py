@@ -7529,43 +7529,43 @@ class TestExternalDataSource(APIBaseTest):
         )
         return job
 
-    @parameterized.expand([("no_sink_runs", None), ("warehouse_only", 0), ("warehouse_and_postgres", 1)])
-    def test_source_jobs_show_each_sink(self, _name: str, external_destinations: int | None) -> None:
-        source = self._create_external_data_source()
-        schema = self._create_external_data_schema(source.pk)
-        if external_destinations is None:
-            ExternalDataJob.objects.create(
-                team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
-            )
-        else:
-            postgres = ExternalDataDestination.objects.for_team(self.team.pk).create(
-                team_id=self.team.pk, type=ExternalDataDestination.Type.POSTGRES, name="Analytics Postgres"
-            )
-            destination_ids = (
-                [str(get_or_create_warehouse_destination(self.team.pk).id), str(postgres.id)]
-                if external_destinations
-                else []
-            )
-            job = self._job_with_sinks(source, schema, destination_ids)
-            if external_destinations:
-                fail_sink_run(
-                    job_id=str(job.id), team_id=self.team.pk, sink_id=self._sink_id(job, postgres.id), error="refused"
-                )
-
+    def _jobs_sinks(self, source) -> list[tuple[str, str, str | None]]:
         response = self.client.get(f"/api/environments/{self.team.pk}/external_data_sources/{source.pk}/jobs")
-
         assert response.status_code == status.HTTP_200_OK
-        sinks = [
+        return [
             (sink["destination_type"], sink["status"], sink["latest_error"]) for sink in response.json()[0]["sinks"]
         ]
-        assert (
-            sinks
-            == {
-                None: [],
-                0: [("PostHogWarehouse", "running", None)],
-                1: [("Postgres", "failed", "refused"), ("PostHogWarehouse", "running", None)],
-            }[external_destinations]
+
+    def test_source_jobs_show_no_sinks_for_a_run_without_sink_runs(self) -> None:
+        source = self._create_external_data_source()
+        schema = self._create_external_data_schema(source.pk)
+        ExternalDataJob.objects.create(
+            team=self.team, pipeline=source, schema=schema, status=ExternalDataJob.Status.RUNNING
         )
+
+        assert self._jobs_sinks(source) == []
+
+    def test_source_jobs_show_the_warehouse_sink_of_a_warehouse_only_run(self) -> None:
+        source = self._create_external_data_source()
+        schema = self._create_external_data_schema(source.pk)
+        self._job_with_sinks(source, schema, [])
+
+        assert self._jobs_sinks(source) == [("PostHogWarehouse", "running", None)]
+
+    def test_source_jobs_show_each_sink_of_a_run_with_two_destinations(self) -> None:
+        source = self._create_external_data_source()
+        schema = self._create_external_data_schema(source.pk)
+        postgres = ExternalDataDestination.objects.for_team(self.team.pk).create(
+            team_id=self.team.pk, type=ExternalDataDestination.Type.POSTGRES, name="Analytics Postgres"
+        )
+        job = self._job_with_sinks(
+            source, schema, [str(get_or_create_warehouse_destination(self.team.pk).id), str(postgres.id)]
+        )
+        fail_sink_run(
+            job_id=str(job.id), team_id=self.team.pk, sink_id=self._sink_id(job, postgres.id), error="refused"
+        )
+
+        assert self._jobs_sinks(source) == [("Postgres", "failed", "refused"), ("PostHogWarehouse", "running", None)]
 
     def _sink_id(self, job: ExternalDataJob, destination_id) -> str:
         return next(

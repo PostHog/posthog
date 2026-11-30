@@ -31,7 +31,16 @@ const SINK_STATUS_SUFFIX: Record<ExternalDataJobSinkApi['status'], string> = {
     running: 'Still loading this run.',
     completed: 'Loaded this run.',
     failed: 'Could not load this run.',
-    cancelled: 'Stopped when another destination failed this run.',
+    cancelled: 'Stopped before it finished, because the run ended early.',
+}
+
+const SINK_ERROR_MAX_LENGTH = 300
+
+function sinkErrorText(error: string | null | undefined): string {
+    if (!error) {
+        return ''
+    }
+    return ` ${error.length > SINK_ERROR_MAX_LENGTH ? `${error.slice(0, SINK_ERROR_MAX_LENGTH)}…` : error}`
 }
 
 function tooltipFor(destination: ExternalDataDestinationApi): string {
@@ -47,7 +56,8 @@ export function JobDestinations({
     failedDestinationId,
     sinks = [],
 }: JobDestinationsProps): JSX.Element {
-    // With one destination the run's own status already says what happened to it.
+    // With one destination the run's own status already says what happened to it. Every sink is
+    // `primary` for now, so a destination has one sink.
     const sinkByDestination = sinks.length > 1 ? new Map(sinks.map((sink) => [sink.destination_id, sink])) : null
     const known = destinationIds.map((id) => destinationsById[id]).filter(Boolean)
 
@@ -83,7 +93,7 @@ export function JobDestinations({
                 const sink = sinkByDestination?.get(key)
                 const failed = sink ? sink.status === 'failed' : key === failedDestinationId
                 const tooltip = sink
-                    ? `${title}. ${SINK_STATUS_SUFFIX[sink.status]}${sink.latest_error ? ` ${sink.latest_error}` : ''}`
+                    ? `${title}. ${SINK_STATUS_SUFFIX[sink.status]}${sinkErrorText(sink.latest_error)}`
                     : failed
                       ? `${title}. Could not deliver this run.`
                       : title

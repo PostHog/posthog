@@ -78,8 +78,8 @@ class ExternalDataJobSinkSerializer(serializers.Serializer):
         choices=ExternalDataSinkRunStatus.choices,
         read_only=True,
         help_text=(
-            "What happened to this sink in the run. `cancelled` means another sink failed the run "
-            "before this one finished."
+            "What happened to this sink in the run. `cancelled` means the run ended before this sink "
+            "finished: another sink or the source failed it, a billing limit stopped it, or it was cancelled."
         ),
     )
     rows_synced = serializers.IntegerField(

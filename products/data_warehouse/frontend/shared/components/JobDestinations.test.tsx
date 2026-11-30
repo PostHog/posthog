@@ -2,7 +2,10 @@ import '@testing-library/jest-dom'
 
 import { cleanup, render, screen } from '@testing-library/react'
 
-import { ExternalDataDestinationApi } from 'products/warehouse_sources/frontend/generated/api.schemas'
+import {
+    ExternalDataDestinationApi,
+    ExternalDataJobSinkApi,
+} from 'products/warehouse_sources/frontend/generated/api.schemas'
 
 import { JobDestinations } from './JobDestinations'
 
@@ -68,6 +71,52 @@ describe('JobDestinations', () => {
             expect(logo).not.toHaveClass('ring-2')
             expect(logo).not.toHaveClass('ring-danger')
         }
+    })
+
+    const sink = (
+        destination: ExternalDataDestinationApi,
+        status: ExternalDataJobSinkApi['status']
+    ): ExternalDataJobSinkApi =>
+        ({
+            destination_id: destination.id,
+            destination_name: destination.name,
+            destination_type: destination.type,
+            role: 'primary',
+            status,
+            rows_synced: null,
+            latest_error: status === 'failed' ? 'refused' : null,
+        }) as ExternalDataJobSinkApi
+
+    test.each([
+        { look: 'marked', status: 'failed', ring: true, faded: false },
+        { look: 'faded', status: 'cancelled', ring: false, faded: true },
+        { look: 'faded', status: 'running', ring: false, faded: true },
+        { look: 'plain', status: 'completed', ring: false, faded: false },
+    ] as const)('shows a $status sink as $look', ({ status, ring, faded }) => {
+        render(
+            <JobDestinations
+                destinationIds={[WAREHOUSE.id, POSTGRES.id]}
+                destinationsById={BY_ID}
+                sinks={[sink(WAREHOUSE, 'completed'), sink(POSTGRES, status)]}
+            />
+        )
+
+        const logo = screen.getByAltText('Postgres').parentElement!
+        expect(logo.classList.contains('ring-danger')).toBe(ring)
+        expect(logo.classList.contains('opacity-50')).toBe(faded)
+        expect(screen.getByAltText('PostHog warehouse').parentElement!).not.toHaveClass('opacity-50')
+    })
+
+    it('shows no sink state for a run with one sink', () => {
+        render(
+            <JobDestinations
+                destinationIds={[POSTGRES.id]}
+                destinationsById={BY_ID}
+                sinks={[sink(POSTGRES, 'running')]}
+            />
+        )
+
+        expect(screen.getByAltText('Postgres').parentElement!).not.toHaveClass('opacity-50')
     })
 
     it('stays quiet while the destination lookup is still loading', () => {
