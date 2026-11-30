@@ -104,7 +104,9 @@ _NON_PERSON_OPERATORS = frozenset({"in", "not_in", "flag_evaluates_to"})
 # text, so a number would match by how it is spelled (`7` matches "7", `7.0` does not); a v2 document stores that text
 # as a string. `exact` and `is_not` also take booleans, and every list is flat.
 _EXACT_OPERATORS = frozenset({"exact", "is_not"})
-_TEXT_COMPARISON_OPERATORS = _EXACT_OPERATORS | _STRING_VALUE_OPERATORS | _LIST_VALUE_OPERATORS
+# The `_multi` operators are left out: a scalar there is "Must be an array.", and `_list_item_errors` names a number
+# inside the list.
+_TEXT_COMPARISON_OPERATORS = _EXACT_OPERATORS | _STRING_VALUE_OPERATORS
 _TEXT_NUMBER_DETAIL = 'This operator compares text, so send a number as a string, such as "7".'
 
 _ROOT_FIELDS = frozenset({"version", "return_type", "default_value", "rules", "aggregation_group_type_index"})

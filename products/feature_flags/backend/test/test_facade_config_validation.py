@@ -181,6 +181,27 @@ VALID_DOCUMENTS: list[tuple[str, dict[str, Any]]] = [
     ("return_default", config(rollout(on_rollout_miss="return_default"))),
     ("explicit_person_assignment", config(rollout(assign_by=PERSON_ASSIGNMENT))),
     ("seed_max_length", config(rollout(seed="s" * MAX_SEED_LENGTH))),
+    # gt, gte, lt and lte keep numbers; the text operators take strings and booleans.
+    *[
+        (
+            f"{operator}_{name}",
+            config(targeted(targeting={"properties": [person(operator=operator, value=value)]})),
+        )
+        for operator in ("gt", "gte", "lt", "lte")
+        for name, value in [("integer", 7), ("integral_float", 7.0), ("negative_float", -1.5)]
+    ],
+    *[
+        (name, config(targeted(targeting={"properties": [prop]})))
+        for name, prop in [
+            ("exact_boolean", person(value=True)),
+            ("exact_empty_string", person(value="")),
+            ("exact_strings_and_booleans", person(value=[True, "7"])),
+            ("is_not_boolean", person(operator="is_not", value=False)),
+            ("icontains_multi_empty", person(operator="icontains_multi", value=[])),
+            ("is_set_null", person(operator="is_set", value=None)),
+            ("is_not_set_absent", without(person(operator="is_not_set"), "value")),
+        ]
+    ],
     (
         "all_operator_value_shapes",
         config(
@@ -709,21 +730,6 @@ INVALID_DOCUMENTS: list[tuple[str, object, list[tuple[str, str]]]] = [
         [("invalid", "filters.rules[0].targeting.properties[0].value")],
     ),
     (
-        "exact_nan",
-        config(targeted(targeting={"properties": [person(value=float("nan"))]})),
-        [("invalid", "filters.rules[0].targeting.properties[0].value")],
-    ),
-    (
-        "omitted_operator_nan",
-        config(targeted(targeting={"properties": [without(person(), "operator") | {"value": float("nan")}]})),
-        [("invalid", "filters.rules[0].targeting.properties[0].value")],
-    ),
-    (
-        "null_operator_infinity",
-        config(targeted(targeting={"properties": [person(operator=None, value=float("inf"))]})),
-        [("invalid", "filters.rules[0].targeting.properties[0].value")],
-    ),
-    (
         "exact_nested_infinity",
         config(targeted(targeting={"properties": [person(value=[1, {"n": float("inf")}])]})),
         [("invalid", "filters.rules[0].targeting.properties[0].value")],
@@ -1169,26 +1175,6 @@ class TestTextFilterValues:
             validate_config(config(targeted(targeting={"properties": [person(value=value)]})), limits=LIMITS)
         assert [(error.attr, error.detail) for error in exc_info.value.errors] == [(attr, TEXT_NUMBER_DETAIL)]
 
-    @parameterized.expand([(operator, value) for operator in ("gt", "gte", "lt", "lte") for value in (7, 7.0, -1.5)])
-    def test_number_comparison_operators_keep_numbers(self, operator: str, value: float) -> None:
-        validate_config(
-            config(targeted(targeting={"properties": [person(operator=operator, value=value)]})), limits=LIMITS
-        )
-
-    @parameterized.expand(
-        [
-            ("exact_boolean", person(value=True)),
-            ("exact_empty_string", person(value="")),
-            ("exact_strings_and_booleans", person(value=[True, "7"])),
-            ("is_not_boolean", person(operator="is_not", value=False)),
-            ("icontains_multi_empty", person(operator="icontains_multi", value=[])),
-            ("is_set_null", person(operator="is_set", value=None)),
-            ("is_not_set_absent", without(person(operator="is_not_set"), "value")),
-        ]
-    )
-    def test_strings_and_booleans_stay_valid(self, _name: str, prop: dict[str, Any]) -> None:
-        validate_config(config(targeted(targeting={"properties": [prop]})), limits=LIMITS)
-
     @parameterized.expand(
         [
             ("exact_null", person(value=None), [""]),
@@ -1221,6 +1207,24 @@ class TestTextFilterValues:
             ("exact", person(value=None), VALUE_PATH, "Must be a string, a boolean or a non-empty array of them."),
             ("exact_item", person(value=["a", None]), f"{VALUE_PATH}[1]", "Must be a string or a boolean."),
             ("multi_item", person(operator="icontains_multi", value=[False]), f"{VALUE_PATH}[0]", "Must be a string."),
+            # A scalar is not an array; sending the number's text would still be rejected, so the detail says so.
+            ("multi_number", person(operator="icontains_multi", value=7), VALUE_PATH, "Must be an array."),
+            ("not_multi_number", person(operator="not_icontains_multi", value=7.5), VALUE_PATH, "Must be an array."),
+            ("multi_string", person(operator="icontains_multi", value="7"), VALUE_PATH, "Must be an array."),
+            ("exact_nan", person(value=float("nan")), VALUE_PATH, "Must be a finite number."),
+            (
+                "omitted_operator_nan",
+                without(person(value=float("nan")), "operator"),
+                VALUE_PATH,
+                "Must be a finite number.",
+            ),
+            (
+                "null_operator_infinity",
+                person(operator=None, value=float("inf")),
+                VALUE_PATH,
+                "Must be a finite number.",
+            ),
+            ("is_set_nan", person(operator="is_set", value=float("nan")), VALUE_PATH, "Must be a finite number."),
         ]
     )
     def test_shape_errors_name_the_accepted_types(
