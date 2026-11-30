@@ -253,7 +253,7 @@ test('a product cascade gets the lowest phase that covers every file it changed'
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'products/tasks/backend/migrations/0042_x.py'], null],
         ['non_isolated_product', ['products/tasks/backend/tests/test_api.py', 'tach.toml'], null],
         ['contract_cascade', ['products/logs/backend/facade/api.py', 'packages/owners-yaml/owners_yaml/resolve.py'], null],
-        ['non_isolated_product', ['products/isolation_baseline.txt'], null],
+        ['non_isolated_product', ['products/db_routing.yaml'], null],
         ['non_isolated_product', ['products/tasks/frontend/Tasks.tsx'], 3],
         ['schema', ['products/tasks/backend/tests/test_api.py'], null],
         ['legacy_changed', ['products/tasks/backend/tests/test_api.py'], null],

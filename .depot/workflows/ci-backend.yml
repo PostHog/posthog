@@ -425,10 +425,8 @@ jobs:
                         # resolver at tools/owners.
                         - 'tools/owners/**'
                         # A product's turbo.json overrides its backend:test task, which
-                        # turbo-discover reads. product:lint --all checks the isolation baseline
-                        # against the ledger's level lines, so a baseline-only edit must run it.
+                        # turbo-discover reads.
                         - 'products/*/turbo.json'
-                        - products/isolation_baseline.txt
                         # Make sure we run if someone is explicitly changing the workflow
                         - .depot/workflows/ci-backend.yml
                         - .github/new-events-schema-targets.txt
@@ -1913,8 +1911,18 @@ jobs:
             # secrets — fork PRs get validated too (the --live slug check runs in
             # the fork-gated validate-product-yamls job instead).
             - parallel:
+                  # A pull request is judged against its base, the merge commit's first parent that
+                  # "Fetch the pull request base" makes readable: a product that does not pass Hoglint's
+                  # Isolated level there may not start failing it here. A base that git cannot resolve
+                  # or read fails the step. A push to master runs without --base, because its pull
+                  # request was judged already.
                   - name: Lint product structure
-                    run: ./bin/hogli product:lint --all
+                    run: |
+                        if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+                            ./bin/hogli product:lint --all --base HEAD^1
+                        else
+                            ./bin/hogli product:lint --all
+                        fi
                   - name: Lint owners.yaml files
                     run: ./bin/hogli owners:lint
                   - name: Check version specifiers
