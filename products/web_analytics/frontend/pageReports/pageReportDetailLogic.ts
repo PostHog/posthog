@@ -112,6 +112,7 @@ export interface pageReportDetailLogicValues {
     siteFailed: boolean // pageReportSiteLogic
     siteTotals: WebPageDirectorySiteTotals | null // pageReportSiteLogic
     siteTotalsLoading: boolean // pageReportSiteLogic
+    hostlessMeansNoHost: boolean // pageReportsLogic
     pageReportTab: PageReportTab // pageReportsLogic
     currentTeam: TeamPublicType | TeamType | null // teamLogic
     compareFilter: CompareFilter // webAnalyticsLogic
@@ -317,6 +318,7 @@ export interface pageReportDetailLogicMeta {
             webAnalyticsFilters: WebAnalyticsPropertyFilters,
             selectedHost: string | null,
             isPathCleaningEnabled: boolean,
+            hostlessMeansNoHost: boolean,
             arg: any
         ) => SearchAndAiTileFilters
         aiReferralTrendQuery: (tileFilters: SearchAndAiTileFilters) => InsightVizNode
@@ -375,7 +377,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
             databaseTableListLogic,
             ['dataWarehouseTables', 'database', 'databaseLoadError'],
             pageReportsLogic,
-            ['pageReportTab'],
+            ['pageReportTab', 'hostlessMeansNoHost'],
             pageReportSiteLogic,
             ['siteTotals', 'siteTotalsLoading', 'siteCrawls', 'siteCrawlsLoading', 'siteFailed'],
         ],
@@ -682,6 +684,7 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 s.webAnalyticsFilters,
                 s.selectedHost,
                 s.isPathCleaningEnabled,
+                s.hostlessMeansNoHost,
                 (_, props) => props.pageUrl,
             ],
             (
@@ -690,13 +693,20 @@ export const pageReportDetailLogic: LogicWrapper<pageReportDetailLogicType> = ke
                 webAnalyticsFilters: WebAnalyticsPropertyFilters,
                 selectedHost: string | null,
                 isPathCleaningEnabled: boolean,
+                hostlessMeansNoHost: boolean,
                 pageUrl: string
             ): SearchAndAiTileFilters => ({
                 dateFilter,
                 filterTestAccounts,
                 properties: [
                     ...webAnalyticsFilters,
-                    ...createPageReportsFilters(pageUrl, true, selectedHost, isPathCleaningEnabled, true),
+                    ...createPageReportsFilters(
+                        pageUrl,
+                        true,
+                        selectedHost,
+                        isPathCleaningEnabled,
+                        hostlessMeansNoHost
+                    ),
                 ],
             }),
         ],

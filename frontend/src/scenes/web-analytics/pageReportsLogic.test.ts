@@ -2,6 +2,8 @@ import { router } from 'kea-router'
 import posthog from 'posthog-js'
 
 import api from 'lib/api'
+import { FEATURE_FLAGS } from 'lib/constants'
+import { featureFlagLogic } from 'lib/logic/featureFlagLogic'
 
 import { initKeaTests } from '~/test/init'
 import { PathCleaningFilter, PropertyOperator } from '~/types'
@@ -261,5 +263,38 @@ describe('pageReportsLogic setPageUrl', () => {
 
         expect(router.values.searchParams).toEqual({ ...paramsBeforePick, pageURL: '/pricing' })
         expect(router.values.searchParams.domain).toEqual('posthog.com')
+    })
+
+    test.each([
+        { name: 'a bare hostless link matches any host', params: { pageURL: '/pricing' }, expected: false },
+        {
+            name: 'a hostless page opened from the directory matches no host',
+            params: { pageURL: '/docs', page_report_host: 'none' },
+            expected: true,
+        },
+    ])('$name', ({ params, expected }) => {
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY], {
+            [FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY]: true,
+        })
+
+        router.actions.push('/web/page-reports', params)
+
+        expect(logic.values.pageUrl).toEqual(params.pageURL)
+        expect(logic.values.hostlessMeansNoHost).toEqual(expected)
+        expect(router.values.searchParams).toEqual(expect.objectContaining(params))
+    })
+
+    test('opening a hostless directory row marks the link as having no host', () => {
+        featureFlagLogic.actions.setFeatureFlags([FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY], {
+            [FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY]: true,
+        })
+        router.actions.push('/web/page-reports')
+
+        logic.actions.openPageReport('/pricing', 'directory_row', 0)
+
+        expect(router.values.searchParams).toEqual(
+            expect.objectContaining({ pageURL: '/pricing', page_report_host: 'none' })
+        )
+        expect(logic.values.hostlessMeansNoHost).toEqual(true)
     })
 })

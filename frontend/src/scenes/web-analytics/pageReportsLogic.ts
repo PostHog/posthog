@@ -33,6 +33,11 @@ import {
     TeamType,
 } from '~/types'
 
+import {
+    PAGE_REPORT_HOST_PARAM,
+    PAGE_REPORT_NO_HOST,
+} from 'products/web_analytics/frontend/pageReports/pageReportsUtils'
+
 import type { FeatureFlagsSet } from '../../lib/logic/featureFlagLogic'
 import type { QueryLogTags } from '../../queries/schema/schema-general'
 import {
@@ -67,6 +72,9 @@ export enum PageReportTab {
 export type PageReportOpenSource = 'directory_row' | 'pasted_url'
 
 const PAGE_REPORT_TAB_PARAM = 'page_report_tab'
+
+const isHostlessDirectoryPage = (url: string, source: PageReportOpenSource): boolean =>
+    source === 'directory_row' && url.startsWith('/')
 
 const isPageReportTab = (value: unknown): value is PageReportTab =>
     typeof value === 'string' && (Object.values(PageReportTab) as string[]).includes(value)
@@ -443,9 +451,11 @@ export interface pageReportsLogicValues {
     combinedMetricsQuery: (dateFilter: typeof webAnalyticsLogic.values.dateFilter) => InsightVizNode<TrendsQuery>
     createInsightProps: (tileId: TileId, tabId?: string) => InsightLogicProps
     hasPageUrl: boolean
+    hostlessMeansNoHost: boolean
     isDirectoryEnabled: boolean
     isInitialLoad: boolean
     isLoading: boolean
+    pageHasNoHost: boolean
     pageReportTab: PageReportTab
     pageUrl: string | null
     pageUrlOptions: PageURLOption[]
@@ -576,6 +586,9 @@ export interface pageReportsLogicActions {
         source: PageReportOpenSource
         url: string
     }
+    setPageHasNoHost: (pageHasNoHost: boolean) => {
+        pageHasNoHost: boolean
+    }
     setPageReportTab: (tab: PageReportTab) => {
         tab: PageReportTab
     }
@@ -602,6 +615,7 @@ export interface pageReportsLogicMeta {
     __keaTypeGenInternalSelectorTypes: {
         hasPageUrl: (pageUrl: string | null) => boolean
         isDirectoryEnabled: (featureFlags: FeatureFlagsSet) => boolean
+        hostlessMeansNoHost: (isDirectoryEnabled: boolean, pageHasNoHost: boolean) => boolean
         tilesByTab: (tiles: SectionTile[]) => PageReportTabRows
         isLoading: (pagesUrlsLoading: boolean, isInitialLoad: boolean) => boolean
         pathCleaningFilters: (currentTeam: TeamPublicType | TeamType | null) => PathCleaningFilter[]
@@ -620,7 +634,7 @@ export interface pageReportsLogicMeta {
             compareFilter: CompareFilter,
             isPathCleaningEnabled: boolean,
             selectedHost: string | null,
-            isDirectoryEnabled: boolean
+            hostlessMeansNoHost: boolean
         ) =>
             | {
                   avgTimeOnPageTrendQuery: InsightVizNode<TrendsQuery> | undefined
@@ -693,7 +707,7 @@ export interface pageReportsLogicMeta {
             shouldFilterTestAccounts: boolean,
             selectedHost: string | null,
             isPathCleaningEnabled: boolean,
-            isDirectoryEnabled: boolean
+            hostlessMeansNoHost: boolean
         ) => (dateFilter: typeof webAnalyticsLogic.values.dateFilter) => InsightVizNode<TrendsQuery>
         tiles: (
             queries:
@@ -812,6 +826,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
             position,
         }),
         backToDirectory: true,
+        setPageHasNoHost: (pageHasNoHost: boolean) => ({ pageHasNoHost }),
         setPageReportTab: (tab: PageReportTab) => ({ tab }),
         trackDirectoryCtaClicked: true,
         setPageUrlSearchTerm: (searchTerm: string) => ({ searchTerm }),
@@ -836,6 +851,16 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 },
                 openPageReport: (_state, { url }) => url,
                 backToDirectory: () => null,
+            },
+        ],
+        pageHasNoHost: [
+            false,
+            { persist: true },
+            {
+                setPageHasNoHost: (_state, { pageHasNoHost }) => pageHasNoHost,
+                setPageUrl: () => false,
+                openPageReport: (_state, { url, source }) => isHostlessDirectoryPage(url, source),
+                backToDirectory: () => false,
             },
         ],
         pageReportTab: [
@@ -949,6 +974,10 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
             (featureFlags: FeatureFlagsSet): boolean =>
                 !!featureFlags[FEATURE_FLAGS.WEB_ANALYTICS_PAGE_REPORTS_DIRECTORY],
         ],
+        hostlessMeansNoHost: [
+            (s) => [s.isDirectoryEnabled, s.pageHasNoHost],
+            (isDirectoryEnabled: boolean, pageHasNoHost: boolean): boolean => isDirectoryEnabled && pageHasNoHost,
+        ],
         tilesByTab: [(s) => [s.tiles], (tiles: SectionTile[]): PageReportTabRows => groupPageReportTiles(tiles)],
         isLoading: [
             (selectors) => [selectors.pagesUrlsLoading, selectors.isInitialLoad],
@@ -980,7 +1009,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 s.compareFilter,
                 s.isPathCleaningEnabled,
                 s.selectedHost,
-                s.isDirectoryEnabled,
+                s.hostlessMeansNoHost,
             ],
             (
                 webAnalyticsTiles: WebAnalyticsTile[],
@@ -991,7 +1020,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 compareFilter: CompareFilter,
                 isPathCleaningEnabled: boolean,
                 selectedHost: string | null,
-                isDirectoryEnabled: boolean
+                hostlessMeansNoHost: boolean
             ) => {
                 // If we don't have a pageUrl, return empty queries to rendering problems
                 if (!pageUrl) {
@@ -1024,7 +1053,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                     stripQueryParams,
                     selectedHost,
                     isPathCleaningEnabled,
-                    isDirectoryEnabled
+                    hostlessMeansNoHost
                 )
                 const dateRange = { date_from: dateFilter.dateFrom, date_to: dateFilter.dateTo }
 
@@ -1165,7 +1194,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 s.shouldFilterTestAccounts,
                 s.selectedHost,
                 s.isPathCleaningEnabled,
-                s.isDirectoryEnabled,
+                s.hostlessMeansNoHost,
             ],
             (
                 pageUrl: string | null,
@@ -1173,7 +1202,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                 shouldFilterTestAccounts: boolean,
                 selectedHost: string | null,
                 isPathCleaningEnabled: boolean,
-                isDirectoryEnabled: boolean
+                hostlessMeansNoHost: boolean
             ) =>
                 (dateFilter: typeof webAnalyticsLogic.values.dateFilter): InsightVizNode<TrendsQuery> => ({
                     kind: NodeKind.InsightVizNode,
@@ -1215,7 +1244,7 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
                                   stripQueryParams,
                                   selectedHost,
                                   isPathCleaningEnabled,
-                                  isDirectoryEnabled
+                                  hostlessMeansNoHost
                               )
                             : [],
                         tags: WEB_ANALYTICS_DEFAULT_QUERY_TAGS,
@@ -1549,6 +1578,10 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
             if (!pageURL && values.pageUrl) {
                 actions.setPageUrl(null)
             }
+            const pageHasNoHost = !!pageURL && searchParams[PAGE_REPORT_HOST_PARAM] === PAGE_REPORT_NO_HOST
+            if (pageHasNoHost !== values.pageHasNoHost) {
+                actions.setPageHasNoHost(pageHasNoHost)
+            }
             const tab = isPageReportTab(searchParams[PAGE_REPORT_TAB_PARAM])
                 ? searchParams[PAGE_REPORT_TAB_PARAM]
                 : PageReportTab.Overview
@@ -1571,11 +1604,28 @@ export const pageReportsLogic = kea<pageReportsLogicType>({
             return ['/web/page-reports', searchParams, router.values.hashParams, { replace: true }]
         },
         openPageReport: () => {
-            const { [PAGE_REPORT_TAB_PARAM]: _tab, ...searchParams } = router.values.searchParams
-            return ['/web/page-reports', { ...searchParams, pageURL: values.pageUrl }, router.values.hashParams]
+            const {
+                [PAGE_REPORT_TAB_PARAM]: _tab,
+                [PAGE_REPORT_HOST_PARAM]: _host,
+                ...searchParams
+            } = router.values.searchParams
+            return [
+                '/web/page-reports',
+                {
+                    ...searchParams,
+                    pageURL: values.pageUrl,
+                    ...(values.pageHasNoHost ? { [PAGE_REPORT_HOST_PARAM]: PAGE_REPORT_NO_HOST } : {}),
+                },
+                router.values.hashParams,
+            ]
         },
         backToDirectory: () => {
-            const { [PAGE_REPORT_TAB_PARAM]: _tab, pageURL: _pageURL, ...searchParams } = router.values.searchParams
+            const {
+                [PAGE_REPORT_TAB_PARAM]: _tab,
+                [PAGE_REPORT_HOST_PARAM]: _host,
+                pageURL: _pageURL,
+                ...searchParams
+            } = router.values.searchParams
             return ['/web/page-reports', searchParams, router.values.hashParams]
         },
         setPageReportTab: () => {
