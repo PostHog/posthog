@@ -69,7 +69,7 @@ posthog-cli is one file and hog is two, so a Dockerfile or CI cache that copied 
 ## 3. Log in on the machine
 
 - Run `hog auth migrate` when posthog-cli was logged in on this machine. It moves that login to hog.
-- Otherwise run `hog auth login`. An agent gets a link and exit code 3: give the link to the person, and run `hog auth login --wait` once they approve.
+- Otherwise run `hog auth login`. An agent passes `--region us` or `--region eu`, or `--host` for self-hosted PostHog, after asking the person which. It gets a link and exit code 3: give the link to the person, and run `hog auth login --wait` once they approve.
 
 `hog auth status` shows which login hog uses and why.
 
@@ -83,7 +83,7 @@ Each run gets a PostHog token that lasts a few minutes, works in one project, an
 1. In the repository, logged in, run `hog ci setup --scope error_tracking:write`. List every scope the job needs, like `--scope error_tracking:write,query:read`.
 2. hog asks which runs may get a token, such as pushes to `main`. An agent gets the presets PostHog offers: ask the person which one fits, and pass it with `--preset`.
 3. An organization admin approves the request in PostHog. This needs a person. `hog ci setup --wait` checks on it.
-4. Add the `host` and `projectId` that hog prints to `posthog.json`, and the snippet it prints to the job. The snippet lets the job get an OIDC token.
+4. Add the `host` and `projectId` that hog prints to `posthog.json`, and the snippet it prints to the job. The snippet lets the job get an OIDC token. For self-hosted PostHog, hog leaves the host out and says to set `HOG_HOST` in the job instead.
 5. Remove `POSTHOG_CLI_API_KEY` from the job. `HOG_PERSONAL_API_KEY` wins over OIDC, so don't set it either.
 
 Once a run passes, the person deletes the old key from the CI secrets, and deletes it in PostHog if nothing else uses it.
@@ -128,23 +128,31 @@ An agent can't do these. Ask for each one, and say why:
 - **Your login.** `hog auth migrate` moves the key `posthog-cli login` saved in `~/.posthog/credentials.json` into hog's store. It checks the key with PostHog first, and a key PostHog rejects stays out of hog's store. hog doesn't read that file otherwise and never changes it.
 - **Uploads.** hog sends the same bytes and content hashes, so either CLI can re-upload what the other uploaded. Chunk IDs and releases don't change.
 - **posthog.json.** hog reads the `languages` entries `posthog-cli exp schema` writes, and the endpoint YAML files `posthog-cli exp endpoints` writes.
-- **Global flags.** `--host`, `--dotenv-file`, `--no-fail`, `--skip-ssl-verification` and `--rate-limit` work as before, before or after the command.
+- **Global flags.** `--host`, `--dotenv-file`, `--no-fail`, `--skip-ssl-verification` and `--rate-limit` work as before. posthog-cli took them only before the command, and hog also takes them after it.
 
 ## Environment variables
 
-hog reads only `HOG_` variables. Rename these:
+hog doesn't read posthog-cli's variables. Rename these:
 
-| posthog-cli                                    | hog                      |
-| ---------------------------------------------- | ------------------------ |
-| `POSTHOG_CLI_API_KEY`, `POSTHOG_CLI_TOKEN`     | `HOG_PERSONAL_API_KEY`   |
-| `POSTHOG_CLI_PROJECT_ID`, `POSTHOG_CLI_ENV_ID` | `HOG_PROJECT_ID`         |
-| `POSTHOG_CLI_HOST`                             | `HOG_HOST`               |
-| `POSTHOG_CLI_DOTENV_FILE`                      | `HOG_DOTENV_FILE`        |
-| `POSTHOG_CLI_DRY_RUN`                          | `HOG_DRY_RUN`            |
-| `POSTHOG_CLIENT_RATE_LIMIT`                    | `HOG_RATE_LIMIT`         |
-| `POSTHOG_CLI_SOURCEMAP_UPLOAD_CONCURRENCY`     | `HOG_UPLOAD_CONCURRENCY` |
-| `POSTHOG_RELEASE_MODE`                         | `HOG_RELEASE_MODE`       |
-| `POSTHOG_HOME`                                 | `HOG_HOME`               |
+| posthog-cli                                       | hog                              |
+| ------------------------------------------------- | -------------------------------- |
+| `POSTHOG_CLI_API_KEY`, `POSTHOG_CLI_TOKEN`        | `HOG_PERSONAL_API_KEY`           |
+| `POSTHOG_CLI_PROJECT_ID`, `POSTHOG_CLI_ENV_ID`    | `HOG_PROJECT_ID`                 |
+| `POSTHOG_CLI_HOST`                                | `HOG_HOST`                       |
+| `POSTHOG_CLI_ORGANIZATION_ID`                     | `hog api call --organization-id` |
+| `POSTHOG_CLI_DOTENV_FILE`                         | `HOG_DOTENV_FILE`                |
+| `POSTHOG_CLI_DRY_RUN`                             | `HOG_DRY_RUN`                    |
+| `POSTHOG_CLIENT_RATE_LIMIT`                       | `HOG_RATE_LIMIT`                 |
+| `POSTHOG_CLI_SOURCEMAP_UPLOAD_CONCURRENCY`        | `HOG_UPLOAD_CONCURRENCY`         |
+| `POSTHOG_RELEASE_MODE`                            | `HOG_RELEASE_MODE`               |
+| `POSTHOG_HOME`                                    | `HOG_HOME`                       |
+| `POSTHOG_CLI_INSTALL_DIR`, for the install script | `HOG_INSTALL_DIR`                |
+
+`posthog-cli api` also read `POSTHOG_API_KEY`, `POSTHOG_HOST`, `POSTHOG_PROJECT_ID` and `POSTHOG_ORGANIZATION_ID`.
+Apps often set these for other reasons, so rename them only where they were there for posthog-cli.
+
+`HOG_HOME` moves only the `~/.posthog` folder, where `hog auth migrate` finds posthog-cli's login.
+hog keeps its own settings, and its logins when there is no keychain, in another folder, as [Credentials](README.md#credentials) explains.
 
 A dotenv file that `--dotenv-file` names needs the new names too.
 In CI, you can set both sets of names while some jobs still run posthog-cli.
@@ -153,7 +161,7 @@ In CI, you can set both sets of names while some jobs still run posthog-cli.
 
 | posthog-cli                                        | hog                                                                                                            |
 | -------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `login`                                            | `auth login`, plus `auth status` and `auth logout`                                                             |
+| `login`                                            | `auth login`, plus `auth status` (or `whoami`), `auth add` for more scopes, and `auth logout`                  |
 | `update`                                           | `upgrade`                                                                                                      |
 | `sourcemap inject --directory <dir>`               | `error-tracking inject <dir>`                                                                                  |
 | `sourcemap upload --directory <dir>`               | `error-tracking upload <dir> --kind js`. Without `--kind`, hog also uploads the native debug files it finds    |
@@ -164,6 +172,7 @@ In CI, you can set both sets of names while some jobs still run posthog-cli.
 | `dsym upload --directory <dir>`                    | `error-tracking upload <dir>`                                                                                  |
 | `proguard upload --path <file> --map-id <id>`      | `error-tracking upload <file> --map-id <id>`                                                                   |
 | `symbol-sets upload --directory <dir>`             | `error-tracking upload <dir>`                                                                                  |
+| `exp hermes`, `exp proguard`, `exp dsym`           | The same as `hermes`, `proguard` and `dsym` above                                                              |
 | `symbol-sets download --id <id> -o <dir>`          | `error-tracking download <id> --output-dir <dir>`                                                              |
 | `symbol-sets download --ref <ref>`                 | `error-tracking download <ref>`, with `--ref` when the ref looks like an ID                                    |
 | `symbol-sets extract <file> -o <dir>`              | `error-tracking extract <file> --output-dir <dir>`                                                             |
@@ -192,11 +201,16 @@ These posthog-cli commands don't come to hog. Remove them from scripts and CI, a
 
 - **Paths are arguments.** `--directory`, `--path`, `-m` and `-c` become positional arguments, and one command takes several paths.
 - **`-o` is the output format.** It takes `text` or `json`. posthog-cli's `-o` paths become `--to` in `endpoints pull`, `--file` in `schema pull`, and `--output-dir` in `download` and `extract`.
-- **`--stdin` becomes `-`.** `hog error-tracking upload -` and `process -` read one path per line from stdin, like `--stdin` did.
+- **`--stdin` becomes `-`.** `hog error-tracking upload -` and `process -` read one path per line from stdin, like `--stdin` did. `inject` has no stdin form, so pass its paths as arguments.
+- **Old aliases are gone.** Use `--release-name` for `--project`, and `--release-version` for `--version`. `--file` (for `--directory`) and `--ignore` (for `--exclude`) are gone with the flags they stood for.
 - **`--include` and `--exclude` are gone.** List the paths as arguments, or keep them in `errorTracking.sources` in `posthog.json`, where `ignore` globs skip files.
 - **`--skip-release-on-fail` is gone.** hog always retries without the release when PostHog says a chunk belongs to another release, as posthog-cli did.
 - **`--main-dsym` is gone.** hog takes the release from `--release-name`, `--release-version`, `--info-plist`, `posthog.json` or git.
-- **`--debug` is global.** It prints each request to stderr for every command.
+- **`dsym upload --no-release-bind` is gone.** hog has no such flag, so remove it from a script that passes it.
+- **`symbol-sets upload --source-root` is gone**, with no replacement.
+- **`endpoints run` takes `-o`.** `--json` and `--format json` become `-o json`, `--format table` becomes `-o text`, and `-q` is gone.
+- **`endpoints diff -v` becomes `--verbose`.** hog's `diff` has no short form for it.
+- **`--debug` and `--raw` are global.** `--debug` prints each request to stderr for every command, and `--raw` prints PostHog's whole response, as `exp query check --raw` did.
 
 ## Dry runs
 
@@ -204,7 +218,7 @@ posthog-cli's `--dry-run` skipped uploads and `release` without doing anything.
 hog's `--dry-run` does the work and shows the result without changing anything: uploads list each symbol set with its content hash, and `schema pull`, `endpoints pull` and `push` show what they would change.
 
 `HOG_DRY_RUN=1` turns on `--dry-run` for every command that has one. Commands that only read run as usual.
-`auth login` and `auth logout` have no dry run, so they fail when `HOG_DRY_RUN` is set.
+Commands that change something but have no dry run fail when `HOG_DRY_RUN` is set: `auth login`, `auth logout`, `auth add`, `auth migrate`, `mcp add`, `setup`, `skills add` and `upgrade`.
 
 ## Output
 
@@ -233,7 +247,7 @@ hog query run "select event from events" -o json | jq -c '.rows[]' | while read 
 
 posthog-cli waits for a query until PostHog finishes it.
 hog does the same at a terminal and in CI.
-An agent or a pipe outside CI waits up to a minute, then gets `{"status":"running","queryId":"<query-id>","next":"hog query run --wait <query-id>"}` and exit code 4.
+An agent or a pipe outside CI waits up to a minute, then gets `{"status":"running","queryId":"<query-id>","next":"hog query run --wait <query-id>","hint":"…"}` and exit code 4.
 `hog query run --wait <query-id>` waits for that query again.
 A query that joins a run another caller named with an ID beyond letters, digits, `_` and `-` waits until it finishes, as in posthog-cli.
 
@@ -260,7 +274,7 @@ A pipeline that reads exit code 1 as "not logged in" reads 3 with hog.
 ## posthog.json
 
 hog reads more from `posthog.json` than posthog-cli did: the host, error tracking sources and release, the endpoints folder, and defaults for `--no-fail` and `--rate-limit`.
-When the file is invalid, every command stops except `hog config check`, which lists the problems.
+When the file is invalid, every command stops except `hog config check`, which lists the problems, and `hog config schema`.
 
 posthog-cli rewrites `posthog.json` with only `languages` when it pulls a schema, so it drops hog's settings.
 Run only hog's `schema pull` once a project uses hog settings.
