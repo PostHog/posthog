@@ -188,13 +188,46 @@
     }
 }
 
-// The pop-up's buttons sit flat on the card: no raised shelf, no darker edge, and no press movement.
-.quill-button.MCPWrapped__flat-button {
+// The pop-up's buttons, sized and colored from the design mock: flat (no raised shelf, darker edge or press
+// movement), small corners, and roomy side padding. Play keeps the app's primary orange; Later is the brand blue
+// on a tint of itself, the same pairing as the tool-call highlight above it.
+.quill-button.MCPWrapped__teaser-button {
     --quill-button-shelf: 0px;
     --quill-button-edge: var(--quill-button-face);
 
+    height: 2rem;
+    padding-inline: 1rem;
+    font-size: 0.875rem;
+    font-weight: 600;
+    border-radius: 0.25rem;
+
+    &::before,
+    &::after {
+        border-radius: 0.25rem;
+    }
+
     &:active {
         translate: none;
+    }
+}
+
+// Brand blue (#1490E8) and its darker and lighter tones from @posthog/brand.
+.quill-button.MCPWrapped__teaser-later {
+    color: #106fb2;
+    background: color-mix(in srgb, #1490e8 22%, transparent);
+    border-color: transparent;
+
+    &:hover {
+        color: #106fb2;
+        background: color-mix(in srgb, #1490e8 30%, transparent);
+    }
+
+    [theme='dark'] & {
+        color: #a1d3f7;
+
+        &:hover {
+            color: #a1d3f7;
+        }
     }
 }
 

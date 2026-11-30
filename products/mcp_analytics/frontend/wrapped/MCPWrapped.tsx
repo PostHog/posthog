@@ -38,11 +38,10 @@ function WrappedTeaser(): JSX.Element | null {
                     </span>
                     , your most-called tools, and the AI apps and models behind them.
                 </p>
-                <div className="mt-3 flex gap-2">
+                <div className="mt-4 flex gap-3.5">
                     <Button
                         variant="primary"
-                        size="lg"
-                        className="MCPWrapped__flat-button"
+                        className="MCPWrapped__teaser-button"
                         onClick={() => openStory('pop_up')}
                         data-attr="mcp-wrapped-teaser-play"
                     >
@@ -50,8 +49,7 @@ function WrappedTeaser(): JSX.Element | null {
                     </Button>
                     <Button
                         variant="secondary"
-                        size="lg"
-                        className="MCPWrapped__flat-button"
+                        className="MCPWrapped__teaser-button MCPWrapped__teaser-later"
                         onClick={closeWrapped}
                         data-attr="mcp-wrapped-teaser-later"
                     >
