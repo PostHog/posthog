@@ -617,8 +617,10 @@ class FakeSlackClient:
         fail_thread_replies: bool,
         fail_permalinks: bool = False,
         reactions: dict[tuple[str, str], set[str]] | None = None,
+        members_by_email: dict[str, dict[str, str]] | None = None,
     ) -> None:
         self._reactions = reactions if reactions is not None else {}
+        self._members_by_email = members_by_email or {}
         self.retry_handlers: list[Any] = []
         self._posted = posted
         self._updated = updated
@@ -649,6 +651,12 @@ class FakeSlackClient:
         if not any(post["channel"] == channel and post["ts"] == message_ts for post in self._posted):
             raise SlackApiError("message_not_found", {"ok": False, "error": "message_not_found"})
         return {"ok": True, "permalink": slack_permalink(channel, message_ts)}
+
+    def users_lookupByEmail(self, *, email: str) -> dict[str, Any]:
+        member = self._members_by_email.get(email)
+        if member is None:
+            raise SlackApiError("users_not_found", {"ok": False, "error": "users_not_found"})
+        return {"ok": True, "user": member}
 
     def conversations_join(self, *, channel: str) -> dict[str, Any]:
         self._joined.append(channel)
@@ -694,6 +702,8 @@ class FakeSlackIntegration:
     # Makes every permalink lookup fail, as Slack does when it rate limits the call.
     fail_permalinks: bool = False
     reactions: dict[tuple[str, str], set[str]] = {}
+    # The workspace directory: an email maps to the member Slack returns for it.
+    members_by_email: dict[str, dict[str, str]] = {}
 
     def __init__(self, integration: Any, *, source: str = "integration") -> None:
         self.integration = integration
@@ -708,6 +718,7 @@ class FakeSlackIntegration:
             FakeSlackIntegration.fail_thread_replies,
             FakeSlackIntegration.fail_permalinks,
             FakeSlackIntegration.reactions,
+            FakeSlackIntegration.members_by_email,
         )
 
     def list_channels(self, should_include_private_channels: bool = False, authed_user: str = "") -> list[dict]:
@@ -731,6 +742,7 @@ class FakeSlackIntegration:
         cls.fail_thread_replies = fail_thread_replies
         cls.fail_permalinks = False
         cls.reactions = {}
+        cls.members_by_email = {}
 
 
 # --- Sandbox fake at the ``get_sandbox_class_for_backend`` seam ---

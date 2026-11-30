@@ -25,7 +25,8 @@ import structlog
 
 from posthog.dataclasses import frozen
 from posthog.egress.limiter.policies import Priority
-from posthog.models import User
+from posthog.models import Team, User
+from posthog.models.user_integration import UserIntegration
 from posthog.ph_client import ph_background_capture, ph_scoped_capture
 
 from ..facade.enums import (
@@ -50,6 +51,7 @@ from .broadcast_request_slack import (
     ping_lookers,
     post_card,
     set_reactions,
+    slack_member_id,
     update_card,
 )
 from .broadcast_settings import BroadcastChannel, broadcast_channel, broadcasting_to
@@ -503,6 +505,59 @@ def card_cannot_post(request: BroadcastRequest, *, using: str) -> bool:
     )
 
 
+def _user_for_github_login(team_id: int, login: str) -> User | None:
+    """The member of the team's organization who connected GitHub account ``login`` in PostHog, or None."""
+    if not login:
+        return None
+    organization_id = Team.objects.filter(id=team_id).values_list("organization_id", flat=True).first()
+    return (
+        User.objects.filter(
+            is_active=True,
+            organization_membership__organization_id=organization_id,
+            integrations__kind=UserIntegration.IntegrationKind.GITHUB,
+            integrations__config__github_user__login__iexact=login,
+        )
+        .order_by("id")
+        .first()
+    )
+
+
+def _requester(request: BroadcastRequest) -> User | None:
+    if request.requested_by_user_id is not None:
+        return User.objects.filter(id=request.requested_by_user_id, is_active=True).first()
+    return _user_for_github_login(request.team_id, request.requester_github_login)
+
+
+def _slack_member(team_id: int, integration_id: int, user: User | None) -> str:
+    if user is None:
+        return ""
+    return slack_member_id(team_id, integration_id, user_id=user.id, email=user.email)
+
+
+@frozen
+class _CardPeople:
+    author_slack_user_id: str
+    requester_slack_user_id: str
+    asked_by_author: bool
+
+
+def _card_people(request: BroadcastRequest, integration_id: int) -> _CardPeople:
+    """Who wrote the pull request and who asked, as Slack mentions where the workspace knows them."""
+    author = _user_for_github_login(request.team_id, request.pull_request.author_login)
+    requester = _requester(request)
+    asked_by_author = author is not None and requester is not None and author.id == requester.id
+    author_slack_user_id = _slack_member(request.team_id, integration_id, author)
+    requester_slack_user_id = request.requester_slack_user_id or (
+        author_slack_user_id if asked_by_author else _slack_member(request.team_id, integration_id, requester)
+    )
+    return _CardPeople(
+        author_slack_user_id=author_slack_user_id,
+        requester_slack_user_id=requester_slack_user_id,
+        asked_by_author=asked_by_author
+        or bool(author_slack_user_id and author_slack_user_id == requester_slack_user_id),
+    )
+
+
 def _card(
     request: BroadcastRequest,
     pr: Mapping[str, Any],
@@ -515,6 +570,7 @@ def _card(
 ) -> BroadcastRequestCard:
     pull_request = request.pull_request
     shows_reason = status in (BroadcastRequestStatus.OPEN, BroadcastRequestStatus.APPROVED)
+    people = _card_people(request, integration_id)
     return BroadcastRequestCard(
         request_id=str(request.id),
         team_id=request.team_id,
@@ -536,7 +592,10 @@ def _card(
         and run.status == ReviewRunStatus.FAILED
         and status == BroadcastRequestStatus.OPEN,
         note=request.note,
-        requester_slack_user_id=request.requester_slack_user_id,
+        author_login=pull_request.author_login,
+        author_slack_user_id=people.author_slack_user_id,
+        asked_by_author=people.asked_by_author,
+        requester_slack_user_id=people.requester_slack_user_id,
         requester_name=_requester_name(request),
         lookers=tuple(CardLooker(slack_user_id=p.slack_user_id, display_name=p.display_name) for p in lookers),
         approved_by_login=approved_by_login,

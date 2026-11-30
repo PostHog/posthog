@@ -22,6 +22,7 @@ from posthog.egress.limiter.policies import Priority
 from posthog.models import OAuthAccessToken, Team, User
 from posthog.models.instance_setting import override_instance_config
 from posthog.models.integration import Integration
+from posthog.models.user_integration import UserIntegration
 from posthog.redis import get_client
 from posthog.slack.block_actions import block_action_handler_for
 from posthog.slack.channel_messages import ChannelMessage, dispatch_channel_message
@@ -5118,6 +5119,55 @@ def test_a_click_on_the_card_marks_who_is_looking(
         assert [p.looking for p in participants.all()] == [False]
         assert "is looking" not in _rendered(fakes.FakeSlackIntegration.updated_messages[-1]["blocks"])
         assert _reactions(card["ts"]) == set()
+
+
+@pytest.mark.parametrize(
+    "github_linked, slack_link, directory_workspace, asked_by_author, expect, expect_absent",
+    [
+        pytest.param(True, "U0LINKED", None, False, "by <@U0LINKED>", "by devex-dev", id="linked_slack_account"),
+        pytest.param(True, None, "T0CARD", False, "by <@U0BYMAIL>", "by devex-dev", id="found_by_email"),
+        # Slack's email lookup also returns Slack Connect guests, whose email another workspace controls.
+        pytest.param(True, None, "T0GUEST", False, "by devex-dev", "U0BYMAIL", id="slack_connect_guest"),
+        pytest.param(False, "U0LINKED", None, False, "by devex-dev", "U0LINKED", id="github_not_connected"),
+        pytest.param(True, None, "T0CARD", True, "Asked by <@U0BYMAIL>", "· by <@U0BYMAIL>", id="author_asked"),
+    ],
+)
+@pytest.mark.django_db(databases=PRODUCT_DATABASES)
+def test_the_card_mentions_the_author_in_slack(
+    team,
+    user,
+    stamphog_chain: StamphogChain,
+    github_linked: bool,
+    slack_link: str | None,
+    directory_workspace: str | None,
+    asked_by_author: bool,
+    expect: str,
+    expect_absent: str,
+) -> None:
+    _broadcast_repo_config(team.id)
+    Integration.objects.filter(team_id=team.id, kind="slack").update(integration_id="T0CARD")
+    if github_linked:
+        UserIntegration.objects.create(
+            user=user, kind="github", integration_id="9001", config={"github_user": {"login": "DevEx-Dev"}}
+        )
+    if slack_link:
+        UserIntegration.objects.create(
+            user=user, kind="slack", integration_id=slack_link, config={"slack_team_id": "T0CARD"}
+        )
+    if directory_workspace:
+        fakes.FakeSlackIntegration.members_by_email[user.email] = {"id": "U0BYMAIL", "team_id": directory_workspace}
+    ask = (
+        BroadcastRequestAsk(requested_by_user_id=user.id, requested_via=BroadcastRequestSource.API)
+        if asked_by_author
+        else None
+    )
+    stamphog_chain.recorder.register_pr(REPO, 176, _silent_review_pr(176, "sha176a"), _pr_files())
+
+    _ask_people(team.id, 176, fakes.make_fake_sandbox_class(_refused_engine_output()), ask)
+
+    (card,) = _cards()
+    assert expect in _rendered(card["blocks"])
+    assert expect_absent not in _rendered(card["blocks"])
 
 
 LINK_WORKSPACE = "T0CARD"

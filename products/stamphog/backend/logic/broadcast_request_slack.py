@@ -24,6 +24,7 @@ from slack_sdk.http_retry.builtin_handlers import RateLimitErrorRetryHandler
 from posthog.dataclasses import frozen
 from posthog.integrations import IntegrationManager, IntegrationNotFound
 from posthog.models.integration import SlackIntegration
+from posthog.models.user_integration import UserIntegration
 from posthog.slack.channels import (
     MAX_BUTTON_TEXT_CHARS,
     MAX_SECTION_CHARS,
@@ -141,6 +142,11 @@ class BroadcastRequestCard:
     findings: tuple[str, ...]
     stamphog_failed: bool
     note: str
+    author_login: str
+    # The author as a Slack member of the card's workspace. Empty when PostHog cannot tell who they are.
+    author_slack_user_id: str
+    # The asker wrote the pull request, so "Asked by" already names the author.
+    asked_by_author: bool
     requester_slack_user_id: str
     requester_name: str
     lookers: tuple[CardLooker, ...]
@@ -170,12 +176,14 @@ def _link(url: str, label: str) -> str:
 
 
 def _heading(card: BroadcastRequestCard) -> str:
-    """The ask and the title, then one line with the link, the size and who GitHub asked."""
+    """The ask and the title, then one line with the link, the size, an author who did not ask, and who GitHub asked."""
     title = escape_slack_mrkdwn(clip_text(card.title, _MAX_TITLE_CHARS))
     first_line = f"👀 *Review wanted:* {title}" if card.status in _STATUSES_WITH_BUTTONS else f"*{title}*"
     meta = [_link(card.pr_url, f"{card.repository}#{card.pr_number}"), _size(card)]
+    if not card.asked_by_author and (card.author_slack_user_id or card.author_login):
+        meta.append(f"by {_mention_or_name(card.author_slack_user_id, card.author_login)}")
     if requested := _requested(card):
-        meta.append(requested)
+        meta.append(f"Requested: {requested}")
     return clip_text(f"{first_line}\n{' · '.join(meta)}", MAX_SECTION_CHARS)
 
 
@@ -386,6 +394,45 @@ def card_workspace(team_id: int, integration_id: int) -> str | None:
         return IntegrationManager.slack.oauth.get(team_id, integration_id).integration_id
     except IntegrationNotFound:
         return None
+
+
+def slack_member_id(team_id: int, integration_id: int, *, user_id: int, email: str) -> str:
+    """The Slack member id of a PostHog user in the card's workspace, or "" when there is none. Never raises.
+
+    A Slack account the user linked in PostHog wins. Otherwise the workspace directory is asked for the email.
+    """
+    try:
+        integration = IntegrationManager.slack.oauth.get(team_id, integration_id)
+    except IntegrationNotFound:
+        return ""
+    workspace = integration.integration_id
+    if not workspace:
+        return ""
+    linked = (
+        UserIntegration.objects.filter(
+            user_id=user_id, kind=UserIntegration.IntegrationKind.SLACK, config__slack_team_id=workspace
+        )
+        .order_by("-created_at")
+        .values_list("integration_id", flat=True)
+        .first()
+    )
+    if linked:
+        return linked
+    if not email:
+        return ""
+    try:
+        member = SlackIntegration(integration, source=_SOURCE).client.users_lookupByEmail(email=email).get("user") or {}
+    except SlackApiError as e:
+        if str(e.response.get("error") or "") != "users_not_found":
+            logger.warning("stamphog_broadcast_member_lookup_failed", error=str(e))
+        return ""
+    except Exception as e:
+        logger.warning("stamphog_broadcast_member_lookup_failed", error=str(e))
+        return ""
+    # The lookup also finds Slack Connect guests, whose email their own workspace's admin controls.
+    if member.get("team_id") != workspace:
+        return ""
+    return str(member.get("id") or "")
 
 
 def find_card_integration(team_id: int) -> int | None:
