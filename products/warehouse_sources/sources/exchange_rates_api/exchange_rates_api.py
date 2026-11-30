@@ -48,11 +48,11 @@ class ExchangeRatesApiRetryableError(Exception):
     pass
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class ExchangeRatesApiResumeConfig:
-    # ISO date (YYYY-MM-DD) of the next timeseries window's start, or the next `historical` day. Lets a chunked multi-year backfill
-    # resume mid-sync after a heartbeat timeout instead of restarting from the first window. Unused
-    # for the single-response symbols/latest endpoints.
+    # ISO date (YYYY-MM-DD) of the next timeseries window's start, or the next `historical` day. Lets a
+    # chunked multi-year backfill resume mid-sync after a heartbeat timeout instead of restarting from
+    # the first window. Unused for the single-response symbols/latest endpoints.
     next_start_date: str | None = None
 
 
