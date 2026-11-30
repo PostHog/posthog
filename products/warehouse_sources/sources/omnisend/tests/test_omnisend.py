@@ -171,6 +171,36 @@ class TestSegments:
         assert result.rows == expected_rows
 
 
+class TestBrand:
+    def test_reads_the_bare_brand_object_as_one_row(self) -> None:
+        brand = {"brandID": "b1", "name": "Example Store", "currency": "EUR", "connected": True}
+        result = _driver().run("brand", [ScriptedResponse(json=brand)], api_version=OMNISEND_2026_03_15)
+
+        assert result.raised is None
+        assert len(result.requests) == 1
+        assert result.requests[0].path == "/api/brands/current"
+        assert result.requests[0].headers.get("omnisend-version") == "2026-03-15"
+        assert result.rows == [brand]
+        assert result.response is not None
+        assert result.response.primary_keys == ["brandID"]
+
+    @pytest.mark.parametrize(
+        ("response", "expected_error"),
+        [
+            (ScriptedResponse(json={"name": "Example Store"}), ValueError),
+            (ScriptedResponse(json="unexpected"), ValueError),
+            (ScriptedResponse(status=403, json={"error": "Forbidden"}), HTTPError),
+        ],
+    )
+    def test_unexpected_body_or_missing_scope_raises(
+        self, response: ScriptedResponse, expected_error: type[Exception]
+    ) -> None:
+        result = _driver().run("brand", [response], api_version=OMNISEND_2026_03_15)
+
+        assert isinstance(result.raised, expected_error)
+        assert result.rows == []
+
+
 def _analytics_response(key: str, request: Any) -> ScriptedResponse:
     results = [
         {"alias": query["alias"], "rows": [{"timestamp": query["dateRange"]["from"][:10], "sent": 1}]}
@@ -409,9 +439,12 @@ class TestValidateCredentials:
 
 
 class TestSourceResponse:
-    @pytest.mark.parametrize("endpoint", ["carts", "orders"])
-    def test_endpoints_without_a_2026_list_endpoint_raise(self, endpoint: str) -> None:
-        result = _driver().run(endpoint, [], api_version=OMNISEND_2026_03_15)
+    @pytest.mark.parametrize(
+        ("endpoint", "api_version"),
+        [("carts", OMNISEND_2026_03_15), ("orders", OMNISEND_2026_03_15), ("brand", OMNISEND_V3)],
+    )
+    def test_endpoints_without_a_list_endpoint_on_the_version_raise(self, endpoint: str, api_version: str) -> None:
+        result = _driver().run(endpoint, [], api_version=api_version)
 
         assert isinstance(result.raised, ValueError)
         assert UNSUPPORTED_ENDPOINT_ERROR in str(result.raised)
