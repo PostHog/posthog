@@ -50,6 +50,7 @@ from products.product_analytics.backend.facade.models import Insight
 
 _NOW = "2024-01-15T12:00:00Z"
 _SHADOW = "products.alerts.backend.evaluation.series_values_shadow"
+_EXECUTOR_SYNC_EXECUTE = "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute"
 _LIVE_DURATION_MS = 25
 
 _THRESHOLD_DETECTOR = {"type": "threshold", "upper_bound": 100.0}
@@ -273,10 +274,7 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
         with (
-            patch(
-                "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute",
-                side_effect=ServerException("INSERT grant missing", code=497),
-            ),
+            patch(_EXECUTOR_SYNC_EXECUTE, side_effect=ServerException("INSERT grant missing", code=497)),
             patch(f"{_SHADOW}.capture_exception") as capture,
         ):
             shadowed, properties = self._shadowed_check(alert)
@@ -289,20 +287,26 @@ class TestSeriesValuesShadowForAlerts(ClickhouseTestMixin, APIBaseTest):
         assert "INSERT grant missing" in str(error)
         assert context["alert_id"] == str(alert.pk)
 
-    def test_an_insert_that_runs_out_of_time_is_not_ready_and_not_captured(self) -> None:
+    @parameterized.expand(
+        [
+            ("insert_out_of_time", _EXECUTOR_SYNC_EXECUTE, 159, "not_ready"),
+            ("insert_refused_for_load", _EXECUTOR_SYNC_EXECUTE, 202, "capacity"),
+            ("read_refused_for_load", f"{_SHADOW}.precomputed_series_values", 202, "capacity"),
+        ]
+    )
+    def test_a_shadow_query_out_of_time_or_refused_for_load_is_unavailable_and_not_captured(
+        self, _name: str, failing: str, code: int, reason: str
+    ) -> None:
         alert = self._alert(detector=None)
         live = check_alert_for_insight(alert)
         with (
-            patch(
-                "products.analytics_platform.backend.lazy_computation.lazy_computation_executor.sync_execute",
-                side_effect=ServerException("Timeout exceeded", code=159),
-            ),
+            patch(failing, side_effect=ServerException("query did not run", code=code)),
             patch(f"{_SHADOW}.capture_exception") as capture,
         ):
             shadowed, properties = self._shadowed_check(alert)
 
         assert shadowed == live
-        assert (properties["outcome"], properties["reason"]) == ("unavailable", "not_ready")
+        assert (properties["outcome"], properties["reason"]) == ("unavailable", reason)
         capture.assert_not_called()
 
     @parameterized.expand(

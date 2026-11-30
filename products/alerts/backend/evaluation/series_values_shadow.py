@@ -15,7 +15,7 @@ from posthog.hogql.constants import HogQLGlobalSettings
 
 from posthog.caching.insight_result import InsightResult
 from posthog.dataclasses import frozen
-from posthog.errors import CHQueryErrorQueryWasCancelled
+from posthog.errors import CHQueryErrorQueryWasCancelled, QueryErrorCategory, classify_query_error
 from posthog.event_usage import groups
 from posthog.exceptions_capture import capture_exception
 from posthog.hogql_queries.apply_dashboard_filters import dashboard_filter_from_dict
@@ -223,8 +223,11 @@ def compare_after_check(
             raise
         comparison = ShadowComparison(outcome="unavailable", reason="query_cancelled")
     except Exception as err:
-        _capture(err, team.pk, request.alert_id)
-        comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
+        if classify_query_error(err) == QueryErrorCategory.RATE_LIMITED:
+            comparison = ShadowComparison(outcome="unavailable", reason="capacity")
+        else:
+            _capture(err, team.pk, request.alert_id)
+            comparison = ShadowComparison(outcome="error", reason=type(err).__name__)
     _record(
         team,
         request.alert_id,
