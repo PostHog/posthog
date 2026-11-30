@@ -12,18 +12,50 @@ export interface ImpactStep {
     value: number | null
     missing?: string
     missingDetail?: string
+    missingFixedByLinkTagging?: boolean
+    missingFixedByEvent?: boolean
+    note?: string
     share: number | null
     shareOf?: string
     shareDetail?: string
 }
+
+export type LinkTagging = 'on' | 'off' | 'sensitive-email'
 
 export interface ImpactLift {
     clicked: number | null
     notClicked: number | null
 }
 
-export const LINK_TAGGING_DETAIL =
-    "PostHog follows a click into your product through a tag on the email's links. Link tagging isn't on for this project yet. Conversions still count, because they go through the person on each send."
+const SENSITIVE_EMAIL_DETAIL =
+    "This email protects sensitive data, so PostHog doesn't tag its links and can't connect its clicks to sessions. Conversions still count, because they go through the person on each send."
+
+function sessionStep(impact: TransactionalEmailImpactApi, linkTagging: LinkTagging): ImpactStep {
+    const step = { key: 'session', label: 'Started a session', value: null, share: null } as const
+    if (everySendClicksOff(impact)) {
+        return { ...step, missing: 'Tracking off', missingDetail: clicksOffDetail(impact) }
+    }
+    switch (linkTagging) {
+        case 'on':
+            return impact.sessions === null
+                ? {
+                      ...step,
+                      missing: "Couldn't count",
+                      note: 'Reload to try again. Counting sessions also needs access to query events.',
+                  }
+                : { ...step, value: impact.sessions, note: sessionNote(impact.sessions_capped_at) }
+        case 'off':
+            return { ...step, missingFixedByLinkTagging: true }
+        case 'sensitive-email':
+            return { ...step, missing: 'Not measured', missingDetail: SENSITIVE_EMAIL_DETAIL }
+    }
+}
+
+function sessionNote(cappedAt: number | null | undefined): string {
+    return typeof cappedAt === 'number'
+        ? `From the latest ${humanFriendlyNumber(cappedAt)} clicked sends`
+        : 'From sends with link tracking on'
+}
 
 const TRACKING_OFF_DETAIL =
     "Every send in this period went out with tracking off, so PostHog couldn't record opens or clicks."
@@ -81,20 +113,17 @@ export function stepBarPercents(steps: ImpactStep[]): (number | null)[] {
     })
 }
 
-export function impactSteps(impact: TransactionalEmailImpactApi, event: string | null): ImpactStep[] {
+export function impactSteps(
+    impact: TransactionalEmailImpactApi,
+    event: string | null,
+    linkTagging: LinkTagging
+): ImpactStep[] {
     return [
         { key: 'sent', label: 'Sent', value: impact.sent, share: null },
         { key: 'delivered', label: 'Delivered', value: impact.delivered, share: null },
         trackedStep('opened', 'Opened', impact.opened, everySendUntracked(impact), TRACKING_OFF_DETAIL),
         trackedStep('clicked', 'Clicked', impact.clicked, everySendClicksOff(impact), clicksOffDetail(impact)),
-        {
-            key: 'session',
-            label: 'Started a session',
-            value: null,
-            share: null,
-            missing: 'Needs link tagging',
-            missingDetail: LINK_TAGGING_DETAIL,
-        },
+        sessionStep(impact, linkTagging),
         conversionStep(impact, event),
     ]
 }
@@ -133,7 +162,14 @@ function trackedStep(
 function conversionStep(impact: TransactionalEmailImpactApi, event: string | null): ImpactStep {
     const conversions = impact.after_click
     if (!event || !conversions) {
-        return { key: 'converted', label: 'Converted', value: null, share: null, missing: 'Pick an event' }
+        return {
+            key: 'converted',
+            label: 'Converted',
+            value: null,
+            share: null,
+            missing: 'Pick an event',
+            missingFixedByEvent: true,
+        }
     }
     if (conversions.sends === 0) {
         return { key: 'converted', label: event, value: null, share: null, ...noClickToFollow(impact) }

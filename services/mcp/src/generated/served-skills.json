@@ -388,6 +388,9 @@
         "signals-scout-billing": {
             "audience": "scout"
         },
+        "signals-scout-business-metrics": {
+            "audience": "scout"
+        },
         "signals-scout-conversations": {
             "audience": "scout"
         },
@@ -434,6 +437,9 @@
             "audience": "scout"
         },
         "signals-scout-mcp-tool-calls": {
+            "audience": "scout"
+        },
+        "signals-scout-missing-analytics": {
             "audience": "scout"
         },
         "signals-scout-observability-gaps": {

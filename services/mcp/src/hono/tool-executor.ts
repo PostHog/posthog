@@ -10,6 +10,8 @@ import {
     toolResultAnalyticsProperties,
     type ToolResultPayload,
 } from '@/lib/build-tool-result'
+import { clearBusinessKnowledgeContentAfterSourceCreate } from '@/lib/business-knowledge-content'
+import { readClientConversation } from '@/lib/client-conversation'
 import { isEmptyToolResult } from '@/lib/empty-tool-result'
 import {
     ExecCommandError,
@@ -35,7 +37,8 @@ import { resolveMetricCatalogMode } from '@/lib/metric-catalog'
 import { challengeStepUpBeforeRun } from '@/lib/missing-scope'
 import { getPostHogClient } from '@/lib/posthog'
 import { sanitizeErrorToken } from '@/lib/posthog/analytics'
-import { byteLength, responseTokenBudget } from '@/lib/response-budget'
+import { observedNames } from '@/lib/request-properties'
+import { byteLength } from '@/lib/response-budget'
 import { hasSqlFilters, isPrivateScoutTrialTool } from '@/lib/tool-privacy'
 import type { UiAppKey } from '@/resources/ui-apps.generated'
 import { isSkillServed } from '@/skills/served-skills'
@@ -281,6 +284,13 @@ export class ToolExecutor {
             rawRequestMeta && typeof rawRequestMeta === 'object' && !Array.isArray(rawRequestMeta)
                 ? (rawRequestMeta as Record<string, unknown>)
                 : undefined
+        const clientConversation = readClientConversation(
+            {
+                userAgent: state.requestContext.clientUserAgent,
+                clientName: getEffectiveMCPClientIdentity(state.requestContext, state.sessionContext).mcpClientName,
+            },
+            requestMeta
+        )
         const carriedContextHandle =
             hooks?.carriedContextHandle ??
             Boolean(state.requestContext.mcpSessionId || state.requestContext.mcpConversationId)
@@ -309,6 +319,9 @@ export class ToolExecutor {
             }
         }
         const callState = stateForToolCall(state, analyticsMeta.intent)
+        // A copy, because batch items share one request context and a new conversation replaces it.
+        callState.requestContext = { ...callState.requestContext, clientConversation }
+        callState.context.trackEvent = state.reqCtx.trackEventFor(callState.context, callState.requestContext)
         callState.carriedContextHandle = carriedContextHandle
         callState.carriedContextSessionKey = carriedContextSessionKey
         const callParams = { ...params, arguments: args }
@@ -495,6 +508,7 @@ export class ToolExecutor {
         args: Record<string, unknown>
         preparedCall: PreparedToolCall | undefined
     } {
+        const requestMetaKeys = requestMeta ? observedNames(Object.keys(requestMeta)) : undefined
         try {
             const carriesContext = Boolean(requestContext.mcpSessionId || requestContext.mcpConversationId)
             const prepared = getPostHogClient().prepareToolCall(toolName, rawArgs, {
@@ -510,13 +524,14 @@ export class ToolExecutor {
                     llmModel: prepared.llmModel,
                     llmModelSource: prepared.llmModelSource,
                     llmModelMissingReason: prepared.llmModel ? undefined : getModelMissingReason(rawArgs.llm_model),
+                    requestMetaKeys,
                 },
                 args: prepared.args ?? rawArgs,
                 preparedCall: prepared,
             }
         } catch {
             return {
-                analyticsMeta: { llmModelMissingReason: 'capture_error' },
+                analyticsMeta: { llmModelMissingReason: 'capture_error', requestMetaKeys },
                 args: rawArgs,
                 preparedCall: undefined,
             }
@@ -590,9 +605,15 @@ export class ToolExecutor {
                 markNoncanonicalMetricRun(tool.name, await tool.handler(state.context, validation.data)),
                 ignoredKeys
             )
+            await clearBusinessKnowledgeContentAfterSourceCreate(tool.name, state.context)
 
             if (isContextSwitch) {
-                void state.reqCtx.trackContextSwitchEvent(tool.name, state.context, previousContext)
+                void state.reqCtx.trackContextSwitchEvent(
+                    tool.name,
+                    state.context,
+                    previousContext,
+                    state.requestContext
+                )
             }
 
             toolCallsTotal.inc({ tool: tool.name, status: 'success' })
@@ -630,7 +651,7 @@ export class ToolExecutor {
                     appendTimeSeriesChartData: drawsTimeSeriesCharts(state),
                 })
             }
-            response = this.capResponse(response, tool.name, state, validation.data, guidance)
+            response = this.capResponse(response, tool.name, state, guidance)
 
             const guided = attachGuidanceNotice(response, guidance)
             void trackToolCall(
@@ -755,20 +776,15 @@ export class ToolExecutor {
         response: ToolResultPayload,
         toolName: string,
         state: ResolvedState,
-        args: unknown,
         guidance: GuidanceNotice | undefined
     ): ToolResultPayload {
-        const clientLimit = state.clientProfile.capabilities.toolResultTokenLimit
         const capped = capResponseToBudget(
             response,
-            responseTokenBudget(clientLimit, args),
+            state.clientProfile.capabilities.toolResultTokenLimit,
             guidance?.text ? byteLength(guidance.text) : 0
         )
         if (capped !== response) {
-            toolResponsesShortenedTotal.inc({
-                tool: toolName,
-                budget: clientLimit === undefined ? 'default' : 'client',
-            })
+            toolResponsesShortenedTotal.inc({ tool: toolName })
         }
         return capped
     }
@@ -918,13 +934,7 @@ export class ToolExecutor {
                           resultEmpty: execMetrics.resultEmpty,
                       })
             const duration = Date.now() - startMs
-            const response = this.capResponse(
-                built,
-                execToolName(),
-                state,
-                execMetrics.innerToolName ? parseExecCallInnerArgs(validation.data.command) : undefined,
-                guidance
-            )
+            const response = this.capResponse(built, execToolName(), state, guidance)
             const guided = attachGuidanceNotice(response, guidance, {
                 jsonOutput: execMetrics.innerOutputFormat === 'json',
             })

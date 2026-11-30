@@ -194,6 +194,7 @@ from posthog.exceptions import APIQueriesBudgetExceeded, QueryRanConcurrently
 from posthog.exceptions_capture import capture_exception
 from posthog.git import get_git_commit_short
 from posthog.hogql_queries.access_controlled_resources import queried_access_controlled_resources
+from posthog.hogql_queries.dashboard_v2_batch_scope import DASHBOARD_V2_BATCH_ONLY_KINDS, in_dashboard_v2_batch
 from posthog.hogql_queries.phase_times import compute_phase_times
 from posthog.hogql_queries.query_failure_handling import (
     budget_for_limit_context,
@@ -323,6 +324,7 @@ def _contains_user_hogql_label() -> str:
 
 EXTENDED_CACHE_AGE = timedelta(days=1)
 CACHE_ENTRY_FRESHNESS_KEY = "_freshness"
+CACHE_ENTRY_COMPUTED_RUN_KEY = "_computed_run"
 
 FOLLOWER_RAN_ALONE_ACTIONS: dict[FlightOutcome, str] = {
     "unavailable": "follower_ran_alone",
@@ -770,6 +772,22 @@ def get_query_runner(
             modifiers=modifiers,
             user=user,
         )
+
+    # Checked here rather than in validate_query_runner_access, which run() skips for share links and userless runs.
+    if kind in DASHBOARD_V2_BATCH_ONLY_KINDS and not in_dashboard_v2_batch():
+        error = UserAccessControlError("tracing", "viewer")
+        if user is not None and not user.is_anonymous:
+            posthoganalytics.capture(
+                distinct_id=user.distinct_id,
+                event="query access control error",
+                properties={
+                    "query_type": kind,
+                    "resource": error.resource,
+                    "required_level": error.required_level,
+                    "resource_id": error.resource_id,
+                },
+            )
+        raise error
 
     if kind == "InboxUsageQuery":
         from products.signals.backend.facade.spend import InboxUsageQueryRunner
@@ -1930,11 +1948,26 @@ def get_query_runner(
     if kind == "TraceSpansQuery":
         from posthog.schema import TraceSpansQuery
 
-        from products.tracing.backend.logic import TraceSpansQueryRunner
+        from products.tracing.backend.logic import span_list_query_runner
 
-        return TraceSpansQueryRunner(
-            query=cast(TraceSpansQuery, query),
+        return span_list_query_runner(
+            cast(TraceSpansQuery | dict[str, Any], query),
             team=team,
+            timings=timings,
+            modifiers=modifiers,
+            limit_context=limit_context,
+            user=user,
+        )
+
+    if kind == "TraceSpansAggregationQuery":
+        from posthog.schema import TraceSpansAggregationQuery
+
+        from products.tracing.backend.logic import DEFAULT_AGGREGATION_ROW_LIMIT, aggregation_query_runner
+
+        return aggregation_query_runner(
+            cast(TraceSpansAggregationQuery | dict[str, Any], query),
+            team=team,
+            limit=DEFAULT_AGGREGATION_ROW_LIMIT,
             timings=timings,
             modifiers=modifiers,
             limit_context=limit_context,
@@ -2068,6 +2101,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
     # leaving a `results=[]` placeholder on the returned model.
     serve_raw_cached_results: bool = False
     raw_cached_results_bytes: Optional[bytes] = None
+    # What the run that filled the cache reported about itself, read back with the entry for its cache-hit event.
+    _cached_computed_run: Optional[dict[str, Any]] = None
     # Set by plan_cache_key, so the next run reuses the key instead of building it again.
     planned_cache_key: Optional[str] = None
     cache_key_ignored_fields: ClassVar[tuple[CacheKeyIgnoredField, ...]] = ()
@@ -2361,6 +2396,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         cached_response: CR | CacheMissResponse
         cached_response_candidate: Optional[dict]
         self.raw_cached_results_bytes = None
+        self._cached_computed_run = None
         raw_results: Optional[bytes] = None
         # The breaker record is only needed here to gate async dispatch; blocking execution is
         # gated once, inside _execute_and_cache_blocking.
@@ -2399,6 +2435,8 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 cached_response_candidate["results"] = []
             cached_response_candidate["is_cached"] = True
             self._read_cache_entry_freshness(cached_response_candidate.pop(CACHE_ENTRY_FRESHNESS_KEY, None))
+            computed_run = cached_response_candidate.pop(CACHE_ENTRY_COMPUTED_RUN_KEY, None)
+            self._cached_computed_run = computed_run if isinstance(computed_run, dict) else None
             # When rolling out schema changes, cached responses may not match the new schema.
             # Trigger recomputation in this case.
             try:
@@ -2427,7 +2465,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if custom_names_modified:
                 # Update cache with patched response so subsequent requests get the updated names
                 cache_manager.store_result(
-                    response=self._cache_entry_with_freshness(cached_response.model_dump()),
+                    response=self._cache_entry(cached_response.model_dump(), computed_run=self._cached_computed_run),
                     target_age=cached_response.cache_target_age,
                 )
 
@@ -2990,6 +3028,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
                 "last_refresh": last_refresh.isoformat() if last_refresh else None,
             }
             tag_current_slo(execution_path=execution_path, cache_hit=True, **cache_tracking_props)
+            cache_tracking_props.update(self._cached_computed_run or {})
             self._serve_query_scan(results, query_run.user)
         else:
             tag_current_slo(execution_path="cache_miss", cache_hit=False)
@@ -3000,6 +3039,7 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             **self._runner_event_properties(),
             "cache_hit": isinstance(results, self.cached_response_type),
             "cache_age_override": self._cache_age_override,
+            "execution_path": execution_path if isinstance(results, self.cached_response_type) else "cache_miss",
             **self._staleness_event_properties(),
             "response_time_ms": query_run.elapsed_ms(),
             "clickhouse_rows_read": cached_query_scan.rows_read if cached_query_scan else None,
@@ -3245,7 +3285,9 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
             if cacheable:
                 with self.timings.measure("cache_write"):
                     stored = cache_manager.store_result(
-                        response=self._cache_entry_with_freshness(fresh_response_dict),
+                        response=self._cache_entry(
+                            fresh_response_dict, computed_run=self._computed_run_record(query_duration_ms)
+                        ),
                         # This would be a possible place to decide to not ever keep this cache warm
                         # Example: Not for super quickly calculated insights
                         # Set target_age to None in that case
@@ -3680,6 +3722,23 @@ class QueryRunner(ABC, Generic[Q, R, CR]):
         """Runner-specific properties for the `query executed` event of a run that computed its result."""
         return {}
 
+    def _computed_run_event_properties(self) -> dict[str, Any]:
+        """Properties of the run that computed a result, stored with it and repeated on the `query executed`
+        event of each cache hit that serves it. Use the names the computing run's event gives them.
+        """
+        return {}
+
+    def _computed_run_record(self, query_duration_ms: Optional[float]) -> Optional[dict[str, Any]]:
+        properties = self._computed_run_event_properties()
+        if not properties:
+            return None
+        # Not `query_duration_ms`, which on a cache hit would read as the duration of the hit itself.
+        return {**properties, "computed_query_duration_ms": query_duration_ms}
+
+    def _cache_entry(self, response: dict[str, Any], *, computed_run: Optional[dict[str, Any]]) -> dict[str, Any]:
+        entry = self._cache_entry_with_freshness(response)
+        return {**entry, CACHE_ENTRY_COMPUTED_RUN_KEY: computed_run} if computed_run else entry
+
     def _cache_entry_with_freshness(self, response: dict[str, Any]) -> dict[str, Any]:
         """Adds the runner's freshness decision to a cache entry before it is stored.
 
@@ -3903,7 +3962,7 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
         # from - so queries on events, persons and other non-access-controlled tables share one cache
         # entry (incl. userless cache warming).
         queried_resources = queried_access_controlled_resources(
-            self.query, self.team, bypassed_scopes=self._bypassed_access_scopes
+            self.query, self.team, bypassed_scopes=self._bypassed_access_scopes, modifiers=self.modifiers
         )
 
         if isinstance(self.user, User) and not self.team.organization.is_feature_available(
@@ -3980,7 +4039,7 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
         # cached result. `queried_resources` already leaves out the scopes they bypass.
         if not isinstance(user, User):
             if queried_resources is None:
-                return ["*"]
+                queried_resources = set(API_SCOPE_OBJECTS)
             restricted = queried_resources - user.readable_system_table_access_scopes()
             return sorted(restricted) or None
 
@@ -3988,7 +4047,7 @@ class AnalyticsQueryRunner(QueryRunner, Generic[AR]):
         if user_access_control is None:
             return None
         if queried_resources is None:
-            return user_access_control.blocked_resources or None
+            queried_resources = set(API_SCOPE_OBJECTS)
         # has_resource_access resolves RESOURCE_INHERITANCE_MAP (same predicate the schema filter uses),
         # so a deny on a parent (e.g. customer_analytics) still partitions a child-scoped table (account).
         # Intersecting the raw blocked_resources list would miss inherited denies and leak the cache.
