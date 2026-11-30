@@ -1061,6 +1061,27 @@ class TestNodeSuspension:
             "error 502: bad gateway",
             "error 503: service unavailable",
             "error 504: gateway timeout",
+            "ClientPayloadError: Response payload is not completed: <TransferEncodingError: 400, "
+            "message='Not enough data to satisfy transfer length header.'>",
+            "Response payload is not completed: <ContentLengthError: 400, message='Not enough data to satisfy "
+            "content length header.'>. ConnectionResetError(104, 'Connection reset by peer')",
+            "ClickHouseError: Code: 210. DB::Exception: Received from [host]. DB::Exception: I/O error: Broken pipe, "
+            "while writing to socket (10.0.0.1:9440 -> 10.0.0.2:51000): While executing Remote. (NETWORK_ERROR)",
+            "Code: 210. DB::Exception: SSL Exception: unexpected eof while reading, while receiving packet from "
+            "ch-offline.example.com:9440: While executing Remote. (NETWORK_ERROR)",
+            "OperationalError: [Errno -3] Temporary failure in name resolution",
+            "OperationalError: [Errno -2] Name or service not known",
+            "OperationalError: server login has been failing, cached error: connect failed (server_login_retry)",
+            "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing to create postgresql link from clickhouse",
+            "OSError: Generic S3 error\n  Error performing POST https://bucket.example.com/?delete after 10 retries\n"
+            "  503 Service Unavailable\n  <Error><Code>SlowDown</Code><Message>Please reduce your request rate."
+            "</Message></Error>",
+            "Kernel error -> Generic S3 error\n  Error performing GET https://bucket.example.com/models/_delta_log\n"
+            "  503 Service Unavailable\n  <Error><Code>SlowDown</Code></Error>",
+            "failed to execute: HTTPSConnectionPool(host='trino.example.com', port=443): Max retries exceeded with "
+            "url: /v1/statement (Caused by ProxyError('Cannot connect to proxy.', OSError('Tunnel connection "
+            "failed: 407 Request rejected by proxy')))",
+            "Managed warehouse shadow activity did not finalize: Activity cancelled",
         ],
     )
     async def test_externally_aborted_failures_do_not_suspend(self, ateam, anode, asaved_query, adag, aborted_error):
@@ -1104,6 +1125,13 @@ class TestNodeSuspension:
                     "ProxyConnectionError",
                     "InvalidMessageFormat: Arrow stream contains bytes that are not an IPC message: ",
                     "InvalidMessageFormat: Encapsulated IPC message format must begin with continuation bytes, received: ",
+                    "ClientPayloadError: Response payload is not completed: ",
+                    "OperationalError: [Errno -2] Name or service not known",
+                    "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing",
+                    "NETWORK_ERROR",
+                    "<Code>SlowDown</Code>",
+                    "failed to execute: HTTPSConnectionPool(",
+                    "Managed warehouse shadow activity did not finalize: Activity cancelled",
                 ]
             ),
             *(
@@ -1161,6 +1189,10 @@ class TestNodeSuspension:
             "ClickHouseError: Code: 32. DB::Exception: Cannot parse Int64 from String, because value is too short. "
             "(ATTEMPT_TO_READ_AFTER_EOF)",
             "TrinoUserError(type=USER_ERROR, name=ADMINISTRATIVELY_KILLED, message=\"Query killed by user 'ops'. Message: runaway query\", query_id=20261119_000000_00000_abcde)",
+            "activity StartToClose timeout",
+            "Activity task timed out\nCaused by TimeoutError: activity StartToClose timeout\n"
+            "Caused by TimeoutError: activity Heartbeat timeout",
+            "ClickHouseError: Code: 210. DB::Exception: Timeout: connect timed out: s3.example.com:443. (NETWORK_ERROR)",
         ],
     )
     async def test_suspends_when_the_query_itself_fails(self, ateam, anode, asaved_query, adag, query_error):

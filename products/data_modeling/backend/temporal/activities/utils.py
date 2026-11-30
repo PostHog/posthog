@@ -109,6 +109,9 @@ EXTERNALLY_ABORTED_MARKERS = (
     "QueueEmpty: ",  # no root node to start from, so the graph was refused rather than the query
     "Preempted: ",
     "not aligned with the specified scalar type",
+    # A broken link between ClickHouse nodes. Outside a Remote step NETWORK_ERROR can name a source
+    # host that the model reads, so match the step and not the code.
+    "While executing Remote. (NETWORK_ERROR)",
     ABANDONED_ERROR,
     # the query ran and produced rows; only the publish was refused
     QUALITY_BLOCKED_ERROR_PREFIX,
@@ -135,6 +138,8 @@ TRINO_INFRA_ERROR_PATTERN = re.compile(
     r"|error 403: b'This tenant is not admitted to the pool yet"
     # gateway failures do not identify model faults, so they must not count toward suspension
     r"|error 50[234]:"
+    # the Trino client could not submit the statement, so no cluster received the query
+    r"|failed to execute: HTTPSConnectionPool\("
 )
 
 STREAM_FAULT_ERROR_PREFIXES = (
@@ -142,6 +147,28 @@ STREAM_FAULT_ERROR_PREFIXES = (
     f"{InvalidMessageFormat.__name__}: {INVALID_MESSAGE_FORMAT_ERROR}: ",
     # older job rows record the same stream fault with this text
     f"{InvalidMessageFormat.__name__}: Encapsulated IPC message format must begin with continuation bytes, received: ",
+    # The response was cut short. The client raises the query's own error from the query log when
+    # there is one, so this only remains when nothing says the query failed. Older rows lack the class.
+    "ClientPayloadError: Response payload is not completed: ",
+    "Response payload is not completed: ",
+)
+
+# Failures of the worker's own setup, matched by prefix so query text cannot match.
+WORKER_FAULT_ERROR_PREFIXES = (
+    # the worker's own Postgres host, which is the same for every model
+    "OperationalError: [Errno -3] Temporary failure in name resolution",
+    "OperationalError: [Errno -2] Name or service not known",
+    "OperationalError: server login has been failing, cached error: ",
+    # the worker lacks its Postgres link settings, so the query was never sent
+    "ValueError: CLICKHOUSE_HOGQL_RDSPROXY env vars missing",
+    # Temporal cancelled the activity before the query finished
+    "Managed warehouse shadow activity did not finalize: Activity cancelled",
+)
+
+# S3 throttled the model's Delta table bucket, which only delta-rs talks to. The error code is in
+# the XML body that S3 returns.
+S3_THROTTLED_ERROR_PATTERN = re.compile(
+    r"(?:OSError: |Kernel error -> )Generic S3 error\b.*<Code>SlowDown</Code>", re.DOTALL
 )
 
 SUSPENDED_ERROR_PREFIX = (
@@ -154,7 +181,11 @@ def is_externally_aborted(error: str) -> bool:
     if any(marker in error for marker in EXTERNALLY_ABORTED_MARKERS):
         return True
     error = error.removeprefix(SUSPENDED_ERROR_PREFIX)
-    return error.startswith(STREAM_FAULT_ERROR_PREFIXES) or TRINO_INFRA_ERROR_PATTERN.match(error) is not None
+    return (
+        error.startswith(STREAM_FAULT_ERROR_PREFIXES + WORKER_FAULT_ERROR_PREFIXES)
+        or TRINO_INFRA_ERROR_PATTERN.match(error) is not None
+        or S3_THROTTLED_ERROR_PATTERN.match(error) is not None
+    )
 
 
 def bind_data_modeling_log_context(team_id: int, saved_query_id: UUID | str) -> None:
