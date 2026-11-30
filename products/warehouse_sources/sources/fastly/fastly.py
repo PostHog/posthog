@@ -462,6 +462,11 @@ def _get_json_api_rows(
         url = next_url
 
 
+def _event_second(row: dict[str, Any]) -> str | None:
+    moment = parse_datetime_or_epoch(row.get("created_at"))
+    return format_datetime(moment, "iso_z") if moment is not None else None
+
+
 def _get_events_rows(
     session: requests.Session,
     config: FastlyEndpointConfig,
@@ -474,24 +479,39 @@ def _get_events_rows(
 
     `created_at` has second precision and one action can log several events in the same second, so
     paging by number over that sort could skip a tied event at a page boundary. Each next request
-    instead starts at the newest `created_at` of the page before, with `gte`, and re-reads the tied
-    events (merge dedupes on `id`). `links.next` only says whether more events exist."""
-    since = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
+    starts at the newest second of the page before, with `gte`, and drops the events it already
+    yielded. When that second fills much of a page, the walk reads the whole second once (`gte` and
+    `lte` on it) and then goes on with `gt`, so a busy second costs one extra request, not one per
+    page. `links.next` only says whether more events exist."""
+    lower = format_datetime(incremental_start, "iso_z") if incremental_start is not None else None
+    lower_op = "gte"
+    # The second being read whole, when one fills much of a page.
+    tied: str | None = None
     page = 1
+    # Ids already yielded in the newest second read so far; the next request reads that second again.
+    seen: set[str] = set()
 
     def page_url() -> str:
         params: dict[str, Any] = {"sort": "created_at", "page[size]": EVENTS_PAGE_SIZE}
-        if since is not None:
-            params["filter[created_at][gte]"] = since
+        if tied is not None:
+            params["filter[created_at][gte]"] = tied
+            params["filter[created_at][lte]"] = tied
+        elif lower is not None:
+            params[f"filter[created_at][{lower_op}]"] = lower
         params["page[number]"] = page
         return _build_url(f"{FASTLY_BASE_URL}{config.path}", params, safe="[]")
 
     resume = resumable_source_manager.load_state() if resumable_source_manager.can_resume() else None
     if resume is not None and resume.next_url:
         url = _require_fastly_host(resume.next_url) or ""
-        query = parse_qs(urlsplit(url).query)
-        since = next(iter(query.get("filter[created_at][gte]", [])), None)
-        page_param = query.get("page[number]", [""])[0]
+        query = {key: values[0] for key, values in parse_qs(urlsplit(url).query).items() if values}
+        if "filter[created_at][lte]" in query:
+            tied = query["filter[created_at][lte]"]
+        elif "filter[created_at][gt]" in query:
+            lower, lower_op = query["filter[created_at][gt]"], "gt"
+        else:
+            lower = query.get("filter[created_at][gte]")
+        page_param = query.get("page[number]", "")
         page = int(page_param) if page_param.isdigit() else 1
         logger.debug(f"Fastly: resuming {config.name} from URL: {url}")
     else:
@@ -504,27 +524,41 @@ def _get_events_rows(
             return
 
         data = payload.get("data")
-        rows = [flatten_jsonapi(item) for item in data if isinstance(item, dict)] if isinstance(data, list) else []
-        if not rows or not _next_body_link(payload):
+        read = [flatten_jsonapi(item) for item in data if isinstance(item, dict)] if isinstance(data, list) else []
+        rows = [row for row in read if row.get("id") not in seen]
+        has_next = bool(read) and _next_body_link(payload) is not None
+
+        if tied is not None:
+            seen.update(str(row["id"]) for row in rows if row.get("id"))
+            if has_next:
+                page += 1
+            else:
+                lower, lower_op, tied, page = tied, "gt", None, 1
+                seen = set()
+        elif not has_next:
             if rows:
                 yield rows
             return
-
-        newest = max(
-            (moment for moment in (parse_datetime_or_epoch(row.get("created_at")) for row in rows) if moment),
-            default=None,
-        )
-        bound = parse_datetime_or_epoch(since) if since is not None else None
-        if newest is not None and (bound is None or newest > bound):
-            since = format_datetime(newest, "iso_z")
-            page = 1
         else:
-            # A whole page of events in the same second cannot move the keyset forward, so step
-            # through that second by page number.
-            page += 1
+            seconds = [_event_second(row) for row in read]
+            newest = max((second for second in seconds if second), default=None)
+            if newest is None:
+                page += 1
+            else:
+                at_newest = [row for row, second in zip(read, seconds) if second == newest]
+                if len(at_newest) * 2 > EVENTS_PAGE_SIZE or (lower_op == "gte" and newest == lower):
+                    tied = newest
+                else:
+                    lower, lower_op = newest, "gte"
+                page = 1
+                seen = {str(row["id"]) for row in at_newest if row.get("id")}
+
         url = page_url()
         resumable_source_manager.save_state(FastlyResumeConfig(next_url=url))
-        yield rows
+        if rows:
+            yield rows
+        else:
+            resumable_source_manager.safe_point()
 
 
 def _get_customer_users_rows(
@@ -984,8 +1018,8 @@ def fastly_source(
         partition_format="week" if config.partition_key else None,
         partition_keys=[config.partition_key] if config.partition_key else None,
         # The metrics endpoints report buckets ascending within a service but walk the services one
-        # after another, so the table as a whole arrives unordered. The event log asks for ascending
-        # `created_at`, but Fastly does not say that page-number paging keeps that order stable.
+        # after another, so the table as a whole arrives unordered. The event log walk reads each
+        # second again at a page boundary, so its order is not proven either.
         sort_mode=None if config.incremental_fields else "asc",
     )
 

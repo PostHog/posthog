@@ -560,10 +560,11 @@ class TestGetRowsJsonApiList:
 
 
 class TestGetRowsEvents:
-    def _url(self, page: int = 1, since: str | None = None) -> str:
+    def _url(self, page: int = 1, gte: str | None = None, lte: str | None = None, gt: str | None = None) -> str:
         params: dict[str, Any] = {"sort": "created_at", "page[size]": 100}
-        if since is not None:
-            params["filter[created_at][gte]"] = since
+        for op, value in (("gte", gte), ("lte", lte), ("gt", gt)):
+            if value is not None:
+                params[f"filter[created_at][{op}]"] = value
         params["page[number]"] = page
         return unquote(_build_url(f"{FASTLY_BASE_URL}/events", params))
 
@@ -577,18 +578,19 @@ class TestGetRowsEvents:
             ("incremental", True, "2023-11-14T22:13:20Z"),
         ]
     )
-    def test_next_page_starts_at_the_newest_event_of_the_page_before(
+    def test_next_page_starts_at_the_newest_second_and_skips_events_already_read(
         self, _name: str, incremental: bool, since: str | None
     ) -> None:
         # E2 and E3 share a second. Starting the next page at that second with `gte` reads E3 even
-        # when the API orders the tied events differently between requests.
+        # when the API orders the tied events differently between requests, and E2 is not yielded twice.
+        second = "2026-09-01T10:00:05Z"
         pages = {
-            self._url(since=since): {
-                "data": [self._event("E1", "2026-09-01T10:00:00Z"), self._event("E2", "2026-09-01T10:00:05Z")],
+            self._url(gte=since): {
+                "data": [self._event("E1", "2026-09-01T10:00:00Z"), self._event("E2", second)],
                 "links": {"next": "/events?page[number]=2"},
             },
-            self._url(since="2026-09-01T10:00:05Z"): {
-                "data": [self._event("E3", "2026-09-01T10:00:05Z"), self._event("E2", "2026-09-01T10:00:05Z")],
+            self._url(gte=second): {
+                "data": [self._event("E3", second), self._event("E2", second)],
                 "links": {},
             },
         }
@@ -600,30 +602,38 @@ class TestGetRowsEvents:
             db_incremental_field_last_value=datetime(2023, 11, 14, 22, 13, 20, tzinfo=UTC),
         )
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["E1", "E2", "E3", "E2"]
-        assert result.params("filter[created_at][gte]") == [since, "2026-09-01T10:00:05Z"]
+        assert [row["id"] for row in result.rows] == ["E1", "E2", "E3"]
+        assert result.params("filter[created_at][gte]") == [since, second]
         assert result.params("sort") == ["created_at", "created_at"]
-        assert [unquote(state.next_url or "") for state in result.committed_states] == [
-            self._url(since="2026-09-01T10:00:05Z")
-        ]
+        assert [unquote(state.next_url or "") for state in result.committed_states] == [self._url(gte=second)]
 
-    def test_a_page_tied_on_one_second_steps_on_by_page_number(self) -> None:
-        tied = "2026-09-01T10:00:05Z"
+    def test_a_busy_second_is_read_once_then_the_walk_moves_past_it(self) -> None:
+        busy = "2026-09-01T10:00:05Z"
+        tied = [self._event(f"T{n}", busy) for n in range(60)]
         pages = {
-            self._url(3, since=tied): {
-                "data": [self._event("E7", tied)],
-                "links": {"next": "/events?page[number]=4"},
+            self._url(): {
+                "data": [self._event("E0", "2026-09-01T10:00:00Z"), *tied[:55]],
+                "links": {"next": "/events?page[number]=2"},
             },
-            self._url(4, since=tied): {
-                "data": [self._event("E8", tied), self._event("E9", "2026-09-01T10:00:06Z")],
-                "links": {"next": "/events?page[number]=5"},
-            },
-            self._url(1, since="2026-09-01T10:00:06Z"): {"data": [], "links": {}},
+            self._url(1, gte=busy, lte=busy): {"data": tied[:58], "links": {"next": "/events?page[number]=2"}},
+            self._url(2, gte=busy, lte=busy): {"data": tied[58:], "links": {}},
+            self._url(gt=busy): {"data": [self._event("E9", "2026-09-01T10:00:09Z")], "links": {}},
         }
-        result = _drive("events", pages, resume_state=FastlyResumeConfig(next_url=self._url(3, since=tied)))
+        result = _drive("events", pages)
         assert result.raised is None
-        assert [row["id"] for row in result.rows] == ["E7", "E8", "E9"]
-        assert result.params("page[number]") == ["3", "4", "1"]
+        assert [row["id"] for row in result.rows] == ["E0", *(f"T{n}" for n in range(60)), "E9"]
+        assert result.params("page[number]") == ["1", "1", "2", "1"]
+
+    def test_resumes_inside_a_busy_second(self) -> None:
+        busy = "2026-09-01T10:00:05Z"
+        pages = {
+            self._url(3, gte=busy, lte=busy): {"data": [self._event("T7", busy)], "links": {}},
+            self._url(gt=busy): {"data": [], "links": {}},
+        }
+        result = _drive("events", pages, resume_state=FastlyResumeConfig(next_url=self._url(3, gte=busy, lte=busy)))
+        assert result.raised is None
+        assert [row["id"] for row in result.rows] == ["T7"]
+        assert result.params("filter[created_at][gt]") == [None, busy]
 
 
 class TestGetRowsCustomerUsers:

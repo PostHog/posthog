@@ -18,7 +18,7 @@ from products.warehouse_sources.sources.sdk import IncrementalField, Incremental
 # - "plain_list":       GET returns an unpaginated array (e.g. /datacenters).
 # - "json_api_list":    GET a JSON:API collection; rows sit under `data` with their fields split
 #                       across `attributes` and `relationships`, and the next page is a body link.
-# - "events":           as "json_api_list", but paged by `page[number]` with a `created_at` filter.
+# - "events":           a JSON:API collection read as a keyset walk on `created_at`.
 # - "customer_users":   read the token's customer id from /current_user, then list that customer's users.
 # - "stats_list":       GET /stats returns one array of time buckets per service, keyed by service id.
 # - "inspector":        fan out over every service, reading an Origin or Domain Inspector timeseries.
