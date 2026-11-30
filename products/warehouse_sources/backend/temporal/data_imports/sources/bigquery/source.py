@@ -29,6 +29,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_NO_CREDENTIALS_ERROR,
     BIGQUERY_ON_DEMAND_RATIO_EXCEEDED_ERROR,
     BIGQUERY_OWNERSHIP_UNVERIFIED_ERROR_PREFIX,
+    BIGQUERY_PROJECT_NOT_FOUND_ERROR,
     BIGQUERY_READ_TIMEOUT_ERROR,
     BIGQUERY_RESOURCES_EXCEEDED_ERROR,
     BIGQUERY_SERVICE_ACCOUNT_NOT_FOUND_ERROR,
@@ -495,8 +496,10 @@ class BigQuerySource(SQLSource[BigQuerySourceConfig]):
             # project that hasn't been deleted.", which the table/dataset "Not found" keys don't cover, so
             # it slips through and retries forever. Retrying can't conjure a missing project; the user
             # must fix the project reference. Matched on the stable guidance wording rather than the
-            # volatile project id that appears earlier in the message.
-            "Make sure it references valid GCP project": "BigQuery couldn't find the Google Cloud project this source references — it may have been deleted, or the Project ID in your service account key file (or the configured dataset project) may be incorrect. Verify the project exists in Google Cloud and correct the project details in your source configuration, then reconnect the source.",
+            # volatile project id that appears earlier in the message. Shared with
+            # `classify_bigquery_validation_error`, which raises the same `NotFound` from the connection
+            # check's `list_tables` call, so the two stay in lockstep.
+            "Make sure it references valid GCP project": BIGQUERY_PROJECT_NOT_FOUND_ERROR,
             # Raised as a 403 Forbidden by `bq_client.get_table(...)` in `_build_source_response` (and
             # other direct REST calls) when the GCP project the source runs against has been deleted,
             # e.g. "... Project #898288516447 has been deleted.". Unlike the "Make sure it references

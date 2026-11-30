@@ -49,6 +49,7 @@ from products.warehouse_sources.backend.temporal.data_imports.sources.bigquery.b
     BIGQUERY_MISSING_KEY_FILE_FIELDS_ERROR,
     BIGQUERY_NO_CREDENTIALS_ERROR,
     BIGQUERY_POSTHOG_CREDENTIALS_ERROR,
+    BIGQUERY_PROJECT_NOT_FOUND_ERROR,
     BIGQUERY_QUERY_CREATE_RETRY,
     BIGQUERY_QUERY_JOB_RETRY,
     BIGQUERY_READ_ROWS_RETRY,
@@ -965,6 +966,17 @@ def test_bigquery_rejects_non_google_token_uri_before_building_credentials(token
         (
             NotFound("404 Not found: Dataset my-project:my_dataset was not found in location US"),
             BIGQUERY_DATASET_NOT_FOUND_ERROR,
+            False,
+        ),
+        (
+            # The project itself — not just the dataset — doesn't exist or was deleted. Distinct
+            # from the dataset-not-found case above, which names an existing project.
+            NotFound(
+                "GET https://bigquery.googleapis.com/bigquery/v2/projects/my-project/datasets/"
+                "my_dataset/tables?prettyPrint=false: Project my-project is not found. Make sure "
+                "it references valid GCP project that hasn't been deleted.; Project id: my-project"
+            ),
+            BIGQUERY_PROJECT_NOT_FOUND_ERROR,
             False,
         ),
         (

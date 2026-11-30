@@ -118,6 +118,7 @@ __all__ = [
     "BIGQUERY_API_VERSION_V2",
     "BIGQUERY_DATASET_NOT_FOUND_ERROR",
     "BIGQUERY_INVALID_IDENTIFIER_ERROR",
+    "BIGQUERY_PROJECT_NOT_FOUND_ERROR",
     "BIGQUERY_TOKEN_RESPONSE_ERROR",
     "BigQueryAuthInfo",
     "BigQueryCredentialsRejectedError",
@@ -175,6 +176,17 @@ BIGQUERY_DATASET_NOT_FOUND_ERROR = (
     "BigQuery couldn't find the configured dataset or table. It may have been deleted or renamed, or "
     "it may live in a different region — verify your dataset and table names, and set the dataset "
     "region in your source configuration if it isn't in the US."
+)
+
+# User-facing message for a missing or deleted GCP project, surfaced by google-api-core as "...
+# Project <id> is not found. Make sure it references valid GCP project that hasn't been deleted.".
+# Raised below and matched in `BigQuerySource.get_non_retryable_errors`, so it must stay free of
+# volatile data (the project id).
+BIGQUERY_PROJECT_NOT_FOUND_ERROR = (
+    "BigQuery couldn't find the Google Cloud project this source references. It may have been "
+    "deleted, or the Project ID in your service account key file (or the configured dataset "
+    "project) may be incorrect — verify the project exists in Google Cloud and correct the "
+    "project details in your source configuration."
 )
 
 # User-facing message for a syntactically invalid project/dataset ID (e.g. a value carrying
@@ -1021,6 +1033,12 @@ def classify_bigquery_validation_error(e: Exception) -> str:
         return BIGQUERY_INVALID_IDENTIFIER_ERROR
     if "was not found in location" in message or "Not found: Dataset" in message:
         return BIGQUERY_DATASET_NOT_FOUND_ERROR
+    if "Make sure it references valid GCP project" in message:
+        # `list_tables` (the connection check below) raises this `NotFound` when the project
+        # itself — not just the dataset — doesn't exist or was deleted, e.g. "... Project <id>
+        # is not found. Make sure it references valid GCP project that hasn't been deleted.".
+        # Distinct from the dataset-not-found case above, which names an existing project.
+        return BIGQUERY_PROJECT_NOT_FOUND_ERROR
     if "VPC Service Controls" in message:
         return BIGQUERY_VPC_SERVICE_CONTROLS_ERROR
     if "Access Denied" in message or "PermissionDenied" in message or "permission denied" in message:
