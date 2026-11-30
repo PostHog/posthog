@@ -1930,18 +1930,19 @@ class TestHistogramQuantileRunner(ClickhouseTestMixin, APIBaseTest):
         rows = self._run(group_by=(MetricGroupBy(key="service_name"),))
         self.assertEqual(sorted(row["labels"]["service_name"] for row in rows), ["svc-a", "svc-b"])
 
-    def test_delta_histogram_p50(self):
+    @parameterized.expand([("apart", 30), ("same_timestamp", 0)])
+    def test_delta_histogram_combines_every_distribution(self, _name: str, second_offset_seconds: int) -> None:
         self._seed_histogram(
             [
-                (self.anchor + dt.timedelta(seconds=0), [10, 10, 10, 0]),
-                (self.anchor + dt.timedelta(seconds=30), [10, 10, 10, 0]),
+                (self.anchor, [10, 0, 0, 0]),
+                (self.anchor + dt.timedelta(seconds=second_offset_seconds), [0, 0, 10, 0]),
             ],
             temporality="delta",
         )
-        rows = self._run(0.5)
-        # The combined p50 is the second-bucket midpoint.
+        rows = self._run(0.25)
+        # Either distribution alone puts p25 at 0.025 or 0.625.
         self.assertEqual(len(rows), 1)
-        self.assertAlmostEqual(rows[0]["value"], 0.3)
+        self.assertAlmostEqual(rows[0]["value"], 0.05)
 
     def test_cumulative_histogram_diffs_per_series(self):
         # The first cumulative sample contributes nothing.

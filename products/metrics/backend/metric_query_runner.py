@@ -1386,17 +1386,23 @@ class MetricQueryRunner:
             assert isinstance(query, ast.SelectQuery)
             return query
 
-        # A delta, exponential, or unlabelled series keeps its own fingerprint as its key and its row as
-        # its distribution. A bucket without a `metric_series` row has no known `le`, so it is dropped.
+        # A delta, exponential, or unlabelled series keeps its own fingerprint as its key and each of its
+        # rows as a distribution, as does a folded row whose counts do not fit its bounds. A bucket without a `metric_series` row has no known `le`, so it is dropped.
         # A label set's distribution needs its `+Inf` count and counts that grow with `le`, as capture
         # requires before it folds, so a timestamp with a bucket missing or inconsistent is skipped.
         query = parse_select(
             """
                 SELECT
                     timestamp,
-                    argMax(point_fingerprint, fingerprint_rank) AS series_fingerprint,
-                    any(point_temporality) AS aggregation_temporality,
-                    any(point_type) AS metric_type,
+                    tupleElement(distribution, 1) AS series_fingerprint,
+                    tupleElement(distribution, 2) AS aggregation_temporality,
+                    tupleElement(distribution, 3) AS metric_type,
+                    tupleElement(distribution, 4) AS histogram_bounds,
+                    tupleElement(distribution, 5) AS counts_f,
+                    series_key
+                FROM (
+                SELECT
+                    timestamp,
                     arraySort(arrayFlatten(groupArray(point_pairs))) AS sorted_pairs,
                     arrayFilter(
                         (pair, i) -> i = length(sorted_pairs)
@@ -1406,10 +1412,21 @@ class MetricQueryRunner:
                     ) AS pairs,
                     arrayMap(pair -> tupleElement(pair, 2), pairs) AS cumulative,
                     arrayPushFront(arrayPopBack(cumulative), 0.0) AS previous_cumulative,
-                    if(classic, arrayPopBack(arrayMap(pair -> tupleElement(pair, 1), pairs)), any(point_bounds))
-                        AS histogram_bounds,
-                    if(classic, arrayMap((c, p) -> c - p, cumulative, previous_cumulative), any(point_counts))
-                        AS counts_f,
+                    arrayJoin(
+                        if(
+                            classic,
+                            [tuple(
+                                argMax(point_fingerprint, fingerprint_rank),
+                                any(point_temporality),
+                                any(point_type),
+                                arrayPopBack(arrayMap(pair -> tupleElement(pair, 1), pairs)),
+                                arrayMap((c, p) -> c - p, cumulative, previous_cumulative)
+                            )],
+                            groupArray(
+                                tuple(point_fingerprint, point_temporality, point_type, point_bounds, point_counts)
+                            )
+                        )
+                    ) AS distribution,
                     series_key
                 FROM (
                     SELECT
@@ -1422,7 +1439,8 @@ class MetricQueryRunner:
                         arrayMap(x -> toFloat(x), p.histogram_counts) AS point_counts,
                         ifNull(k.label_key, 0) != 0
                             AND point_type = 'histogram'
-                            AND point_temporality = 'cumulative' AS classic,
+                            AND point_temporality = 'cumulative'
+                            AND (is_bucket OR length(p.histogram_counts) = length(p.histogram_bounds) + 1) AS classic,
                         if(classic, cityHash64(tuple(k.label_key, 'histogram')), p.series_fingerprint) AS series_key,
                         multiIf(
                             is_bucket, [tuple(assumeNotNull(k.le), p.value)],
@@ -1441,6 +1459,7 @@ class MetricQueryRunner:
                 HAVING NOT classic OR (
                     tupleElement(arrayElement(pairs, -1), 1) = {inf}
                     AND arrayAll((c, p) -> c >= p, cumulative, previous_cumulative)
+                )
                 )
             """,
             placeholders={
