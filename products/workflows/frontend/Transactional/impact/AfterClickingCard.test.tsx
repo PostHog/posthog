@@ -418,6 +418,7 @@ describe('AfterClickingCard', () => {
             'href',
             expect.stringMatching(/\/replay\/session-b$/)
         )
+        expect(screen.getByText(ANSWER)).toHaveClass('ph-no-capture')
         expect(screen.queryByText(/^No answer for/)).not.toBeInTheDocument()
         expect(vision.bodies).toEqual([
             expect.objectContaining({

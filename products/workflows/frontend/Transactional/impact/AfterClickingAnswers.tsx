@@ -42,7 +42,7 @@ export function AfterClickingAnswers({
             {answers.map(({ sessionId, verdict, reasoning }) => (
                 <div key={sessionId} className="flex flex-col gap-1 items-start border-t pt-2 w-full">
                     <LemonTag type={verdict === 'yes' ? 'highlight' : 'muted'}>{VERDICT_LABEL[verdict]}</LemonTag>
-                    <span className="text-secondary text-sm whitespace-pre-wrap">{reasoning}</span>
+                    <span className="text-secondary text-sm whitespace-pre-wrap ph-no-capture">{reasoning}</span>
                     <Link to={urls.replaySingle(sessionId)} className="text-sm" data-attr="email-impact-watch">
                         Watch session
                     </Link>

@@ -12,6 +12,12 @@ import { SCAN_QUESTION, afterClickingScanLogic, scanDisabledReason } from './aft
 
 const RECENT_SESSIONS_WAIT = "Sessions from the last day aren't scanned yet, because they may still be recording."
 
+function watchedSessions(count: number, hasMore: boolean): string {
+    return hasMore
+        ? `${count} of the ${pluralize(count, 'session', 'sessions', false)}`
+        : `the ${pluralize(count, 'session', 'sessions')}`
+}
+
 export function AfterClickingScanPanel(): JSX.Element {
     const { scanState: state, sessionIds, currentTeam } = useValues(afterClickingScanLogic)
     const { loadSessions, askToScan, scanSessions } = useActions(afterClickingScanLogic)
@@ -53,9 +59,8 @@ export function AfterClickingScanPanel(): JSX.Element {
             return (
                 <AfterClickingNotice title="Ask Replay vision about these sessions">
                     <span className="text-secondary text-sm">
-                        Replay vision watches {state.hasMore ? `${state.sessionCount} of the` : 'the'}{' '}
-                        {pluralize(state.sessionCount, 'session', 'sessions', !state.hasMore)} people started from this
-                        email and answers one question for each: {SCAN_QUESTION} Each session it scans uses Replay
+                        Replay vision watches {watchedSessions(state.sessionCount, state.hasMore)} people started from
+                        this email and answers one question for each: {SCAN_QUESTION} Each session it scans uses Replay
                         vision credits. {RECENT_SESSIONS_WAIT}
                     </span>
                     {scanButton('Scan sessions', () => askToScan(sessionIds))}
