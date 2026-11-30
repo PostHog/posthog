@@ -29,7 +29,7 @@ export interface JobQueue {
     stopConsumer(): Promise<void>
     stopProducer(): Promise<void>
     isHealthy(): HealthCheckResult
-    queueInvocations(invocations: CyclotronJobInvocation[]): Promise<void>
+    queueInvocations(invocations: CyclotronJobInvocation[], options?: { deadline?: number }): Promise<void>
     queueInvocationResults(results: CyclotronJobInvocationResult[]): Promise<void>
     dequeueInvocations(invocations: CyclotronJobInvocation[]): Promise<void>
     heartbeatInvocations(invocations: CyclotronJobInvocation[]): Promise<void>

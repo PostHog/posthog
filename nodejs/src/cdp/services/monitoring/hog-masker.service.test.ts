@@ -461,6 +461,25 @@ describe('HogMasker', () => {
                     expect(extra.masked).toHaveLength(1)
                 })
 
+                it('release() leaves no counter behind when the mask expired before it', async () => {
+                    const claim = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
+                    const keysOf = async (store: RedisV2): Promise<string[]> =>
+                        (await store.useClient({ name: 'read-mask-keys' }, (client) =>
+                            client.keys(`*${hogFlowEvery.id}*`)
+                        )) ?? []
+                    for (const store of [redis, valkey]) {
+                        const keys = await keysOf(store)
+                        await store.useClient({ name: 'expire-mask' }, (client) => client.del(...keys))
+                    }
+
+                    await claim.release()
+
+                    expect(await keysOf(redis)).toEqual([])
+                    expect(await keysOf(valkey)).toEqual([])
+                    const replay = await masker.filterByMasking([createExampleHogFlowInvocation(hogFlowEvery)])
+                    expect(replay.notMasked).toHaveLength(1)
+                })
+
                 it('release() leaves the Valkey mirror alone when its increment failed there', async () => {
                     const mirrorWhoseIncrementTimesOut: RedisV2 = {
                         useClient: (options, callback) => valkey.useClient(options, callback),

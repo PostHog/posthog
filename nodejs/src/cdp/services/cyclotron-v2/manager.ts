@@ -282,15 +282,27 @@ export const IDEMPOTENCY_CLAIM_LOCK_TIMEOUT_MS = 1000
 export const isLockTimeout = (error: unknown): boolean =>
     typeof error === 'object' && error !== null && 'code' in error && error.code === '55P03'
 
+export class CyclotronEnqueueRefusedError extends Error {
+    constructor(message: string) {
+        super(message)
+        this.name = 'CyclotronEnqueueRefusedError'
+    }
+}
+
 // The operation keeps running past the deadline, so its late result goes to `onLate`.
-function beforeDeadline<T>(operation: Promise<T>, deadline: number, onLate: (value: T) => void = () => {}): Promise<T> {
+function beforeDeadline<T>(
+    operation: Promise<T>,
+    deadline: number,
+    onLate: (value: T) => void = () => {},
+    timedOut: () => Error = () => new Error('Timed out reading an idempotency key')
+): Promise<T> {
     let timer: NodeJS.Timeout | undefined
     let expired = false
     const timeout = new Promise<never>((_, reject) => {
         timer = setTimeout(
             () => {
                 expired = true
-                reject(new Error('Timed out reading an idempotency key'))
+                reject(timedOut())
             },
             Math.max(0, deadline - Date.now())
         )
@@ -447,7 +459,7 @@ export class CyclotronV2Manager {
      * key). Mixing overwrite + non-overwrite in the same batch isn't supported
      * — pre-split into separate calls if you need that.
      */
-    async bulkCreateJobs(inputs: CyclotronV2JobInit[]): Promise<string[]> {
+    async bulkCreateJobs(inputs: CyclotronV2JobInit[], { deadline }: { deadline?: number } = {}): Promise<string[]> {
         if (inputs.length === 0) {
             return []
         }
@@ -488,7 +500,9 @@ export class CyclotronV2Manager {
         let result: { rows: { id: string }[] }
         try {
             result = await timeEnqueuePhase('insert', 'manager', () =>
-                this.insertJobRows(this.pool, jobs, ids, dequeueSeqs, upsertClause)
+                deadline === undefined
+                    ? this.insertJobRows(this.pool, jobs, ids, dequeueSeqs, upsertClause)
+                    : this.insertJobRowsBefore(deadline, jobs, ids, dequeueSeqs, upsertClause)
             )
         } catch (err) {
             dbWriteFailureCounter.labels({ kind: isTransientPgError(err) ? 'transient' : 'logical' }).inc()
@@ -714,6 +728,40 @@ export class CyclotronV2Manager {
         } catch (error) {
             await client.query('ROLLBACK').catch(() => undefined)
             throw error
+        }
+    }
+
+    private async insertJobRowsBefore(
+        deadline: number,
+        jobs: CyclotronV2JobInit[],
+        ids: string[],
+        dequeueSeqs: (string | null)[],
+        conflictClause: string
+    ): Promise<{ rows: { id: string }[] }> {
+        const refused = (): CyclotronEnqueueRefusedError =>
+            new CyclotronEnqueueRefusedError('Cyclotron V2 enqueue deadline passed before the insert reached Postgres')
+        const client = await beforeDeadline(this.pool.connect(), deadline, (late) => late.release(), refused)
+        let finished = false
+        try {
+            const remainingMs = Math.floor(deadline - Date.now())
+            if (remainingMs <= 0) {
+                throw refused()
+            }
+            await client.query(`BEGIN; SET LOCAL statement_timeout = ${remainingMs}`)
+            try {
+                const result = await this.insertJobRows(client, jobs, ids, dequeueSeqs, conflictClause)
+                await client.query('COMMIT')
+                finished = true
+                return result
+            } catch (error) {
+                finished = await client.query('ROLLBACK').then(
+                    () => true,
+                    () => false
+                )
+                throw error
+            }
+        } finally {
+            client.release(!finished)
         }
     }
 
@@ -1204,7 +1252,7 @@ export class CyclotronV2Manager {
 
     private async insertGuard(db: Pool | PoolClient = this.pool): Promise<void> {
         if (await timeEnqueuePhase('depth_check', 'manager', () => this.isFull(db))) {
-            throw new Error(`Cyclotron V2 queue is full (depth limit: ${this.depthLimit})`)
+            throw new CyclotronEnqueueRefusedError(`Cyclotron V2 queue is full (depth limit: ${this.depthLimit})`)
         }
     }
 

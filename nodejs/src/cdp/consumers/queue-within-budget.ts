@@ -3,6 +3,7 @@ import { DatabaseError } from 'pg'
 
 import { delay } from '~/common/utils/utils'
 
+import { CyclotronEnqueueRefusedError } from '../services/cyclotron-v2/manager'
 import { CyclotronJobInvocation } from '../types'
 
 const FIRST_RETRY_DELAY_MS = 100
@@ -12,10 +13,11 @@ const JOB_ID_KEY = 'cyclotron_jobs_pkey'
 const CONNECTION_LOST_SQLSTATE_PREFIXES = ['08', '57P']
 
 export type BudgetedEnqueue = {
-    queue: (invocations: CyclotronJobInvocation[]) => Promise<void>
+    queue: (invocations: CyclotronJobInvocation[], deadline: number) => Promise<void>
     chunkSize: number
     parallel: boolean
     budgetMs: number
+    fence: AbortSignal
 }
 
 export type BudgetedEnqueueResult = {
@@ -28,15 +30,18 @@ type ChunkOutcome =
     | { status: 'refused'; error?: unknown }
     | { status: 'unknown'; error: unknown }
 
+type Attempt = (invocations: CyclotronJobInvocation[]) => Promise<void>
+
 export async function queueWithinBudget(
     invocations: CyclotronJobInvocation[],
-    { queue, chunkSize, parallel, budgetMs }: BudgetedEnqueue
+    { queue, chunkSize, parallel, budgetMs, fence }: BudgetedEnqueue
 ): Promise<BudgetedEnqueueResult> {
     const deadline = Date.now() + budgetMs
+    const attempt: Attempt = (invocationChunk) => queue(invocationChunk, deadline)
     const chunks = chunk(invocations, chunkSize)
     const outcomes = parallel
-        ? await Promise.all(chunks.map((invocationChunk) => queueChunk(invocationChunk, queue, deadline)))
-        : await queueInOrder(chunks, queue, deadline)
+        ? await Promise.all(chunks.map((invocationChunk) => queueChunk(invocationChunk, attempt, deadline, fence)))
+        : await queueInOrder(chunks, attempt, deadline, fence)
 
     const failed = outcomes.find((outcome) => outcome.status !== 'queued')
     return {
@@ -49,8 +54,9 @@ export async function queueWithinBudget(
 
 async function queueInOrder(
     chunks: CyclotronJobInvocation[][],
-    queue: BudgetedEnqueue['queue'],
-    deadline: number
+    attempt: Attempt,
+    deadline: number,
+    fence: AbortSignal
 ): Promise<ChunkOutcome[]> {
     const outcomes: ChunkOutcome[] = []
     for (const invocationChunk of chunks) {
@@ -58,7 +64,7 @@ async function queueInOrder(
         outcomes.push(
             previous && previous.status !== 'queued'
                 ? { status: 'refused' }
-                : await queueChunk(invocationChunk, queue, deadline)
+                : await queueChunk(invocationChunk, attempt, deadline, fence)
         )
     }
     return outcomes
@@ -66,20 +72,21 @@ async function queueInOrder(
 
 async function queueChunk(
     invocations: CyclotronJobInvocation[],
-    queue: BudgetedEnqueue['queue'],
-    deadline: number
+    attempt: Attempt,
+    deadline: number,
+    fence: AbortSignal
 ): Promise<ChunkOutcome> {
     let mayHaveCommitted = false
     for (let retryDelayMs = FIRST_RETRY_DELAY_MS; ; retryDelayMs = Math.min(retryDelayMs * 2, MAX_RETRY_DELAY_MS)) {
         try {
-            await queue(invocations)
+            await attempt(invocations)
             return { status: 'queued' }
         } catch (error) {
             if (mayHaveCommitted && isJobIdTaken(error)) {
                 return { status: 'queued' }
             }
-            mayHaveCommitted ||= !isRefusedStatement(error)
-            if (Date.now() + retryDelayMs >= deadline) {
+            mayHaveCommitted ||= !isRefused(error)
+            if (fence.aborted || Date.now() + retryDelayMs >= deadline) {
                 return mayHaveCommitted ? { status: 'unknown', error } : { status: 'refused', error }
             }
             await delay(retryDelayMs)
@@ -91,7 +98,10 @@ function isJobIdTaken(error: unknown): boolean {
     return error instanceof DatabaseError && error.code === UNIQUE_VIOLATION && error.constraint === JOB_ID_KEY
 }
 
-function isRefusedStatement(error: unknown): boolean {
+function isRefused(error: unknown): boolean {
+    if (error instanceof CyclotronEnqueueRefusedError) {
+        return true
+    }
     return (
         error instanceof DatabaseError &&
         error.code !== undefined &&

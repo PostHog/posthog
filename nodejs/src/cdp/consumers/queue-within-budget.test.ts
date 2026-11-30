@@ -1,0 +1,126 @@
+import { DatabaseError } from 'pg'
+
+import { CyclotronEnqueueRefusedError } from '../services/cyclotron-v2/manager'
+import { CyclotronJobInvocation } from '../types'
+import { queueWithinBudget } from './queue-within-budget'
+
+const BUDGET_MS = 1_000
+
+const pgError = (code: string, constraint?: string): DatabaseError => {
+    const error = new DatabaseError(`pg ${code}`, 0, 'error')
+    error.code = code
+    error.constraint = constraint
+    return error
+}
+
+const refusedTable = (): Error => pgError('42P01')
+const connectionLost = (): Error => new Error('Connection terminated unexpectedly')
+const jobIdTaken = (): Error => pgError('23505', 'cyclotron_jobs_pkey')
+const queueFull = (): Error => new CyclotronEnqueueRefusedError('Cyclotron V2 queue is full')
+
+const invocationsOf = (count: number): CyclotronJobInvocation[] =>
+    Array.from({ length: count }, (_, index) => ({ id: `run-${index}` }) as CyclotronJobInvocation)
+
+type Answer = (attempt: number) => Error | undefined
+
+const enqueueAnswering = (answer: Answer) => {
+    const attempts: { ids: string[]; at: number; deadline: number }[] = []
+    const queue = (invocations: CyclotronJobInvocation[], deadline: number): Promise<void> => {
+        attempts.push({ ids: invocations.map((invocation) => invocation.id), at: Date.now(), deadline })
+        const error = answer(attempts.length - 1)
+        return error ? Promise.reject(error) : Promise.resolve()
+    }
+    return { queue, attempts }
+}
+
+const run = async (
+    invocations: CyclotronJobInvocation[],
+    answer: Answer,
+    { parallel = true, chunkSize = 100, fence = new AbortController().signal } = {}
+) => {
+    const { queue, attempts } = enqueueAnswering(answer)
+    const started = Date.now()
+    const result = queueWithinBudget(invocations, { queue, chunkSize, parallel, budgetMs: BUDGET_MS, fence })
+    await jest.runAllTimersAsync()
+    return { ...(await result), attempts, deadline: started + BUDGET_MS }
+}
+
+describe('queueWithinBudget', () => {
+    beforeEach(() => {
+        jest.useFakeTimers()
+    })
+
+    afterEach(() => {
+        jest.useRealTimers()
+    })
+
+    it.each([
+        { name: 'a refused table', first: refusedTable },
+        { name: 'a full queue', first: queueFull },
+        { name: 'a lost connection', first: connectionLost },
+    ])('queues a chunk that a retry inserts after $name', async ({ first }) => {
+        const result = await run(invocationsOf(2), (attempt) => (attempt === 0 ? first() : undefined))
+
+        expect(result.failure).toBeUndefined()
+        expect(result.attempts).toHaveLength(2)
+    })
+
+    it('counts a chunk as queued when its retry finds the job id taken after a lost reply', async () => {
+        const result = await run(invocationsOf(1), (attempt) => (attempt === 0 ? connectionLost() : jobIdTaken()))
+
+        expect(result.failure).toBeUndefined()
+    })
+
+    it('fails a taken job id on the first attempt, because no attempt of this batch could have written it', async () => {
+        const result = await run(invocationsOf(1), () => jobIdTaken())
+
+        expect(result.failure).toMatchObject({ code: '23505' })
+        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0'])
+    })
+
+    it.each([
+        { name: 'refused table', error: refusedTable },
+        { name: 'full queue', error: queueFull },
+    ])('retries a $name with backoff until the budget, then proves the chunk never queued', async ({ error }) => {
+        const result = await run(invocationsOf(2), () => error())
+
+        expect(result.failure).toBeInstanceOf(Error)
+        expect(result.attempts.length).toBeGreaterThan(2)
+        expect(result.attempts.every(({ at, deadline }) => at < result.deadline && deadline === result.deadline)).toBe(
+            true
+        )
+        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0', 'run-1'])
+    })
+
+    it('keeps a chunk out of the proven list once any attempt may have committed it', async () => {
+        const result = await run(invocationsOf(1), (attempt) => (attempt === 0 ? connectionLost() : refusedTable()))
+
+        expect(result.failure).toMatchObject({ code: '42P01' })
+        expect(result.provenNotQueued).toEqual([])
+    })
+
+    it('stops retrying once the fence closes', async () => {
+        const fence = new AbortController()
+        const result = await run(
+            invocationsOf(1),
+            () => {
+                fence.abort()
+                return refusedTable()
+            },
+            { fence: fence.signal }
+        )
+
+        expect(result.attempts).toHaveLength(1)
+        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-0'])
+    })
+
+    it('queues chunks in order and never attempts the chunks after one that failed', async () => {
+        const result = await run(invocationsOf(3), (attempt) => (attempt === 0 ? undefined : refusedTable()), {
+            parallel: false,
+            chunkSize: 1,
+        })
+
+        expect(new Set(result.attempts.map(({ ids }) => ids[0]))).toEqual(new Set(['run-0', 'run-1']))
+        expect(result.provenNotQueued.map((invocation) => invocation.id)).toEqual(['run-1', 'run-2'])
+    })
+})

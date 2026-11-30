@@ -50,6 +50,15 @@ const rejectsEventNameSafely = (filters: HogFunctionType['filters'], eventName: 
     }
 }
 
+const settleThenThrow = async (tasks: Promise<unknown>[]): Promise<void> => {
+    const failed = (await Promise.allSettled(tasks)).find(
+        (result): result is PromiseRejectedResult => result.status === 'rejected'
+    )
+    if (failed) {
+        throw failed.reason
+    }
+}
+
 export class CdpEventsConsumer<
     TConfig extends PluginsServerConfig = PluginsServerConfig,
 > extends CdpConsumerBase<TConfig> {
@@ -192,36 +201,53 @@ export class CdpEventsConsumer<
         // here (synchronously) so the monitoring flush in the background task below picks them up.
         await this.trackPushNotificationOpens(invocationGlobals)
 
-        return {
-            // This is all IO so we can set them off in the background and start processing the next batch
-            backgroundTask: Promise.all([
+        const fence = new AbortController()
+        const fenced = <T>(task: Promise<T>): Promise<T> =>
+            task.catch((error: unknown) => {
+                fence.abort()
+                throw error
+            })
+        const tasks = [
+            fenced(
                 instrumentFn({ key: 'cdp.background_task.queue_hog_invocations', sendException: false }, () =>
                     this.hogQueue.queueInvocations(hogInvocations)
-                ),
+                )
+            ),
+            fenced(
                 instrumentFn({ key: 'cdp.background_task.queue_hogflow_invocations', sendException: false }, () =>
-                    this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release)
-                ),
-                this.flushMonitoring(),
+                    this.queueHogFlowInvocations(hogflowInvocations, hogflowBuild.release, fence.signal)
+                )
+            ),
+            fenced(this.flushMonitoring()),
+            fenced(
                 instrumentFn({ key: 'cdp.background_task.lifecycle_running_flush', sendException: false }, () =>
                     this.invocationResultsService.invocationResultsRowsService.flush()
-                ),
-            ]),
+                )
+            ),
+        ]
+
+        return {
+            // This is all IO so we can set them off in the background and start processing the next batch
+            backgroundTask:
+                this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS > 0 ? settleThenThrow(tasks) : Promise.all(tasks),
             invocations: [...hogInvocations, ...hogflowInvocations],
         }
     }
 
     private async queueHogFlowInvocations(
         invocations: CyclotronJobInvocation[],
-        releaseMaskingClaims: (kept: CyclotronJobInvocation[]) => Promise<void>
+        releaseMaskingClaims: (kept: CyclotronJobInvocation[]) => Promise<void>,
+        fence: AbortSignal
     ): Promise<void> {
         if (this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS <= 0) {
             return await this.hogflowQueue.queueInvocations(invocations)
         }
         const { failure, provenNotQueued } = await queueWithinBudget(invocations, {
-            queue: (chunk) => this.hogflowQueue.queueInvocations(chunk),
+            queue: (chunk, deadline) => this.hogflowQueue.queueInvocations(chunk, { deadline }),
             chunkSize: this.config.CDP_CYCLOTRON_INSERT_MAX_BATCH_SIZE,
             parallel: this.config.CDP_CYCLOTRON_INSERT_PARALLEL_BATCHES,
             budgetMs: this.config.CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS,
+            fence,
         })
         if (failure === undefined) {
             return

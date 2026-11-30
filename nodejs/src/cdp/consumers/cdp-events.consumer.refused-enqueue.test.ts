@@ -23,6 +23,7 @@ jest.setTimeout(20_000)
 
 const CYCLOTRON_TABLES = ['cyclotron_jobs', 'cyclotron_email_team_seq', 'conversion_watchers']
 const UNDEFINED_TABLE = '42P01'
+const STATEMENT_TIMED_OUT = '57014'
 
 type EdgePlan = { refuses: (enqueue: number) => boolean; lostCommitReplies: number }
 
@@ -85,7 +86,15 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         await closeHub(hub)
     })
 
-    const startConsumer = async ({ chunkSize, retryBudgetMs }: { chunkSize: number; retryBudgetMs: number }) => {
+    const startConsumer = async ({
+        chunkSize,
+        retryBudgetMs,
+        hogQueue = createMockJobQueue(),
+    }: {
+        chunkSize: number
+        retryBudgetMs: number
+        hogQueue?: ReturnType<typeof createMockJobQueue>
+    }) => {
         const config = {
             ...hub,
             CYCLOTRON_NODE_DATABASE_URL: edge.url,
@@ -94,7 +103,7 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             CDP_EVENTS_ENQUEUE_RETRY_BUDGET_MS: retryBudgetMs,
         }
         processor = new CdpEventsConsumer(config, createCdpConsumerDeps(hub), {
-            hogQueue: createMockJobQueue(),
+            hogQueue,
             hogflowQueue: new CyclotronJobQueuePostgresV2(10, config),
         })
         await processor.start()
@@ -164,12 +173,13 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
 
         expect(batch.failure).toBeNull()
         expect(batch.invocations).toHaveLength(events)
+        expect(plan.lostCommitReplies).toBeLessThanOrEqual(0)
         expect(await queuedJobIds()).toEqual(batch.invocations.map((invocation) => invocation.id).sort())
     })
 
     it.each([
         { name: 'at once with the retry off', retryBudgetMs: 0, refusals: (refused: number) => refused === 1 },
-        { name: 'once the retry budget runs out', retryBudgetMs: 300, refusals: (refused: number) => refused > 1 },
+        { name: 'once the retry budget runs out', retryBudgetMs: 300, refusals: () => true },
     ])('fails the batch $name while Cyclotron keeps refusing', async ({ retryBudgetMs, refusals }) => {
         await insertEventFlow()
         const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs })
@@ -182,6 +192,38 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
         expect(await queuedJobIds()).toEqual([])
     })
 
+    it('stops retrying an enqueue once another background task of the batch fails', async () => {
+        await insertEventFlow()
+        const hogQueue = createMockJobQueue()
+        hogQueue.queueInvocations.mockRejectedValue(new Error('hog queue down'))
+        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 5_000, hogQueue })
+        plan = { refuses: () => true, lostCommitReplies: 0 }
+
+        const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+
+        expect(batch.failure).toBeInstanceOf(Error)
+        expect(enqueuesRefused).toBe(1)
+        expect(await queuedJobIds()).toEqual([])
+    })
+
+    it('fails the batch within its budget while a lock holds the jobs table', async () => {
+        await insertEventFlow()
+        const consumer = await startConsumer({ chunkSize: 100, retryBudgetMs: 300 })
+        const locker = await admin.connect()
+        try {
+            await locker.query('BEGIN')
+            await locker.query(`LOCK TABLE ${schema}.cyclotron_jobs IN EXCLUSIVE MODE`)
+
+            const batch = await queueBatch(consumer, eventsOfDistinctPeople(1))
+
+            expect(batch.failure).toMatchObject({ code: STATEMENT_TIMED_OUT })
+        } finally {
+            await locker.query('ROLLBACK')
+            locker.release()
+        }
+        expect(await queuedJobIds()).toEqual([])
+    })
+
     it.each([
         { name: 'one chunk committed', lostCommitReplies: 0 },
         { name: 'one chunk committed but lost its reply', lostCommitReplies: 1 },
@@ -191,19 +233,23 @@ describe('CdpEventsConsumer when Cyclotron refuses an enqueue', () => {
             await insertEventFlow(HOG_FLOW_MASK_EXAMPLES.oncePerTimePeriod.trigger_masking)
             const consumer = await startConsumer({ chunkSize: 1, retryBudgetMs: 300 })
             plan = { refuses: (enqueue) => enqueue > 0, lostCommitReplies }
+            const events = eventsOfDistinctPeople(2)
 
-            const batch = await queueBatch(consumer, eventsOfDistinctPeople(2))
+            const batch = await queueBatch(consumer, events)
             expect(batch.failure).toMatchObject({ code: UNDEFINED_TABLE })
             const queued = await queuedJobIds()
             expect(queued).toHaveLength(1)
+            expect(plan.lostCommitReplies).toBeLessThanOrEqual(0)
 
-            const replay = await consumer.processBatch(batch.globals)
-            await replay.backgroundTask.catch(() => undefined)
+            plan = { refuses: () => false, lostCommitReplies: 0 }
+            const replay = await queueBatch(consumer, events)
 
             const neverQueued = batch.invocations.filter((invocation) => !queued.includes(invocation.id))
+            expect(replay.failure).toBeNull()
             expect(replay.invocations.map((invocation) => invocation.state?.event.uuid)).toEqual(
                 neverQueued.map((invocation) => invocation.state?.event.uuid)
             )
+            expect(await queuedJobIds()).toHaveLength(events.length)
         }
     )
 

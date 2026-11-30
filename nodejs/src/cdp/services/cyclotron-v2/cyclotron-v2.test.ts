@@ -25,7 +25,7 @@ import {
 } from '../monitoring/hog-invocation-results.service'
 import { FAIR_DEQUEUE_CANDIDATE_CAP, QUEUE_DEPTH_SQL, cappedQueueDepthSql } from './due-rows-sql'
 import { CyclotronV2Janitor, JANITOR_POISON_PILL_ERROR_KIND } from './janitor'
-import { CyclotronV2Manager } from './manager'
+import { CyclotronEnqueueRefusedError, CyclotronV2Manager } from './manager'
 import { createCyclotronPool } from './pg-pool'
 import {
     CYCLOTRON_COUNTER_MAX,
@@ -441,6 +441,42 @@ describe('Cyclotron V2', () => {
             expect(await totalJobCount()).toBe(5)
         })
 
+        describe('bulkCreateJobs with a deadline', () => {
+            it('never commits an insert that cannot finish before its deadline', async () => {
+                const id = uuidv7()
+                const blocker = await assertPool.connect()
+                await blocker.query('BEGIN')
+                await blocker.query('LOCK TABLE cyclotron_jobs IN EXCLUSIVE MODE')
+                try {
+                    await expect(
+                        manager.bulkCreateJobs([{ id, teamId: 1, queueName: QUEUE }], { deadline: Date.now() + 200 })
+                    ).rejects.toMatchObject({ code: '57014' })
+                    expect(await backendsWaitingOnLocks()).toBe(0)
+                } finally {
+                    await blocker.query('ROLLBACK')
+                    blocker.release()
+                }
+
+                expect(await totalJobCount()).toBe(0)
+            })
+
+            it('refuses an insert whose deadline passed before it reached Postgres', async () => {
+                await expect(
+                    manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], { deadline: Date.now() - 1 })
+                ).rejects.toBeInstanceOf(CyclotronEnqueueRefusedError)
+
+                expect(await totalJobCount()).toBe(0)
+            })
+
+            it('inserts before its deadline', async () => {
+                const ids = await manager.bulkCreateJobs([{ teamId: 1, queueName: QUEUE }], {
+                    deadline: Date.now() + 2_000,
+                })
+
+                await queryJob(ids[0])
+            })
+        })
+
         it('bulkCreateJobs with empty array is a no-op', async () => {
             const ids = await manager.bulkCreateJobs([])
             expect(ids).toHaveLength(0)
@@ -799,7 +835,9 @@ describe('Cyclotron V2', () => {
                 for (const [queueName, priority] of [first, second] as [string, number][]) {
                     await smallManager.createJob({ teamId: 1, queueName, priority })
                 }
-                await expect(smallManager.createJob({ teamId: 1, queueName: QUEUE })).rejects.toThrow(/queue is full/i)
+                await expect(smallManager.createJob({ teamId: 1, queueName: QUEUE })).rejects.toThrow(
+                    CyclotronEnqueueRefusedError
+                )
             } finally {
                 await smallManager.disconnect()
             }

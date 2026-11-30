@@ -198,7 +198,7 @@ describe('CDP dead-letter replay', () => {
         }, 30000)
 
         // Only the parked function was rebuilt: every invocation the replay queued is that one.
-        const replayed = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const replayed = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(replayed.map((invocation: any) => invocation.functionId)).toEqual([broken.id])
         expect(replayed[0].queueMetadata).toMatchObject({ replayed_from_dlq: true })
         expect(replayConsumer.counts.replayed).toBe(1)
@@ -278,7 +278,7 @@ describe('CDP dead-letter replay', () => {
         })
         await replayConsumer.replayBatch(records)
 
-        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(queued.map((invocation: any) => invocation.functionId).sort()).toEqual(
             [brokenFilter.id, brokenInputs.id].sort()
         )
@@ -318,7 +318,7 @@ describe('CDP dead-letter replay', () => {
         await replayConsumer.replayBatch(records)
 
         // The record names hog_flow, so the destination that already delivered is not rebuilt.
-        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(queued.map((invocation: any) => invocation.functionId)).not.toContain(healthy.id)
     })
 
@@ -557,7 +557,7 @@ describe('CDP dead-letter replay', () => {
         await replayConsumer.start()
         await waitForExpect(() => expect(secondQueue.queueInvocations).toHaveBeenCalled(), 30000)
 
-        const replayed = secondQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const replayed = secondQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(replayed.map((invocation: any) => invocation.state.globals.event.uuid)).toEqual([later.uuid])
     })
 
@@ -592,7 +592,7 @@ describe('CDP dead-letter replay', () => {
         })
 
         await expect(replayConsumer.replayBatch(records)).resolves.toBeUndefined()
-        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(queued).toEqual([])
     })
 
@@ -630,7 +630,7 @@ describe('CDP dead-letter replay', () => {
 
         await expect(replayConsumer.replayBatch([orphaned])).resolves.toBeUndefined()
 
-        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(queued).toEqual([])
         expect((await replayedRecords('unreplayable')) - before).toBe(1)
     })
@@ -664,7 +664,7 @@ describe('CDP dead-letter replay', () => {
 
         await replayConsumer.replayBatch(records)
 
-        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]: [any[]]) => invocations)
+        const queued = replayQueue.queueInvocations.mock.calls.flatMap(([invocations]) => invocations)
         expect(queued).toEqual([])
         expect((await replayedRecords('filtered_out')) - before).toBe(1)
     })

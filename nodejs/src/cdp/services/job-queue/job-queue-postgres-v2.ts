@@ -279,7 +279,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
 
     public async queueInvocations(
         invocations: CyclotronJobInvocation[],
-        options: { overwriteExisting?: boolean; oneInsert?: boolean } = {}
+        options: { overwriteExisting?: boolean; oneInsert?: boolean; deadline?: number } = {}
     ): Promise<void> {
         if (invocations.length === 0) {
             return
@@ -307,7 +307,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                                 sendException: false,
                                 getLoggingContext: () => ({ batchSize: batch.length, parallel: true }),
                             },
-                            () => this.manager!.bulkCreateJobs(batch)
+                            () => this.manager!.bulkCreateJobs(batch, { deadline: options.deadline })
                         )
                     )
                 )
@@ -319,7 +319,7 @@ export class CyclotronJobQueuePostgresV2 implements IdempotentJobQueue {
                             sendException: false,
                             getLoggingContext: () => ({ batchSize: batch.length, parallel: false }),
                         },
-                        () => this.manager!.bulkCreateJobs(batch)
+                        () => this.manager!.bulkCreateJobs(batch, { deadline: options.deadline })
                     )
                 }
             }
