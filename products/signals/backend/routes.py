@@ -21,6 +21,7 @@ from products.signals.backend.scout_harness.views import (
     SignalProjectProfileViewSet,
     SignalScoutConfigViewSet,
     SignalScoutMembersViewSet,
+    SignalScoutMessageViewSet,
     SignalScoutMetadataViewSet,
     SignalScoutNoteViewSet,
     SignalScoutReportDiscussionsViewSet,
@@ -120,6 +121,10 @@ def register_routes(routers: RouterRegistry) -> None:
         SignalScoutMetadataViewSet,
         "project_signals_scout_metadata",
         ["team_id"],
+    )
+    # Read side of `scout-send-message`: sent, dry-run and dropped messages with their deliveries.
+    routers.projects.register(
+        r"signals/scout/messages", SignalScoutMessageViewSet, "project_signals_scout_messages", ["team_id"]
     )
     # Reviewer-routing roster. `signal_scout_internal:read` (internal scope) → sandbox-only, never in
     # the public MCP catalog; the org-nested member tools the scoped-team token can't reach can't serve this.

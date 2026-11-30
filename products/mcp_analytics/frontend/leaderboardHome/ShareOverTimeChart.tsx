@@ -4,6 +4,7 @@ import {
     type ChartTheme,
     createTooltipDateFormatter,
     DefaultTooltip,
+    percentage,
     type Series,
     type TimeInterval,
     TimeSeriesLineChart,
@@ -12,7 +13,6 @@ import {
 } from '@posthog/quill-charts'
 
 import { useChartConfig } from 'lib/charts/hooks'
-import { formatPercentage } from 'lib/utils/numbers'
 
 import { formatNumber } from '../dashboard/formatters'
 
@@ -69,8 +69,9 @@ export function ShareOverTimeChart({
                     {...ctx}
                     labelFormatter={labelFormatter}
                     valueFormatter={(fraction, entry) =>
-                        `${formatPercentage(fraction * 100, { compact: true })} · ${formatCalls(callsAt(entry.series))}`
+                        `${percentage(fraction, 1, true)} · ${formatCalls(callsAt(entry.series))}`
                     }
+                    sortedByValue
                     showTotal
                     totalFormatter={() => formatCalls(totalCalls)}
                 />

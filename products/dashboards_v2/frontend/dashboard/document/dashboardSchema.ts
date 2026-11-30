@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { AccessControlLevel } from '~/types'
 
 import { timeRangeSchema } from '../../filters/time/timeRangeSchema'
+import { ACCENT_COLOR_KEYS, HEX_COLOR } from '../../panels/core/accentColors'
 import {
     contentPanelPartsSchema,
     contentPanelSchema,
@@ -39,6 +40,8 @@ export const panelRefSchema = z.object({
 export const sectionPanelSchema = z.object({
     type: z.literal('section'),
     title: z.string(),
+    /** Shown where `appearance.description` says, which is an icon next to the title when missing. */
+    description: z.string().optional(),
     collapsed: z.boolean().optional(),
     appearance: tileAppearanceSchema.optional(),
     /** The height a person resized the section to, in rows. It still grows past this when its tiles need more. */
@@ -56,9 +59,12 @@ export const tileSchema = z.object({
     },
 })
 
+const tabColorSchema = z.union([z.enum(ACCENT_COLOR_KEYS), z.string().regex(HEX_COLOR)]).optional()
+
 export const gridTabSchema = z.object({
     id: z.string().min(1),
     title: z.string(),
+    color: tabColorSchema,
     tiles: z.array(tileSchema),
 })
 
@@ -66,6 +72,7 @@ export const gridTabSchema = z.object({
 export const linkTabSchema = z.object({
     id: z.string().min(1),
     title: z.string(),
+    color: tabColorSchema,
     /** A path in PostHog, such as `/dashboard-v2?tab=errors`, or an http(s) URL. Anything else could run script. */
     href: z
         .string()

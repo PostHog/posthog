@@ -3,6 +3,7 @@ import { AddressInfo } from 'net'
 import { Registry, collectDefaultMetrics } from 'prom-client'
 
 import type { RoleTermination } from '../environment/supervisor'
+import type { VacuumRead } from '../probe/vacuum-probe'
 import type { WriterSample } from '../probe/writer-probe'
 import type { TruthRecord } from '../provider-edge'
 import type { ValveTimelineEntry } from '../valves/valves'
@@ -40,6 +41,7 @@ const sample = (atS: number, startedAtS: number, cpuSeconds: number, rssBytes = 
     consumerLoopErrors: 0,
     janitorStalled: 0,
     lateness: {},
+    sesNotifications: {},
 })
 
 const offered = (unitId: string, offeredAtMs: number): JournalEntry => ({
@@ -64,8 +66,9 @@ const record = (seq: number, unitId: string, atMs: number, status = 200): TruthR
 const evidence = (partial: Partial<MeasureEvidence>): MeasureEvidence => ({
     journal: [],
     truth: [],
-    fetchRetries: 3,
     truthFrom: 0,
+    unobserved: [],
+    fetchRetries: 3,
     samples: [],
     missed: [],
     host: [],
@@ -133,6 +136,25 @@ const probedQueue = (lag: (second: number) => Read, step = 5): QueueSample[] =>
               ? [{ at: atS(second), error: 'Postgres at db failed: timeout' }]
               : [{ at: atS(second), running: 1, inserted: (second + 5) / 2, ...read }]
     })
+
+const vacuumAt = (second: number, deadTuples: number): VacuumRead => ({
+    at: atS(second),
+    liveTuples: 0,
+    deadTuples,
+    autovacuums: 0,
+    vacuums: 0,
+    lastAutovacuumAt: null,
+    vacuumingSince: null,
+    untrackedWorkers: 0,
+    heapBytes: 0,
+    toastBytes: 0,
+    indexBytes: {},
+    oldestXminAge: null,
+    idleInTransactionSeconds: null,
+    indexReads: {},
+})
+
+const DEAD_TUPLES_PEAK = [{ name: 'step_dead_tuples_peak', params: {} }]
 
 const between = (fromS: number, toS: number) => (second: number) => second >= fromS && second <= toS
 
@@ -366,6 +388,7 @@ describe('measurements', () => {
                 consumerLoopErrors: 0,
                 janitorStalled: 0,
                 lateness: {},
+                sesNotifications: {},
             })
             expect(samples.at(-1)!.rssBytes).toBeGreaterThan(0)
             expect(host).toEqual<HostSample[]>([
@@ -457,7 +480,15 @@ describe('measurements', () => {
         [
             string,
             string[],
-            Pick<MetricSample, 'processed' | 'pgClientErrors' | 'consumerLoopErrors' | 'janitorStalled' | 'lateness'>,
+            Pick<
+                MetricSample,
+                | 'processed'
+                | 'pgClientErrors'
+                | 'consumerLoopErrors'
+                | 'janitorStalled'
+                | 'lateness'
+                | 'sesNotifications'
+            >,
         ]
     >([
         [
@@ -475,6 +506,8 @@ describe('measurements', () => {
                 'cdp_cyclotron_job_lateness_seconds_bucket{le="5",queue="email",wait="deferred"} 1',
                 'cdp_cyclotron_job_lateness_seconds_bucket{le="+Inf",queue="email",wait="deferred"} 2',
                 'cdp_cyclotron_job_lateness_seconds_count{queue="email",wait="scheduled"} 7',
+                'email_tracking_ses_queued_notifications_total{stage="queued"} 9',
+                'email_tracking_ses_queued_notifications_total{stage="recorded"} 8',
             ],
             {
                 processed: { email: 7, hogflow: 3 },
@@ -482,12 +515,20 @@ describe('measurements', () => {
                 consumerLoopErrors: 4,
                 janitorStalled: 5,
                 lateness: { email: { '5': 7, '+Inf': 9 } },
+                sesNotifications: { queued: 9, recorded: 8 },
             },
         ],
         [
             'a role whose labelled counters never moved',
             [],
-            { processed: {}, pgClientErrors: 0, consumerLoopErrors: 0, janitorStalled: 0, lateness: {} },
+            {
+                processed: {},
+                pgClientErrors: 0,
+                consumerLoopErrors: 0,
+                janitorStalled: 0,
+                lateness: {},
+                sesNotifications: {},
+            },
         ],
     ])('samples the Cyclotron counters of %s', (_story, lines, counters) => {
         const text = [METRICS, '# HELP cdp_cyclotron_jobs_processed The number of jobs', ...lines].join('\n')
@@ -1518,10 +1559,74 @@ describe('measurements', () => {
         ])
     })
 
-    it('counts a writer read for the step in which the writer answered it, also when that step was halted short', async () => {
-        const clock = [atS(58), atS(61)]
+    it("reads each step's dead tuples at their highest read, from the step's start up to its end, and a halted step up to the halt", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(0, 300),
+                vacuumAt(30, 400),
+                vacuumAt(30, 450),
+                vacuumAt(59.999, 200),
+                vacuumAt(60, 900),
+                vacuumAt(119, 100),
+                vacuumAt(120, 700),
+                vacuumAt(150, 5000),
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(150) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 450 },
+            { name: 'step_dead_tuples_peak', key: '10x', unit: 'tuples', value: 900 },
+            { name: 'step_dead_tuples_peak', key: '100x', unit: 'tuples', value: 700 },
+        ])
+    })
+
+    it("calls a step's dead tuples incomplete when some reads in it failed, and unmeasured when every one failed or none landed", () => {
+        const recorded = evidence({
+            vacuum: [
+                vacuumAt(10, 300),
+                { at: atS(20), error: 'timeout' },
+                { at: atS(70), error: 'timeout' },
+                { at: atS(80), error: 'connection refused' },
+            ],
+            drive: { startedAt: atS(0), endedAt: atS(180) },
+            steps: [
+                { scale: 1, fromMs: 0, toMs: 60_000 },
+                { scale: 10, fromMs: 60_000, toMs: 120_000 },
+                { scale: 100, fromMs: 120_000, toMs: 180_000 },
+            ],
+        })
+
+        expect(measure(DEAD_TUPLES_PEAK, recorded)).toEqual([
+            { name: 'step_dead_tuples_peak', key: '1x', unit: 'tuples', value: 300, incomplete: true },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '10x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'every vacuum read in the step failed: timeout',
+            },
+            {
+                name: 'step_dead_tuples_peak',
+                key: '100x',
+                unit: 'tuples',
+                value: null,
+                censored: true,
+                unmeasured: 'no vacuum read landed in the step',
+            },
+        ])
+    })
+
+    it('counts a writer read for the step in which the writer answered it, also when that step was halted short and the read closed after it', async () => {
+        const clock = [atS(58), atS(62.5)]
         const answeredLate = await readActivity(
-            () => Promise.resolve([{ state: 'active', wait: 'lock', count: 4 }]),
+            () => Promise.resolve({ at: atS(61), backends: [{ state: 'active', wait: 'lock', count: 4 }] }),
             () => clock.shift()!
         )
         const recorded = evidence({

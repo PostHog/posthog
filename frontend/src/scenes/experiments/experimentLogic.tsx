@@ -106,6 +106,8 @@ import {
     getShippedVariantKey,
     isSingleVariantShipped,
 } from 'products/experiments/frontend/scenes/experimentsLogic'
+import { SharedMetric } from 'products/experiments/frontend/scenes/sharedMetricLogic'
+import { sharedMetricsLogic } from 'products/experiments/frontend/scenes/sharedMetricsLogic'
 import {
     alignMetricsWithExposure,
     getWarehouseNativeExposure,
@@ -126,8 +128,6 @@ import {
 } from './metricQueryUtils'
 import { getDefaultMetricTitle } from './MetricsView/shared/utils'
 import { modalsLogic } from './modalsLogic'
-import { SharedMetric } from './SharedMetrics/sharedMetricLogic'
-import { sharedMetricsLogic } from './SharedMetrics/sharedMetricsLogic'
 import {
     type ExperimentSavedMetric,
     type ExperimentUpdatePayload,
@@ -247,7 +247,8 @@ function changedHealthCheckInputs(
     return before ? HEALTH_CHECK_INPUTS.filter((field) => !objectsEqual(before[field], after[field])) : null
 }
 
-type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update'
+// pinned: the values of `trigger` on `experiment health rechecked`, so renaming one breaks insights
+export type ExperimentHealthLoadTrigger = 'experiment_load' | 'experiment_update' | 'results_run'
 
 function generateRefreshId(): string {
     if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -2648,10 +2649,11 @@ export const experimentLogic = kea<experimentLogicType>([
                             healthBefore,
                             health,
                             values.healthUi,
-                            changedHealthCheckInputs(inputsBefore, inputs)
+                            changedHealthCheckInputs(inputsBefore, inputs),
+                            trigger
                         )
                     }
-                    return health
+                    return health ?? (trigger === 'results_run' ? healthBefore : null)
                 },
             },
         ],
