@@ -63422,6 +63422,8 @@ export namespace Schemas {
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
       SearchSettings: 'search_settings',
+      AdCopy: 'ad_copy',
+      AutoApply: 'auto_apply',
     } as const;
 
     export type MarketingAnalyticsRecommendationIdentitySourceType = typeof MarketingAnalyticsRecommendationIdentitySourceType[keyof typeof MarketingAnalyticsRecommendationIdentitySourceType];
@@ -63468,6 +63470,7 @@ export namespace Schemas {
       Account: 'account',
       Campaign: 'campaign',
       SearchTerm: 'search_term',
+      AdGroup: 'ad_group',
     } as const;
 
     export type MarketingAnalyticsRecommendationResolutionState = typeof MarketingAnalyticsRecommendationResolutionState[keyof typeof MarketingAnalyticsRecommendationResolutionState];
@@ -63564,6 +63567,10 @@ export namespace Schemas {
     } as const;
 
     export interface MarketingAnalyticsRecommendationsSource {
+      /** Google Ads daily ad group stats table, used for the spend of each ad group. */
+      adGroupStatsTable?: string | null;
+      /** Google Ads ad group table, used for the name and status of each ad group. */
+      adGroupTable?: string | null;
       /** Google Ads ad table, used to read the ad copy and landing pages of each ad group. */
       adTable?: string | null;
       /** Google Ads daily campaign conversions split by conversion action. */
@@ -63584,6 +63591,8 @@ export namespace Schemas {
       queryPageTable?: string | null;
       /** Google Search Console table with one row per query, or per query and page. */
       queryTable?: string | null;
+      /** Google Ads recommendation types the account auto-applies, used to flag changes made without review. */
+      recommendationSubscriptionTable?: string | null;
       /** Google Ads daily search term conversions split by conversion action. */
       searchTermConversionActionTable?: string | null;
       /** Google Ads search term table split by the keyword that matched each term. */
@@ -112494,6 +112503,8 @@ export namespace Schemas {
      * * `keyword_tracking` - Keyword Tracking
      * * `conversion_mismatch` - Conversion Mismatch
      * * `search_settings` - Search Settings
+     * * `ad_copy` - Ad Copy
+     * * `auto_apply` - Auto Apply
      */
     export type RecommendationRuleEnum = typeof RecommendationRuleEnum[keyof typeof RecommendationRuleEnum];
 
@@ -112512,6 +112523,8 @@ export namespace Schemas {
       KeywordTracking: 'keyword_tracking',
       ConversionMismatch: 'conversion_mismatch',
       SearchSettings: 'search_settings',
+      AdCopy: 'ad_copy',
+      AutoApply: 'auto_apply',
     } as const;
 
     /**
@@ -112539,7 +112552,9 @@ export namespace Schemas {
        * * `striking_distance` - Striking Distance
        * * `keyword_tracking` - Keyword Tracking
        * * `conversion_mismatch` - Conversion Mismatch
-       * * `search_settings` - Search Settings */
+       * * `search_settings` - Search Settings
+       * * `ad_copy` - Ad Copy
+       * * `auto_apply` - Auto Apply */
       rule: RecommendationRuleEnum;
       /** The ad platform the ids belong to.
        *
