@@ -892,12 +892,14 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         """Records the waiting outcomes chunk by chunk, and takes each chunk that recorded out of
         `waiting`. A chunk that fails stays for the next poll, unless this is the last chance.
         Returns how many outcomes it recorded."""
-        outcomes = tuple(outcome for evaluation in waiting for outcome in evaluation.outcomes)
+        outcomes, shadows = without_shadow_requests(
+            inputs.batch_key.team_id, tuple(outcome for evaluation in waiting for outcome in evaluation.outcomes)
+        )
         deliveries = tuple(delivery for evaluation in waiting for delivery in evaluation.deliveries)
         recorded = 0
         for chunk in outcome_chunks(outcomes) if outcomes else []:
             try:
-                await self._record_chunk(inputs, chunk, deliveries)
+                await self._record_chunk(inputs, chunk, deliveries, shadows)
             except ActivityError:
                 if last_chance:
                     raise
@@ -916,12 +918,14 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         self, inputs: SourceEvaluationInputs, evaluations: list[SourceBatchEvaluation], *, chunked: bool
     ) -> int:
         """Records the outcomes, then starts their deliveries. Returns how many outcomes it recorded."""
-        outcomes = tuple(outcome for evaluation in evaluations for outcome in evaluation.outcomes)
+        outcomes, shadows = without_shadow_requests(
+            inputs.batch_key.team_id, tuple(outcome for evaluation in evaluations for outcome in evaluation.outcomes)
+        )
         if not outcomes:
             return 0
         deliveries = tuple(delivery for evaluation in evaluations for delivery in evaluation.deliveries)
         for chunk in outcome_chunks(outcomes) if chunked else [outcomes]:
-            await self._record_chunk(inputs, chunk, deliveries)
+            await self._record_chunk(inputs, chunk, deliveries, shadows)
         return len(outcomes)
 
     async def _record_chunk(
@@ -929,9 +933,8 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         inputs: SourceEvaluationInputs,
         chunk: tuple[PlatformAlertOutcome, ...],
         deliveries: tuple[AlertDeliveryRequest, ...],
+        shadows: tuple[SeriesValuesShadowInputs, ...],
     ) -> None:
-        # Taken off before the record, so the check's stored detail never holds them.
-        chunk, shadows = without_shadow_requests(inputs.batch_key.team_id, chunk)
         # Each check's result fits a payload on its own, but the batch's together may not. A chunk's
         # deliveries start after its own record, so a later chunk that fails cannot strand them.
         await workflow.execute_activity(
@@ -962,9 +965,10 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
         if workflow.patched(_PATCH_FIRING_SIGNALS) and signals:
             # Beside the claim and inside its share of the budget, so a slow send holds back nothing.
             self._after_record.append(asyncio.create_task(self._emit_firing_signals(signals)))
-        if shadows:
-            # A workflow of its own that the batch does not wait for, because a build can take a minute.
-            await asyncio.gather(*(self._start_series_values_shadow(shadow) for shadow in shadows))
+        recorded_shadows = tuple(shadow for shadow in shadows if shadow.configuration_id in recorded)
+        if recorded_shadows:
+            # A task, so starting them holds back neither the next record nor the next round.
+            self._after_record.append(asyncio.create_task(self._start_series_values_shadows(recorded_shadows)))
 
     async def _emit_firing_signals(self, requests: tuple[FiringSignalRequest, ...]) -> None:
         try:
@@ -1026,6 +1030,9 @@ class InsightAlertPlatformEvaluateWorkflow(PostHogWorkflow):
             )
         except WorkflowAlreadyStartedError:
             pass
+
+    async def _start_series_values_shadows(self, shadows: tuple[SeriesValuesShadowInputs, ...]) -> None:
+        await asyncio.gather(*(self._start_series_values_shadow(shadow) for shadow in shadows))
 
     async def _start_series_values_shadow(self, shadow: SeriesValuesShadowInputs) -> None:
         try:
