@@ -670,6 +670,7 @@ class TeamLineageResync:
     checked: int
     lines: tuple[LineageResyncLine, ...]
     load_error: str | None = None
+    reconcile_error: str | None = None
 
     def count(self, outcome: LineageResyncOutcome) -> int:
         return sum(1 for line in self.lines if line.outcome == outcome)

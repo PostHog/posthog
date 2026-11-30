@@ -1,7 +1,7 @@
 from uuid import UUID
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef
+from django.db.models import Exists, OuterRef, QuerySet
 
 from posthog.hogql.database.database import Database
 
@@ -10,8 +10,12 @@ from posthog.models import Team
 
 from products.data_modeling.backend.facade.contracts import LineageResyncLine, LineageResyncOutcome, TeamLineageResync
 from products.data_modeling.backend.logic.node_suspension import suspension_state
-from products.data_modeling.backend.logic.saved_query_dag_sync import lineage_database, sync_saved_query_to_dag
-from products.data_modeling.backend.logic.schedule_reconcile import maybe_reconcile_dag
+from products.data_modeling.backend.logic.saved_query_dag_sync import (
+    lineage_database,
+    lock_dag,
+    sync_saved_query_to_dag,
+)
+from products.data_modeling.backend.logic.schedule_reconcile import reconcile_dag_schedules
 from products.data_modeling.backend.models.dag import DAG
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.edge import Edge
@@ -54,35 +58,78 @@ def teams_with_saved_query_nodes(team_ids: list[int] | None, resume_after_team_i
 def resync_team_lineage(team_id: int, *, apply: bool) -> TeamLineageResync:
     try:
         team = Team.objects.get(pk=team_id)
+        dag = DAG.get_or_create_default(team)
         database = lineage_database(team)
-        saved_queries = _saved_queries_with_nodes(team_id)
+        saved_queries = _listed_saved_queries(team_id)
     except Exception as error:
         return TeamLineageResync(team_id=team_id, checked=0, lines=(), load_error=repr(error))
 
-    lines = tuple(line for saved_query in saved_queries if (line := _resync_line(saved_query, database, apply)))
-    if apply and any(line.outcome == LineageResyncOutcome.CHANGED for line in lines):
-        maybe_reconcile_dag(DAG.get_or_create_default(team))
-    return TeamLineageResync(team_id=team_id, checked=len(saved_queries), lines=lines)
+    lines = tuple(
+        line for saved_query in saved_queries if (line := _resync_line(saved_query, dag, database, apply=apply))
+    )
+    reconcile_error = _reconcile(dag) if apply else None
+    return TeamLineageResync(team_id=team_id, checked=len(saved_queries), lines=lines, reconcile_error=reconcile_error)
 
 
-def _saved_queries_with_nodes(team_id: int) -> list[DataWarehouseSavedQuery]:
-    saved_queries = (
+def _reconcile(dag: DAG) -> str | None:
+    try:
+        reconcile_dag_schedules(dag, strict=True)
+    except Exception as error:
+        return repr(error)
+    return None
+
+
+def _eligible_saved_queries(team_id: int) -> QuerySet[DataWarehouseSavedQuery]:
+    return (
         DataWarehouseSavedQuery.objects.filter(team_id=team_id, managed_viewset__isnull=True)
         .exclude(deleted=True)
         .filter(Exists(Node.objects.filter(saved_query_id=OuterRef("pk"))))
-        .select_related("team")
-        .order_by("created_at")
     )
+
+
+def _listed_saved_queries(team_id: int) -> list[DataWarehouseSavedQuery]:
+    saved_queries = _eligible_saved_queries(team_id).select_related("team").order_by("created_at")
     return [saved_query for saved_query in saved_queries if saved_query.engine.has_lineage.available]
 
 
-def _resync_line(saved_query: DataWarehouseSavedQuery, database: Database, apply: bool) -> LineageResyncLine | None:
-    if _is_suspended(saved_query):
-        return _line(saved_query, LineageResyncOutcome.SKIPPED_SUSPENDED, "suspended")
+def _lock_if_still_eligible(saved_query_id: UUID, team_id: int) -> DataWarehouseSavedQuery | None:
+    saved_query = _eligible_saved_queries(team_id).select_for_update(no_key=True).filter(pk=saved_query_id).first()
+    if saved_query is None or not saved_query.engine.has_lineage.available:
+        return None
+    return saved_query
+
+
+def _resync_line(
+    listed: DataWarehouseSavedQuery, dag: DAG, database: Database, *, apply: bool
+) -> LineageResyncLine | None:
     try:
-        change = _resync(saved_query, database, apply=apply)
+        with transaction.atomic():
+            return _resync_locked(listed.id, dag, database, apply=apply)
     except Exception as error:
-        return _line(saved_query, LineageResyncOutcome.FAILED, repr(error))
+        return _line(listed, LineageResyncOutcome.FAILED, repr(error))
+
+
+def _resync_locked(saved_query_id: UUID, dag: DAG, database: Database, *, apply: bool) -> LineageResyncLine | None:
+    saved_query = _lock_if_still_eligible(saved_query_id, dag.team_id)
+    if saved_query is None:
+        return None
+    lock_dag(dag.team_id, dag.id)
+    nodes = Node.objects.select_for_update().filter(team_id=dag.team_id, saved_query=saved_query).order_by("id")
+    if any(suspension_state(node) for node in nodes):
+        return _line(saved_query, LineageResyncOutcome.SKIPPED_SUSPENDED, "suspended")
+
+    before = _lineage_state(saved_query)
+    sync_saved_query_to_dag(saved_query, reconcile=False, database=database)
+    after = _lineage_state(saved_query)
+    if not apply:
+        transaction.set_rollback(True)
+
+    change = _LineageChange(
+        added=frozenset(name for _, name in after.parents - before.parents),
+        removed=frozenset(name for _, name in before.parents - after.parents),
+        node_types_before=before.node_types,
+        node_types_after=after.node_types,
+    )
     if change.is_empty:
         return None
     return _line(saved_query, LineageResyncOutcome.CHANGED, change.describe())
@@ -94,26 +141,7 @@ def _line(saved_query: DataWarehouseSavedQuery, outcome: LineageResyncOutcome, d
     )
 
 
-def _is_suspended(saved_query: DataWarehouseSavedQuery) -> bool:
-    return any(suspension_state(node) for node in Node.objects.filter(saved_query=saved_query))
-
-
 def _lineage_state(saved_query: DataWarehouseSavedQuery) -> _LineageState:
     parents = Edge.objects.filter(target__saved_query=saved_query).values_list("source_id", "source__name")
     node_types = Node.objects.filter(saved_query=saved_query).values_list("type", flat=True)
     return _LineageState(parents=frozenset(parents), node_types=frozenset(node_types))
-
-
-def _resync(saved_query: DataWarehouseSavedQuery, database: Database, *, apply: bool) -> _LineageChange:
-    before = _lineage_state(saved_query)
-    with transaction.atomic():
-        sync_saved_query_to_dag(saved_query, reconcile=False, database=database)
-        after = _lineage_state(saved_query)
-        if not apply:
-            transaction.set_rollback(True)
-    return _LineageChange(
-        added=frozenset(name for _, name in after.parents - before.parents),
-        removed=frozenset(name for _, name in before.parents - after.parents),
-        node_types_before=before.node_types,
-        node_types_after=after.node_types,
-    )

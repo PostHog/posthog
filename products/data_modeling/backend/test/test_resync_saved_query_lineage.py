@@ -1,6 +1,7 @@
 from io import StringIO
 
 from posthog.test.base import BaseTest
+from unittest import mock
 
 from django.core.management import call_command
 
@@ -12,6 +13,9 @@ from products.data_modeling.backend.models.data_modeling_job import DataModeling
 from products.data_modeling.backend.models.datawarehouse_saved_query import DataWarehouseSavedQuery
 from products.data_modeling.backend.models.edge import Edge
 from products.data_modeling.backend.models.node import Node
+from products.data_modeling.backend.test.helpers import no_existing_schedules
+
+TEMPORAL_CONNECT = "products.data_modeling.backend.logic.schedule_reconcile.async_connect"
 
 
 class TestResyncSavedQueryLineage(BaseTest):
@@ -37,7 +41,8 @@ class TestResyncSavedQueryLineage(BaseTest):
         health = self._stale_health_view()
 
         out = StringIO()
-        call_command("resync_saved_query_lineage", team_ids=[self.team.pk], apply=apply, stdout=out)
+        with mock.patch(TEMPORAL_CONNECT, new=mock.AsyncMock(return_value=no_existing_schedules())):
+            call_command("resync_saved_query_lineage", team_ids=[self.team.pk], apply=apply, stdout=out)
 
         self.assertIn("health", out.getvalue())
         self.assertIn("+revenue", out.getvalue())
@@ -61,8 +66,24 @@ class TestResyncSavedQueryLineage(BaseTest):
         }
         node.save()
 
-        call_command("resync_saved_query_lineage", team_ids=[self.team.pk], apply=True, stdout=StringIO())
+        with mock.patch(TEMPORAL_CONNECT, new=mock.AsyncMock(return_value=no_existing_schedules())):
+            call_command("resync_saved_query_lineage", team_ids=[self.team.pk], apply=True, stdout=StringIO())
 
         node.refresh_from_db()
         self.assertTrue(is_node_suspended(node, DataModelingJobEngine.CLICKHOUSE))
         self.assertEqual(self._parents(health), {"volumes"})
+
+    def test_apply_retries_a_failed_schedule_reconcile_when_edges_already_match(self) -> None:
+        self._stale_health_view()
+        errors = []
+        for _ in range(2):
+            err = StringIO()
+            with mock.patch(TEMPORAL_CONNECT, new=mock.AsyncMock(side_effect=ConnectionError("temporal down"))):
+                call_command(
+                    "resync_saved_query_lineage", team_ids=[self.team.pk], apply=True, stdout=StringIO(), stderr=err
+                )
+            errors.append(err.getvalue())
+
+        for error in errors:
+            self.assertIn("FAILED to reconcile schedules", error)
+            self.assertIn("temporal down", error)

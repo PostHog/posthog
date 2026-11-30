@@ -32,9 +32,9 @@ class Command(BaseCommand):
             for outcome in LineageResyncOutcome
         )
         self.stdout.write(f"{mode}: checked {sum(result.checked for result in results)} saved queries, {totals}")
-        failed_team_ids = [str(result.team_id) for result in results if result.load_error]
+        failed_team_ids = [str(result.team_id) for result in results if result.load_error or result.reconcile_error]
         if failed_team_ids:
-            self.stderr.write(f"teams that failed to load: {', '.join(failed_team_ids)}")
+            self.stderr.write(f"teams to re-run: {', '.join(failed_team_ids)}")
 
     def _report(self, result: TeamLineageResync) -> TeamLineageResync:
         if result.load_error:
@@ -46,5 +46,7 @@ class Command(BaseCommand):
                 f"team {result.team_id}: {line.outcome.label} {line.saved_query_name} "
                 f"({line.saved_query_id}): {line.detail}"
             )
+        if result.reconcile_error:
+            self.stderr.write(f"team {result.team_id}: FAILED to reconcile schedules: {result.reconcile_error}")
         self.stdout.write(f"team {result.team_id} done: checked {result.checked}")
         return result
