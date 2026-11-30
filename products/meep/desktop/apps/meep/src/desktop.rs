@@ -1577,6 +1577,14 @@ impl Desktop {
         let input = if sheet == Sheet::Search {
             &self.search
         } else {
+            self.name.update(cx, |e, cx| {
+                let placeholder = match sheet {
+                    Sheet::New => "Hog name (optional)",
+                    Sheet::RenameTopic(_) => "Hog name",
+                    _ => "",
+                };
+                e.set_placeholder(placeholder, w, cx);
+            });
             &self.name
         };
         let confirm = matches!(sheet, Sheet::DeleteTopic(_) | Sheet::DeleteRoutine(..));
@@ -1596,15 +1604,8 @@ impl Desktop {
             self.mission.update(cx, |e, cx| {
                 e.set_placeholder("What do you want to get done?", w, cx);
                 e.set_value("", w, cx);
+                e.focus(w, cx);
             });
-        }
-        if sheet == Sheet::New {
-            self.name.update(cx, |e, cx| {
-                e.set_placeholder("Hog name (optional)", w, cx);
-                e.set_value("", w, cx);
-            });
-            // The goal comes first; the name follows it.
-            self.mission.update(cx, |e, cx| e.focus(w, cx));
         }
         self.search_index = 0;
         // A new topic lands in the open topic's section, or loose.
