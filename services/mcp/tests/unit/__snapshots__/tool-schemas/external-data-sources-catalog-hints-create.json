@@ -8,6 +8,7 @@
                     "code_line": {
                         "anyOf": [
                             {
+                                "maximum": 2147483647,
                                 "minimum": 1,
                                 "type": "number"
                             },

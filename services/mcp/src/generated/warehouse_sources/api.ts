@@ -654,6 +654,8 @@ export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemDescriptio
 
 export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodePathMax = 512
 
+export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodeLineMax = 2147483647
+
 export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaOneDefault = ``
 export const externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCommitShaOneRegExp = new RegExp(
     '^[0-9a-f]{7,40}$'
@@ -689,7 +691,12 @@ export const ExternalDataSourcesCatalogHintsCreateBody = () => zod.object({
                     .describe(
                         'The repository-relative path of the file that states the fact, such as app\/models\/order.py.'
                     ),
-                code_line: zod.number().min(1).nullish().describe('The line in that file where the fact starts.'),
+                code_line: zod
+                    .number()
+                    .min(1)
+                    .max(externalDataSourcesCatalogHintsCreateBodyDescriptionsItemCodeLineMax)
+                    .nullish()
+                    .describe('The line in that file where the fact starts.'),
                 commit_sha: zod
                     .union([
                         zod

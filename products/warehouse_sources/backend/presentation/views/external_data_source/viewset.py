@@ -328,6 +328,9 @@ class ExternalDataSourceViewSet(
         queryset = queryset.exclude(deleted=True)
         canonical_source = helpers._canonical_legacy_managed_warehouse_source(queryset.filter(team_id=self.team_id))
         queryset = helpers._hide_noncanonical_managed_warehouse_sources(queryset, canonical_source)
+        if self.action == "catalog_hints":
+            # The action reads only the tables its hints name, so the per-schema prefetch below is waste here.
+            return queryset
 
         # `table__credential` holds EncryptedTextField key material. The list never reads it (trimmed
         # schema shape, include_columns=False), so joining it across every schema — tens of thousands on

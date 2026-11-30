@@ -5,6 +5,8 @@ from products.warehouse_sources.backend.logic.catalog_hints import (
     MAX_HINTS_PER_CALL,
     DescriptionHint,
     HintsRefused,
+    TooManyHints,
+    candidate_table_names,
     save_description_hints,
 )
 
@@ -13,5 +15,7 @@ __all__ = [
     "MAX_HINTS_PER_CALL",
     "DescriptionHint",
     "HintsRefused",
+    "TooManyHints",
+    "candidate_table_names",
     "save_description_hints",
 ]

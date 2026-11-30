@@ -1,18 +1,31 @@
 import uuid
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from posthog.test.base import APIBaseTest
+from unittest.mock import MagicMock, patch
 
 from rest_framework import status
+from rest_framework.views import APIView
 
-from products.warehouse_sources.backend.logic.catalog_hints import DescriptionHint, refusals
+from posthog.constants import AvailableFeature
+from posthog.models import OrganizationMembership, User
+
+from products.access_control.backend.models.access_control import AccessControl
+from products.warehouse_sources.backend.logic.catalog_hints import DescriptionHint, SourceTable, refusals
 from products.warehouse_sources.backend.models.catalog_hint import WarehouseCatalogHint
+from products.warehouse_sources.backend.models.credential import DataWarehouseCredential
 from products.warehouse_sources.backend.models.external_data_schema import ExternalDataSchema
 from products.warehouse_sources.backend.models.external_data_source import ExternalDataSource
+from products.warehouse_sources.backend.models.table import DataWarehouseTable
+from products.warehouse_sources.backend.presentation.views.external_data_source.catalog_hints import (
+    CatalogHintsSourceThrottle,
+)
 
-TABLES: dict[str, frozenset[str] | None] = {
-    "public.orders": frozenset({"id", "status", "amount"}),
-    "public.events_raw": None,
+TABLES = {
+    "public.orders": SourceTable(name="public.orders", columns=frozenset({"id", "status", "amount"})),
+    "public.events_raw": SourceTable(name="public.events_raw", columns=None),
 }
 
 
@@ -42,6 +55,10 @@ FAKE_SECRETS = [
     "-----BEGIN RSA " + "PRIVATE KEY-----",
     "eyJ" + "e" * 10 + ".eyJ" + "f" * 10 + "." + "g" * 10,
     "postgres://app:" + "hunter2" + "@db.example.com/prod",
+    "postgres://:" + "hunter2" + "@db.example.com/prod",
+    "sk-" + "proj-" + "h" * 24,
+    "AIza" + "i" * 35,
+    "password=" + "j" * 16,
 ]
 
 
@@ -60,7 +77,9 @@ FAKE_SECRETS = [
             pytest.param(_hint(description=f"Value: {secret}"), True, id=f"secret {secret[:4]}")
             for secret in FAKE_SECRETS
         ],
+        pytest.param(_hint(description="token: refreshed hourly"), False, id="short value after a secret word"),
         pytest.param(_hint(path="config/" + FAKE_SECRETS[0] + ".py"), True, id="secret in path"),
+        pytest.param(_hint(path="config/key_" + FAKE_SECRETS[0] + ".py"), True, id="secret after an underscore"),
     ],
 )
 def test_refusals(hint: DescriptionHint, refused: bool) -> None:
@@ -87,6 +106,12 @@ class TestCatalogHintsEndpoint(APIBaseTest):
             team_id=self.team.pk,
             source=self.source,
             sync_type_config={"schema_metadata": {"columns": [{"name": "status", "data_type": "integer"}]}},
+        )
+        ExternalDataSchema.objects.create(
+            name="customers",
+            team_id=self.team.pk,
+            source=self.source,
+            sync_type_config={"schema_metadata": {"source_schema": "public", "source_table_name": "customers"}},
         )
 
     def _post(self, descriptions: list[dict]) -> dict:
@@ -140,3 +165,81 @@ class TestCatalogHintsEndpoint(APIBaseTest):
         assert "descriptions[1]" in result["body"]["detail"]
         assert "descriptions[2]" in result["body"]["detail"]
         assert self._stored() == []
+
+    def test_a_schema_qualified_name_is_stored_under_the_stored_table_name(self) -> None:
+        hint = {"table_name": "public.customers", "description": "People who pay.", "code_path": "a.py"}
+
+        assert self._post([hint])["status"] == status.HTTP_200_OK
+        assert self._stored() == [{"table_name": "customers", "column_name": "", "description": "People who pay."}]
+
+    def test_a_batch_over_the_per_source_cap_stores_nothing(self) -> None:
+        hints = [
+            {"table_name": "public.orders", "column_name": column, "description": "x", "code_path": "a.py"}
+            for column in ("", "status")
+        ]
+
+        with patch("products.warehouse_sources.backend.logic.catalog_hints.MAX_HINTS_PER_SOURCE", 1):
+            result = self._post(hints)
+
+        assert result["status"] == status.HTTP_400_BAD_REQUEST
+        assert self._stored() == []
+
+
+def test_throttle_buckets_ignore_id_spelling_and_belong_to_the_project() -> None:
+    throttle = CatalogHintsSourceThrottle()
+    source_id = uuid.uuid4()
+
+    def key(pk: str, team_id: int) -> str | None:
+        return throttle.get_cache_key(MagicMock(), cast(APIView, SimpleNamespace(kwargs={"pk": pk}, team_id=team_id)))
+
+    assert key(str(source_id).upper(), 1) == key(source_id.hex, 1)
+    assert key(str(source_id), 1) != key(str(source_id), 2)
+    assert key("not-a-uuid", 1) is None
+
+
+@pytest.mark.ee
+class TestCatalogHintsTableAccess(APIBaseTest):
+    def setUp(self) -> None:
+        super().setUp()
+        self.organization.available_product_features = [
+            {"key": AvailableFeature.ACCESS_CONTROL, "name": AvailableFeature.ACCESS_CONTROL}
+        ]
+        self.organization.save()
+        self.source = ExternalDataSource.objects.create(
+            team_id=self.team.pk,
+            source_id=str(uuid.uuid4()),
+            connection_id=str(uuid.uuid4()),
+            destination_id=str(uuid.uuid4()),
+            source_type="Postgres",
+            created_by=self.user,
+        )
+        credential = DataWarehouseCredential.objects.create(access_key="k", access_secret="s", team=self.team)
+        self.table = DataWarehouseTable.objects.create(
+            name="postgres_payroll",
+            format="Parquet",
+            team=self.team,
+            credential=credential,
+            url_pattern="https://bucket.s3/data/*",
+            external_data_source=self.source,
+        )
+        ExternalDataSchema.objects.create(name="payroll", team_id=self.team.pk, source=self.source, table=self.table)
+
+    def test_a_table_locked_below_editor_refuses_the_batch(self) -> None:
+        member = User.objects.create_and_join(self.organization, "member@example.com", "testtest")
+        AccessControl.objects.create(
+            team=self.team,
+            resource="warehouse_table",
+            resource_id=str(self.table.id),
+            access_level="viewer",
+            organization_member=OrganizationMembership.objects.get(user=member, organization=self.organization),
+        )
+        self.client.force_login(member)
+
+        response = self.client.post(
+            f"/api/projects/{self.team.pk}/external_data_sources/{self.source.pk}/catalog_hints/",
+            {"descriptions": [{"table_name": "payroll", "description": "Net pay.", "code_path": "a.py"}]},
+            format="json",
+        )
+
+        assert response.status_code == status.HTTP_403_FORBIDDEN
+        assert not WarehouseCatalogHint.objects.for_team(self.team.pk).exists()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from typing import Any, cast
 
 from drf_spectacular.utils import OpenApiResponse
@@ -17,16 +18,18 @@ from posthog.api.mixins import ValidatedRequest, validated_request
 from posthog.api.utils import action
 from posthog.event_usage import report_user_action
 from posthog.models.user import User
-from posthog.rate_limit import BurstRateThrottle, SustainedRateThrottle
+from posthog.rate_limit import BurstRateThrottle, PersonalApiKeyRateThrottle, SustainedRateThrottle
 
 from products.warehouse_sources.backend.facade.catalog_hints import (
     MAX_DESCRIPTION_LENGTH,
     MAX_HINTS_PER_CALL,
     DescriptionHint,
     HintsRefused,
+    TooManyHints,
+    candidate_table_names,
     save_description_hints,
 )
-from products.warehouse_sources.backend.facade.models import ExternalDataSource
+from products.warehouse_sources.backend.facade.models import ExternalDataSchema, ExternalDataSource
 
 from . import base
 
@@ -41,19 +44,25 @@ class CatalogHintsSourceThrottle(SimpleRateThrottle):
     rate = "30/hour"
 
     def get_cache_key(self, request: Request, view: APIView) -> str | None:
-        source_id = view.kwargs.get("pk")
-        if source_id is None:
+        # The throttle runs before the source lookup. The project in the key keeps a caller from charging
+        # another project's source, and the parsed UUID gives every spelling of an id the same bucket.
+        try:
+            source_id = uuid.UUID(str(view.kwargs.get("pk")))
+        except ValueError:
             return None
-        return self.cache_format % {"scope": self.scope, "ident": source_id}
+        team_id = PersonalApiKeyRateThrottle.safely_get_team_id_from_view(view)
+        return self.cache_format % {"scope": self.scope, "ident": f"{team_id}:{source_id}"}
 
 
 class CatalogDescriptionHintSerializer(serializers.Serializer):
     table_name = serializers.CharField(
         max_length=400,
+        trim_whitespace=False,
         help_text="The table, named exactly as external-data-sources-db-schema lists it for this source.",
     )
     column_name = serializers.CharField(
         max_length=400,
+        trim_whitespace=False,
         required=False,
         allow_blank=True,
         default="",
@@ -73,6 +82,7 @@ class CatalogDescriptionHintSerializer(serializers.Serializer):
     )
     code_line = serializers.IntegerField(
         min_value=1,
+        max_value=2_147_483_647,
         required=False,
         allow_null=True,
         default=None,
@@ -134,12 +144,23 @@ class ExternalDataSourceCatalogHintsMixin(base.ExternalDataSourceViewSetBase):
     def catalog_hints(self, request: ValidatedRequest, *args: Any, **kwargs: Any) -> Response:
         source: ExternalDataSource = self.get_object()
         hints = [DescriptionHint(**hint) for hint in request.validated_data["descriptions"]]
+        # Editor access on the source does not cover a table locked below it, so check each named table.
+        self._assert_can_write_schemas(
+            ExternalDataSchema.objects.filter(
+                team_id=self.team_id,
+                source_id=source.id,
+                deleted=False,
+                name__in=candidate_table_names(hint.table_name for hint in hints),
+            ).select_related("table", "source")
+        )
         try:
             saved = save_description_hints(
                 team_id=self.team_id, source_id=source.id, hints=hints, user=cast(User, request.user)
             )
         except HintsRefused as refused:
             raise ValidationError({"descriptions": [_refusal_message(refused.reasons)]})
+        except TooManyHints as error:
+            raise ValidationError({"descriptions": [str(error)]})
         report_user_action(
             cast(User, request.user),
             CATALOG_HINTS_SAVED_EVENT,

@@ -28304,6 +28304,7 @@ export namespace Schemas {
       /**
          * The line in that file where the fact starts.
          * @minimum 1
+         * @maximum 2147483647
          * @nullable
          */
       code_line?: number | null;
