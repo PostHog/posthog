@@ -31,7 +31,7 @@ from enum import StrEnum
 from typing import Any, cast
 
 from django.core.cache import cache
-from django.db.models import Count, Exists, F, Min, OuterRef, Q, Window
+from django.db.models import Count, F, Min, Q, Window
 from django.db.models.functions import RowNumber
 
 import structlog
@@ -577,12 +577,13 @@ def load_due_list(
         .filter(team_rank__lte=_MAX_NEVER_SCORED_DUE_ROWS_PER_TEAM)
         .order_by("team_rank", "next_due_at", "insight_id")[:_MAX_NEVER_SCORED_DUE_ROWS]
     )
-    scored_due = due.exclude(series_scored_through={}).alias(
-        score_ready=Exists(score_ready_rows(max_model_age, now).filter(insight_id=OuterRef("insight_id")))
-    )
+    scored_due = due.exclude(series_scored_through={})
+    # Keep this subquery uncorrelated, so Postgres reads the state rows once. A subquery correlated on `insight_id`
+    # scans the state table once for each due row, because the only index of that table starts with the team.
+    ready = Q(insight_id__in=score_ready_rows(max_model_age, now).values("insight_id"))
     scored_slots = _MAX_DUE_ROWS - len(never_scored)
     score_ready = list(
-        scored_due.filter(score_ready=True)
+        scored_due.filter(ready)
         .alias(team_rank=_overdue_rank())
         .filter(team_rank__lte=_MAX_SCORE_READY_DUE_ROWS_PER_TEAM)
         .order_by("next_due_at", "insight_id")[: scored_slots // _SCORE_READY_SHARE]
@@ -590,10 +591,10 @@ def load_due_list(
     others = scored_due.exclude(insight_id__in=[row.insight_id for row in score_ready])
     scored = [*score_ready, *others[: scored_slots - len(score_ready)]]
     backlog = scored_due.order_by().aggregate(
-        ready_rows=Count("id", filter=Q(score_ready=True)),
-        ready_oldest=Min("next_due_at", filter=Q(score_ready=True)),
-        train_rows=Count("id", filter=Q(score_ready=False)),
-        train_oldest=Min("next_due_at", filter=Q(score_ready=False)),
+        ready_rows=Count("id", filter=ready),
+        ready_oldest=Min("next_due_at", filter=ready),
+        train_rows=Count("id", filter=~ready),
+        train_oldest=Min("next_due_at", filter=~ready),
     )
     trained_daily_teams = (
         scope.filter(interval=IntervalType.DAY.value).exclude(series_scored_through={}).values("team_id")
