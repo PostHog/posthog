@@ -7,8 +7,15 @@ from unittest.mock import patch
 from posthog.clickhouse.client import sync_execute
 from posthog.clickhouse.workload import Workload
 from posthog.models import Organization, Team
+from posthog.models.oauth import OAuthApplication
+from posthog.temporal.oauth import SIGNALS_APP_CLIENT_ID_DEV
 
-from products.data_catalog.backend.logic.agent_query_log import AgentQueriesTruncated, AgentRun, fetch_agent_runs
+from products.data_catalog.backend.logic.agent_query_log import (
+    AgentQueriesTruncated,
+    AgentRun,
+    fetch_agent_runs,
+    scout_client_names,
+)
 from products.data_catalog.backend.logic.usage_proposed_metrics import ForeignTeamIds
 
 # The archive table is not cleared between tests, so this test reads a day of its own.
@@ -112,3 +119,26 @@ class TestAgentReadInputs(BaseTest):
                 excluded_client_names=[],
                 team_ids=(self.team.id, other.id),
             )
+
+    def test_scout_names_hold_the_present_names_and_the_earlier_names(self) -> None:
+        for client_id, name in (
+            (SIGNALS_APP_CLIENT_ID_DEV, f"{SCOUT_CLIENT}\n"),
+            ("invented-client", "Invented agent"),
+        ):
+            OAuthApplication.objects.create(
+                client_id=client_id,
+                name=name,
+                redirect_uris="http://localhost/cb",
+                client_type=OAuthApplication.CLIENT_PUBLIC,
+                authorization_grant_type=OAuthApplication.GRANT_AUTHORIZATION_CODE,
+                algorithm="RS256",
+                organization=self.organization,
+            )
+
+        with patch(
+            "products.data_catalog.backend.logic.agent_query_log.EARLIER_SCOUT_CLIENT_NAMES",
+            frozenset({"Invented earlier scout app"}),
+        ):
+            names = scout_client_names()
+
+        assert names == {SCOUT_CLIENT, "Invented earlier scout app"}
