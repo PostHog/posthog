@@ -22,8 +22,8 @@ import { NotebookAppEditorAgentContext } from './NotebookAppAgentIntegration'
 import { NotebookAppInspector } from './NotebookAppInspector'
 import { notebookAppLogic } from './notebookAppLogic'
 import { NotebookAppPalette } from './NotebookAppPalette'
-import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { NotebookAppPublicationChecks } from './NotebookAppPublicationChecks'
+import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import PublishedNotebookApp from './PublishedNotebookApp'
 
 function DraftWorkspace({ visible, ...props }: ComponentProps<'fieldset'> & { visible: boolean }): JSX.Element | null {
