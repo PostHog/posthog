@@ -1346,6 +1346,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1400,6 +1401,7 @@ export interface featureFlagLogicValues {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -1900,6 +1902,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -1939,6 +1942,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2107,6 +2111,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2147,6 +2152,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2290,6 +2296,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2329,6 +2336,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2369,6 +2377,7 @@ export interface featureFlagLogicActions {
         experiment_set: number[] | null
         experiment_set_metadata:
             | {
+                  feature_flag_rule_id?: string | null
                   id: number
                   is_running: boolean
                   name: string
@@ -2408,6 +2417,7 @@ export interface featureFlagLogicActions {
             experiment_set: number[] | null
             experiment_set_metadata:
                 | {
+                      feature_flag_rule_id?: string | null
                       id: number
                       is_running: boolean
                       name: string
@@ -2475,6 +2485,7 @@ export interface featureFlagLogicActions {
         via?: FeatureFlagArchivedSource
     }) => {
         archived: boolean
+        /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
         via?: FeatureFlagArchivedSource
     }
     updateFeatureFlagArchivedFailure: (
@@ -2488,12 +2499,14 @@ export interface featureFlagLogicActions {
         featureFlagActiveUpdate: FeatureFlagType,
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     ) => {
         featureFlagActiveUpdate: FeatureFlagType
         payload?: {
             archived: boolean
+            /** Telemetry source; only meaningful (and only captured) when archiving, not unarchiving. */
             via?: FeatureFlagArchivedSource
         }
     }
