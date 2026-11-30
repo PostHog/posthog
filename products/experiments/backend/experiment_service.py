@@ -4252,7 +4252,7 @@ class ExperimentService:
         feature_flag_config: dict | None = None,
     ) -> None:
         """Validate update payload before any database mutations occur."""
-        restoring = experiment.deleted and "deleted" in update_data and not update_data["deleted"]
+        restoring = experiment.deleted and update_data.get("deleted") is False
         if restoring:
             assert_experiment_restorable(experiment)
             # Every flag write in this method runs before the restore reaches the database, so
