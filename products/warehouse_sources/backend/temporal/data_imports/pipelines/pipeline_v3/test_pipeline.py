@@ -61,9 +61,9 @@ from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.messages import ReplaceScopeRef
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.pipeline import (
+    MIN_RESUME_FLUSH_INTERVAL_SECONDS,
     PipelineV3,
     StagedSchemeWithoutResetError,
-    resume_flush_interval_seconds,
     should_coalesce_tables,
 )
 from products.warehouse_sources.backend.temporal.data_imports.pipelines.pipeline_v3.postgres_queue.producer import (
@@ -2296,6 +2296,28 @@ class TestResumeCursorCommit:
         redis.set.assert_not_called()
 
     @pytest.mark.parametrize(
+        "ride_out,expected_seconds",
+        [
+            pytest.param(RideOutConfig(grace_seconds=7200.0, max_seconds=3600.0), 1800.0, id="half_the_max"),
+            # A short grace ends the ride-out before its maximum, so a write at half the maximum would
+            # come after the deadline.
+            pytest.param(RideOutConfig(grace_seconds=2700.0, max_seconds=3600.0), 900.0, id="half_the_grace_deadline"),
+            pytest.param(
+                RideOutConfig(grace_seconds=7200.0, max_seconds=0.0),
+                MIN_RESUME_FLUSH_INTERVAL_SECONDS,
+                id="ride_out_off_keeps_the_floor",
+            ),
+        ],
+    )
+    def test_the_flush_interval_ends_before_the_ride_out_deadline(
+        self, ride_out: RideOutConfig, expected_seconds: float
+    ) -> None:
+        pipeline = _make_pipeline()
+        pipeline._ride_out = ride_out
+
+        assert pipeline._resume_flush_interval_seconds() == expected_seconds
+
+    @pytest.mark.parametrize(
         "opted_in,wrapped,interval_fraction,expected_batches,expected_committed",
         [
             pytest.param(True, False, 0.1, [[1, 2, 3]], [{"page": 2}], id="inside_the_flush_interval"),
@@ -2337,7 +2359,7 @@ class TestResumeCursorCommit:
         )
         cast(MagicMock, pipeline._shutdown_monitor).is_worker_shutdown.return_value = False
         # Each read of the clock moves it on by this much, so every check sees one step pass.
-        ticks = itertools.count(step=resume_flush_interval_seconds() * interval_fraction)
+        ticks = itertools.count(step=pipeline._resume_flush_interval_seconds() * interval_fraction)
         pipeline._clock = lambda: float(next(ticks))
 
         with ExitStack() as stack:

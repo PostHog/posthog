@@ -172,13 +172,9 @@ def should_coalesce_tables(
     return resume_manager is None and not is_webhook and not is_cdc
 
 
-def resume_flush_interval_seconds() -> float:
-    """How long a run that sets `SourceResponse.flushes_held_rows_on_a_timer` holds rows before it writes them.
-
-    Half the ride-out, so a run that rides out a worker shutdown writes, and so commits its cursor,
-    before the ride-out deadline.
-    """
-    return settings.DATA_WAREHOUSE_IMPORT_RIDE_OUT_MAX_SECONDS / 2
+# The shortest wait between timed writes. A ride-out set to zero would otherwise write every item as
+# its own batch.
+MIN_RESUME_FLUSH_INTERVAL_SECONDS = 5 * 60
 
 
 class StagedSchemeWithoutResetError(Exception):
@@ -809,6 +805,18 @@ class PipelineV3(Generic[ResumableData]):
             self._release_held_batches()
         await asyncio.to_thread(self._resumable_source_manager.commit)
 
+    def _resume_flush_interval_seconds(self) -> float:
+        """How long a run that sets `SourceResponse.flushes_held_rows_on_a_timer` holds rows before it writes them.
+
+        Half the ride-out deadline of this run, so a run that rides out a worker shutdown writes, and so
+        commits its cursor, before that deadline.
+        """
+        if self._ride_out is not None:
+            deadline = self._ride_out.deadline_seconds_after_shutdown(restarts_from_scratch=False)
+        else:
+            deadline = settings.DATA_WAREHOUSE_IMPORT_RIDE_OUT_MAX_SECONDS
+        return max(deadline / 2, MIN_RESUME_FLUSH_INTERVAL_SECONDS)
+
     def _resume_flush_due(self, last_write_at: float, items: Any) -> bool:
         """Whether the run should write the rows it holds so that the confirmed cursor can commit.
 
@@ -821,7 +829,7 @@ class PipelineV3(Generic[ResumableData]):
             and manager is not None
             and manager.has_staged_state()
             and framework_cursor_covers_buffered_rows(items)
-            and self._clock() - last_write_at >= resume_flush_interval_seconds()
+            and self._clock() - last_write_at >= self._resume_flush_interval_seconds()
         )
 
     def _confirm_resume_state(self) -> None:

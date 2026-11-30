@@ -469,8 +469,9 @@ def clerk_source(
         return _skip_when_feature_disabled(iter(resource), endpoint, gated_feature, logger)
 
     # A fan-out makes one request per parent and gets back a row or two, so it fills no chunk for
-    # hours. Without the timed write, every worker shutdown restarts it from the first parent.
-    flushes_held_rows_on_a_timer = endpoint_config.fan_out is not None
+    # hours. Without the timed write, every worker shutdown restarts it from the first parent. A gated
+    # endpoint wraps the resource, and the pipeline writes held rows only for the resource itself.
+    flushes_held_rows_on_a_timer = endpoint_config.fan_out is not None and gated_feature is None
 
     if endpoint_config.partition_key is None:
         return SourceResponse(

@@ -142,7 +142,9 @@ class SourceResponse:
     """Write the rows the batcher holds, and commit the resume cursor, once a resumable run goes half
     the ride-out without a write. Set it for a source that yields a few small rows a second, such as
     a fan-out with one request per parent. Such a source fills no chunk for hours, so without it each
-    worker shutdown restarts the run from the first row. Other sources keep full chunks."""
+    worker shutdown restarts the run from the first row. Other sources keep full chunks. It has an
+    effect only when `items` returns the REST framework resource itself, because only then does the
+    cursor cover every held row."""
     supports_resume: bool = True
     """Whether *this run* can cheaply resume after a bail (source checkpoints, or an ascending
     incremental watermark). Gated by the pipeline together with a non-None resumable-source manager,
