@@ -12,7 +12,6 @@ from products.warehouse_sources.sources.exchange_rates_api.settings import EXCHA
 from products.warehouse_sources.sources.sdk import (
     ResumableSourceManager,
     SourceResponse,
-    coerce_date,
     make_tracked_session,
     resolve_incremental_start,
     retry_with_deadline,
@@ -29,12 +28,14 @@ MAX_RANGE_DAYS = 365
 # On the first sync of an incremental timeseries (no watermark) and when no start date is configured,
 # pull this far back — one full window.
 DEFAULT_LOOKBACK_DAYS = 365
-# `historical` costs one request per day, so with no start date configured the first sync stays small
-# to fit the free plan's 100 requests a month.
-HISTORICAL_DEFAULT_LOOKBACK_DAYS = 30
-# A run reads at most this many days and then ends normally. An incremental backfill longer than the
-# plan's quota then moves its watermark forward on each run, instead of failing at the same day.
-HISTORICAL_MAX_DAYS_PER_RUN = 90
+# `historical` costs one request per day. A run reads at most this many days and then ends normally, so
+# one run fits the free plan's 100 requests a month even after other tables used part of it. A long
+# incremental backfill then moves its watermark forward on each run, instead of failing at the same day.
+HISTORICAL_MAX_DAYS_PER_RUN = 25
+# A full refresh rebuilds the table on every sync, so it reads only this many recent days.
+HISTORICAL_FULL_REFRESH_DAYS = 7
+# The vendor documents historical rates back to 1999.
+HISTORICAL_EARLIEST_DATE = date(1999, 1, 1)
 
 
 class ExchangeRatesApiError(Exception):
@@ -135,8 +136,8 @@ def _iter_latest(data: dict[str, Any]) -> list[dict[str, Any]]:
 
 def _iter_historical(data: dict[str, Any], requested_date: date) -> list[dict[str, Any]]:
     base = data["base"]
-    # Key on the requested day, which the incremental walk follows. The response can carry an earlier
-    # date (for example the last business day), and that date would hold the watermark back.
+    # Key on the requested day, which the incremental walk follows, not on the response `date`, so the
+    # watermark always matches the last day requested.
     value_date = requested_date.isoformat()
     timestamp = data.get("timestamp")
     rates = data.get("rates") or {}
@@ -201,39 +202,41 @@ def _resolve_timeseries_start(
     return datetime.now().date() - timedelta(days=DEFAULT_LOOKBACK_DAYS)
 
 
+def _date_range(start: date, end: date) -> list[date]:
+    if start > end:
+        return []
+    return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+
+
 def _historical_days(
     should_use_incremental_field: bool,
     db_incremental_field_last_value: Any,
     configured_start_date: str | None,
     now: datetime,
 ) -> list[date]:
-    configured = coerce_date(configured_start_date)
+    # Today's rates are in `latest`, so only finished days are read.
+    yesterday = now.date() - timedelta(days=1)
+    configured = _to_date(configured_start_date)
+
+    if not should_use_incremental_field:
+        start = yesterday - timedelta(days=HISTORICAL_FULL_REFRESH_DAYS - 1)
+        if configured is not None:
+            start = max(start, configured)
+        return _date_range(start, yesterday)
+
     default: timedelta | datetime = (
         datetime.combine(configured, time.min, tzinfo=UTC)
         if configured is not None
-        else timedelta(days=HISTORICAL_DEFAULT_LOOKBACK_DAYS)
+        else timedelta(days=HISTORICAL_MAX_DAYS_PER_RUN)
     )
-    has_watermark = should_use_incremental_field and db_incremental_field_last_value is not None
     start = resolve_incremental_start(
-        should_use_incremental_field, db_incremental_field_last_value, default=default, now=now
+        True, db_incremental_field_last_value, default=default, floor=HISTORICAL_EARLIEST_DATE, now=now
     ).date()
-    if has_watermark:
+    if db_incremental_field_last_value is not None:
         # Only finished days are read and their rates do not change, so the watermark day is not read
         # again. This keeps a sync that runs more than once a day at zero requests.
         start += timedelta(days=1)
-
-    # Today's rates are in `latest`, so only finished days are read.
-    days = _date_range(start, now.date() - timedelta(days=1))
-    if should_use_incremental_field:
-        return days[:HISTORICAL_MAX_DAYS_PER_RUN]
-    # A full refresh replaces the table, so it keeps the most recent days.
-    return days[-HISTORICAL_MAX_DAYS_PER_RUN:]
-
-
-def _date_range(start: date, end: date) -> list[date]:
-    if start > end:
-        return []
-    return [start + timedelta(days=offset) for offset in range((end - start).days + 1)]
+    return _date_range(start, min(start + timedelta(days=HISTORICAL_MAX_DAYS_PER_RUN - 1), yesterday))
 
 
 def get_rows(

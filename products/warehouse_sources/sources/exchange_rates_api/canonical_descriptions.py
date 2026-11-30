@@ -33,7 +33,7 @@ CANONICAL_DESCRIPTIONS: CanonicalDescriptions = {
         },
     },
     "historical": {
-        "description": "End-of-day exchange rates per currency for each past day, one row per (base, currency, date). Read one day per request, at most 90 days per sync, from the start date to yesterday.",
+        "description": "End-of-day exchange rates per currency for each past day, one row per (base, currency, date).",
         "docs_url": DOCS_URL,
         "columns": {
             "base": "Base currency the rates are quoted against (EUR on the free plan).",

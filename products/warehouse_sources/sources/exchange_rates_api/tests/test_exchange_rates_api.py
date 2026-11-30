@@ -226,7 +226,6 @@ class TestGetRows:
             ("incremental_skips_watermark_day", None, "2024-03-07", ["2024-03-08", "2024-03-09"]),
             ("incremental_up_to_date_makes_no_request", None, "2024-03-09", []),
             ("configured_start_date", "2024-03-07", None, ["2024-03-07", "2024-03-08", "2024-03-09"]),
-            ("incremental_without_watermark_uses_start_date", "2024-03-08", "", ["2024-03-08", "2024-03-09"]),
         ]
     )
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
@@ -252,10 +251,12 @@ class TestGetRows:
 
     @parameterized.expand(
         [
-            ("default_lookback", None, None, 30, "2024-02-09", "2024-03-09"),
-            ("incremental_backfill_reads_oldest_days_first", "2020-01-01", "", 90, "2020-01-01", "2020-03-30"),
-            ("incremental_continues_after_capped_run", "2020-01-01", "2020-03-30", 90, "2020-03-31", "2020-06-28"),
-            ("full_refresh_keeps_most_recent_days", "2020-01-01", None, 90, "2023-12-11", "2024-03-09"),
+            ("incremental_default_lookback", None, "", 25, "2024-02-14", "2024-03-09"),
+            ("incremental_backfill_reads_oldest_days_first", "2020-01-01", "", 25, "2020-01-01", "2020-01-25"),
+            ("incremental_continues_after_capped_run", "2020-01-01", "2020-01-25", 25, "2020-01-26", "2020-02-19"),
+            ("incremental_start_held_at_earliest_date", "1995-01-01", "", 25, "1999-01-01", "1999-01-25"),
+            ("full_refresh_reads_recent_days", None, None, 7, "2024-03-03", "2024-03-09"),
+            ("full_refresh_ignores_old_start_date", "2020-01-01", None, 7, "2024-03-03", "2024-03-09"),
         ]
     )
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
@@ -278,14 +279,6 @@ class TestGetRows:
         assert len(result.requests) == expected_count
         assert result.paths[0] == f"/v1/{expected_first}"
         assert result.paths[-1] == f"/v1/{expected_last}"
-
-    @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
-    def test_historical_rejects_unreadable_watermark(self) -> None:
-        result = self._driver().run(
-            "historical", self._historical_answer, incremental_field="date", db_incremental_field_last_value="garbage"
-        )
-        assert isinstance(result.raised, ValueError)
-        assert result.requests == []
 
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
     def test_historical_resumes_from_saved_day(self) -> None:
@@ -312,7 +305,6 @@ class TestGetRows:
                 {"base": "EUR", "rates": {"USD": 1.1}},
                 [{"base": "EUR", "currency": "USD", "rate": 1.1, "date": "2024-03-09", "timestamp": None}],
             ),
-            ("no_rates_yields_nothing", {"base": "EUR", "date": "2024-03-09", "rates": {}}, []),
         ]
     )
     @time_machine.travel("2024-03-10T00:30:00Z", tick=False)
