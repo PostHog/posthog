@@ -15,6 +15,8 @@ from posthog.schema import (
     VisualizationArtifactContent,
 )
 
+from posthog.hogql.database.database import credential_denied_scopes
+
 from products.posthog_ai.backend.models.assistant import Conversation
 
 from ee.hogai.context.context import AssistantContextManager
@@ -102,6 +104,26 @@ class TestTaskTool(ClickhouseTestMixin, NonAtomicBaseTest):
 
         self.assertIn("Final response", result_text)
         self.assertIsNone(artifact)
+
+    async def test_arun_impl_passes_the_parent_turns_table_denials_to_the_subagent(self):
+        tool = self._create_tool()
+        started_with: list = []
+
+        def capture_inputs(executor, workflow, inputs, *args, **kwargs):
+            started_with.append(inputs)
+            return mock_astream()
+
+        async def mock_astream():
+            yield (AssistantEventType.MESSAGE, AssistantMessage(content="Final response", id="msg_1"))
+
+        with (
+            patch.object(SubagentExecutor, "astream", autospec=True, side_effect=capture_inputs),
+            patch("ee.hogai.core.mixins.create_dispatcher_from_config", return_value=MagicMock()),
+            credential_denied_scopes(["tracing"]),
+        ):
+            await tool._arun_impl(title="Test", task="Do something", agent_mode=AgentMode.PRODUCT_ANALYTICS)
+
+        self.assertEqual([inputs.credential_denied_scopes for inputs in started_with], [["tracing"]])
 
     @parameterized.expand(
         [
