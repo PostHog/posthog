@@ -6,19 +6,28 @@ const HASH_SALT = crypto.createHash('sha256').update('posthog_mcp_salt').digest(
 const MAX_REMEMBERED_HASHES = 100_000
 const rememberedHashes = new Map<string, string>()
 
-// PBKDF2 blocks the event loop, so each pod remembers it per token. Redis keys user state by the output.
-export function hash(data: string): string {
-    const key = crypto.createHash('sha256').update(data).digest('hex')
-    const remembered = rememberedHashes.get(key)
+// Evicts in insertion order, so a hit does not keep an entry alive.
+export function rememberBounded<V>(cache: Map<string, V>, maxEntries: number, key: string, compute: () => V): V {
+    const remembered = cache.get(key)
     if (remembered !== undefined) {
         return remembered
     }
-    const derived = crypto.pbkdf2Sync(data, HASH_SALT, 100000, 32, 'sha256').toString('hex')
-    if (rememberedHashes.size >= MAX_REMEMBERED_HASHES) {
-        rememberedHashes.delete(rememberedHashes.keys().next().value!)
+    const computed = compute()
+    if (cache.size >= maxEntries) {
+        cache.delete(cache.keys().next().value!)
     }
-    rememberedHashes.set(key, derived)
-    return derived
+    cache.set(key, computed)
+    return computed
+}
+
+// PBKDF2 blocks the event loop, so each pod remembers it per token. Redis keys user state by the output.
+export function hash(data: string): string {
+    return rememberBounded(
+        rememberedHashes,
+        MAX_REMEMBERED_HASHES,
+        crypto.createHash('sha256').update(data).digest('hex'),
+        () => crypto.pbkdf2Sync(data, HASH_SALT, 100000, 32, 'sha256').toString('hex')
+    )
 }
 
 // Extract the API token from a request. Prefers the `Authorization: Bearer

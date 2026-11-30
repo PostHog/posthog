@@ -1,5 +1,6 @@
 import crypto from 'node:crypto'
 
+import { rememberBounded } from '@/lib/utils'
 import { EXEC_READ_TOOL_NAME, EXEC_WRITE_TOOL_NAME } from '@/tools/exec-names'
 import type { CachedOrg, CachedProject } from '@/tools/types'
 
@@ -433,16 +434,7 @@ function rememberDomainIndex(tools: ToolInfo[], format: string, render: () => st
         .createHash('sha256')
         .update(JSON.stringify([format, tools.map(({ name, category }) => [name, category])]))
         .digest('hex')
-    const remembered = rememberedDomainIndexes.get(key)
-    if (remembered !== undefined) {
-        return remembered
-    }
-    const rendered = render()
-    if (rememberedDomainIndexes.size >= MAX_REMEMBERED_DOMAIN_INDEXES) {
-        rememberedDomainIndexes.delete(rememberedDomainIndexes.keys().next().value!)
-    }
-    rememberedDomainIndexes.set(key, rendered)
-    return rendered
+    return rememberBounded(rememberedDomainIndexes, MAX_REMEMBERED_DOMAIN_INDEXES, key, render)
 }
 
 export function buildToolDomainsBlock(tools: ToolInfo[]): string {

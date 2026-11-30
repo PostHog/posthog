@@ -52,6 +52,7 @@ export class ResourceCatalog {
     private allResources: Resource[] = []
     private contextMillEntriesByUri = new Map<string, SlimManifestEntry>()
     private revalidatedAt = 0
+    private revalidation: Promise<void> | undefined
 
     constructor(env: Env, redis: RedisLike, omnibusSkills?: OmnibusSkillsCache) {
         this.env = env
@@ -66,11 +67,19 @@ export class ResourceCatalog {
         return Array.from(this.contextMillEntriesByUri.values())
     }
 
-    // Every handshake calls this, so a pod reads and parses the shared manifest at most once per interval.
+    // Every handshake calls this, so a pod reads and parses the shared manifest at most once per interval,
+    // and handshakes that arrive during a refresh wait for that refresh instead of starting their own.
     async revalidateContextMillResources(source: ContextMillRevalidationSource): Promise<void> {
         if (Date.now() - this.revalidatedAt < REVALIDATE_INTERVAL_MS) {
             return
         }
+        this.revalidation ??= this.revalidate(source).finally(() => {
+            this.revalidation = undefined
+        })
+        await this.revalidation
+    }
+
+    private async revalidate(source: ContextMillRevalidationSource): Promise<void> {
         const stop = contextMillRevalidationDurationSeconds.startTimer({ source })
         try {
             const result = await this.refreshContextMill()
@@ -78,6 +87,10 @@ export class ResourceCatalog {
             contextMillRevalidationsTotal.inc({ source, status: 'success', result })
             stop({ source, status: 'success' })
         } catch (error) {
+            // A pod with resources keeps serving them, so it waits out the interval before retrying.
+            if (this.contextMillEntriesByUri.size > 0) {
+                this.revalidatedAt = Date.now()
+            }
             contextMillRevalidationsTotal.inc({ source, status: 'error', result: 'error' })
             stop({ source, status: 'error' })
             console.error('[ResourceCatalog] Failed to revalidate context-mill resources:', error)

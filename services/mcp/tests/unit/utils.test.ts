@@ -533,11 +533,15 @@ describe('utils', () => {
         })
 
         it('derives each token once', () => {
+            const token = `phx_repeated_${crypto.randomUUID()}`
             const derive = vi.spyOn(crypto, 'pbkdf2Sync')
-            hash('phx_repeated_token')
-            hash('phx_repeated_token')
-            expect(derive).toHaveBeenCalledTimes(1)
-            derive.mockRestore()
+            try {
+                hash(token)
+                hash(token)
+                expect(derive).toHaveBeenCalledTimes(1)
+            } finally {
+                derive.mockRestore()
+            }
         })
     })
 

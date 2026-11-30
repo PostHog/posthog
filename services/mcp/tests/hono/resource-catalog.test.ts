@@ -277,6 +277,59 @@ describe('ResourceCatalog', () => {
             expect(catalog.getResourcesList().resources.map((r) => r.name)).toContain(expectedName)
         })
 
+        it('shares one refresh between handshakes that arrive together', async () => {
+            vi.mocked(fetchAndExtractEntries).mockResolvedValue({
+                entries: [makeEntry('a')],
+                omnibusSkillsArchive: null,
+            })
+            vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+            const catalog = new ResourceCatalog(mockEnv, redis)
+            await catalog.warmup()
+            redis._store.delete(MANIFEST_CURRENT_KEY)
+            vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
+
+            await Promise.all([
+                catalog.revalidateContextMillResources('initialize'),
+                catalog.revalidateContextMillResources('initialize'),
+            ])
+
+            expect(mockRevalidationsInc.mock.calls.filter(([labels]) => labels.source === 'initialize')).toHaveLength(1)
+        })
+
+        it.each([
+            ['waits for the interval when it has resources to serve', true, 'name-stable'],
+            ['retries at once when it has nothing to serve', false, 'name-new'],
+        ])('after a failed refresh, %s', async (_case, warmupSucceeds, expectedName) => {
+            const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
+            try {
+                vi.mocked(getPromptsFromManifest).mockResolvedValue([])
+                if (warmupSucceeds) {
+                    vi.mocked(fetchAndExtractEntries)
+                        .mockResolvedValueOnce({ entries: [makeEntry('stable')], omnibusSkillsArchive: null })
+                        .mockRejectedValueOnce(new Error('network'))
+                } else {
+                    vi.mocked(fetchAndExtractEntries).mockRejectedValueOnce(new Error('network'))
+                }
+                const catalog = new ResourceCatalog(mockEnv, redis)
+                await catalog.warmup()
+                if (warmupSucceeds) {
+                    redis._store.delete(MANIFEST_CURRENT_KEY)
+                    vi.advanceTimersByTime(REVALIDATE_INTERVAL_MS)
+                    await catalog.revalidateContextMillResources('initialize')
+                }
+                vi.mocked(fetchAndExtractEntries).mockResolvedValueOnce({
+                    entries: [makeEntry('new')],
+                    omnibusSkillsArchive: null,
+                })
+
+                await catalog.revalidateContextMillResources('initialize')
+
+                expect(catalog.getResourcesList().resources.map((r) => r.name)).toContain(expectedName)
+            } finally {
+                consoleError.mockRestore()
+            }
+        })
+
         it('keeps existing context-mill resources when revalidation fails', async () => {
             const consoleError = vi.spyOn(console, 'error').mockImplementation(() => {})
             try {
