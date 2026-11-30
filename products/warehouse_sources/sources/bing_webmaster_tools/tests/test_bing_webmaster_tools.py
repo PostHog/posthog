@@ -498,6 +498,93 @@ class TestGetRows:
             {"count": 14, "url": "https://example.com/b", "site_url": "https://example.com/"},
         ]
 
+    def test_url_links_fan_out_over_the_most_linked_pages(self):
+        def link_counts_page(counts: dict[str, int]) -> ScriptedResponse:
+            links = [
+                {"__type": "LinkCount:#Microsoft.Bing.Webmaster.Api", "Count": c, "Url": u} for u, c in counts.items()
+            ]
+            return ScriptedResponse(json={"d": {"Links": links, "TotalPages": 2}})
+
+        def link_details_page(details: list[dict[str, Any]]) -> ScriptedResponse:
+            items = [{"__type": "LinkDetail:#Microsoft.Bing.Webmaster.Api", **detail} for detail in details]
+            return ScriptedResponse(
+                json={"d": {"__type": "LinkDetails:#Microsoft.Bing.Webmaster.Api", "Details": items, "TotalPages": 3}}
+            )
+
+        with (
+            mock.patch.object(bing_webmaster_tools, "MAX_URL_LINKS_PAGES", 1),
+            mock.patch.object(bing_webmaster_tools, "MAX_URL_LINKS_RESULT_PAGES", 2),
+        ):
+            result = self._driver().run(
+                "url_links",
+                [
+                    ScriptedResponse(json={"d": _SITES}),
+                    link_counts_page({"https://example.com/quiet": 3}),
+                    link_counts_page({"https://example.com/popular": 9}),
+                    link_details_page(
+                        [
+                            {"AnchorText": "docs", "Url": "https://referrer.example.org/a"},
+                            {"AnchorText": None, "Url": "https://referrer.example.org/b"},
+                        ]
+                    ),
+                    # Bing can list the same referring link again on a later page of results.
+                    link_details_page([{"AnchorText": "docs", "Url": "https://referrer.example.org/a"}]),
+                ],
+            )
+
+        assert result.raised is None
+        url_links_requests = result.requests[3:]
+        assert [(r.param("link"), r.param("page")) for r in url_links_requests] == [
+            ('"https://example.com/popular"', "0"),
+            ('"https://example.com/popular"', "1"),
+        ]
+        assert result.rows == [
+            {
+                "page": "https://example.com/popular",
+                "url": "https://referrer.example.org/a",
+                "anchor_text": "docs",
+                "site_url": "https://example.com/",
+            },
+            {
+                "page": "https://example.com/popular",
+                "url": "https://referrer.example.org/b",
+                "anchor_text": "",
+                "site_url": "https://example.com/",
+            },
+        ]
+
+    @pytest.mark.parametrize(
+        "rejected_page_response",
+        [
+            ScriptedResponse(status=400, json={"ErrorCode": 38, "Message": "ERROR!!! InvalidUrl"}),
+            ScriptedResponse(status=200, body=b""),
+        ],
+    )
+    def test_url_links_skip_a_page_bing_rejects(self, rejected_page_response):
+        link_counts = {
+            "Links": [
+                {"Count": 5, "Url": "https://example.com/a"},
+                {"Count": 4, "Url": "https://example.com/b"},
+            ],
+            "TotalPages": 1,
+        }
+        result = self._driver().run(
+            "url_links",
+            [
+                ScriptedResponse(json={"d": _SITES}),
+                ScriptedResponse(json={"d": link_counts}),
+                rejected_page_response,
+                ScriptedResponse(
+                    json={"d": {"Details": [{"AnchorText": "b", "Url": "https://ref.example.org/"}], "TotalPages": 1}}
+                ),
+            ],
+        )
+
+        assert result.raised is None
+        assert [(row["page"], row["url"]) for row in result.rows] == [
+            ("https://example.com/b", "https://ref.example.org/")
+        ]
+
     def test_crawl_issues_rows_skip_entries_without_url(self):
         issues = [
             {

@@ -100,6 +100,18 @@ ENDPOINT_CONFIGS: dict[str, BingWebmasterToolsEndpoint] = {
         incremental_fields=[],
         description="The site's pages that have inbound links, with the number of inbound links Bing found for each.",
     ),
+    "url_links": BingWebmasterToolsEndpoint(
+        method="GetUrlLinks",
+        primary_keys=["site_url", "page", "url", "anchor_text"],
+        incremental_fields=[],
+        # One API call per page of results for each of a site's top linked pages (capped at
+        # `MAX_URL_LINKS_PAGES` pages, `MAX_URL_LINKS_RESULT_PAGES` result pages each), so it stays opt-in.
+        should_sync_default=False,
+        description=(
+            "The pages that link to each of the site's 100 pages with the most inbound links, with the "
+            "anchor text of each link."
+        ),
+    ),
 }
 
 ENDPOINTS = tuple(ENDPOINT_CONFIGS.keys())
