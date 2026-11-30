@@ -12,6 +12,9 @@ from django.test import override_settings
 from django.utils import timezone
 
 from parameterized import parameterized
+from rest_framework.exceptions import PermissionDenied
+
+from posthog.hogql.database.database import record_read_scopes
 
 from products.notebooks.backend.kernel_runtime import (
     NOTEBOOK_KERNEL_MAX_RUNNING_PER_TEAM,
@@ -316,6 +319,44 @@ class TestKernelRuntimeService(BaseTest):
         assert result == "ok"  # type: ignore
         assert mocked_execute.call_args.kwargs["variable_names"] == ["valid", "_also_valid"]  # type: ignore[unreachable]
 
+    def test_execute_authorizes_the_live_handle_whose_row_is_not_running(self) -> None:
+        service = KernelRuntimeService()
+        notebook = Notebook.objects.create(team=self.team)
+        # A worker can still hold a live handle for a row another worker marked discarded.
+        runtime = KernelRuntime.objects.create(
+            team=self.team,
+            notebook=notebook,
+            notebook_short_id=notebook.short_id,
+            user=self.user,
+            status=KernelRuntime.Status.DISCARDED,
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id="sandbox-1",
+            read_scopes=["tracing"],
+        )
+        handle = _KernelHandle(
+            runtime=runtime,
+            lock_name="lock",
+            started_at=timezone.now(),
+            last_activity_at=timezone.now(),
+            backend=KernelRuntime.Backend.DOCKER,
+            sandbox_id=runtime.sandbox_id,
+        )
+
+        def deny_traces(reached: KernelRuntime) -> None:
+            if "tracing" in (reached.read_scopes or []):
+                raise PermissionDenied()
+
+        with (
+            patch.object(service, "_ensure_handle", return_value=handle),
+            patch.object(service, "_acquire_lock", return_value=_DummyLock()),
+            patch.object(service, "_is_handle_alive", return_value=True),
+            patch.object(service, "_execute_in_sandbox") as mocked_execute,
+        ):
+            with self.assertRaises(PermissionDenied):
+                service.execute(notebook, self.user, "print(spans)", authorize=deny_traces)
+
+        mocked_execute.assert_not_called()
+
     def test_execute_in_sandbox_parses_output(self) -> None:
         service = KernelRuntimeService(execution_timeout=5)
         notebook = Notebook.objects.create(team=self.team)
@@ -443,6 +484,7 @@ class TestKernelRuntimeService(BaseTest):
             backend=KernelRuntime.Backend.DOCKER,
             connection_file="/tmp/connection.json",
             sandbox_id="sandbox-1",
+            read_scopes=[],
         )
         handle = _KernelHandle(
             runtime=runtime,
@@ -456,15 +498,23 @@ class TestKernelRuntimeService(BaseTest):
         _FakeSandboxClass.sandbox = sandbox
         payload = {"call": "hogql_execute", "query": "select * from warehouse_table", "response_path": "/tmp/resp.json"}
 
+        def execute_reading_traces(**_kwargs: Any) -> Any:
+            record_read_scopes(["tracing"])
+            return mock_execute.return_value
+
         with (
             patch.object(service, "_get_sandbox_class", return_value=_FakeSandboxClass),
             patch("products.notebooks.backend.kernel_runtime.execute_hogql_query") as mock_execute,
         ):
             mock_execute.return_value.model_dump.return_value = {"results": [[1]], "columns": ["count"]}
+            mock_execute.side_effect = execute_reading_traces
             service._handle_notebook_bridge_payload(json.dumps(payload), handle)
 
         mock_execute.assert_called_once()
         assert mock_execute.call_args.kwargs["user"] == self.user
+        # The kernel now holds these rows, so later reads of it are gated on what they came from.
+        runtime.refresh_from_db()
+        assert runtime.read_scopes == ["tracing"]
         header, body = sandbox.written_files["/tmp/resp.json"].split(b"\n", 1)
         assert int(header) == len(body)
 

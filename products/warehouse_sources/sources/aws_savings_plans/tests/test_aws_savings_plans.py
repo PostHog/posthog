@@ -9,6 +9,7 @@ import time_machine
 from unittest.mock import MagicMock, patch
 
 import requests
+from botocore.credentials import Credentials
 from botocore.session import get_session
 
 from products.warehouse_sources.sources.aws_savings_plans._config import AwsSavingsPlansSourceConfig
@@ -31,15 +32,19 @@ from products.warehouse_sources.sources.sdk.testing import (
     scripted_network,
 )
 
+CREDENTIALS = Credentials("AKIAEXAMPLE", "example-secret", "example-session")
+
 MODULE = "products.warehouse_sources.sources.aws_savings_plans.aws_savings_plans"
 
 
 def config(start_date: str | None = "2025-01-01") -> AwsSavingsPlansSourceConfig:
-    return AwsSavingsPlansSourceConfig(
-        aws_access_key_id="AKIAEXAMPLE",
-        aws_secret_access_key="example-secret",
-        aws_session_token="example-session",
-        start_date=start_date,
+    return AwsSavingsPlansSourceConfig.from_dict(
+        {
+            "aws_access_key_id": "AKIAEXAMPLE",
+            "aws_secret_access_key": "example-secret",
+            "aws_session_token": "example-session",
+            "start_date": start_date,
+        }
     )
 
 
@@ -83,7 +88,7 @@ def run_source(
     start_date: str | None = "2025-01-01",
 ) -> list[dict[str, Any]]:
     source = aws_savings_plans_source(
-        config(start_date), name, manager, incremental, last_value, SAVINGS_PLANS_API_VERSION
+        config(start_date), CREDENTIALS, name, manager, incremental, last_value, SAVINGS_PLANS_API_VERSION
     )
     return [row for batch in cast(Iterable[Any], source.items()) for row in batch]
 
@@ -107,12 +112,30 @@ def fan_out_answer(request: RecordedRequest) -> ScriptedResponse:
     payload = request.json()
     match operation(request):
         case "DescribeSavingsPlans":
-            return ScriptedResponse(json={"savingsPlans": [{"savingsPlanId": "plan-b"}, {"savingsPlanId": "plan-a"}]})
+            plans = [
+                {"savingsPlanId": "plan-b", "offeringId": "offering-a"},
+                {"savingsPlanId": "plan-a", "offeringId": "offering-a"},
+                {"savingsPlanId": "plan-c", "offeringId": "offering-b"},
+            ]
+            return ScriptedResponse(json={"savingsPlans": plans[: payload.get("maxResults")]})
         case "DescribeSavingsPlanRates":
             rate = {"rate": "0.05", "usageType": "USE1-BoxUsage:c5.large", "operation": "RunInstances"}
             if "nextToken" in payload:
                 return ScriptedResponse(json={"searchResults": [{**rate, "usageType": "USE1-Fargate-vCPU-Hours"}]})
             return ScriptedResponse(json={"searchResults": [rate], "nextToken": "page-2"})
+        case "DescribeSavingsPlansOfferingRates":
+            (offering_id,) = payload["savingsPlanOfferingIds"]
+            offering_rate = {
+                "savingsPlanOffering": {"offeringId": offering_id, "planType": "Compute", "durationSeconds": 31536000},
+                "rate": "0.0612",
+                "productType": "EC2",
+                "serviceCode": "AmazonEC2",
+                "usageType": "USE1-BoxUsage:c5.large",
+                "operation": "RunInstances",
+            }
+            if "nextToken" in payload:
+                return ScriptedResponse(json={"searchResults": [{**offering_rate, "operation": "RunInstances:0002"}]})
+            return ScriptedResponse(json={"searchResults": [offering_rate], "nextToken": "page-2"})
         case "GetSavingsPlansPurchaseRecommendation":
             options = tuple(
                 payload[key] for key in ("SavingsPlansType", "TermInYears", "PaymentOption", "LookbackPeriodInDays")
@@ -164,6 +187,17 @@ def fan_out_answer(request: RecordedRequest) -> ScriptedResponse:
                 ("plan-a", "USE1-Fargate-vCPU-Hours", Decimal("0.05")),
                 ("plan-b", "USE1-BoxUsage:c5.large", Decimal("0.05")),
                 ("plan-b", "USE1-Fargate-vCPU-Hours", Decimal("0.05")),
+                ("plan-c", "USE1-BoxUsage:c5.large", Decimal("0.05")),
+                ("plan-c", "USE1-Fargate-vCPU-Hours", Decimal("0.05")),
+            ],
+        ),
+        (
+            "savings_plan_offering_rates",
+            [
+                ("offering-a", "Compute", 31536000, "RunInstances", Decimal("0.0612")),
+                ("offering-a", "Compute", 31536000, "RunInstances:0002", Decimal("0.0612")),
+                ("offering-b", "Compute", 31536000, "RunInstances", Decimal("0.0612")),
+                ("offering-b", "Compute", 31536000, "RunInstances:0002", Decimal("0.0612")),
             ],
         ),
         (
@@ -191,6 +225,12 @@ def test_fan_out_walks_every_parent_and_child_page(name: str, expected: list[tup
     actual: list[tuple[Any, ...]]
     if name == "savings_plan_rates":
         actual = [(row["savings_plan_id"], row["usage_type"], row["rate"]) for row in rows]
+    elif name == "savings_plan_offering_rates":
+        assert "savings_plan_offering" not in rows[0]
+        actual = [
+            (row["offering_id"], row["plan_type"], row["duration_seconds"], row["operation"], row["rate"])
+            for row in rows
+        ]
     elif name == "purchase_recommendations":
         assert rows[0]["generation_timestamp"] == dt.datetime(2025, 1, 11, tzinfo=dt.UTC)
         assert "savings_plans_purchase_recommendation_summary" not in rows[0]
@@ -223,8 +263,11 @@ def test_fan_out_walks_every_parent_and_child_page(name: str, expected: list[tup
 @pytest.mark.parametrize(
     "resume_token,expected",
     [
-        ("page-2", [("plan-a", "page-2"), ("plan-b", None), ("plan-b", "page-2")]),
-        (None, [("plan-b", None), ("plan-b", "page-2")]),
+        (
+            "page-2",
+            [("plan-a", "page-2"), ("plan-b", None), ("plan-b", "page-2"), ("plan-c", None), ("plan-c", "page-2")],
+        ),
+        (None, [("plan-b", None), ("plan-b", "page-2"), ("plan-c", None), ("plan-c", "page-2")]),
     ],
 )
 def test_fan_out_resumes_after_finished_parents(resume_token: str | None, expected: list[tuple[str, Any]]) -> None:
@@ -243,6 +286,7 @@ def test_fan_out_resumes_after_finished_parents(resume_token: str | None, expect
     [
         ("savings_plan_rates", fan_out_answer, ["DescribeSavingsPlans", "DescribeSavingsPlanRates"]),
         ("savings_plan_rates", lambda _: ScriptedResponse(json={}), ["DescribeSavingsPlans"]),
+        ("savings_plan_offering_rates", fan_out_answer, ["DescribeSavingsPlans", "DescribeSavingsPlansOfferingRates"]),
         ("purchase_recommendations", fan_out_answer, ["GetSavingsPlansPurchaseRecommendation"]),
         (
             "purchase_recommendation_details",
@@ -253,7 +297,7 @@ def test_fan_out_resumes_after_finished_parents(resume_token: str | None, expect
 )
 def test_fan_out_validation_probes_child_with_a_parent(name: str, answer: Any, expected: list[str]) -> None:
     with scripted_network(answer) as network:
-        assert validate_credentials(config(), name) == (True, None)
+        assert validate_credentials(config(), CREDENTIALS, name) == (True, None)
     assert [operation(request) for request in network.requests_log] == expected
     for request in network.requests_log:
         assert_matches_service_model(request)
@@ -412,7 +456,7 @@ def test_resume_keeps_original_window_and_stages_before_yield(transport: MagicMo
         {"SavingsPlansCoverages": [{"TimePeriod": {"Start": "2025-01-02", "End": "2025-01-03"}}]}
     )
     source = aws_savings_plans_source(
-        config(), "coverage_daily", manager, True, "2025-01-10", SAVINGS_PLANS_API_VERSION
+        config(), CREDENTIALS, "coverage_daily", manager, True, "2025-01-10", SAVINGS_PLANS_API_VERSION
     )
     iterator = iter(cast(Iterable[Any], source.items()))
     next(iterator)
@@ -475,7 +519,7 @@ def test_error_parsing_and_no_duplicate_status_retry(
     transport: MagicMock, body: Any, headers: dict[str, str], status: int, code: str, error_type: type[Exception]
 ) -> None:
     transport.return_value.post.return_value = response(body, status, headers)
-    client = AwsSavingsPlansClient(config(), SAVINGS_PLANS_API_VERSION)
+    client = AwsSavingsPlansClient(config(), CREDENTIALS, SAVINGS_PLANS_API_VERSION)
     with pytest.raises(error_type) as error:
         cast(Any, AwsSavingsPlansClient.request).__wrapped__(client, ENDPOINTS["savings_plans"], {})
     assert type(error.value) is error_type
@@ -502,7 +546,7 @@ def test_credential_errors(
     transport: MagicMock, code: str, schema: str | None, valid: bool, message: str | None
 ) -> None:
     transport.return_value.post.return_value = response({"__type": code, "message": "private IAM ARN"}, 400)
-    result, reason = validate_credentials(config(), schema)
+    result, reason = validate_credentials(config(), CREDENTIALS, schema)
     assert result is valid
     assert reason is None if message is None else message in (reason or "")
     assert "private" not in (reason or "")
@@ -513,7 +557,7 @@ def test_credential_errors(
 @pytest.mark.parametrize("schema,key", [(None, "maxResults"), ("coverage_daily", "MaxResults")])
 def test_validation_probe_is_one_small_request(schema: str | None, key: str) -> None:
     with scripted_network([ScriptedResponse(json={})]) as network:
-        assert validate_credentials(config(), schema) == (True, None)
+        assert validate_credentials(config(), CREDENTIALS, schema) == (True, None)
     assert len(network.requests_log) == 1
     assert network.requests_log[0].json()[key] == 1
 
@@ -537,7 +581,7 @@ def test_history_is_bounded(start_date: str | None) -> None:
 )
 def test_invalid_configuration_makes_no_requests(start_date: str, schema: str | None, expected: str) -> None:
     with scripted_network([]) as network:
-        valid, message = validate_credentials(config(start_date), schema)
+        valid, message = validate_credentials(config(start_date), CREDENTIALS, schema)
     assert not valid
     assert expected in (message or "")
     assert network.requests_log == []
@@ -545,5 +589,5 @@ def test_invalid_configuration_makes_no_requests(start_date: str, schema: str | 
 
 def test_network_failure_closes_session(transport: MagicMock) -> None:
     transport.return_value.post.side_effect = requests.Timeout("private connection detail")
-    assert validate_credentials(config()) == (False, "Could not reach AWS. Try again later.")
+    assert validate_credentials(config(), CREDENTIALS) == (False, "Could not reach AWS. Try again later.")
     transport.return_value.close.assert_called_once()

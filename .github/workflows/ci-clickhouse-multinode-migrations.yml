@@ -60,10 +60,6 @@ jobs:
             REDIS_URL: 'redis://localhost'
             # unsafe - for testing only
             SECRET_KEY: '6b01eee4f945ca25045b5aab440b953461faf08693a9abbf1166dc7c6b9772da'
-            # PostHogConfig.ready() calls setup_async_migrations() which reads
-            # posthog_asyncmigration / posthog_instancesetting. Skip it so the
-            # smoke can run against a schema-only Postgres dump.
-            SKIP_ASYNC_MIGRATIONS_SETUP: '1'
             # If the "Fetch master schema dump" step below succeeds, this file
             # exists and the smoke script primes Postgres from it instead of
             # running a full `manage.py migrate`. No artifact → file absent →

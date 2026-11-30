@@ -202,7 +202,12 @@ from products.notebooks.backend.sql_v2 import (
     sql_v2_page_lock_key,
 )
 from products.notebooks.backend.sql_v2_direct import cancel_direct_run, stored_run_read_scopes, sync_direct_run
-from products.notebooks.backend.sql_v2_runs import expire_stale_kernel_run, finish_node_run, running_kernel_read_scopes
+from products.notebooks.backend.sql_v2_runs import (
+    expire_stale_kernel_run,
+    finish_node_run,
+    kernel_read_scopes,
+    running_kernel_read_scopes,
+)
 from products.notebooks.backend.sql_v2_serializers import (
     MAX_VARIABLES_PER_NOTEBOOK,
     NotebookComputeOptionsResponseSerializer,
@@ -2129,16 +2134,21 @@ class NotebookViewSet(TeamAndOrgViewSetMixin, AccessControlViewSetMixin, ForbidD
         serializer = NotebookKernelExecuteSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         notebook = self._get_notebook_for_kernel()
-        self._require_kernel_readable(notebook, self._current_user())
+        user = self._current_user()
+
+        def authorize(runtime: KernelRuntime) -> None:
+            # Execution reads the namespace of whichever kernel the service reaches, so check that one.
+            assert_read_scopes_readable(kernel_read_scopes(self.team_id, runtime.id), self.team, user, self.request)
 
         try:
             analysis = analyze_python_globals(serializer.validated_data["code"])
             variable_names = [entry["name"] for entry in analysis.exported_with_types]
-            execution = get_kernel_runtime(notebook, self._current_user()).execute(
+            execution = get_kernel_runtime(notebook, user).execute(
                 serializer.validated_data["code"],
                 capture_variables=serializer.validated_data.get("return_variables", True),
                 variable_names=variable_names,
                 timeout=serializer.validated_data.get("timeout"),
+                authorize=authorize,
             )
         except KernelSandboxLimitExceeded as err:
             return Response({"detail": str(err)}, status=429)

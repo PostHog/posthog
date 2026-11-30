@@ -30,6 +30,7 @@ LAYOUT = {
         {**LAYOUT, "blocks": [{"id": "missing", "kind": "cell", "tab_id": "overview"}]},
         {**LAYOUT, "blocks": [{"id": "orphan", "kind": "text", "tab_id": "absent"}]},
         {**LAYOUT, "blocks": [{"id": "wide", "kind": "text", "tab_id": "overview", "width": 13}]},
+        {**LAYOUT, "blocks": [{"id": "short", "kind": "text", "tab_id": "overview", "height": 119}]},
         {
             **LAYOUT,
             "blocks": [
@@ -173,6 +174,36 @@ class TestNotebookAppLayout(APIBaseTest):
         assert notebook.app_published is None
         assert notebook.app_draft["title"] == "Draft title"
 
+    def test_table_input_requires_distinct_list_variables_before_publication(self) -> None:
+        variables = [
+            {"name": "regions", "type": "list", "value": ["North"]},
+            {"name": "labels", "type": "string", "value": "First"},
+        ]
+        notebook = Notebook.objects.create(team=self.team, created_by=self.user, variables=variables)
+        url = f"/api/projects/{self.team.pk}/notebooks/{notebook.short_id}/"
+        table = {
+            "id": "inputs",
+            "kind": "input",
+            "input_kind": "table",
+            "tab_id": "overview",
+            "variable": "regions",
+            "table_columns": ["labels"],
+        }
+        duplicate = {**LAYOUT, "blocks": [{**table, "table_columns": ["regions"]}]}
+        rejected = self.client.patch(url, {"app_revision": 0, "app_draft": duplicate}, format="json")
+        assert rejected.status_code == 400
+        assert "Choose distinct list variables" in str(rejected.json())
+
+        layout = {**LAYOUT, "blocks": [table]}
+        preview = self.client.post(url + "app_preview/", layout, format="json")
+        assert preview.json()["problems"] == ["inputs: bind each table column to a list variable."]
+        notebook.variables = [variables[0], {"name": "labels", "type": "list", "value": ["First"]}]
+        notebook.save(update_fields=["variables"])
+        assert self.client.post(url + "app_preview/", layout, format="json").json()["problems"] == []
+        published = self.client.patch(url, {"app_revision": 0, "app_published": layout}, format="json")
+        assert published.status_code == 200, published.json()
+        assert self.client.get(url + "app_release/").json()["layout"]["blocks"][0]["table_columns"] == ["labels"]
+
     def test_release_pins_defaults_and_restores_without_overwriting_the_draft(self) -> None:
         variables = [{"name": "region", "type": "string", "value": "Europe"}]
         notebook = Notebook.objects.create(
@@ -180,7 +211,8 @@ class TestNotebookAppLayout(APIBaseTest):
         )
         url = f"/api/projects/{self.team.id}/notebooks/{notebook.short_id}/"
         release_url = url + "app_release/"
-        first = self.client.patch(url, {"app_revision": 0, "app_published": LAYOUT}, format="json")
+        sized = {**LAYOUT, "blocks": [{**LAYOUT["blocks"][0], "width": 5, "height": 240}]}
+        first = self.client.patch(url, {"app_revision": 0, "app_published": sized}, format="json")
         assert first.status_code == 200, first.json()
         changes = {
             "title": "Second title",
@@ -191,6 +223,8 @@ class TestNotebookAppLayout(APIBaseTest):
         assert self.client.patch(url, changes, format="json").status_code == 200
         release = self.client.get(release_url).json()
         assert release["title"] == "First title"
+        assert release["layout"]["blocks"][0]["height"] == 240
+        assert release["layout"]["blocks"][0]["width"] == 5
         assert release["variables"] == variables
         assert not release["has_previous"]
 

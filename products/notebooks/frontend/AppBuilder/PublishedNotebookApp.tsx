@@ -12,16 +12,24 @@ import { objectsEqual } from 'lib/utils/objects'
 import { urls } from 'scenes/urls'
 
 import type { NotebookAppReleaseApi } from '../generated/api.schemas'
-import { NotebookAppCanvas } from './NotebookAppCanvas'
 import { appSourceCells } from './notebookAppLayout'
+import { NotebookAppTableCanvas } from './NotebookAppTableCanvas'
 import { notebookAppViewerLogic, type ViewerProps } from './notebookAppViewerLogic'
 import { PublishedNotebookAppControls } from './PublishedNotebookAppControls'
 import { PublishedNotebookQuery } from './PublishedNotebookQuery'
 
-export default function PublishedNotebookApp({ shortId }: { shortId: string }): JSX.Element {
+export default function PublishedNotebookApp({
+    shortId,
+    initialInputs,
+    initialTab,
+}: {
+    shortId: string
+    initialInputs?: unknown
+    initialTab?: unknown
+}): JSX.Element {
     const project = String(ApiConfig.getCurrentTeamId())
     const sessionId = useId()
-    const viewer = { project, shortId, sessionId }
+    const viewer = { project, shortId, sessionId, initialInputs }
     const logic = notebookAppViewerLogic(viewer)
     const { release, releaseFailed: failed } = useValues(logic)
     const { loadRelease } = useActions(logic)
@@ -32,19 +40,33 @@ export default function PublishedNotebookApp({ shortId }: { shortId: string }): 
             </LemonBanner>
         )
     }
-    return release ? <AppSession key={release.revision} viewer={viewer} release={release} /> : <Spinner />
+    return release ? (
+        <AppSession key={release.revision} viewer={viewer} release={release} initialTab={initialTab} />
+    ) : (
+        <Spinner />
+    )
 }
 
-function AppSession({ viewer, release }: { viewer: ViewerProps; release: NotebookAppReleaseApi }): JSX.Element {
+function AppSession({
+    viewer,
+    release,
+    initialTab,
+}: {
+    viewer: ViewerProps
+    release: NotebookAppReleaseApi
+    initialTab?: unknown
+}): JSX.Element {
     const { shortId, sessionId } = viewer
     const { layout } = release
     const logic = notebookAppViewerLogic(viewer)
-    const { variables, results, publishedResults, refreshFailed: error } = useValues(logic)
-    const { changeInput } = useActions(logic)
+    const { variables, chartFilterVariables, results, publishedResults, refreshFailed: error } = useValues(logic)
+    const { changeInput, changeInputs } = useActions(logic)
     const cells = useMemo(() => appSourceCells(release.markdown), [release.markdown])
-    const [activeTab, setActiveTab] = useState(layout.tabs[0]?.id || '')
+    const [activeTab, setActiveTab] = useState(
+        layout.tabs.find((tab) => tab.id === initialTab)?.id ?? layout.tabs[0]?.id ?? ''
+    )
     const chartInputFilters = Object.fromEntries(
-        variables.map((v) => [
+        chartFilterVariables.map((v) => [
             v.name,
             (value: unknown) => {
                 if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
@@ -61,7 +83,7 @@ function AppSession({ viewer, release }: { viewer: ViewerProps; release: Noteboo
         >
             <h1>{layout.title || release.title || 'Untitled app'}</h1>
             {layout.description && <p>{layout.description}</p>}
-            <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} />
+            <PublishedNotebookAppControls viewer={viewer} release={release} cells={cells} activeTab={activeTab} />
             {results?.variables.some(
                 (variable) =>
                     !objectsEqual(variable.value, release.variables.find((v) => v.name === variable.name)?.value)
@@ -86,7 +108,7 @@ function AppSession({ viewer, release }: { viewer: ViewerProps; release: Noteboo
                 onChange={setActiveTab}
                 tabs={layout.tabs.map((tab) => ({ key: tab.id, label: tab.title }))}
             />
-            <NotebookAppCanvas
+            <NotebookAppTableCanvas
                 layout={layout}
                 activeTab={activeTab}
                 cells={cells}
@@ -95,7 +117,7 @@ function AppSession({ viewer, release }: { viewer: ViewerProps; release: Noteboo
                 editing={false}
                 selectedId={null}
                 canInteract
-                onInput={changeInput}
+                onInput={changeInputs}
                 renderOutput={(cell) =>
                     cell.type === 'component' && cell.tagName === 'SQLV2' ? (
                         <PublishedNotebookQuery

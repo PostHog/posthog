@@ -13,6 +13,8 @@ export interface ImpactStep {
     missing?: string
     missingDetail?: string
     missingFixedByLinkTagging?: boolean
+    missingFixedByEvent?: boolean
+    note?: string
     share: number | null
     shareOf?: string
     shareDetail?: string
@@ -25,12 +27,6 @@ export interface ImpactLift {
     notClicked: number | null
 }
 
-const LINK_TAGGING_OFF_DETAIL =
-    "PostHog follows a click into your product through a tag on the email's links. Connecting email clicks to sessions is off in this project's settings, so clicks aren't connected to the sessions they start. Conversions still count, because they go through the person on each send."
-
-const SESSIONS_NOT_MEASURED_DETAIL =
-    "Link tagging connects clicks to the sessions they start, but this funnel doesn't count those sessions yet. Conversions still count, because they go through the person on each send."
-
 const SENSITIVE_EMAIL_DETAIL =
     "This email protects sensitive data, so PostHog doesn't tag its links and can't connect its clicks to sessions. Conversions still count, because they go through the person on each send."
 
@@ -41,17 +37,24 @@ function sessionStep(impact: TransactionalEmailImpactApi, linkTagging: LinkTaggi
     }
     switch (linkTagging) {
         case 'on':
-            return { ...step, missing: 'Not measured yet', missingDetail: SESSIONS_NOT_MEASURED_DETAIL }
+            return impact.sessions === null
+                ? {
+                      ...step,
+                      missing: "Couldn't count",
+                      note: 'Reload to try again. Counting sessions also needs access to query events.',
+                  }
+                : { ...step, value: impact.sessions, note: sessionNote(impact.sessions_capped_at) }
         case 'off':
-            return {
-                ...step,
-                missing: 'Needs link tagging',
-                missingDetail: LINK_TAGGING_OFF_DETAIL,
-                missingFixedByLinkTagging: true,
-            }
+            return { ...step, missingFixedByLinkTagging: true }
         case 'sensitive-email':
             return { ...step, missing: 'Not measured', missingDetail: SENSITIVE_EMAIL_DETAIL }
     }
+}
+
+function sessionNote(cappedAt: number | null | undefined): string {
+    return typeof cappedAt === 'number'
+        ? `From the latest ${humanFriendlyNumber(cappedAt)} clicked sends`
+        : 'From sends with link tracking on'
 }
 
 const TRACKING_OFF_DETAIL =
@@ -159,7 +162,14 @@ function trackedStep(
 function conversionStep(impact: TransactionalEmailImpactApi, event: string | null): ImpactStep {
     const conversions = impact.after_click
     if (!event || !conversions) {
-        return { key: 'converted', label: 'Converted', value: null, share: null, missing: 'Pick an event' }
+        return {
+            key: 'converted',
+            label: 'Converted',
+            value: null,
+            share: null,
+            missing: 'Pick an event',
+            missingFixedByEvent: true,
+        }
     }
     if (conversions.sends === 0) {
         return { key: 'converted', label: event, value: null, share: null, ...noClickToFollow(impact) }
