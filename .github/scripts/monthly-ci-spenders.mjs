@@ -43,6 +43,7 @@ const AUTHOR_COSTS_QUERY = `
         AND c.repo_owner = {repo_owner}
         AND c.repo_name = {repo_name}
         AND c.estimated_cost_usd IS NOT NULL
+        AND NOT c.is_merge_queue
     GROUP BY author_login, is_bot
     ORDER BY cost_usd DESC
     LIMIT 500`
@@ -172,7 +173,7 @@ function buildBlocks(month, people, topBot, totalUsd) {
             elements: [
                 {
                     type: 'mrkdwn',
-                    text: 'Estimated from each job’s runner tier. Every run on a PR counts for its author, merge-queue runs included. Bots are left out.',
+                    text: 'Estimated from each job’s runner tier. Every run on a PR counts for its author, except merge-queue runs. Bots are left out.',
                 },
             ],
         },
